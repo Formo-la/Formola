@@ -150,18 +150,31 @@ fn competing_writers_serialize_and_revalidate() {
         let request = json!({"issue":make["issue"],"op":random(),"expected":receipt["revision"],"incarnation":w.incarnation(),"patch":{"title":title}});
         std::thread::spawn(move || {
             gate.wait();
-            w.execute("issue.update", &request, &|| false)
+            let outcome = w.execute("issue.update", &request, &|| false);
+            (request, outcome)
         })
     };
     let first = run(a, "writer-a");
     let second = run(b, "writer-b");
     let outcomes = [first.join().unwrap(), second.join().unwrap()];
-    assert_eq!(outcomes.iter().filter(|x| x.is_ok()).count(), 1);
-    assert_eq!(
-        outcomes.into_iter().find_map(|x| x.err()).unwrap().code(),
-        "stale"
-    );
+    assert_eq!(outcomes.iter().filter(|(_, x)| x.is_ok()).count(), 1);
     let mut w = Workspace::open(&p, &id).unwrap();
+    for (request, outcome) in outcomes {
+        let op = request["op"].as_str().unwrap();
+        match outcome {
+            Ok(receipt) => assert_eq!(w.receipt(op).unwrap(), receipt),
+            Err(error) => {
+                // An expired lock wait precedes revision checking. Verify that
+                // the losing request never committed before replaying it.
+                assert!(!error.unknown());
+                assert!(matches!(error.code(), "busy" | "stale"));
+                assert_eq!(w.receipt(op).unwrap_err().code(), "absent");
+                let retry = w.execute("issue.update", &request, &|| false).unwrap_err();
+                assert_eq!(retry, Error::stale());
+                assert_eq!(w.receipt(op).unwrap_err().code(), "absent");
+            }
+        }
+    }
     w.verify().unwrap();
     assert_eq!(w.state().unwrap().head(), 2);
 }

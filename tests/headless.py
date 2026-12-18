@@ -146,11 +146,24 @@ def test(home):
     # Two processes must not both accept a write with the same revision.
     def race(status):
         p = {**confirmed, "expected":changed["revision"], "op":uid(), "patch":{"status":status}}
-        return subprocess.run([BIN,"request","--json"],input=encode(packet("issue.update",**p)),
-                              capture_output=True,timeout=30)
+        return p, subprocess.run([BIN,"request","--json"],input=encode(packet("issue.update",**p)),
+                                  capture_output=True,timeout=30)
     with ThreadPoolExecutor(max_workers=2) as pool:
         racers = list(pool.map(race, ["review", "progress"]))
-    assert sorted(x.returncode for x in racers) == [0, 4], [x.stdout for x in racers]
+    assert sum(proc.returncode == 0 for _, proc in racers) == 1
+    for intent, proc in racers:
+        assert not proc.stderr
+        reply = json.loads(proc.stdout)
+        if not proc.returncode:
+            assert request("operation.get",op=intent["op"]) == reply["result"]
+        else:
+            error = reply["error"]
+            assert (proc.returncode, error["code"]) in {(4,"stale"),(6,"busy")}
+            assert error["outcome"] == "unchanged"
+            assert request("operation.get",3,op=intent["op"])["code"] == "absent"
+            retry = request("issue.update",4,**intent)
+            assert retry["code"] == "stale" and retry["outcome"] == "unchanged"
+            assert request("operation.get",3,op=intent["op"])["code"] == "absent"
     assert run("workspace","verify")["completed"]
     backup, export = home/"copy.backup", home/"copy.jsonl"
     run("workspace","backup",backup)

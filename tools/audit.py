@@ -21,6 +21,23 @@ def check(ok, path):
         raise ValueError(f"Review {path}")
 
 
+def npm_license(key, package):
+    license_id = package.get("license")
+    if license_id in {"Apache-2.0", "BSD-3-Clause", "CC0-1.0", "ISC",
+                      "MIT", "MIT OR Apache-2.0", "0BSD"}:
+        return True
+    # Platform binaries of the development tools are never distribution inputs.
+    name = key.split("node_modules/")[-1]
+    if package.get("dev") is not True:
+        return False
+    if name == "lightningcss" or name.startswith("lightningcss-"):
+        return license_id == "MPL-2.0"
+    if name.startswith("@img/sharp-"):
+        return license_id in {"LGPL-3.0-or-later", "Apache-2.0 AND LGPL-3.0-or-later",
+                              "Apache-2.0 AND LGPL-3.0-or-later AND MIT"}
+    return False
+
+
 def files():
     pending = sp.check_output(["git","ls-files","--cached","-z"],cwd=ROOT)
     n = 0
@@ -41,6 +58,7 @@ def files():
             for key,package in packages.items():
                 if not key:
                     continue
+                check(npm_license(key,package), (path,key,"license"))
                 check(package["resolved"].startswith("https://registry.npmjs.org/")
                       and package["integrity"].startswith("sha512-"),path)
         if path.name=="Cargo.lock":
@@ -56,6 +74,8 @@ def files():
         if path.suffix==".rs" and path.parts[:3]==("crates","formola-core","src"):
             check(not re.search(rb"std\s*::\s*(fs|io|net|process|env|thread|os)|SystemTime|new_v4\(|std::time::Instant",data),path)
         n+=1
+    check(not npm_license("node_modules/@img/sharp-linux-x64",
+                          {"license":"LGPL-3.0-or-later","dev":False}), "runtime license boundary")
     print("Screened",n,"tracked inputs")
 
 
