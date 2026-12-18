@@ -385,6 +385,7 @@ impl State {
                 return false;
             }
             if ready(c) && c.fields.remove("content").is_some() {
+                c.deleted_at = None;
                 affected.insert(id.clone());
                 count += 1;
             }

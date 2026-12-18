@@ -295,6 +295,32 @@ fn unsupported_layout_and_migration_rollback() {
 }
 
 #[test]
+fn bad_row_blocks_unrelated_writes_without_confusing_disk_full() {
+    let d = tempdir().unwrap();
+    let path = d.path().join("latch");
+    let mut w = Workspace::create(&path, "Core").unwrap();
+    let p = create(&w);
+    w.execute("issue.create", &p, &|| false).unwrap();
+    let tx = w.conn.transaction().unwrap();
+    tx.execute("UPDATE records SET payload=x'7878' WHERE kind='issue'", [])
+        .unwrap();
+    sql::clean(&tx).unwrap(); // model damage that didn't go through SQL
+    tx.commit().unwrap();
+    assert_eq!(
+        w.query("issue.get", &json!({"issue":p["issue"]}), &|| false)
+            .unwrap_err()
+            .code(),
+        "storage"
+    );
+    assert_eq!(
+        w.execute("issue.create", &create(&w), &|| false)
+            .unwrap_err()
+            .code(),
+        "storage"
+    );
+}
+
+#[test]
 fn corruption_is_distinct_from_projection_repair() {
     let d = tempdir().unwrap();
     let p = d.path().join("db");
@@ -460,6 +486,46 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     w.verify().unwrap();
     drop(lock);
     other.sync_lease().unwrap();
+}
+
+#[test]
+fn pending_events_must_match_checked_authority_even_after_later_edits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("local.db");
+    let mut w = Workspace::create(&path, "Core").unwrap();
+    let (person, device) = (w.person().to_owned(), w.device().to_owned());
+    w.sync_apply(0, b"initial", &[], |s| s.bind(&person, &device, "owner", 0))
+        .unwrap();
+    let p = create(&w);
+    let receipt = w.execute("issue.create", &p, &|| false).unwrap();
+    let update = json!({"op":random(),"incarnation":w.incarnation(),"issue":p["issue"],
+        "expected":receipt["revision"],"patch":{"title":"Later title"}});
+    w.execute("issue.update", &update, &|| false).unwrap();
+    let queue = w.sync_outbox().unwrap();
+    assert_eq!(queue.len(), 2);
+    w.verify().unwrap();
+
+    // This remains a decodable event with the right operation and actor.
+    let mut changed = serde_json::to_value(&queue[0]).unwrap();
+    assert_eq!(changed["changes"][0]["values"]["title"], "Offline issue");
+    changed["changes"][0]["values"]["title"] = json!("Wrong title");
+    let forged = serde_json::to_vec(&changed).unwrap();
+    let event: formola_core::DomainEvent = serde_json::from_slice(&forged).unwrap();
+    assert_eq!(event.op(), queue[0].op());
+    assert_eq!(
+        w.conn
+            .execute(
+                "UPDATE outbox SET event=? WHERE op=?",
+                params![forged, event.op()],
+            )
+            .unwrap(),
+        1
+    );
+    assert_eq!(w.sync_outbox().err().unwrap().code(), "storage");
+    let workspace = w.workspace().to_owned();
+    drop(w);
+    let mut w = Workspace::open(&path, &workspace).unwrap();
+    assert_eq!(w.verify().unwrap_err().code(), "storage");
 }
 
 #[test]
@@ -781,7 +847,7 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     let db = dir.path().join("pages");
     let mut w = Workspace::create(&db, "Core").unwrap();
     let mut ids = vec![];
-    for i in 0..157 {
+    for i in 0..330 {
         let mut p = create(&w);
         p["fields"] = json!({"title":format!("Row {i}"),
             "body":if i%17==0{"İstanbul اَلْعَرَبِيَّةُ Straße"}else{"équipe"},
@@ -795,7 +861,7 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     let s = w.state().unwrap();
     let c = Context::local(&random(), clock().unwrap());
     let compare = |w: &mut Workspace, method: &str, mut p: Value| {
-        for _ in 0..200 {
+        for _ in 0..=ids.len() {
             let expected = s.query(&c, method, &p).unwrap();
             let actual = w.query(method, &p, &|| false).unwrap();
             assert_eq!(actual, expected, "{method} {p}");
@@ -827,10 +893,24 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     compare(&mut w, "issue.history", json!({"issue":ids[0]}));
     compare(&mut w, "changes.list", json!({"limit":8}));
     compare(&mut w, "workspace.status", json!({}));
-    let page = w.query("issue.list", &json!({}), &|| false).unwrap();
+    let mut count = json!({"text":"Row","showDone":true});
+    let first = w.query("issue.count", &count, &|| false).unwrap();
+    assert!(first["counts"].is_null() && first["next"].is_string());
+    count["cursor"] = first["next"].clone();
     let mut other = Workspace::open(&db, w.workspace()).unwrap();
+    assert_eq!(
+        other.query("issue.count", &count, &|| false).unwrap()["counts"]["total"],
+        275
+    );
+    let page = w.query("issue.list", &json!({}), &|| false).unwrap();
     let p = create(&other);
     other.execute("issue.create", &p, &|| false).unwrap();
+    assert_eq!(
+        w.query("issue.count", &count, &|| false)
+            .unwrap_err()
+            .code(),
+        "cursor_reset"
+    );
     assert_eq!(
         w.query("issue.list", &json!({"cursor":page["next"]}), &|| false)
             .unwrap_err()
@@ -840,7 +920,7 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     assert_eq!(
         w.query("issue.count", &json!({"showDone":true}), &|| false)
             .unwrap()["counts"]["total"],
-        132
+        276
     );
     w.verify().unwrap();
 }
@@ -874,4 +954,41 @@ fn populated_layout_two_requires_backup_then_preserves_identity_and_history() {
         w.state().unwrap().export_jsonl().unwrap(),
         s.export_jsonl().unwrap()
     );
+}
+
+#[test]
+fn explicit_offline_repair_is_exclusive_and_verifies_authority() {
+    let dir = tempdir().unwrap();
+    let p = dir.path().join("repair");
+    let mut w = Workspace::sample(&p).unwrap();
+    let id = w.workspace().to_owned();
+    let expected = w.state().unwrap().maintenance_summary(clock().unwrap());
+    let report = w.maintenance().unwrap();
+    for (key, v) in expected.as_object().unwrap() {
+        assert_eq!(&report[key], v);
+    }
+    let page = w.call("issue.list", &json!({}), &|| false).unwrap();
+    w.conn.execute("UPDATE issues SET terms=0", []).unwrap();
+    assert_eq!(
+        w.query("issue.list", &json!({}), &|| false)
+            .unwrap_err()
+            .code(),
+        "storage"
+    );
+    assert_eq!(Workspace::repair(&p, &id).unwrap_err().code(), "busy");
+    drop(w);
+    assert!(Workspace::open(&p, &id).is_err());
+    assert!(Workspace::repair(&p, &random()).is_err());
+    Workspace::repair(&p, &id).unwrap();
+    let mut w = Workspace::open(&p, &id).unwrap();
+    assert_eq!(w.call("issue.list", &json!({}), &|| false).unwrap(), page);
+    w.conn
+        .execute(
+            "UPDATE records SET checksum=zeroblob(32) WHERE kind='person'",
+            [],
+        )
+        .unwrap();
+    drop(w);
+    assert_eq!(Workspace::repair(&p, &id).unwrap_err().code(), "storage");
+    assert!(Workspace::open(&p, &id).is_err());
 }

@@ -41,6 +41,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct Error {
     code: &'static str,
     unknown: bool,
+    damaged: bool,
 }
 impl Error {
     pub fn code(&self) -> &'static str {
@@ -54,6 +55,7 @@ impl Error {
         Self {
             code,
             unknown: false,
+            damaged: code == "storage",
         }
     }
     fn denied() -> Self {
@@ -87,7 +89,11 @@ impl From<rusqlite::Error> for Error {
             Some(DatabaseBusy | DatabaseLocked) => Self::new("busy"),
             Some(ReadOnly) => Self::new("read_only"),
             Some(TooBig) => Self::limit(),
-            _ => Self::storage(),
+            Some(DatabaseCorrupt | NotADatabase) => Self::storage(),
+            _ => Self {
+                damaged: false,
+                ..Self::storage()
+            },
         }
     }
 }
@@ -98,7 +104,10 @@ impl From<std::io::Error> for Error {
             NotFound => Self::new("absent"),
             AlreadyExists => Self::new("conflict"),
             PermissionDenied => Self::denied(),
-            _ => Self::storage(),
+            _ => Self {
+                damaged: false,
+                ..Self::storage()
+            },
         }
     }
 }
@@ -130,13 +139,13 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
 /// its transaction's durable generation, including reads after a competing write.
 pub struct Workspace {
     conn: Connection,
-    seek: std::cell::RefCell<Option<pages::Seek>>,
+    seek: pages::Hint,
     _lease: File,
     identity: sql::Identity,
     path: PathBuf,
     name: String,
     prefix: String,
-    suspect: bool,
+    suspect: std::cell::Cell<bool>,
     initial_retention_review: bool,
 }
 
@@ -189,6 +198,9 @@ impl Workspace {
             .persist_noclobber(path)
             .map_err(|e| Error::from(e.error))?;
         transfer::flush_dir(path)?;
+        // A just-forked child can hold the old description until exec.
+        // Release the exclusive lease before taking a new shared one.
+        guard.unlock()?;
         drop(guard);
         Self::open(path, state.workspace())
     }
@@ -218,7 +230,7 @@ impl Workspace {
             path: path.canonicalize()?,
             name: state.name().into(),
             prefix: state.prefix().into(),
-            suspect: false,
+            suspect: Default::default(),
             initial_retention_review,
         })
     }
@@ -300,7 +312,7 @@ impl Workspace {
     }
 
     fn check_file(&self) -> Result<()> {
-        if self.suspect {
+        if self.suspect.get() {
             return Err(Error::storage());
         }
         self.check_anchor()
@@ -320,8 +332,13 @@ impl Workspace {
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
-        let h = pages::header(&tx)?;
-        let value = f(&tx, &h)?;
+        let value = pages::header(&tx)
+            .and_then(|h| f(&tx, &h))
+            .inspect_err(|e| {
+                if e.damaged {
+                    self.suspect.set(true)
+                }
+            })?;
         tx.commit()?;
         Ok(value)
     }
@@ -389,6 +406,20 @@ impl Workspace {
     }
 
     fn write(
+        &mut self,
+        method: &str,
+        p: &Value,
+        cancel: &dyn Fn() -> bool,
+        source: Source<'_>,
+    ) -> Result<Value> {
+        self.write_inner(method, p, cancel, source)
+            .inspect_err(|e| {
+                if e.damaged {
+                    self.suspect.set(true)
+                }
+            })
+    }
+    fn write_inner(
         &mut self,
         method: &str,
         p: &Value,
@@ -484,7 +515,7 @@ impl Workspace {
         sql::inspect(&tx)?;
         sql::rebuild(&tx)?;
         sql::commit(tx)?;
-        self.suspect = false;
+        self.suspect.set(false);
         Ok(())
     }
 
@@ -494,7 +525,7 @@ impl Workspace {
         self.identity.check(&tx)?;
         sql::inspect(&tx)?;
         if let Err(e) = sql::integrity(&tx) {
-            self.suspect = e.code() == "storage";
+            self.suspect.set(e.damaged);
             return Err(e);
         }
         tx.commit()?;

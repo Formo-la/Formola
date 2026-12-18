@@ -171,6 +171,14 @@ impl State {
         {
             v["pullRequest"] = pr.clone();
         }
+        if r.deleted() {
+            let since = r.deleted_at;
+            let until = since
+                .and_then(|t| t.checked_add(2_592_000))
+                .filter(|_| !self.shared && !r.live());
+            v["recovery"] = json!({"deletedAt":since,"eligibleAfter":until,"retentionPending":until.is_none(),
+                "state":if r.live(){"conflict"}else{"restorable"}});
+        }
         if self.sample && r.key == "COR-128" {
             v["pullRequest"] = json!({"number":"482","state":"open","simulated":true})
         }
@@ -350,7 +358,16 @@ impl State {
         let assignee = &q.assignee;
         let mut counts = [0usize; 6];
         let mut candidates = vec![];
-        for r in self.issues.values() {
+        let scanning = method == "issue.count" && !q.search.is_empty();
+        let mut scanned = 0;
+        let mut last = String::new();
+        if scanning && let Some((id, partial)) = self.count_memo.resume(p) {
+            last = id;
+            counts = partial;
+            scanned = q.start;
+        }
+        let after = std::ops::Bound::Excluded(last.clone());
+        for (_, r) in self.issues.range((after, std::ops::Bound::Unbounded)) {
             if !(if trash { r.deleted() } else { r.live() }) {
                 continue;
             }
@@ -373,6 +390,17 @@ impl State {
                 continue;
             }
             if method == "issue.count" {
+                if scanning {
+                    if scanned == q.count_end()? {
+                        let next = self.token(method, p, scanned);
+                        self.count_memo.remember(&next, last, counts);
+                        return Ok(
+                            json!({"viewSequence":self.head.to_string(),"next":next,"counts":null}),
+                        );
+                    }
+                    scanned += 1;
+                    last.clone_from(&r.id);
+                }
                 if hit(r, &q.search).is_some() {
                     counts[pos] += 1;
                 }
@@ -380,6 +408,9 @@ impl State {
             }
             counts[pos] += 1;
             candidates.push((r, if group { pos } else { 0 }));
+        }
+        if scanning && q.start > scanned {
+            return Err(RESET);
         }
         // A page needs only its ordered subrange. Counting needs neither a
         // materialized vector nor a sort. The issue UUID breaks every tie.
@@ -452,6 +483,11 @@ impl State {
             items.push((r, index, alt));
         }
         let mut v = if method == "issue.count" {
+            if window.end < window.total {
+                return Ok(
+                    json!({"viewSequence":self.head.to_string(),"next":self.token(method,p,window.end),"counts":null}),
+                );
+            }
             json!({"viewSequence":self.head.to_string(),"next":null})
         } else {
             let hidden = self.detached();
@@ -676,6 +712,43 @@ impl State {
     }
 }
 
+// A count token is an address, never a caller-supplied subtotal. Each host
+// may keep one prefix per handle. Rebuild the prefix if evicted or reopened.
+struct Prefix {
+    token: String,
+    id: String,
+    sums: [usize; 6],
+}
+#[derive(Default)]
+pub struct CountMemo(std::sync::Mutex<Option<Prefix>>);
+impl Clone for CountMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for CountMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    } // derived scratch has no semantic weight
+}
+impl CountMemo {
+    /// Only after selection validates this token against the current view.
+    pub fn resume(&self, p: &Value) -> Option<(String, [usize; 6])> {
+        let guard = self.0.lock().ok()?;
+        let prefix = guard.as_ref()?;
+        (p["cursor"] == prefix.token).then(|| (prefix.id.clone(), prefix.sums))
+    }
+    pub fn remember(&self, token: &str, id: String, sums: [usize; 6]) {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard = Some(Prefix {
+                token: token.into(),
+                id,
+                sums,
+            });
+        }
+    }
+}
+
 /// Validated domain filters and continuation for indexed hosts.
 pub struct Selection {
     pub statuses: Vec<&'static str>,
@@ -689,6 +762,10 @@ pub struct Selection {
     pub limit: usize,
 }
 impl Selection {
+    pub fn count_end(&self) -> Result<usize> {
+        self.start.checked_add(256).ok_or(RESET)
+    }
+
     /// Candidate already passed the same non-text filters in the host index.
     pub fn text_match(&self, row: &StorageRow) -> Result<bool> {
         check(row.kind == "issue")?;

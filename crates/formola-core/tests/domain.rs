@@ -320,6 +320,11 @@ fn plan_cycle_delete_scope_undo_and_purge() {
         query(&s, "issue.count", json!({"view":"trash"}))["counts"]["total"],
         3
     );
+    let item = query(&s, "issue.list", json!({"view":"trash"}))["items"][0].clone();
+    assert_eq!(
+        item["recovery"],
+        json!({"deletedAt":100,"eligibleAfter":2592100,"retentionPending":false,"state":"restorable"})
+    );
     assert_eq!(s.purge(2_592_099).unwrap(), 0);
     let p = scope(&s, 10, "restore");
     apply(&mut s, "issue.restore", 57, p).unwrap();

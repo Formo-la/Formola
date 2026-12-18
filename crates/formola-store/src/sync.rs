@@ -28,6 +28,41 @@ pub(super) fn enqueue(tx: &Connection, s: &State, p: &Value) -> Result<()> {
     Ok(())
 }
 
+// Compare the original accepted event, even if a later edit superseded its
+// values. A left join makes a missing authority row a storage failure. The
+// audit streams every pending operation, while the sender reads one page.
+pub(super) fn checked_outbox(
+    db: &Connection,
+    (workspace, person, device): (&str, &str, &str),
+    limit: i64,
+    mut emit: impl FnMut(DomainEvent),
+) -> Result<()> {
+    let mut stmt = db.prepare(
+        "SELECT r.kind,r.id,r.payload,r.checksum,o.event
+         FROM outbox o LEFT JOIN records r ON r.kind='event' AND r.id=o.op
+         ORDER BY o.position LIMIT ?",
+    )?;
+    let mut rows = stmt.query([limit])?;
+    while let Some(row) = rows.next()? {
+        let accepted = pages::record(row).map_err(|_| Error::storage())?;
+        let decode = |bytes: &[u8]| {
+            serde_json::from_slice::<DomainEvent>(bytes).map_err(|_| Error::storage())
+        };
+        let event = decode(&accepted.data)?;
+        let queued = row.get_ref(4)?.as_blob().map_err(|_| Error::storage())?;
+        if event.op() != accepted.id
+            || event.workspace() != workspace
+            || event.actor() != person
+            || event.device() != device
+            || (queued != accepted.data.as_slice() && decode(queued)? != event)
+        {
+            return Err(Error::storage());
+        }
+        emit(event);
+    }
+    Ok(())
+}
+
 fn version(tx: &Connection) -> Result<u64> {
     Ok(tx
         .query_row("SELECT version FROM sync_record WHERE id=1", [], |r| {
@@ -86,21 +121,16 @@ impl Workspace {
 
     /// First 64 unacknowledged operations, in durable local acceptance order.
     pub fn sync_outbox(&self) -> Result<Vec<DomainEvent>> {
-        self.check_file()?;
-        let tx = self.conn.unchecked_transaction()?;
-        self.identity.check(&tx)?;
-        let mut stmt = tx.prepare("SELECT op,event FROM outbox ORDER BY position LIMIT 64")?;
-        let mut rows = stmt.query([])?;
-        let mut events = Vec::new();
-        while let Some(row) = rows.next()? {
-            let data: Vec<u8> = row.get(1)?;
-            let event: DomainEvent = serde_json::from_slice(&data).map_err(|_| Error::storage())?;
-            if event.op() != row.get::<_, String>(0)? {
-                return Err(Error::storage());
-            }
-            events.push(event);
-        }
-        Ok(events)
+        self.read(|tx, _| {
+            let mut events = Vec::new();
+            checked_outbox(
+                tx,
+                (self.workspace(), self.person(), self.device()),
+                64,
+                |event| events.push(event),
+            )?;
+            Ok(events)
+        })
     }
 
     pub fn sync_cas(&mut self, expected: u64, sealed: &[u8]) -> Result<u64> {

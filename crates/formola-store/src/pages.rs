@@ -295,7 +295,11 @@ pub(super) struct Seek {
     id: String,
     end: usize,
 }
-type Hint = std::cell::RefCell<Option<Seek>>;
+#[derive(Default)]
+pub(super) struct Hint {
+    seek: std::cell::RefCell<Option<Seek>>,
+    count: formola_core::CountMemo,
+}
 fn candidates(
     db: &Connection,
     q: &Selection,
@@ -401,29 +405,47 @@ fn list(
         ids: vec![],
     };
     if method == "issue.count" {
-        if !q.search.is_empty() {
-            let mut matches = [0usize; 6];
-            let mut stmt = db.prepare_cached(&format!(
-                "SELECT id,terms,status FROM issues WHERE {predicate}"
-            ))?;
-            let mut rows = stmt.query(params_from_iter(&args))?;
-            let mask = q.mask();
-            while let Some(row) = rows.next()? {
-                check_cancel(cancel)?;
-                if row.get::<_, i64>(1)? & mask != mask
-                    || !q.statuses.contains(&row.get::<_, String>(2)?.as_str())
-                {
-                    continue;
-                }
-                let id: String = row.get(0)?;
-                let issue = lookup(db, "issue", &id)?.ok_or_else(Error::storage)?;
+        w.end = total;
+        if q.search.is_empty() {
+            return Ok(h.list(c, method, p, &w)?);
+        }
+        if q.start > total {
+            return Err(Error::new("cursor_reset"));
+        }
+        w.end = q.count_end()?.min(total);
+        let (mut last, mut matches, mut scanned) = hint
+            .count
+            .resume(p)
+            .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
+        let mut args = args;
+        args.push(Param::Text(last.clone()));
+        let mut stmt = db.prepare_cached(&format!(
+            "SELECT id,terms,status FROM issues WHERE {predicate} AND id>? ORDER BY id"
+        ))?;
+        let mut rows = stmt.query(params_from_iter(&args))?;
+        let mask = q.mask();
+        while scanned < w.end {
+            check_cancel(cancel)?;
+            let row = rows.next()?.ok_or_else(Error::storage)?;
+            let status: String = row.get(2)?;
+            if !q.statuses.contains(&status.as_str()) {
+                continue;
+            }
+            last = row.get(0)?;
+            scanned += 1;
+            if row.get::<_, i64>(1)? & mask == mask {
+                let issue = lookup(db, "issue", &last)?.ok_or_else(Error::storage)?;
                 if q.text_match(&issue)? {
-                    matches[Selection::position(&row.get::<_, String>(2)?)?] += 1;
+                    matches[Selection::position(&status)?] += 1;
                 }
             }
-            w.counts = Some(matches)
         }
-        return Ok(h.list(c, method, p, &w)?);
+        w.counts = Some(matches);
+        let result = h.list(c, method, p, &w)?;
+        if let Some(next) = result["next"].as_str() {
+            hint.count.remember(next, last, matches)
+        }
+        return Ok(result);
     }
     let (start, n) = if q.search.is_empty() {
         (q.start, q.limit)
@@ -437,6 +459,7 @@ fn list(
     }
     w.end = total.min(start.saturating_add(n));
     let mut position = hint
+        .seek
         .take()
         .filter(|h| !q.by_key && h.end == start && p["cursor"] == h.token);
     candidates(
@@ -459,7 +482,7 @@ fn list(
         && let Some(next) = page["next"].as_str()
     {
         last.token = next.into();
-        hint.replace(Some(last));
+        hint.seek.replace(Some(last));
     }
     Ok(page)
 }

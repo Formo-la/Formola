@@ -190,16 +190,40 @@ fn schema(conn: &Connection, v: i64) -> Result<()> {
     Ok(())
 }
 
+// Reviewed sqlite_schema fingerprints. Never execute the migration series
+// in a second database just to open the first. Reproduce all versions using
+// the pinned SQLite in the test below.
+const SCHEMAS: [[u8; 32]; VERSION as usize] = [
+    [
+        36, 92, 57, 167, 104, 152, 78, 205, 38, 24, 93, 163, 225, 8, 246, 143, 46, 229, 181, 90,
+        108, 232, 120, 138, 213, 88, 82, 66, 19, 230, 24, 183,
+    ],
+    [
+        7, 136, 26, 79, 15, 192, 250, 32, 116, 1, 212, 87, 70, 132, 136, 147, 85, 144, 117, 167,
+        199, 233, 186, 235, 193, 114, 73, 217, 151, 211, 96, 26,
+    ],
+    [
+        129, 181, 59, 208, 129, 110, 20, 157, 115, 209, 222, 1, 172, 81, 227, 47, 65, 86, 38, 92,
+        160, 9, 168, 81, 197, 196, 154, 109, 60, 27, 136, 49,
+    ],
+];
+
+#[test]
+fn every_layout_has_the_reviewed_shape() {
+    for version in 1..=VERSION {
+        let model = Connection::open_in_memory().unwrap();
+        schema(&model, version).unwrap();
+        assert_eq!(shape(&model).unwrap(), SCHEMAS[(version - 1) as usize]);
+    }
+}
 pub(crate) fn inspect(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
     if app != APPLICATION || !matches!(version, 1..=VERSION) {
         return Err(Error::incompatible());
     }
-    let model = Connection::open_in_memory()?;
-    schema(&model, version)?;
     let observed = shape(db)?;
-    if observed != shape(&model)? {
+    if observed != SCHEMAS[(version - 1) as usize] {
         return Err(Error::incompatible());
     }
     let (reader, writer, objects): (i64, i64, Vec<u8>) = db.query_row(
@@ -537,7 +561,8 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
     let mut counts = std::collections::BTreeMap::new();
     let mut issue_count = 0;
     let mut label_count = 0;
-    let current = db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? == VERSION;
+    let version = db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))?;
+    let current = version == VERSION;
     if current {
         consistent(db)?;
     }
@@ -583,6 +608,9 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
         }
     }
     let (workspace, incarnation, person, device, head) = audit.binding();
+    if version >= 2 {
+        sync::checked_outbox(db, (workspace, person, device), -1, drop)?;
+    }
     if !db.prepare("SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?")?.exists(params![workspace,incarnation,person,device,head,n,bytes])? {return Err(Error::storage())}
     let mismatch:bool=db.query_row("SELECT (SELECT count(*) FROM issues)!=? OR (SELECT count(*) FROM labels)!=? OR (SELECT count(*) FROM totals)!=?",params![issue_count,label_count,counts.len()],|r|r.get(0))?;
     if mismatch {

@@ -76,14 +76,15 @@ fn main() -> Result<(), Error> {
     let counts = state.query(&context, "issue.count", &json!({"showDone":true}))?;
     assert_eq!(counts["counts"]["total"], size);
     assert_eq!(counts["counts"]["open"], size - size / 5);
-    assert_eq!(
-        state.query(
-            &context,
-            "issue.count",
-            &json!({"showDone":true,"text":"rare41"})
-        )?["counts"]["total"],
-        size / 100
-    );
+    let mut filter = json!({"text":"rare41","showDone":true});
+    loop {
+        let page = state.query(&context, "issue.count", &filter)?;
+        if page["next"].is_null() {
+            assert_eq!(page["counts"]["total"], size / 100);
+            break;
+        }
+        filter["cursor"] = page["next"].clone();
+    }
     println!(
         "seed={SEED} size={size} input_sha256={} setup_us={elapsed}",
         hex::encode(hash.finalize())

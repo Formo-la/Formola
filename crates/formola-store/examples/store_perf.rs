@@ -175,11 +175,14 @@ fn main() -> Result<()> {
         args["cursor"] = p["next"].clone();
     }
     let distant = search_start.elapsed().as_micros();
-    let matches = w.query(
-        "issue.count",
-        &json!({"text":"needle41","showDone":true}),
-        &|| false,
-    )?;
+    let mut filter = json!({"text":"needle41","showDone":true});
+    let matches = loop {
+        let page = w.query("issue.count", &filter, &|| false)?;
+        if page["next"].is_null() {
+            break page;
+        }
+        filter["cursor"] = page["next"].clone();
+    };
     if matches["counts"]["total"] != count / 100 {
         return Err("unexpected full search count".into());
     }

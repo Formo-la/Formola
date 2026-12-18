@@ -54,6 +54,7 @@ state_fields! {
  events:BTreeMap<String,DomainEvent>,
  history:Vec<Value>,
  #[serde(skip)] dirty:BTreeSet<(String,String)>,
+ #[serde(skip)] count_memo:read::CountMemo,
  #[serde(skip)] plans:std::sync::OnceLock<read::PlanIndex>,
 }
 // A legacy reservation carries no invented observations. New cuts preserve
@@ -168,7 +169,7 @@ pub use embedding::{
 mod edit;
 mod maintenance;
 mod read;
-pub use read::{Segment, Selection, Window};
+pub use read::{CountMemo, Segment, Selection, Window};
 mod replication;
 mod values;
 use values::*;
@@ -415,6 +416,7 @@ impl State {
             history: Vec::new(),
             dirty: BTreeSet::new(),
             plans: Default::default(),
+            count_memo: Default::default(),
         })
     }
     fn profile(person: &str, name: &str, seed: &str) -> Record {

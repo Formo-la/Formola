@@ -248,6 +248,7 @@ impl State {
             history,
             dirty: BTreeSet::new(),
             plans: Default::default(),
+            count_memo: Default::default(),
         };
         Ok(state)
     }
@@ -353,7 +354,11 @@ impl State {
     pub fn start_import_grace(&mut self, now: u64) -> Result<()> {
         check(self.prefix.len() == 15 && !self.shared && !self.imported_policies.is_empty())?;
         for row in self.issues.values_mut().chain(self.comments.values_mut()) {
-            if row.deleted() && !row.live() && row.deleted_at.is_none() {
+            if row.deleted()
+                && !row.live()
+                && row.deleted_at.is_none()
+                && (row.issue.is_empty() || row.fields.contains_key("content"))
+            {
                 row.deleted_at = Some(now)
             }
         }
@@ -782,7 +787,10 @@ impl Recovery {
                 let mut value: Record = row.decode()?;
                 check(!value.key.starts_with(&self.prefix))?;
                 value.revision = derive_id(&self.incarnation, &value.id);
-                value.deleted_at = (value.deleted() && !value.live()).then_some(self.now);
+                value.deleted_at = (value.deleted()
+                    && !value.live()
+                    && (row.kind == "issue" || value.fields.contains_key("content")))
+                .then_some(self.now);
                 row.data = serde_json::to_vec(&value).map_err(|_| INVALID)?;
                 if row.kind == "issue" {
                     return Ok(Some(State::project(self.current.insert(value))?));
@@ -848,7 +856,7 @@ impl Maintenance {
         if row.fields.keys().any(|k| row.disputed(k)) {
             self.conflicts += 1;
         }
-        if row.deleted() {
+        if row.deleted() && (row.issue.is_empty() || row.fields.contains_key("content")) {
             if self.shared || row.live() || row.deleted_at.is_none_or(|t| self.now < t) {
                 self.pending += 1;
             } else if row

@@ -108,6 +108,7 @@ impl Floor {
         result().map_err(|_| Error {
             code: "storage",
             unknown: true,
+            damaged: false,
         })
     }
 }
