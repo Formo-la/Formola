@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 
 const MAX_ROWS: usize = 100_000;
+const HISTORY_PAGE: usize = 64;
 const MAX_BYTES: usize = 64 << 20;
 type Result<T> = std::result::Result<T, String>;
 
@@ -123,6 +124,7 @@ impl Batch {
 
     pub fn hydrate(mut self, workspace: &str, incarnation: &str, head: &str) -> Result<Engine> {
         if self.packed {
+            self.rows = unpack_history(self.rows)?;
             for index in 0..self.rows.len() {
                 let row = &mut self.rows[index];
                 if row.kind == "receipt"
@@ -191,6 +193,84 @@ impl Row {
     pub fn take(self) -> Vec<u8> {
         self.0.data
     }
+}
+
+// A snapshot has immutable history in ascending order. A page's key is
+// the last logical position it contains, so later appends never rewrite it.
+// Single history rows written by older clients and deltas remain valid.
+fn history_end(id: &str) -> Result<usize> {
+    if id.len() != 20 || !id.bytes().all(|ch| ch.is_ascii_digit()) {
+        return Err("storage".into());
+    }
+    let index = id.parse::<usize>().map_err(|_| "storage")?;
+    if index >= MAX_ROWS {
+        return Err("limit".into());
+    }
+    Ok(index + 1)
+}
+
+#[wasm_bindgen]
+pub fn history_length(workspace: &str, id: &str, data: &[u8], digest: &[u8]) -> Result<usize> {
+    if !verified(workspace, "history", id, data, digest) {
+        return Err("storage".into());
+    }
+    history_end(id)
+}
+
+fn pack_history(rows: Vec<StorageRow>) -> Vec<StorageRow> {
+    let mut out: Vec<StorageRow> = Vec::with_capacity(rows.len());
+    let mut used = 0;
+    for row in rows {
+        if row.kind == "history"
+            && used > 0
+            && used < HISTORY_PAGE
+            && let Some(page) = out.last_mut()
+        {
+            page.id = row.id;
+            page.data.push(b'\n');
+            page.data.extend_from_slice(&row.data);
+            used += 1;
+        } else {
+            used = usize::from(row.kind == "history");
+            out.push(row);
+        }
+    }
+    out
+}
+
+fn unpack_history(rows: Vec<StorageRow>) -> Result<Vec<StorageRow>> {
+    let mut out = Vec::with_capacity(rows.len());
+    let mut next = 0;
+    for row in rows {
+        if row.kind != "history" {
+            out.push(row);
+            continue;
+        }
+        let end = history_end(&row.id)?;
+        if end <= next || end - next > HISTORY_PAGE {
+            return Err("storage".into());
+        }
+        if end == next + 1 {
+            out.push(row);
+            next = end;
+            continue;
+        }
+        for value in row.data.split(|b| *b == b'\n') {
+            if next >= end || value.is_empty() {
+                return Err("storage".into());
+            }
+            out.push(StorageRow {
+                kind: "history".into(),
+                id: format!("{next:020}"),
+                data: value.to_vec(),
+            });
+            next += 1;
+        }
+        if next != end {
+            return Err("storage".into());
+        }
+    }
+    Ok(out)
 }
 
 // One local operation appends an event and its retry receipt. Keep them in
@@ -356,9 +436,17 @@ impl Engine {
             self.complete()?.delta()
         }
         .map_err(code)?;
+        if initial {
+            rows = pack_history(rows);
+        }
         pack_operations(&mut rows);
         let mut bytes = 0usize;
         for row in &rows {
+            if row.kind == "history" {
+                // Keep the existing logical history bound even when a
+                // snapshot occupies fewer physical records.
+                history_end(&row.id)?;
+            }
             bytes = bytes.checked_add(row.data.len()).ok_or("limit")?;
         }
         if rows.len() > MAX_ROWS || bytes > MAX_BYTES {
@@ -481,7 +569,11 @@ mod tests {
         )
         .unwrap();
         let mut records = full.batch(true).unwrap();
-        let history = records.rows.iter().filter(|r| r.kind == "history").count();
+        let history = records
+            .rows
+            .iter()
+            .rfind(|r| r.kind == "history")
+            .map_or(0, |r| history_end(&r.id).unwrap());
         records
             .rows
             .retain(|r| matches!(r.kind.as_str(), "local" | "person" | "issue"));
@@ -517,6 +609,39 @@ mod tests {
             scope.execute(write.as_bytes(), "", 3).unwrap_err(),
             "read_only"
         );
+    }
+
+    #[test]
+    fn history_pages_have_checked_positions_and_independent_appends() {
+        let item = |n: usize| StorageRow {
+            kind: "history".into(),
+            id: format!("{n:020}"),
+            data: format!(r#"{{"value":"line\n{n}"}}"#).into_bytes(),
+        };
+        let mut pages = pack_history((0..130).map(item).collect());
+        assert_eq!(pages.len(), 3);
+        let last = &pages[2];
+        let digest = checksum("ws", "history", &last.id, &last.data);
+        assert_eq!(
+            history_length("ws", &last.id, &last.data, &digest).unwrap(),
+            130
+        );
+        assert!(history_length("ws", &item(128).id, &last.data, &digest).is_err());
+        pages.push(item(130));
+        let decoded = unpack_history(pages).unwrap();
+        assert_eq!(decoded.len(), 131);
+        for (i, row) in decoded.into_iter().enumerate() {
+            assert_eq!(row.id, item(i).id);
+            assert_eq!(row.data, item(i).data);
+        }
+        assert!(unpack_history(vec![item(1)]).is_err());
+        assert!(unpack_history(vec![item(MAX_ROWS)]).is_err());
+        let mut missing = pack_history((0..130).map(item).collect());
+        missing.remove(1);
+        assert!(unpack_history(missing).is_err());
+        let mut damaged = pack_history((0..20).map(item).collect());
+        damaged[0].data = vec![b'\n'; 19];
+        assert!(unpack_history(damaged).is_err());
     }
 
     #[test]

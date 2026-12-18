@@ -102,7 +102,7 @@ if (opened.ok) {
   remains pending on that uncertainty. When storage is blocked, `preview(bytes, packet)`
   allows one read-only query and a new export without making a durable claim.
   This adapter buffers a bounded transfer. It rejects files over 64 MiB,
-  workspaces over 100,000 physical records or 64 MiB of encoded row data,
+  workspaces over 100,000 physical records, 100,000 history entries or 64 MiB of encoded row data,
   and packets over 256 KiB. It cannot assure enough memory near those limits.
 - `parsePrivateLink(text)` accepts only the canonical opaque HTTPS link from
   UX-04. The shell must capture and clear the fragment immediately, before
@@ -131,9 +131,13 @@ fresh workspace where needed. Never downgrade by deleting local data.
 
 Format 2 stores SHA-256 over each physical record including its workspace,
 kind and key. A committed operation can share a physical record with its
-receipt. The payload limit counts both logical rows and their separator.
+receipt. During import and workspace conversion, consecutive immutable
+history rows share pages of up to 64 entries. Each page uses the final
+logical position as its key. A later write appends new history rows without
+rewriting those pages. The payload limit includes every row and separator.
 Digest and IndexedDB overhead still consume additional quota. A cold browse
-loads issues, people and local state in pages of 128 and counts history.
+loads issues, people and local state in pages of 128 and verifies the
+last history record for the current change cursor.
 The shared Rust projection supplies the same query semantics. Comments,
 history, mutations and full transfers require a complete projection.
 Exports always reload and verify the stored snapshot. Warm reads check the

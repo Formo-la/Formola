@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Batch, type Engine, verified } from "../gen/formola_web.js";
+import { Batch, type Engine, history_length, verified } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
 
@@ -469,7 +469,10 @@ export function execute<A>(job: Job<A>) {
       const from = browse ? [workspace, "issue"] : [workspace];
       const to = browse ? [workspace, "person", []] : [workspace, []];
       const history = browse
-        ? store.count(IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]))
+        ? store.openCursor(
+            IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]),
+            "prev",
+          )
         : undefined;
       batch = new Batch();
       let count = 0;
@@ -497,11 +500,20 @@ export function execute<A>(job: Job<A>) {
             return;
           }
           if (!history && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
+          let changes = 0;
+          // History pages are keyed by their last logical position. Verify
+          // the tail before deriving a cursor, including a single-row delta.
+          if (history?.result) {
+            const tail = row(history.result.value, workspace, h.format);
+            const digest = tail.digest;
+            if (tail.kind !== "history" || !digest) throw failure("storage");
+            changes = wasm(() => history_length(workspace, tail.id, tail.data, digest));
+          }
           batch = undefined;
           ready(
             wasm(() =>
               history
-                ? loading.browse(workspace, h.incarnation, h.head, history.result)
+                ? loading.browse(workspace, h.incarnation, h.head, changes)
                 : loading.hydrate(workspace, h.incarnation, h.head),
             ),
             h,

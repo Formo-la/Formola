@@ -229,9 +229,22 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
         );
         expect(imported.workspace).not.toBe(workspace);
         expect(imported.prefix).toMatch(/^COR[A-F0-9]{12}$/);
+        const status = { v: 2, id: "st", method: "workspace.status", params: {} };
+        const complete = unwrap(yield* send(page, imported.workspace, status));
+        const cold = unwrap(yield* send(second, imported.workspace, status));
+        expect(cold.result.changeCursor).toEqual(complete.result.changeCursor);
         const fresh = unwrap(
           yield* send(page, imported.workspace, createPayload(imported.incarnation)),
         );
+        const changes = unwrap(
+          yield* send(second, imported.workspace, {
+            v: 2,
+            id: "ch",
+            method: "changes.list",
+            params: { cursor: cold.result.changeCursor },
+          }),
+        );
+        expect(changes.result.items).toHaveLength(1);
         expect(fresh.result.key).toBe(`${imported.prefix}-1`);
         const loaded = unwrap(
           yield* Effect.promise(() => page.evaluate(() => window.client.list())),
