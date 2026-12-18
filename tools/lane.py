@@ -131,7 +131,11 @@ def services(selected):
         run("python3","-c",f"import verify; verify.audit('{name}')",cwd="services")
     if selected == HOSTED:
         run("services/relay/node_modules/.bin/biome","ci","--config-path=services/relay/biome.json","services/boundary.ts","services/host-schema.ts")
-        run("node","services/relay/integration.mjs")
+        # One build of the two cross-language drivers, sharing the native crypto provider.
+        cargo("build","sync","publication",features="formola-publication/https",
+              suffix=("--example","account_fixture","--example","hosted_fixture"))
+        run("node","services/relay/integration.mjs","--account-fixture",OUT/"debug/examples/account_fixture")
+        run("node","services/relay/integration.mjs","--publication-fixture")
 
 
 def main():

@@ -26,3 +26,7 @@ rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 tempfile = { version = "3", default-features = false }
+
+[[example]]
+name = "hosted_fixture"
+required-features = ["https"]

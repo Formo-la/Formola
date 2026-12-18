@@ -71,6 +71,15 @@ async function run(){
  await sleep(1150)
  assert.deepEqual(await send(accounts,"/v1/poll",{transaction},originProof),{account:"123",revoked:true})
  assert.equal(revoked,1)
+ const accountFlag=process.argv.indexOf("--account-fixture")
+ if(accountFlag!==-1) {
+  const { accountFixture }=await import("./account-fixture.mjs")
+  providerAccount=234
+  try {
+   await accountFixture(process.argv[accountFlag+1],(path,init)=>mf.dispatchFetch(accounts+path,init))
+   assert.equal(revoked,2)
+  } finally { providerAccount=123 }
+ }
  await send(accounts,"/v1/confirm",{transaction,account:"124"},originProof,403)
  const {session,account}=await send(accounts,"/v1/confirm",{transaction,account:"123"},originProof)
  await send(accounts,"/v1/confirm",{transaction,account:"123"},originProof,403)
@@ -118,6 +127,10 @@ async function run(){
  assert.equal(found.workspaces[0].handle,handle)
  console.log("shared synthetic relay vectors, authorization, receipt, discovery and retry passed")
  assert.deepEqual(await generation(),{gen:1})
+ if(process.argv[2]==="--publication-fixture"){
+ const fixture=await import("../../integrations/publication/examples/hosted_fixture.mjs")
+ return fixture.run({clients,mf,accounts,relay,publish,view,session,account,bearer,slot,handle,send})
+ }
  await generation({},403)
  await send(accounts,"/v1/recovery-info",{handle:secret()},headers,403)
  // Exercise the signed-in member boundary with a second independent synthetic account.

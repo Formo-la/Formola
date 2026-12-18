@@ -28,13 +28,16 @@ FOLLOW = {
     "accounts": {"publication","relay"},
 }
 ROUTES = {
+    "crates/formola-sync/examples/account_fixture.rs":"accounts",
+    "crates/formola-sync/src/accounts":"accounts",
+    "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
     "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
     "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"sync",
     "services/accounts/":"accounts", "services/publication/":"publication",
     "services/relay/":"relay", "services/self-host/":"relay", "services/":"relay",
     "contracts/sync/":"relay", "contracts/hosted/":"relay",
-    "integrations/publication/":"publication-client", "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/":"powers",
+    "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/":"powers",
     "tests/headless.py":"native", "tests/native.py":"mac", "tests/stress.py":"native",
 }
 def require(value, message):
@@ -181,6 +184,8 @@ def verify(args):
     require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client"}, "relay closure")
     require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers"}, "cli closure")
     require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client"}, "service scope")
+    for joined in ["crates/formola-sync/src/accounts.rs","integrations/publication/src/https.rs"]:
+        require(select([joined]) == select(["services/relay/src/index.ts"]), "missing client and Worker exchange")
     require(select(["docs/systems.md"]) == set(), "docs scope")
     rejects(lambda: aggregate({"native","web"},{"native":"success"}),"missing or failed")
     rejects(lambda: aggregate({"native"},{"native":"failure"}),"missing or failed")

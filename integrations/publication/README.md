@@ -48,6 +48,13 @@ e59925dd5efe9d5e15f32165364866c9be46e46939cd6c33a8c35803cee6d38b
 44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a
 ```
 
-Run `cargo test --locked -p formola-publication --features https` for the optional adapter. A separate disposable probe passed Rust requests over a local pipe to the staged Workers in [the Miniflare relay fixture](../../services/relay/integration.mjs) with an in-memory provider. The probe exercised account and relay enrollment, policy, permits, publication, lost write response and status lookup, update with unchanged link and expiry, withdrawal and a final public 404. This verifies the request and response contracts without exercising live TLS.
+Run `cargo test --locked -p formola-publication --features https` for the optional adapter. To run the [Rust consumer](examples/hosted_fixture.rs) against local Workers on Unix, first build the three staging bundles as directed by [the relay fixture](../../services/relay/integration.mjs). From the repository root use the same Cargo target directory for both commands.
+
+```sh
+cargo build --locked -p formola-publication --features https --example hosted_fixture
+node services/relay/integration.mjs --publication-fixture
+```
+
+The [driver](examples/hosted_fixture.mjs) passes synthetic enrollment over private pipes and verifies digests of the exact credential headers before restoring them for in-memory requests. Both ends reject destinations outside the fixture. The scenario covers policy, permits, publication, a lost write response and status lookup, update with unchanged link and expiry, withdrawal, an open-count badge and emergency removal after account verification. Public reads verify selected fields and terminal 404 responses. This checks the request and response contracts without exercising live TLS.
 
 The tests use synthetic account facts and sealed-record stand-ins. The service itself owns public serving, removal fencing, abuse reports, moderation, cleanup, recovery and server-side capacity. The local host must still supply authenticated enrollment and session facts. Live provider retention, moderation coverage, cost and deletion deadlines remain unverified. Public traffic stays disabled pending the [W11 and W13 gates](../../docs/genesis/work.md).
