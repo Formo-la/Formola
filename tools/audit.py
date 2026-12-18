@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess as sp
@@ -37,6 +38,24 @@ def npm_license(key, package):
         return license_id in {"LGPL-3.0-or-later", "Apache-2.0 AND LGPL-3.0-or-later",
                               "Apache-2.0 AND LGPL-3.0-or-later AND MIT"}
     return False
+
+
+def verify_downloads(home=None):
+    """Cargo trusts some pre-existing archives. Hash before extraction or build scripts."""
+    lock = tomllib.loads((ROOT/"Cargo.lock").read_text())
+    expected = {f"{p['name']}-{p['version']}.crate":p["checksum"]
+                for p in lock["package"] if p.get("source")}
+    cache = Path(home or os.getenv("CARGO_HOME", Path.home()/".cargo"))/"registry/cache"
+    count = 0
+    for path in cache.glob("*/*.crate"):
+        if path.name not in expected:
+            continue
+        check(not path.is_symlink() and path.is_file(), "unsafe cached crate")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        check(digest == expected[path.name], ("cached crate checksum",path.name))
+        count += 1
+    print("Verified", count, "cached crate archives against Cargo.lock")
 
 
 def files():
@@ -138,4 +157,5 @@ if __name__=="__main__":
     args=parser.parse_args()
     files()
     if args.graph:
+        verify_downloads()
         graph()

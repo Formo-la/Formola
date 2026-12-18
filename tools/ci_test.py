@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from audit import verify_downloads
 from check import LANES, rejects, require, vectors, load, LOCAL
 from cost import build, compare
 from lane import inputs, placement, plan
@@ -62,6 +63,14 @@ def receipts():
         rejects(lambda: replay(bad), error)
 
 
+def downloads():
+    with tempfile.TemporaryDirectory() as tmp:
+        cache = Path(tmp)/"registry/cache/index.crates.io-control"
+        cache.mkdir(parents=True)
+        (cache/"hex-0.4.3.crate").write_bytes(b"modified archive")
+        rejects(lambda: verify_downloads(tmp), "cached crate checksum")
+
+
 def budgets():
     timing = dict(caches={"hit"}, first=90, seconds=480, allocated=1499, peak=12 << 30)
     require(not compare(**timing), "in-budget CI")
@@ -94,5 +103,6 @@ def budgets():
 if __name__ == "__main__":
     plans()
     receipts()
+    downloads()
     budgets()
     print("512 lane sets, rehashed command changes, byte limits and wrong count checked")

@@ -177,6 +177,8 @@ def verify(args):
         require(sha((LOCAL / path).read_bytes()) == digest, f"unreviewed change to {path}")
     vectors(schema, cases)
     if args.graph:
+        from audit import verify_downloads
+        verify_downloads()
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], cwd=ROOT))
         declared_edges(metadata)
