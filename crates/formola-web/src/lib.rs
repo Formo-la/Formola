@@ -367,8 +367,7 @@ impl BrowserList {
         }
         page.history_next = Some(end - count);
         for change in changes.rev() {
-            let value: Value = serde_json::from_slice(change).map_err(|_| "storage")?;
-            if value["issue"] == target {
+            if formola_core::rows::change_targets(change, target).map_err(code)? {
                 page.recent.push(change.to_vec());
                 if page.recent.len() == 100 {
                     return Ok(true);

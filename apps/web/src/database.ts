@@ -738,22 +738,54 @@ export function execute<A>(job: Job<A>) {
           }
           let visited = 0;
           let bytes = 0;
-          const query = store.openCursor(
-            IDBKeyRange.bound([workspace, kind], [workspace, kind, []]),
-            "prev",
-          );
-          query.onsuccess = d.guard(() => {
-            const cursor = query.result;
-            if (!cursor) {
-              finish();
-              return;
-            }
-            const item = row(cursor.value, workspace, h.format);
+          const from = [workspace, kind];
+          const to = [workspace, kind, []];
+          const consume = (key: IDBValidKey, value: unknown) => {
+            const item = row(value, workspace, h.format);
             const digest = item.digest;
             bytes += item.data.byteLength;
-            if (item.kind !== kind || !digest || ++visited > h.count || bytes > h.bytes)
+            if (
+              item.kind !== kind ||
+              !digest ||
+              ++visited > h.count ||
+              bytes > h.bytes ||
+              indexedDB.cmp(key, [workspace, kind, item.id]) !== 0
+            )
               throw failure("storage");
-            if (wasm(() => view.related(kind, item.id, item.data, digest))) finish();
+            return wasm(() => view.related(kind, item.id, item.data, digest));
+          };
+          const bulk = (
+            store as IDBObjectStore & {
+              getAllRecords?: (options: {
+                query: IDBKeyRange;
+                direction: "prev";
+                count: number;
+              }) => IDBRequest<{ primaryKey: IDBValidKey; value: unknown }[]>;
+            }
+          ).getAllRecords;
+          if (typeof bulk === "function") {
+            const collect = (before?: IDBValidKey) => {
+              const query = IDBKeyRange.bound(from, before ?? to, false, before !== undefined);
+              const request = bulk.call(store, { query, direction: "prev", count: 64 });
+              request.onsuccess = d.guard(() => {
+                for (const entry of request.result) {
+                  if (consume(entry.primaryKey, entry.value)) {
+                    finish();
+                    return;
+                  }
+                }
+                const last = request.result.at(-1);
+                if (request.result.length === 64 && last) collect(last.primaryKey);
+                else finish();
+              });
+            };
+            collect();
+            return;
+          }
+          const query = store.openCursor(IDBKeyRange.bound(from, to), "prev");
+          query.onsuccess = d.guard(() => {
+            const cursor = query.result;
+            if (!cursor || consume(cursor.primaryKey, cursor.value)) finish();
             else cursor.continue();
           });
         };

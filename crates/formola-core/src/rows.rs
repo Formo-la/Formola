@@ -55,6 +55,18 @@ struct Local {
     imported_policies: Vec<Value>,
 }
 
+/// Inspect the target of one checked local history row without decoding all
+/// its values. The normal history renderer owns the response.
+pub fn change_targets(bytes: &[u8], issue: &str) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Target<'a> {
+        #[serde(borrow)]
+        issue: Option<std::borrow::Cow<'a, str>>,
+    }
+    let target: Target<'_> = serde_json::from_slice(bytes).map_err(|_| Error::storage_error())?;
+    Ok(target.issue.as_deref() == Some(issue))
+}
+
 /// Rebuildable indexes. They are never read as the authority for a command.
 #[derive(PartialEq, Eq)]
 pub struct IndexedIssue<'a> {

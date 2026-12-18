@@ -13,7 +13,8 @@ fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 fn issue() -> (TempDir, Workspace, String) {
-    let dir = tempfile::tempdir().unwrap();
+    let root = std::env::temp_dir().canonicalize().unwrap();
+    let dir = tempfile::tempdir_in(root).unwrap();
     let mut w = Workspace::create(&dir.path().join("work.db"), "Core").unwrap();
     let issue = id();
     w.call(

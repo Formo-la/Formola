@@ -298,6 +298,30 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
         expect.objectContaining({ op: packet.params.op, kind: "issue" }),
         expect.objectContaining({ op: created.params.op, kind: "issue" }),
       ]);
+      const cursorHistory = unwrap(
+        yield* Effect.promise(() =>
+          page.evaluate(
+            async ({ workspace, issue }) => {
+              const proto = IDBObjectStore.prototype;
+              const field = "getAllRecords";
+              const original = Object.getOwnPropertyDescriptor(proto, field);
+              Object.defineProperty(proto, field, { configurable: true, value: undefined });
+              try {
+                const packet = { v: 2, id: "history", method: "issue.history", params: { issue } };
+                return await window.client.request(
+                  workspace,
+                  new TextEncoder().encode(JSON.stringify(packet)),
+                );
+              } finally {
+                if (original) Object.defineProperty(proto, field, original);
+                else Reflect.deleteProperty(proto, field);
+              }
+            },
+            { workspace, issue: created.params.issue },
+          ),
+        ),
+      );
+      expect(cursorHistory).toEqual(history);
     }),
   );
   it.effect(

@@ -135,7 +135,8 @@ struct Lab {
 }
 impl Lab {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        let dir = tempfile::tempdir_in(root).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

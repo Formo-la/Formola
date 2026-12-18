@@ -23,9 +23,10 @@ fn binding() -> Binding {
     }
 }
 fn private() -> TempDir {
+    let root = std::env::temp_dir().canonicalize().unwrap();
     tempfile::Builder::new()
         .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()
+        .tempdir_in(root)
         .unwrap()
 }
 fn command(s: &mut State, n: usize, m: &str, mut p: Value) {
