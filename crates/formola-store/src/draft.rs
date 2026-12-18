@@ -5,7 +5,7 @@ use formola_core::draft::{self, Evidence};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 
-fn directory(path: &Path, incarnation: &str) -> Result<PathBuf> {
+pub(super) fn directory(path: &Path, incarnation: &str) -> Result<PathBuf> {
     let directory = sql::parent(path).join(format!(".drafts-{incarnation}"));
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -32,7 +32,7 @@ fn directory(path: &Path, incarnation: &str) -> Result<PathBuf> {
     Ok(directory)
 }
 
-fn load(path: &Path) -> Result<Option<Vec<u8>>> {
+pub(super) fn load(path: &Path) -> Result<Option<Vec<u8>>> {
     match sql::anchor(path) {
         Err(e) if e.code() == "absent" => return Ok(None),
         Err(e) => return Err(e),

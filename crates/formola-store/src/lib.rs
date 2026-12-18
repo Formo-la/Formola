@@ -20,6 +20,8 @@ mod database;
 mod draft;
 mod grants;
 mod pages;
+mod sample;
+pub use sample::SampleRemoval;
 mod sync;
 #[cfg(test)]
 mod tests;

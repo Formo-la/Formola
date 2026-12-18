@@ -163,6 +163,98 @@ impl Registry {
         Ok(summary(&store))
     }
 
+    // The registry replacement is the visibility boundary. A tiny private
+    // intent file permits explicit retry after a crash between unregistering
+    // the sample and unlinking its checked content. Never auto-delete on open.
+    pub fn remove_sample(&self, id: &str, input: &Value) -> Result<Value> {
+        if !formola_core::valid_id(id) || input.as_object().is_none_or(|o| o.len() != 2) {
+            return Err(invalid());
+        }
+        let incarnation = input["incarnation"]
+            .as_str()
+            .filter(|s| formola_core::valid_id(s))
+            .ok_or_else(invalid)?;
+        let head = input["head"].as_str().ok_or_else(invalid)?;
+        let number = head.parse::<u64>().map_err(|_| invalid())?;
+        if number.to_string() != head {
+            return Err(invalid());
+        }
+        let _setup = self.lock()?;
+        let mut manifest = self.manifest()?;
+        let marker = self.0.join(format!(".retire-{id}"));
+        let stores = manifest["stores"].as_object().ok_or_else(invalid)?;
+        let current = stores.get(id).and_then(Value::as_str);
+        let slot = match current {
+            Some(slot) => slot.to_owned(),
+            None => {
+                if !marker.try_exists()? {
+                    return Err(Fault::new("absent"));
+                }
+                owned(&marker, false)?;
+                let mut contents = Vec::new();
+                File::open(&marker)?.take(1025).read_to_end(&mut contents)?;
+                let intent = wire::document(&contents, 1024)?;
+                if intent["workspace"] != id || intent["confirmed"] != *input {
+                    return Err(Fault::new("stale"));
+                }
+                intent["slot"]
+                    .as_str()
+                    .filter(|s| formola_core::valid_id(s))
+                    .ok_or_else(invalid)?
+                    .to_owned()
+            }
+        };
+        if stores.iter().any(|(key, s)| key != id && s == &slot) {
+            return Err(Fault::new("denied"));
+        }
+        let path = self.0.join(format!("{slot}.sqlite"));
+        let removal = if current.is_some() || path.try_exists()? {
+            owned(&path, false)?;
+            Some(Workspace::prepare_sample_removal(
+                &path,
+                id,
+                incarnation,
+                number,
+            )?)
+        } else {
+            None
+        };
+        if current.is_some() {
+            if marker.try_exists()? {
+                owned(&marker, false)?;
+            }
+            let mut intent = NamedTempFile::new_in(&self.0)?;
+            let record = json!({"workspace":id,"slot":slot,"confirmed":input});
+            intent.write_all(record.to_string().as_bytes())?;
+            intent.as_file().sync_all()?;
+            intent.persist(&marker).map_err(|e| e.error)?;
+            #[cfg(unix)]
+            File::open(&self.0)?.sync_all()?;
+            manifest["stores"]
+                .as_object_mut()
+                .ok_or_else(invalid)?
+                .remove(id);
+            if manifest["default"] == id {
+                manifest
+                    .as_object_mut()
+                    .ok_or_else(invalid)?
+                    .remove("default");
+            }
+            self.save(manifest)?;
+        }
+        let finish = || -> Result<()> {
+            if let Some(guard) = removal {
+                guard.finish()?;
+            }
+            fs::remove_file(marker)?;
+            #[cfg(unix)]
+            File::open(&self.0)?.sync_all()?;
+            Ok(())
+        };
+        finish().map_err(|e| Fault { unknown: true, ..e })?;
+        Ok(json!({"workspace":id,"completed":true}))
+    }
+
     pub fn select(&self, id: &str) -> Result<Value> {
         let _lease = self.lock()?;
         let mut data = self.manifest()?;

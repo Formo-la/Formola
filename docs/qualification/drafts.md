@@ -35,3 +35,10 @@ Up to 64 private entries per workspace incarnation, each at most 512 KiB, are pe
 ## Evidence
 
 The [core cases](../../crates/formola-core/tests/drafts.rs) check the clock boundary, canonical validation, corruption, scope isolation and refusal to dispatch invalid edits. [SQLite cases](../../crates/formola-store/tests/drafts.rs) cover reopening, later typing, lost replies, matching and mismatched receipts, stale edits, export isolation and linked files. [Process tests](../../apps/cli/tests/drafts.rs) exercise explicit selection and denial through normal request routing. [Chromium](../../apps/web/test/browser.test.ts) covers real reloads, two-tab contention, cancellation, recovery from packed receipt rows, explicit commit and discard. No human-facing interaction or target-hardware latency claim follows from these cases.
+
+
+## Removing a synthetic sample
+
+Read `workspace.settings` and `workspace.status`, verify the current sample flag and confirm removal of that named workspace at that head. Resolve any pending draft receipts and finish or explicitly discard uncommitted edits. Close active clients before running `formola workspace remove-sample --workspace UUID --json` with only `incarnation` and `head` on stdin. The head is the canonical unsigned decimal string from the confirmed status.
+
+[Native preflight](../../crates/formola-store/src/sample.rs) takes the exclusive installation lease, verifies the current owner, sample flag, identity, head and integrity and refuses shared state, damaged entries or any unsettled draft. Removal is unavailable after conversion to an ordinary workspace. [The registry](../../apps/cli/src/registry.rs) records a private intent, atomically retires the registration and default selection, then unlinks only checked sample content. The installer lock inode remains. A crash can leave a private intent or non-content floor metadata. If interrupted, examine the registry and retry the same confirmed identifiers for cleanup. Opening a workspace never replays deletion. Separate exports and backups are outside this action.

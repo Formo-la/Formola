@@ -143,6 +143,14 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         ["workspace", "sample", "--synthetic"] if selected.is_none() => {
             return registry.setup("sample", "");
         }
+        ["workspace", "remove-sample"] if machine => {
+            let workspace = selected.as_deref().ok_or_else(invalid)?;
+            let input = read_one()?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(Fault::new("cancelled"));
+            }
+            return registry.remove_sample(workspace, &input);
+        }
         ["workspace", "select", workspace] if selected.is_none() => {
             return registry.select(workspace);
         }
@@ -304,7 +312,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         return ExitCode::SUCCESS;
     }
