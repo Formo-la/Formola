@@ -105,4 +105,42 @@ CREATE TRIGGER mark_metadata_update AFTER UPDATE ON metadata
 WHEN (SELECT dirty FROM consistency WHERE id=1)=0 BEGIN
     UPDATE consistency SET dirty=1 WHERE id=1;
 END;
+-- A damaged queue, grant ledger or enrollment cannot be reconstructed
+-- by rebuilding derived projections. Reserve dirty=2 for these tables.
+CREATE TRIGGER mark_outbox_insert AFTER INSERT ON outbox
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_outbox_update AFTER UPDATE ON outbox
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_outbox_delete AFTER DELETE ON outbox
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_delegations_insert AFTER INSERT ON delegations
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_delegations_update AFTER UPDATE ON delegations
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_delegations_delete AFTER DELETE ON delegations
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_sync_record_insert AFTER INSERT ON sync_record
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_sync_record_update AFTER UPDATE ON sync_record
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
+CREATE TRIGGER mark_sync_record_delete AFTER DELETE ON sync_record
+BEGIN
+    UPDATE consistency SET dirty=2 WHERE id=1;
+END;
 PRAGMA user_version=3;

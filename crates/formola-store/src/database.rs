@@ -203,8 +203,8 @@ const SCHEMAS: [[u8; 32]; VERSION as usize] = [
         199, 233, 186, 235, 193, 114, 73, 217, 151, 211, 96, 26,
     ],
     [
-        129, 181, 59, 208, 129, 110, 20, 157, 115, 209, 222, 1, 172, 81, 227, 47, 65, 86, 38, 92,
-        160, 9, 168, 81, 197, 196, 154, 109, 60, 27, 136, 49,
+        203, 88, 203, 88, 66, 241, 51, 88, 195, 171, 193, 202, 82, 98, 137, 152, 162, 236, 100,
+        102, 240, 66, 136, 24, 50, 26, 251, 178, 30, 192, 156, 141,
     ],
 ];
 
@@ -269,6 +269,9 @@ pub(crate) fn init(
     write(&tx, s, true)?;
     if let Some(blob) = sealed {
         tx.execute("INSERT INTO sync_record VALUES(1,1,?)", [blob])?;
+        if version == VERSION {
+            clean(&tx)?
+        }
     }
     commit(tx)
 }
@@ -505,6 +508,12 @@ pub(super) fn save<'a>(
 }
 
 pub(crate) fn rebuild(db: &Connection) -> Result<()> {
+    if !db
+        .prepare("SELECT 1 FROM consistency WHERE id=1 AND dirty IN (0,1)")?
+        .exists([])?
+    {
+        return Err(Error::storage());
+    }
     db.execute_batch("DELETE FROM totals; DELETE FROM labels; DELETE FROM issues;")?;
     let mut ids = db.prepare("SELECT * FROM records WHERE kind='issue' ORDER BY id")?;
     let mut rows = ids.query([])?;

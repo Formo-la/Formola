@@ -69,6 +69,7 @@ def exercise(home, size, measure_idle):
         result["plans"] = {key: [row[-1] for row in connection.execute("EXPLAIN QUERY PLAN "+stmt)] for key, stmt in [
             ("first", "SELECT id,terms,seq FROM issues WHERE live=1 AND status='todo' ORDER BY seq DESC,id LIMIT 50"),
             ("seek", "SELECT id,terms,seq FROM issues WHERE live=1 AND status='todo' AND seq<=41 AND (seq<41 OR id>'x') ORDER BY seq DESC,id LIMIT 100"),
+            ("count", "SELECT id,terms,status FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE live=1 AND id>'x' ORDER BY id"),
             ("history", "SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')='x' ORDER BY id DESC LIMIT 100"),
         ]}
     connection.close()

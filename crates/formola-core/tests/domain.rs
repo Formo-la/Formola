@@ -323,7 +323,7 @@ fn plan_cycle_delete_scope_undo_and_purge() {
     let item = query(&s, "issue.list", json!({"view":"trash"}))["items"][0].clone();
     assert_eq!(
         item["recovery"],
-        json!({"deletedAt":100,"eligibleAfter":2592100,"retentionPending":false,"state":"restorable"})
+        json!({"deletedAt":"100","eligibleAfter":"2592100","retentionPending":false,"state":"restorable"})
     );
     assert_eq!(s.purge(2_592_099).unwrap(), 0);
     let p = scope(&s, 10, "restore");
@@ -435,6 +435,10 @@ fn concurrent_edit_survives_delete_and_expiry_deferred() {
     update(&mut a, 10, 252, json!({"priority":"high"})).unwrap();
     let r = issue(&a, 10);
     assert_eq!(r["body"], "Unsynced edit");
+    let recovery = &query(&a, "issue.list", json!({"view":"trash"}))["items"][0]["recovery"];
+    assert_eq!(recovery["state"], "conflict");
+    assert_eq!(recovery["retentionPending"], true);
+    assert_eq!(recovery["eligibleAfter"], Value::Null);
     assert_eq!(r["life"], "live");
     assert_eq!(r["conflicts"], json!(["life"]));
     assert!(a.purge(u64::MAX).is_err());

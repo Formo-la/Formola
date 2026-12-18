@@ -176,7 +176,7 @@ impl State {
             let until = since
                 .and_then(|t| t.checked_add(2_592_000))
                 .filter(|_| !self.shared && !r.live());
-            v["recovery"] = json!({"deletedAt":since,"eligibleAfter":until,"retentionPending":until.is_none(),
+            v["recovery"] = json!({"deletedAt":since.map(|n|n.to_string()),"eligibleAfter":until.map(|n|n.to_string()),"retentionPending":until.is_none(),
                 "state":if r.live(){"conflict"}else{"restorable"}});
         }
         if self.sample && r.key == "COR-128" {

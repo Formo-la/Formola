@@ -101,6 +101,7 @@ impl Workspace {
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
         Ok(tx
             .query_row(
                 "SELECT version,sealed FROM sync_record WHERE id=1",
@@ -116,6 +117,7 @@ impl Workspace {
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
         Ok(tx.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))?)
     }
 
@@ -147,6 +149,7 @@ impl Workspace {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let generation = self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
         if tx.execute(
             "UPDATE sync_record SET version=?,sealed=? WHERE id=1 AND version=?",
             params![next, sealed, expected],
@@ -154,7 +157,6 @@ impl Workspace {
         {
             return Err(Error::stale());
         }
-        sql::consistent(&tx)?;
         tx.execute("UPDATE metadata SET generation=generation+1 WHERE id=1", [])?;
         sql::clean(&tx)?;
         sql::commit(tx)?;
@@ -218,6 +220,7 @@ impl Workspace {
         }
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
+        sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
         self.name = state.name().into();

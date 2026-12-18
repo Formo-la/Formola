@@ -176,13 +176,20 @@ fn main() -> Result<()> {
     }
     let distant = search_start.elapsed().as_micros();
     let mut filter = json!({"text":"needle41","showDone":true});
+    let count_start = Instant::now();
+    let mut count_pages = 0u32;
     let matches = loop {
+        count_pages += 1;
+        if count_pages > count {
+            return Err("nonterminating count".into());
+        }
         let page = w.query("issue.count", &filter, &|| false)?;
         if page["next"].is_null() {
             break page;
         }
         filter["cursor"] = page["next"].clone();
     };
+    let count_us = count_start.elapsed().as_micros();
     if matches["counts"]["total"] != count / 100 {
         return Err("unexpected full search count".into());
     }
@@ -199,7 +206,7 @@ fn main() -> Result<()> {
         json!({"version":1,"seed":41,"issues":count,"fixture_sha256":digest(hash),
         "debug":cfg!(debug_assertions),"fill_ms":fill_ms,"reopen_ms":open_ms,
         "db_bytes":db,"sidecars_bytes":sidecars,"sampled_max_wal_bytes":max_wal,
-        "checkpoint":wal,"process_hwm_kib":hwm,"verify_ms":start.elapsed().as_millis(),"reads":reads,"distant_hit_us":distant,"distant_pages":pages,
+        "checkpoint":wal,"process_hwm_kib":hwm,"verify_ms":start.elapsed().as_millis(),"reads":reads,"distant_hit_us":distant,"distant_pages":pages,"count_us":count_us,"count_pages":count_pages,
         "create":summary(creates),"edit":summary(edits),"complete_or_relabel":summary(last)})
     );
     Ok(())

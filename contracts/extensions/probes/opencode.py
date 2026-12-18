@@ -8,7 +8,7 @@ import sys
 import time
 
 timeline = Path("/tmp/launch")
-log = Path("/home/test/.local/share/opencode/log/opencode.log")
+log = Path.home() / ".local/share/opencode/log/opencode.log"
 
 
 def control():

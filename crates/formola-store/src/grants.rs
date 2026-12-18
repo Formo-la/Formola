@@ -53,6 +53,7 @@ impl Workspace {
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
         let mut stmt=tx.prepare("SELECT peer_op,internal_op,committime,issue,principal,receipt,method FROM delegations WHERE grant_id=? AND principal=? ORDER BY committime,internal_op")?;
         let mut rows = stmt.query(params![grant, self.person()])?;
         let mut values = Vec::new();
@@ -72,6 +73,7 @@ impl Workspace {
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
         let value: Vec<u8> = tx
             .query_row(
                 "SELECT receipt FROM delegations WHERE grant_id=? AND peer_op=? AND principal=?",

@@ -485,6 +485,7 @@ impl Workspace {
         if let Source::Grant(g) = source {
             g.record(&tx, &s, method, p, &mut receipt)?;
         }
+        sql::clean(&tx)?;
         check_cancel(cancel)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation)?;

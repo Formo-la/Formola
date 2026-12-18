@@ -241,7 +241,7 @@ fn scope(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, restore: bool) -
     issues(db, rows, ids.into_iter(), false)
 }
 
-fn filters(q: &Selection, p: &Value) -> (String, Vec<Param>) {
+fn filters(q: &Selection, p: &Value, stream: bool) -> (String, Vec<Param>) {
     let mut predicate = if q.trash { "deleted=1" } else { "live=1" }.to_string();
     let mut args = vec![];
     for (key, v) in [
@@ -254,7 +254,11 @@ fn filters(q: &Selection, p: &Value) -> (String, Vec<Param>) {
             continue;
         }
         if key == "label" {
-            predicate.push_str(" AND id IN (SELECT issue FROM labels WHERE label=?)")
+            predicate.push_str(if stream {
+                " AND EXISTS(SELECT 1 FROM labels WHERE label=? AND issue=issues.id)"
+            } else {
+                " AND id IN (SELECT issue FROM labels WHERE label=?)"
+            })
         } else {
             predicate.push_str(&format!(" AND {key} IS ?"))
         }
@@ -395,41 +399,33 @@ fn list(
     hint: &Hint,
 ) -> Result<Value> {
     let q = h.selection(c, method, p)?;
-    let (predicate, args) = filters(&q, p);
-    let counts = counts(db, &q, &predicate, &args)?;
-    let total = counts.iter().sum();
-    let mut w = Window {
-        total,
-        end: 0,
-        counts: q.search.is_empty().then_some(counts),
-        ids: vec![],
-    };
-    if method == "issue.count" {
-        w.end = total;
-        if q.search.is_empty() {
-            return Ok(h.list(c, method, p, &w)?);
-        }
-        if q.start > total {
-            return Err(Error::new("cursor_reset"));
-        }
-        w.end = q.count_end()?.min(total);
+    let stream = method == "issue.count" && !q.search.is_empty();
+    let (predicate, args) = filters(&q, p, stream);
+    if stream {
+        let end = q.count_end()?;
+        let mut more = false;
         let (mut last, mut matches, mut scanned) = hint
             .count
             .resume(p)
             .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
         let mut args = args;
         args.push(Param::Text(last.clone()));
+        // Force the UUID seek. With the live index SQLite sorted the entire
+        // view again for each page, even when asked for the final tail.
         let mut stmt = db.prepare_cached(&format!(
-            "SELECT id,terms,status FROM issues WHERE {predicate} AND id>? ORDER BY id"
+            "SELECT id,terms,status FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE {predicate} AND id>? ORDER BY id"
         ))?;
         let mut rows = stmt.query(params_from_iter(&args))?;
         let mask = q.mask();
-        while scanned < w.end {
+        while let Some(row) = rows.next()? {
             check_cancel(cancel)?;
-            let row = rows.next()?.ok_or_else(Error::storage)?;
             let status: String = row.get(2)?;
             if !q.statuses.contains(&status.as_str()) {
                 continue;
+            }
+            if scanned == end {
+                more = true;
+                break;
             }
             last = row.get(0)?;
             scanned += 1;
@@ -440,12 +436,32 @@ fn list(
                 }
             }
         }
-        w.counts = Some(matches);
+        if q.start > scanned {
+            return Err(Error::new("cursor_reset"));
+        }
+        let w = Window {
+            counts: Some(matches),
+            end: scanned,
+            total: scanned + usize::from(more),
+            ids: vec![],
+        };
         let result = h.list(c, method, p, &w)?;
         if let Some(next) = result["next"].as_str() {
             hint.count.remember(next, last, matches)
         }
         return Ok(result);
+    }
+    let counts = counts(db, &q, &predicate, &args)?;
+    let total = counts.iter().sum();
+    let mut w = Window {
+        total,
+        end: 0,
+        counts: q.search.is_empty().then_some(counts),
+        ids: vec![],
+    };
+    if method == "issue.count" {
+        w.end = total;
+        return Ok(h.list(c, method, p, &w)?);
     }
     let (start, n) = if q.search.is_empty() {
         (q.start, q.limit)

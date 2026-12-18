@@ -521,11 +521,38 @@ fn pending_events_must_match_checked_authority_even_after_later_edits() {
             .unwrap(),
         1
     );
+    // Even if the dirty marker is lost the checked event must still veto it.
+    sql::clean(&w.conn).unwrap();
     assert_eq!(w.sync_outbox().err().unwrap().code(), "storage");
     let workspace = w.workspace().to_owned();
     drop(w);
     let mut w = Workspace::open(&path, &workspace).unwrap();
     assert_eq!(w.verify().unwrap_err().code(), "storage");
+}
+
+#[test]
+fn protected_rows_cannot_be_erased_or_reordered_by_repair() {
+    for damage in [
+        "DELETE FROM outbox",
+        "UPDATE outbox SET position=position+2",
+        "DELETE FROM sync_record",
+    ] {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("local.db");
+        let mut w = Workspace::create(&path, "Core").unwrap();
+        let (p, d) = (w.person().to_owned(), w.device().to_owned());
+        w.sync_apply(0, b"initial", &[], |s| s.bind(&p, &d, "owner", 0))
+            .unwrap();
+        w.execute("issue.create", &create(&w), &|| false).unwrap();
+        assert_eq!(w.sync_pending().unwrap(), 1);
+        w.conn.execute(damage, []).unwrap();
+        assert_eq!(w.sync_pending().unwrap_err().code(), "storage");
+        assert_eq!(w.sync_record().unwrap_err().code(), "storage");
+        assert_eq!(w.rebuild_projections().unwrap_err().code(), "storage");
+        let id = w.workspace().to_owned();
+        drop(w);
+        assert_eq!(Workspace::repair(&path, &id).unwrap_err().code(), "storage");
+    }
 }
 
 #[test]
