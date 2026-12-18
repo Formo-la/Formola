@@ -15,6 +15,7 @@ struct Directory {
     late_reply: bool,
     calls: usize,
     messages: Vec<Value>,
+    reference: String,
 }
 impl Boundary for Directory {
     fn now(&self) -> u64 {
@@ -98,7 +99,29 @@ impl Boundary for Directory {
                     body.as_object().unwrap().len() == 3
                         && body["ref"].as_str().unwrap().len() == 64
                 );
+                self.reference = body["ref"].as_str().unwrap().to_owned();
                 json!({"handle":handle,"alias":alias})
+            }
+            "/v1/send" => {
+                assert_eq!(body.as_object().unwrap().len(), 3);
+                assert!(body["ref"] == self.reference);
+                let seq = self.messages.len();
+                assert!(body["seq"] == seq && seq < 24);
+                let payload = body["payload"].as_str().unwrap();
+                let bytes = hex::decode(payload).unwrap();
+                assert!((1..=16384).contains(&bytes.len()) && hex::encode(bytes) == payload);
+                self.messages.push(json!({"seq":seq,"payload":payload}));
+                json!({"seq":seq})
+            }
+            "/v1/receive" => {
+                assert_eq!(body, json!({"ref":self.reference}));
+                json!({"messages":self.messages})
+            }
+            "/v1/abort" => {
+                assert_eq!(body, json!({"ref":self.reference}));
+                self.messages.clear();
+                self.reference.clear();
+                json!({"ended":true})
             }
             "/v1/signout" => {
                 assert!(body == json!({}));
