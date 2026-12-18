@@ -14,10 +14,10 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Mutex, Semaphore};
 #[derive(Clone)]
 struct Session {
-    path: PathBuf,
+    db: Arc<Mutex<rusqlite::Connection>>,
     capacity: Arc<Semaphore>,
 }
 fn now() -> Result<u64> {
@@ -53,7 +53,8 @@ async fn serve(State(s): State<Session>, Path(op): Path<String>, req: Request<Bo
 async fn respond(s: Session, op: String, req: Request<Body>) -> Result<Vec<u8>> {
     let permit = s.capacity.try_acquire_owned().map_err(|_| Fault::Rate(1))?;
     let headers = req.headers();
-    if req.uri().query().is_some()
+    if req.uri().path().strip_prefix("/v1/") != Some(op.as_str())
+        || req.uri().query().is_some()
         || headers.contains_key("content-encoding")
         || headers.contains_key("origin")
         || header(headers, "content-type")? != "application/octet-stream"
@@ -68,16 +69,12 @@ async fn respond(s: Session, op: String, req: Request<Body>) -> Result<Vec<u8>> 
     let data = axum::body::to_bytes(req.into_body(), 4 + HEADER + PAGE)
         .await
         .map_err(|_| Fault::Capacity)?;
+    // Every authenticated request already needs a SQLite write transaction
+    // for quota accounting. Wait inside the deadline before scheduling work.
+    let mut db = s.db.lock_owned().await;
     tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        native::request(
-            &mut native::open(&s.path)?,
-            &op,
-            &data,
-            &bearer,
-            &ticket,
-            now()?,
-        )
+        native::request(&mut db, &op, &data, &bearer, &ticket, now()?)
     })
     .await
     .map_err(|_| Fault::Storage)?
@@ -103,7 +100,6 @@ async fn run() -> Result<()> {
     let mut db = native::open(&path)?;
     match &*mode {
         "serve" => {
-            drop(db);
             let addr: SocketAddr = target.parse().map_err(|_| Fault::Invalid)?;
             if !addr.ip().is_loopback() {
                 return Err(Fault::Denied);
@@ -114,7 +110,7 @@ async fn run() -> Result<()> {
             let router = Router::new()
                 .route("/v1/{op}", post(serve))
                 .with_state(Session {
-                    path,
+                    db: Arc::new(Mutex::new(db)),
                     capacity: Arc::new(Semaphore::new(8)),
                 });
             axum::serve(listener, router)

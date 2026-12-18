@@ -25,16 +25,14 @@ struct Sql<'a>(&'a Connection, &'a str);
 impl Records for Sql<'_> {
     fn get(&self, k: &str) -> Result<Option<Vec<u8>>> {
         self.0
-            .query_row(
-                "SELECT value FROM records WHERE handle=? AND key=?",
-                (self.1, k),
-                |r| r.get(0),
-            )
+            .prepare_cached("SELECT value FROM records WHERE handle=? AND key=?")
+            .map_err(|_| Storage)?
+            .query_row((self.1, k), |r| r.get(0))
             .optional()
             .map_err(|_| Storage)
     }
     fn set(&self, k: &str, v: &[u8]) -> Result<()> {
-        self.0.execute("INSERT INTO records VALUES(?,?,?) ON CONFLICT(handle,key) DO UPDATE SET value=excluded.value",params![self.1,k,v]).map_err(|_|Storage)?;
+        self.0.prepare_cached("INSERT INTO records VALUES(?,?,?) ON CONFLICT(handle,key) DO UPDATE SET value=excluded.value").map_err(|_|Storage)?.execute(params![self.1,k,v]).map_err(|_|Storage)?;
         Ok(())
     }
     fn delete(&self, k: &str) -> Result<()> {
@@ -60,7 +58,7 @@ pub fn issue(db: &mut Connection, workspace: &str, mode: &str, now: u64) -> Resu
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| Storage)?;
     let records = Sql(&tx, workspace);
-    let state = load::<State>(&records, "state")?;
+    let state = load_state(&records)?;
     if mode == "purge" {
         if !state.is_some_and(|s| {
             s.retired || s.r#gen == 0 && s.pending.is_some_and(|p| p.start + 86400 <= now)
@@ -72,7 +70,7 @@ pub fn issue(db: &mut Connection, workspace: &str, mode: &str, now: u64) -> Resu
         tx.commit().map_err(|_| Storage)?;
         return Ok("removed".into());
     }
-    if (mode == "ticket") != state.is_none() {
+    if (mode == "ticket") != state.is_none() || state.is_some_and(|s| s.retired || s.r#gen == 0) {
         return Err(Denied);
     }
     let secret = random()?;

@@ -47,12 +47,25 @@ function worker(service) {
  const dev={outboundService:{type:"fetcher",handler:provider}}
  return {config,dev}
 }
+const measure=process.argv.includes("--measure")
+const startup=performance.now()
 const workers=["accounts","relay","publication"].map(worker)
-const mf=new Miniflare({workers,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
+const mf=new Miniflare({workers,unsafeInspectDurableObjects:true,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
 async function run(){
  const clients=new Map()
  for(const [i,origin] of [accounts,relay,publish,view].entries()){
  clients.set(origin,await mf.getWorker(workers[Math.min(i,2)].config.name))
+ }
+ if(measure) console.log("Miniflare startup ms",Math.round(performance.now()-startup))
+ async function sweep(service){
+  let timer
+  try {
+   const result=await Promise.race([
+    clients.get(service).scheduled({scheduledTime:new Date(),cron:"17 * * * *"}),
+    new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("sweep deadline")),20000)})
+   ])
+   assert.equal(result.outcome,"ok")
+  } finally {clearTimeout(timer)}
  }
  async function send(origin,path,payload,headers={},expected=200){
  const client=clients.get(origin)
@@ -76,6 +89,8 @@ async function run(){
   assert.deepEqual(answers.map(a=>a.status).sort(),[200,refusal])
   return [answers.find(a=>a.status===200),answers.find(a=>a.status===refusal)]
  }
+ assert.deepEqual(await send(accounts,"/v1/capacity",{}),{available:true})
+ await send(accounts,"/v1/capacity",{unexpected:true},{},400)
  const initiator=secret()
  const originProof={"x-formola-initiator":initiator}
  const {transaction}=await send(accounts,"/v1/device",{initiator:proof(initiator)})
@@ -112,11 +127,18 @@ async function run(){
  const device={...headers,authorization:"Bearer "+bearer}
  const binary={...device,"content-type":"application/octet-stream"}
  const raw=(name)=>Buffer.from(fixture.cases[name].hex,"hex").toString("latin1").replace(fixture.cases.activate.header.handle,handle)
+ const metrics=measure?await mf.unsafeGetDurableObjectStorage(workers[1].config.name,"Workspace",{name:handle}):null
  async function transfer(name,headers=binary,expected=fixture.expected[name]){
  const body=Buffer.from(raw(name),"latin1")
+ const before=performance.now()
  const res=await clients.get(relay).fetch(relay+fixture.cases[name].route,{method:"POST",body,headers})
  const data=Buffer.from(await res.arrayBuffer())
+ const elapsed=Math.round(1000*(performance.now()-before))
  assert.equal(res.status,expected,name)
+ if(metrics && res.ok){
+ const [stored]=await metrics.exec("SELECT count(*) n, sum(length(value)) bytes FROM records")
+ console.log("relay",name,"us",elapsed,"bytes",body.length,data.length,"rows",stored.n,"value bytes",stored.bytes)
+ }
  if(res.ok){
  const end=4+data.readUInt32BE(0)
  return {header:JSON.parse(data.subarray(4,end)),data:data.subarray(end)}
@@ -131,6 +153,7 @@ async function run(){
  await transfer("activate",{...binary,"x-formola-ticket":ticket})
  await generation(headers,403)
  for(const name of Object.keys(fixture.cases).slice(1))await transfer(name)
+ await mf.unsafeEvictDurableObject(workers[1].config.name,"Workspace",{name:handle})
  const a=await transfer("append")
  const b=await transfer("read")
  assert.deepEqual(a.header,b.header)
@@ -146,6 +169,38 @@ async function run(){
  }
  await generation({},403)
  await send(accounts,"/v1/recovery-info",{handle:secret()},headers,403)
+ if(accountFlag!==-1){
+  // Simulate an abandoned first checkpoint by aging only the test records.
+  // Neither an early sweep nor a lost response can release an occupied slot.
+  const deviceSecret=secret(),deviceSlot=secret(16)
+  const pending=await send(accounts,"/v1/reserve",{op:secret(16),slot:deviceSlot,digest:proof(deviceSecret)},headers)
+  const abandoned={handle:pending.handle}
+  const grant=await send(accounts,"/v1/initialize",{...abandoned,confirmed:true},headers)
+  const body=Buffer.from(raw("activate").replace(handle,pending.handle).replace(slot,deviceSlot),"latin1")
+  const activate=async(status)=>{
+   const res=await clients.get(relay).fetch(relay+"/v1/activate",{method:"POST",body,
+    headers:{...binary,authorization:"Bearer "+deviceSecret,"x-formola-ticket":grant.ticket}})
+   assert.equal(res.status,status)
+   await res.arrayBuffer()
+  }
+  await activate(200)
+  const ws=await mf.unsafeGetDurableObjectStorage(workers[1].config.name,"Workspace",{name:pending.handle})
+  const directory=await mf.unsafeGetDurableObjectStorage(workers[0].config.name,"Directory",{name:"directory-v1"})
+  const occupied=async()=> (await directory.exec("SELECT count(*) n FROM spaces WHERE handle=?",pending.handle))[0].n
+  const old=Math.floor(Date.now()/1000)-90000
+  await directory.exec("UPDATE spaces SET expires=? WHERE handle=?",old,pending.handle)
+  await sweep(accounts)
+  assert.equal(await occupied(),1)
+  await ws.exec("UPDATE records SET value=CAST(json_set(CAST(value AS TEXT),'$.pending.start',CAST(? AS INTEGER)) AS BLOB) WHERE key='state'",old)
+  await sweep(accounts)
+  assert.equal(await occupied(),1)
+  await ws.exec("UPDATE drain SET started=? WHERE id=1",old)
+  await sweep(accounts)
+  assert.equal(await occupied(),0)
+  assert.equal((await ws.exec("SELECT count(*) n FROM records"))[0].n,0)
+  await activate(403)
+  console.log("initial stage protected, drained after expiry and delayed activation denied")
+ }
  // Exercise the signed-in member boundary with a second independent synthetic account.
  providerAccount=456
  const peerProof=secret(),peerInit={"x-formola-initiator":peerProof}
@@ -168,10 +223,15 @@ async function run(){
  await send(accounts,"/v1/pair",{ref:rejected.input.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
  await send(accounts,"/v1/invite",{...invitation,ref:secret()},device,409)
  const registration={ref:invitation.ref,slot:nextSlot,digest:proof(nextBearer)}
+ await send(accounts,"/v1/pair",registration,headers,403)
+ await send(accounts,"/v1/pair",{...registration,slot},guestHeaders,403)
  await send(accounts,"/v1/pair",registration,guestHeaders)
  await send(accounts,"/v1/pair",registration,guestHeaders,403)
  await send(accounts,"/v1/send",{ref:invitation.ref,seq:0,payload:"0102"},headers)
  assert.equal((await send(accounts,"/v1/receive",{ref:invitation.ref},guestHeaders)).messages[0].payload,"0102")
+ await send(accounts,"/v1/send",{ref:invitation.ref,seq:1,payload:"cc".repeat(16385)},headers,400)
+ await send(accounts,"/v1/send",{ref:invitation.ref,seq:1,payload:"cc".repeat(16384)},headers)
+ assert.equal((await send(accounts,"/v1/receive",{ref:invitation.ref},guestHeaders)).messages[1].payload.length,32768)
  const peer={slot:nextSlot,digest:proof(nextBearer),alias:grant.alias}
  async function op(name,h,data=Buffer.alloc(0),other=false,expected=200){
  const bytes=Buffer.from(JSON.stringify({v:1,handle,slot:other?nextSlot:slot,...h}))
@@ -189,6 +249,14 @@ async function run(){
  await op("pause",base)
  const commit=randomBytes(16)
  const roster=gen===1?[owner,peer]:[owner]
+ if(gen===1){
+  // Positional arrays carry all the right values but violate the object schema.
+  await op("transition",{...base,roster,frames:[[cut,16,sha(commit)]]},commit,false,400)
+  await op("transition",{...base,roster:[owner,[peer.slot,peer.digest,peer.alias]],frames:[{id:cut,size:16,digest:sha(commit)}]},commit,false,400)
+  for(const wrong of [{...peer,slot:secret(16)}, {...peer,digest:proof(secret())}, {...peer,alias:secret(16)}]){
+   await op("transition",{...base,roster:[owner,wrong],frames:[{id:cut,digest:sha(commit),size:16}]},commit,false,403)
+  }
+ }
  await op("transition",{...base,roster,frames:[{id:cut,digest:sha(commit),size:16}]},commit)
  await op("head",{gen},undefined,true,403)
  const frames=[...fixture.cases.stage.header.frames]
@@ -208,6 +276,7 @@ async function run(){
  const page=await op("checkpoint",{gen:2,index:0},undefined,true)
  assert.equal(page.frames.at(-1).kind,"welcome")
  await op("recovery",{gen:2,index:0},undefined,true,403)
+ await op("recovery",{gen:2,index:0},undefined,false,403)
  assert.equal((await op("recovery",{gen:2,index:0,slot:secret(16)})).total,2)
  }else await op("head",{gen:3},undefined,true,403)
  await op("cleanup",{gen:gen+1})
@@ -218,8 +287,22 @@ async function run(){
  await generation(headers,429)
  await generation(guestHeaders,403)
  }
- await send(accounts,"/v1/abort",{ref:invitation.ref},headers)
+ // Even an owner cannot reuse the original invitation to undo a removal.
+ const old=await op("head",{gen:3}), cut=secret(16), retiredCommit=randomBytes(16)
+ const base={gen:3,head:old.head,prev:old.prev,cut}
+ await op("pause",base)
+ await op("transition",{...base,roster:[owner,peer],frames:[{id:cut,digest:sha(retiredCommit),size:16}]},retiredCommit,false,403)
+ await send(accounts,"/v1/receive",{ref:invitation.ref},guestHeaders,403)
  await send(accounts,"/v1/receive",{ref:invitation.ref},headers,403)
+ const second={...invitation,ref:secret()}
+ await send(accounts,"/v1/invite",second,device)
+ await send(accounts,"/v1/abort",{ref:second.ref},headers)
+ await send(accounts,"/v1/pair",{...registration,ref:second.ref},guestHeaders,403)
+ await sweep(accounts)
+ assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[]})
+ await send(accounts,"/v1/close",{},headers,403)
+ await send(accounts,"/v1/close",{},guestHeaders)
+ await send(accounts,"/v1/discover",{},guestHeaders,403)
  console.log("racing invite denial, mailbox, atomic add and removal, recovery filter and cut cleanup passed")
  const policy=secret(16)
  const fresh=(n=32)=>Math.floor(Date.now()/1000).toString(16).padStart(8,"0")+secret(n-4)
@@ -243,6 +326,9 @@ async function run(){
  assert.deepEqual(await write(await authorize("create",copy,0,cmd.op)),created)
  assert.deepEqual((await send(view,url)).fields,projection.fields)
  await send(view,url,undefined,headers,403)
+ await send(view,url,undefined,{"x-formola-ticket":secret()},403)
+ await op("retire",{gen:3},undefined,false,403)
+ assert.deepEqual((await send(view,url)).fields,projection.fields)
  await write(await authorize("update",JSON.stringify({fields:{title:"x",people:["x"]}}),1),400)
  const updated=await write(await authorize("update",JSON.stringify({fields:{title:"Changed"}}),1))
  assert.equal(updated.expires,created.expires)
@@ -259,10 +345,31 @@ async function run(){
  await write(await authorize("badge",badge,1,fresh(16),badgeRef),409)
  await send(view,"/v1/report",{link:posted.link,reason:"privacy"})
  const opHeaders={"x-operator":operator}
+ await send(publish,"/v1/queue",{unexpected:true},opHeaders,400)
  const queue=await send(publish,"/v1/queue",{},opHeaders)
  assert.equal(queue.reports[0].link,posted.link)
  await send(publish,"/v1/moderate",{link:posted.link,action:"remove"},opHeaders)
  await send(view,"/p/"+posted.link,undefined,{},404)
+ const revokedPermit=await authorize("create",copy,0,fresh(16),fresh())
+ const disabled=secret(16)
+ await send(relay,"/v1/policy",{handle,slot,revision:disabled,expected:policy,enabled:false,members:false},device)
+ await write(revokedPermit,403)
+ await send(relay,"/v1/policy",{handle,slot,revision:policy,expected:disabled,enabled:true,members:false},device)
+ // Advance just this synthetic row past the 24 h removal deadline. The
+ // actual public route and scheduled sweep must independently enforce expiry.
+ const expiring=await write(await authorize("create",copy,0,fresh(16),fresh()))
+ const publisher=workers[2].config.name
+ const publications=await mf.unsafeGetDurableObjectStorage(publisher,"Publications",{name:"publications-v1"})
+ const stored=async()=> (await publications.exec("SELECT count(*) AS n FROM pages WHERE link=?",expiring.link))[0].n
+ assert.equal(await stored(),1)
+ await publications.exec("UPDATE pages SET expires=? WHERE link=?",Math.floor(Date.now()/1000)-86410,expiring.link)
+ await send(view,"/p/"+expiring.link,undefined,{},404)
+ assert.equal(await stored(),1)
+ await sweep(publish)
+ assert.equal(await stored(),0)
+ assert.equal((await send(publish,"/v1/queue",{},opHeaders)).overdue,true)
+ await write(await authorize("create",copy,0,fresh(16),fresh()),403)
+ console.log("eviction, expiry, row deletion on sweep and overdue suspension passed")
  const pending=await authorize("create",copy,0,fresh(16),fresh())
  await send(accounts,"/v1/signout",{},headers)
  await generation(headers,403)
@@ -282,10 +389,25 @@ async function run(){
  assert.equal(result.headers.get("location"),origin+"/")
  await send(accounts,endpoint,undefined,{cookie},403)
  const bound={"x-formola-initiator":web,origin}
+ await send(accounts,"/v1/poll",{transaction:started.transaction},{"x-formola-initiator":web},403)
+ await send(accounts,"/v1/cancel",{transaction:started.transaction},{"x-formola-initiator":web},403)
  const profile=await send(accounts,"/v1/poll",{transaction:started.transaction},bound)
  assert.equal(profile.account,"123")
  await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
  console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
+ // The completed device and web flows above consumed two starts. Closing a
+ // session or cancelling after identification must not reset the hourly cap.
+ const starts=await Promise.all(Array.from({length:4},async()=>{
+  const seed=secret()
+  const {transaction}=await send(accounts,"/v1/device",{initiator:proof(seed)})
+  return {transaction,auth:{"x-formola-initiator":seed}}
+ }))
+ await sleep(1150)
+ for(const [index,{transaction,auth}] of starts.entries()){
+  await send(accounts,"/v1/poll",{transaction},auth,index===3?429:200)
+  if(index<3)await send(accounts,"/v1/cancel",{transaction},auth)
+ }
+ console.log("hourly account allowance persists after cancellation and sign-out")
  if(accountFlag!==-1) {
   // Two earlier owners have one active space each. Eight synthetic accounts
   // fill sixteen unconfirmed slots. The last two compete for place nineteen.
@@ -311,6 +433,7 @@ async function run(){
   const [last,blocked]=await compete("/v1/reserve",participants,429)
   assert.deepEqual(await send(accounts,"/v1/reserve",last.input,last.auth),last.value)
   await send(accounts,"/v1/reserve",blocked.input,blocked.auth,429)
+  assert.deepEqual(await send(accounts,"/v1/capacity",{}),{available:false})
   for(const {auth} of participants) {
    assert.deepEqual((await send(accounts,"/v1/discover",{},auth)).workspaces,[])
    await send(accounts,"/v1/signout",{},auth)

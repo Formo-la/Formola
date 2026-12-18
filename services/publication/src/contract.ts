@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as S from "effect/Schema";
-import { decode, hex, id, invalid, parse, remote } from "../../boundary";
+import { decode, empty, hex, id, invalid, parse, remote } from "../../boundary";
 import { base } from "../../host-schema";
 
 export const publish = S.Struct({ ...base, permit: id, copy: S.String });
@@ -31,7 +31,7 @@ const badge = S.Struct({ count: S.Finite, observed: S.Finite, seq: S.Finite });
 function projection(action: typeof publish.Type.action, value: unknown, now: number) {
 	return Effect.gen(function* () {
 		if (action === "withdraw") {
-			yield* decode(S.Struct({}), value);
+			yield* decode(empty, value);
 			return { canonical: "{}", payload: "", ttl: null, seq: null };
 		}
 		if (action === "badge") {

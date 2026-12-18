@@ -28,13 +28,22 @@ impl Quota {
         let (pool, reads, writes) = match op {
             "activate" | "pause" | "publish" | "retire" => (2, 2, 1),
             "transition" => (2, 2, 3),
+            // Publication routes also run in this object's transaction. Include
+            // scanned operation/permit windows, index writes and actual deletions.
+            "policy" => (2, 40, 3 + n),
+            "permit" | "withdraw" => (2, 175, 5 + n),
+            "consume" | "consume-withdraw" => (2, 8, 3),
             "stage" => (1, 2, n * 2 + 1),
             "checkpoint" | "recovery" => (1, 131, 1),
             "cleanup" => (0, 130, 129),
             "append" => (0, n + 3, n + 3),
             _ => (0, 4, 1),
         };
-        if pool == 2 && self.control < 12 {
+        if matches!(
+            op,
+            "activate" | "pause" | "transition" | "publish" | "retire" | "policy"
+        ) && self.control < 12
+        {
             self.control += 1
         } else {
             let used = self.slots.entry(slot.to_owned()).or_default();
@@ -45,16 +54,25 @@ impl Quota {
             self.calls += 1;
         }
         let mut limits = [[1000, 90000, 1300], [250, 40000, 1400], [140, 9500, 400]][pool];
-        if op == "retire" {
-            limits = [150, 10000, 500];
-        }
+        // Keep room for withdrawal, then owner cuts, then retirement.
+        limits = match op {
+            "permit" | "consume" => [110, 7000, 300],
+            "withdraw" | "consume-withdraw" | "policy" => [130, 9000, 360],
+            "retire" => [150, 10000, 500],
+            _ => limits,
+        };
         let over = Fault::Rate(86400 - now % 86400);
         if op == "pause"
-            && self.daily[1]
+            && (self.daily[1]
                 .iter()
-                .zip([96, 13000, 1200])
+                .zip([196, 15000, 1260])
                 .zip([250, 40000, 1400])
                 .any(|((&v, cost), limit)| v + cost > limit)
+                || self.daily[2]
+                    .iter()
+                    .zip([5, 30, 12])
+                    .zip(limits)
+                    .any(|((&v, cost), limit)| v + cost > limit))
         {
             return Err(over);
         }
@@ -74,6 +92,19 @@ impl Quota {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn publishing_cannot_starve_withdrawal_or_owner_controls() {
+        let mut q = Quota::default();
+        for t in 0..40 {
+            q.admit("s", "permit", 0, t).unwrap();
+        }
+        assert_eq!(q.admit("s", "permit", 0, 40), Err(Fault::Rate(86360)));
+        q.admit("s", "withdraw", 0, 41).unwrap();
+        q.admit("s", "consume-withdraw", 0, 42).unwrap();
+        q.admit("owner", "pause", 0, 43).unwrap();
+        q.admit("owner", "retire", 0, 44).unwrap();
+        q.admit("s", "permit", 0, 86400).unwrap();
+    }
     #[test]
     fn reserve_survives_burst() {
         let mut q = Quota::default();

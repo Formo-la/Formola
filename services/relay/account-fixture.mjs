@@ -59,14 +59,16 @@ export async function accountFixture(executable,dispatch,relay) {
  const exit=once(child,"exit").then(([code])=>code,()=>null)
  const timer=setTimeout(()=>child.kill(),90000)
  child.stdin.on("error",()=>child.kill())
- child.stdin.write("account-v2 "+port+"\n")
+ const pairing=process.argv.includes("--account-pairing")
+ child.stdin.write((pairing?"account-v3 ":"account-v2 ")+port+"\n")
  const expected=["device","poll","confirm","discover","reserve","reserve","recovery-info","initialize","recovery-info","discover","initialize","discover","recovery-info","signout"]
+ if(pairing) expected.splice(-1,0,"invite","pair","send","receive","send","receive","send","receive","send","receive","send","receive","send","receive","abort")
  try {
   for await(const line of createInterface({input:child.stdout})) {
    requireCheck(line.length<=65536)
    const req=JSON.parse(line)
    const op=expected[index++]
-   requireCheck(op && req.path==="/v1/"+op && req.content_type==="application/json" && req.body.length<=32768 && !req.body.includes("checkpoint sky orchard"))
+   requireCheck(op && req.path==="/v1/"+op && req.content_type==="application/json" && req.body.length<=(op==="send"?33792:32768) && !req.body.includes("checkpoint sky orchard"))
    const headers={"content-type":req.content_type}
    if(op==="device") requireCheck(req.credential===null)
    else {
@@ -76,9 +78,13 @@ export async function accountFixture(executable,dispatch,relay) {
     if(key==="x-formola-session") requireCheck(value===session)
     headers[key]=value
    }
+   if(op==="invite"){
+    requireCheck(typeof req.authorization==="string" && /^Bearer [0-9a-f]{64}$/.test(req.authorization))
+    headers.authorization=req.authorization
+   } else requireCheck(req.authorization===undefined)
    const response=await dispatch(req.path,{method:"POST",headers,body:req.body,redirect:"manual"})
    const text=await response.text()
-   requireCheck(text.length<=32768 && !text.includes("only-synthetic") && !text.includes("checkpoint sky orchard"))
+   requireCheck(text.length<=(op==="receive"?24*33792:32768) && !text.includes("only-synthetic") && !text.includes("checkpoint sky orchard"))
    requireCheck(response.status===(op==="recovery-info" && index<13?403:200))
    if(op==="confirm") session=JSON.parse(text).session
    if(op==="signout") requireCheck(next===operations.length)
@@ -90,6 +96,7 @@ export async function accountFixture(executable,dispatch,relay) {
    child.stdin.write(JSON.stringify([response.status,text])+"\n")
   }
   requireCheck(await exit===0 && index===expected.length && next===operations.length)
+  if(pairing) console.log("Real Rust TLS comparison on hosted mailbox and cancellation before admission passed")
   console.log("Rust device login, identical reservation retry, kit readback, unpublished denial, encrypted activation, verified recovery fork and sign-out passed")
  } catch {
   throw new Error("synthetic account exchange failed")

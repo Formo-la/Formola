@@ -3,7 +3,7 @@
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { bytes, decode, digest, parse, serve, slot, stale } from "../boundary";
+import { bytes, decode, digest, empty, parse, serve, slot, stale } from "../boundary";
 import { permit } from "../host-schema";
 
 it.effect("rejects amplification and malformed UTF-8", () =>
@@ -45,5 +45,57 @@ it.effect("metadata-only permits reject accidental content", () =>
 		expect(Exit.isFailure(yield* Effect.exit(decode(permit, { ...meta, title: "unwanted" })))).toBe(
 			true,
 		);
+	}),
+);
+
+it.effect("checks declared length against streamed bytes and releases readers", () =>
+	Effect.gen(function* () {
+		for (const raw of ["-1", "1, 2", "2", "4", "1.5", "NaN"]) {
+			const response = new Response("abc", { headers: { "Content-Length": raw } });
+			expect(Exit.isFailure(yield* Effect.exit(bytes(response, 4)))).toBe(true);
+			expect(response.body?.locked).toBe(false);
+		}
+		const stream = new ReadableStream<Uint8Array>({
+			start(controller) {
+				controller.enqueue(Uint8Array.of(1, 2));
+				controller.enqueue(Uint8Array.of(3));
+				controller.close();
+			},
+		});
+		expect(yield* bytes(new Response(stream), 4)).toEqual(Uint8Array.of(1, 2, 3));
+		expect(stream.locked).toBe(false);
+	}),
+);
+
+it.effect("requires a closed object on empty commands", () =>
+	Effect.gen(function* () {
+		expect(yield* decode(empty, {})).toEqual({});
+		for (const input of [1, "x", [], { hidden: true }, null]) {
+			expect(Exit.isFailure(yield* Effect.exit(decode(empty, input)))).toBe(true);
+		}
+	}),
+);
+
+it.effect("interrupts a stalled body, cancels exactly once and releases the reader", () =>
+	Effect.gen(function* () {
+		const controller = new AbortController();
+		let cancelled = 0;
+		const stream = new ReadableStream<Uint8Array>(
+			{
+				pull() {
+					controller.abort();
+				},
+				cancel() {
+					cancelled++;
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		const response = yield* Effect.promise(() =>
+			serve(bytes(new Response(stream), 16).pipe(Effect.as(new Response(null))), controller.signal),
+		);
+		expect(response.status).toBe(503);
+		expect(cancelled).toBe(1);
+		expect(stream.locked).toBe(false);
 	}),
 );

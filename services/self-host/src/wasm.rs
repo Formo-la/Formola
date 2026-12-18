@@ -79,3 +79,31 @@ pub fn execute(op: &str, b: &[u8], identity: &str, records: Function) -> Vec<u8>
     out.extend(body);
     out
 }
+
+// Called only after the policy adapter verifies the current role and consent.
+// The caller must roll back the entire SQL transaction on failure or delay.
+#[wasm_bindgen]
+pub fn debit(
+    slot: &str,
+    op: &str,
+    removed: u32,
+    now: u32,
+    records: Function,
+) -> std::result::Result<u32, JsValue> {
+    let db = JsDb(records);
+    let failure = || JsValue::from_str("quota unavailable");
+    let mut state = load_state(&db)
+        .map_err(|_| failure())?
+        .ok_or_else(failure)?;
+    if removed > 512 || state.pending.is_some() || state.retired {
+        return Err(failure());
+    }
+    match state.budgets.admit(slot, op, removed, now.into()) {
+        Ok(()) => {
+            save(&db, "state", &state).map_err(|_| failure())?;
+            Ok(0)
+        }
+        Err(Fault::Rate(delay)) => Ok(delay as u32),
+        Err(_) => Err(failure()),
+    }
+}

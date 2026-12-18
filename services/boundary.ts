@@ -34,6 +34,8 @@ export const Live = Layer.succeed(Platform, {
 export const seconds = Effect.map(Platform, (p) => Math.floor(p.now() / 1000));
 export const hex = (a: Uint8Array) => Array.from(a, (x) => x.toString(16).padStart(2, "0")).join("");
 export const token = (n = 32) => Effect.map(Platform, (p) => hex(p.random(n)));
+// Effect treats an empty Struct as any non-nullish value. Require an empty JSON object.
+export const empty = S.Record(S.String, S.Never);
 export const id = S.String.check(S.isPattern(/^[a-f0-9]{64}$/));
 export const slot = S.String.check(S.isPattern(/^[a-f0-9]{32}$/));
 export const attempt = <T>(fn: () => T) =>
@@ -50,24 +52,50 @@ export const digest = (s: string) =>
 export const bytes = (req: Request | Response, max: number) =>
 	Effect.scoped(
 		Effect.gen(function* () {
-			if (req.headers.has("content-encoding") || Number(req.headers.get("content-length")) > max)
+			const raw = req.headers.get("content-length");
+			const declared = raw === null ? undefined : Number(raw);
+			if (
+				req.headers.has("content-encoding") ||
+				(raw !== null &&
+					(!/^(0|[1-9][0-9]*)$/.test(raw) || req.headers.has("transfer-encoding") || Number(raw) > max))
+			)
 				return yield* invalid();
 			const stream = req.body;
-			if (!stream) return new Uint8Array(0);
+			if (!stream) {
+				if (declared) return yield* invalid();
+				return new Uint8Array(0);
+			}
 			const reader = yield* Effect.acquireRelease(
 				attempt(() => stream.getReader()),
-				(r) => remote(() => r.cancel()).pipe(Effect.timeout(250), Effect.orDie),
+				(r) =>
+					remote(() => r.cancel()).pipe(
+						Effect.timeout(250),
+						Effect.orDie,
+						Effect.ensuring(Effect.sync(() => r.releaseLock())),
+					),
 			);
-			const result = new Uint8Array(max);
+			// Keep one bounded chunk by reference. Allocate only for fragmented input.
+			let result: Uint8Array | undefined;
 			let pos = 0;
+			const limit = declared ?? max;
 			while (true) {
 				const part = yield* remote(() => reader.read());
 				if (part.done) break;
-				if (part.value.byteLength > max - pos) return yield* invalid();
-				result.set(part.value, pos);
+				if (!part.value.byteLength) continue;
+				if (part.value.byteLength > limit - pos) return yield* invalid();
+				if (!result) result = part.value;
+				else {
+					if (result.byteLength < limit) {
+						const joined = new Uint8Array(limit);
+						joined.set(result);
+						result = joined;
+					}
+					result.set(part.value, pos);
+				}
 				pos += part.value.byteLength;
 			}
-			return result.slice(0, pos);
+			if (declared !== undefined && declared !== pos) return yield* invalid();
+			return result?.subarray(0, pos) ?? new Uint8Array(0);
 		}),
 	);
 export const parse = (a: Uint8Array) =>
@@ -107,8 +135,11 @@ export function post(path: string, data: unknown, signal: AbortSignal) {
 export function call(binding: Fetcher, path: string, data: unknown) {
 	return Effect.gen(function* () {
 		const reply = yield* remote((signal) => binding.fetch(post(path, data, signal)));
-		if (!reply.ok)
+		if (!reply.ok) {
+			yield* remote(() => reply.body?.cancel() ?? Promise.resolve());
+			if (reply.status === 429) return yield* limit();
 			return yield* reply.status === 403 ? denied() : reply.status === 409 ? stale() : unknown();
+		}
 		return yield* bytes(reply, 8192).pipe(Effect.flatMap(parse));
 	});
 }
@@ -134,3 +165,14 @@ export function atomic<T>(storage: DurableObjectStorage, fn: (sql: SqlStorage) =
 export const one = (q: SqlStorage, sql: string, ...values: SqlStorageValue[]) =>
 	q.exec(sql, ...values).toArray()[0];
 export const day = (t: number) => Math.floor(t / 86400);
+
+// A rejected maintenance task must be visible to the scheduler for retry.
+export async function scheduledSweep(db: Fetcher) {
+	const result = await serve(
+		call(db, "sweep", {}).pipe(
+			Effect.flatMap((reply) => decode(S.Struct({ swept: S.Literal(true) }), reply)),
+			Effect.map(() => new Response(null)),
+		),
+	);
+	if (!result.ok) throw new Error("maintenance unavailable");
+}

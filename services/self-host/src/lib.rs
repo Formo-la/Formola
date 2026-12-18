@@ -90,13 +90,54 @@ fn load<T: serde::de::DeserializeOwned>(db: &dyn Records, k: &str) -> Result<Opt
 fn save(db: &dyn Records, k: &str, v: &impl Serialize) -> Result<()> {
     db.set(k, &serde_json::to_vec(v).map_err(|_| Storage)?)
 }
+// Derived struct decoders also accept positional arrays. The v1 protocol
+// requires JSON objects, including each descriptor in the frame and roster lists.
+struct Object<T>(T);
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        struct Named<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+            type Value = Object<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                map: M,
+            ) -> std::result::Result<Self::Value, M::Error> {
+                T::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(Object)
+            }
+        }
+        d.deserialize_map(Named(std::marker::PhantomData))
+    }
+}
+// Optional fields may be absent. A supplied null (or an empty array in
+// place of an omitted command field) must not bypass the closed wire schema.
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+fn populated<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Vec<T>, D::Error> {
+    let items = Vec::<Object<T>>::deserialize(d)?;
+    if items.is_empty() {
+        return Err(serde::de::Error::custom("empty command array"));
+    }
+    Ok(items.into_iter().map(|item| item.0).collect())
+}
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Frame {
     id: String,
     size: u32,
     digest: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     kind: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -113,14 +154,19 @@ struct Header {
     handle: String,
     slot: String,
     r#gen: u32,
+    #[serde(default, deserialize_with = "present")]
     head: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
     prev: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     cut: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     index: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
     total: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "populated")]
     frames: Vec<Frame>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "populated")]
     roster: Vec<Device>,
 }
 pub struct Packet<'a> {
@@ -139,8 +185,7 @@ pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
         return Err(Invalid);
     }
     let raw = &b[4..4 + len];
-    let h: Header = serde_json::from_slice(raw).map_err(|_| Invalid)?;
-    let fields: Value = serde_json::from_slice(raw).map_err(|_| Invalid)?;
+    let Object(h): Object<Header> = serde_json::from_slice(raw).map_err(|_| Invalid)?;
     let allowed = match op {
         "head" | "transitions" | "retire" | "cleanup" => "",
         "activate" => "cut",
@@ -154,11 +199,13 @@ pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
         "checkpoint" | "recovery" => "index",
         _ => return Err(Invalid),
     };
-    let obj = fields.as_object().ok_or(Invalid)?;
-    if obj.len() != 4 + allowed.split_whitespace().count()
-        || allowed
-            .split_whitespace()
-            .any(|k| obj.get(k).is_none_or(Value::is_null))
+    if h.head.is_some() != allowed.contains("head")
+        || h.prev.is_some() != allowed.contains("prev")
+        || h.cut.is_some() != allowed.contains("cut")
+        || h.index.is_some() != allowed.contains("index")
+        || h.total.is_some() != allowed.contains("total")
+        || h.frames.is_empty() == allowed.contains("frames")
+        || h.roster.is_empty() == allowed.contains("roster")
     {
         return Err(Invalid);
     }
@@ -175,9 +222,6 @@ pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
     }
     if h.frames.len() > 64 || h.roster.len() > 8 {
         return Err(Capacity);
-    }
-    if allowed.contains("frames") && h.frames.is_empty() {
-        return Err(Invalid);
     }
     let data = &b[4 + len..];
     let mut offset = 0;
@@ -301,11 +345,10 @@ fn stage(cut: String, op: String, start: u64, added: Vec<String>) -> Stage {
 fn batch(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], op: &str) -> Result<Vec<u8>> {
     let pos = h.head.ok_or(Invalid)?;
     let key = format!("g{}/log/{pos}", s.r#gen);
-    let b = load::<Batch>(db, &key)?;
     if pos == s.head && op == "read" {
         return summary(s);
     }
-    if let Some(b) = b {
+    if let Some(b) = load::<Batch>(db, &key)? {
         if op != "read"
             && (h.frames != b.frames
                 || b.slot != h.slot
@@ -431,14 +474,19 @@ fn start_cut(
             return Err(Invalid);
         }
         if !s.roster.contains(d) {
-            if !a.admitted.is_empty()
-                && !a
-                    .admitted
-                    .contains(&format!("{}:{}:{}", d.alias, d.slot, d.digest))
+            // Self-host has no directory aliases. Hosted grants bind one
+            // generation so an old invitation cannot undo a later removal.
+            let unauthorized = if a.admitted.is_empty() {
+                d.alias != d.slot
+            } else {
+                !a.admitted
+                    .contains(&format!("{}:{}:{}:{}", s.r#gen, d.alias, d.slot, d.digest))
+            };
+            if unauthorized
+                || s.roster
+                    .iter()
+                    .any(|known| known.slot == d.slot || known.digest == d.digest)
             {
-                return Err(Denied);
-            }
-            if s.roster.iter().any(|known| known.slot == d.slot) {
                 return Err(Denied);
             }
             added.push(d.slot.clone())
@@ -571,7 +619,7 @@ fn consume(
 ) -> Result<Vec<u8>> {
     let owner = h.slot == s.owner;
     // A fresh recovery client has no enrolled slot. Only the ticket or fresh owner session authorizes this route.
-    if a.recovery != (op == "recovery") {
+    if a.recovery != (op == "recovery") || a.recovery && s.roster.iter().any(|d| d.slot == h.slot) {
         return Err(Denied);
     }
     if !a.recovery
@@ -607,7 +655,10 @@ fn consume(
     let r#gen = match op {
         "stage" | "activate" => s.r#gen.checked_add(1).ok_or(Capacity)?,
         "publish" if s.pending.is_some() => s.r#gen.checked_add(1).ok_or(Capacity)?,
-        "head" | "retire" | "transitions" => h.r#gen,
+        "head" | "transitions" => h.r#gen,
+        "retire" if s.pending.is_some() && h.r#gen != s.r#gen => {
+            s.r#gen.checked_add(1).ok_or(Capacity)?
+        }
         _ => s.r#gen,
     };
     if h.r#gen != r#gen {
@@ -689,12 +740,18 @@ fn consume(
         _ => Err(Invalid),
     }
 }
+fn load_state(db: &dyn Records) -> Result<Option<State>> {
+    let state = load::<State>(db, "state")?;
+    if state.as_ref().is_some_and(|s| s.format != 1) {
+        return Err(Version);
+    }
+    Ok(state)
+}
 /// The caller must commit only on success and await durable storage before replying.
 pub fn handle(db: &dyn Records, op: &str, p: Packet<'_>, a: Auth<'_>) -> Result<Vec<u8>> {
     let h = p.h;
-    let mut s = match load::<State>(db, "state")? {
-        Some(s) if s.format == 1 => s,
-        Some(_) => return Err(Version),
+    let mut s = match load_state(db)? {
+        Some(s) => s,
         None if op == "activate" && a.initialize && valid(a.digest, 64) && valid(a.alias, 32) => {
             let owner = Device {
                 slot: h.slot.clone(),

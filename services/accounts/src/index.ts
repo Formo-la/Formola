@@ -9,6 +9,7 @@ import {
 	decode,
 	denied,
 	digest,
+	empty,
 	id,
 	invalid,
 	json,
@@ -16,6 +17,7 @@ import {
 	one,
 	post,
 	remote,
+	scheduledSweep,
 	seconds,
 	serve,
 	slot,
@@ -39,6 +41,9 @@ CREATE TABLE IF NOT EXISTS spaces(handle TEXT PRIMARY KEY,owner TEXT,op TEXT,slo
 CREATE TABLE IF NOT EXISTS closing(handle TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS links(account TEXT,handle TEXT,alias TEXT,PRIMARY KEY(account,handle));
 CREATE TABLE IF NOT EXISTS invites(handle TEXT PRIMARY KEY,ref TEXT UNIQUE,recipient TEXT,expires INTEGER,applied INTEGER,slot TEXT,digest TEXT);
+CREATE TABLE IF NOT EXISTS invite_epoch(ref TEXT PRIMARY KEY REFERENCES invites(ref) ON DELETE CASCADE, gen INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS login_rate(github TEXT, at INTEGER);
+CREATE INDEX IF NOT EXISTS login_window ON login_rate(github,at);
 CREATE TABLE IF NOT EXISTS mailbox(ref TEXT,author TEXT,seq INTEGER,payload TEXT,PRIMARY KEY(ref,seq));
 CREATE TABLE IF NOT EXISTS usage(day INTEGER PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS recovery_reads(handle TEXT PRIMARY KEY,day INTEGER,n INTEGER);
@@ -58,14 +63,24 @@ const check = S.Struct({
 	ticket: S.String,
 	session: id,
 });
-const empty = S.Struct({});
 function login(sql: SqlStorage, session: string, t: number) {
-	const row = one(sql, "SELECT account,issued FROM sessions WHERE digest=? AND expires>?", session, t);
+	const row = one(
+		sql,
+		"SELECT account,issued,expires FROM sessions WHERE digest=? AND expires>?",
+		session,
+		t,
+	);
 	if (!row) throw denied();
-	return { account: String(row.account), fresh: t - Number(row.issued) < 300 };
+	return {
+		account: String(row.account),
+		expires: Number(row.expires),
+		freshUntil: Number(row.issued) + 300,
+		fresh: t - Number(row.issued) < 300,
+	};
 }
 function trim(sql: SqlStorage, t: number) {
 	sql.exec("DELETE FROM login WHERE expires<=?", t);
+	sql.exec("DELETE FROM login_rate WHERE at<=?", t - 3600);
 	sql.exec("DELETE FROM sessions WHERE expires<=?", t);
 	sql.exec("DELETE FROM invites WHERE expires<=?", t);
 	sql.exec("DELETE FROM mailbox WHERE ref NOT IN (SELECT ref FROM invites)");
@@ -85,8 +100,15 @@ function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: stri
 	if (!row) throw denied();
 	return row;
 }
+function matchesDigest(expected: SqlStorageValue | undefined, input: string) {
+	return (
+		typeof expected === "string" &&
+		input.length === 64 &&
+		crypto.subtle.timingSafeEqual(new TextEncoder().encode(input), new TextEncoder().encode(expected))
+	);
+}
 function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
-	const { account, fresh } = login(sql, input.session, t);
+	const { account, fresh, freshUntil, expires } = login(sql, input.session, t);
 	const row = one(
 		sql,
 		"SELECT alias,spaces.* FROM links JOIN spaces USING(handle) WHERE account=? AND handle=?",
@@ -96,13 +118,15 @@ function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 	if (!row) throw denied();
 	const initialize = input.op === "activate";
 	if (
+		(initialize || input.op === "retire") &&
+		(row.owner !== account || row.slot !== input.slot || !matchesDigest(row.digest, input.digest))
+	)
+		throw denied();
+	if (
 		initialize &&
 		(row.active ||
-			row.owner !== account ||
 			!input.ticket ||
-			row.ticket !== input.ticket ||
-			row.digest !== input.digest ||
-			row.slot !== input.slot ||
+			!matchesDigest(row.ticket, input.ticket) ||
 			Number(row.deadline) <= t ||
 			Number(row.expires) <= t)
 	)
@@ -110,17 +134,21 @@ function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 	const recovery = input.op === "recovery";
 	if (recovery && (!fresh || row.owner !== account)) throw denied();
 	const admitted = ["none"];
-	let deadline = initialize ? Number(row.deadline) : t + 15;
+	let deadline = Math.min(
+		expires,
+		t + 15,
+		initialize ? Number(row.deadline) : recovery ? freshUntil : Infinity,
+	);
 	if (input.op === "transition") {
 		const slot = one(
 			sql,
-			"SELECT alias,slot,digest,invites.expires FROM invites JOIN links ON links.account=invites.recipient AND links.handle=invites.handle WHERE invites.handle=? AND applied=1 AND expires>?",
+			"SELECT gen,alias,slot,digest,invites.expires FROM invites JOIN invite_epoch USING(ref) JOIN links ON links.account=invites.recipient AND links.handle=invites.handle WHERE invites.handle=? AND applied=1 AND expires>?",
 			input.handle,
 			t,
 		);
 		if (slot) {
 			deadline = Math.min(deadline, Number(slot.expires));
-			admitted.push([slot.alias, slot.slot, slot.digest].join(":"));
+			admitted.push([slot.gen, slot.alias, slot.slot, slot.digest].join(":"));
 		}
 	}
 	return json({
@@ -142,10 +170,12 @@ const readAcl = (env: Env, handle: string) =>
 function canLink(sql: SqlStorage, account: string) {
 	if (Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) >= 8) throw limit();
 }
-function hasSpace(sql: SqlStorage, account: string) {
+function hasSpace(sql: SqlStorage, account?: string) {
 	return (
 		Number(one(sql, "SELECT COUNT(*) n FROM spaces")?.n) < 19 &&
-		Number(one(sql, "SELECT COUNT(*) n FROM spaces WHERE owner=?", account)?.n) < 2
+		(!account ||
+			(Number(one(sql, "SELECT COUNT(*) n FROM spaces WHERE owner=?", account)?.n) < 2 &&
+				Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) < 8))
 	);
 }
 function reconcile(storage: DurableObjectStorage, env: Env, t: number) {
@@ -200,35 +230,58 @@ function reconcile(storage: DurableObjectStorage, env: Env, t: number) {
 		return json({ swept: true });
 	});
 }
+function closeInvite(sql: SqlStorage, reference: string) {
+	sql.exec("DELETE FROM invites WHERE ref=?", reference);
+	sql.exec("DELETE FROM mailbox WHERE ref=?", reference);
+}
+function mailbox(sql: SqlStorage, reference: string, account: string, t: number) {
+	const row = one(
+		sql,
+		"SELECT invites.*,owner,gen FROM invites JOIN invite_epoch USING(ref) JOIN spaces USING(handle) WHERE ref=? AND invites.expires>?",
+		reference,
+		t,
+	);
+	if (!row || (row.owner !== account && row.recipient !== account)) throw denied();
+	return row;
+}
 function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 	return Effect.gen(function* () {
 		const url = new URL(req.url);
 		const internal = url.pathname === "/verify";
 		const op = url.pathname.substring(4);
-		const t = yield* seconds;
+		const started = yield* seconds;
 		if (internal) {
 			const input = yield* decode(check, yield* body(req));
+			const now = yield* seconds;
+			const proof = yield* attempt(() => gate(storage.sql, input, now));
 			if (input.op === "retire") {
 				const status = yield* decode(
 					S.Struct({ live: S.Boolean }),
-					yield* call(env.COPIES, "inventory", { handle: input.handle }),
+					yield* call(env.COPIES, "retire", { handle: input.handle }),
 				);
 				if (status.live) return yield* denied();
 			}
-			return yield* attempt(() => gate(storage.sql, input, t));
+			return proof;
 		}
-		if (url.pathname === "/sweep") return yield* reconcile(storage, env, t);
+		if (url.pathname === "/sweep") return yield* reconcile(storage, env, started);
 		if (!url.pathname.startsWith("/v1/")) return yield* invalid();
 		yield* atomic(storage, (sql) => {
-			const day = Math.floor(t / 86400);
+			const day = Math.floor(started / 86400);
 			if (Number(one(sql, "SELECT n FROM usage WHERE day=?", day)?.n ?? 0) >= 9500) throw limit();
 			sql.exec("INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1", day);
-			if (op === "device" || op === "web") trim(sql, t);
+			if (op === "device" || op === "web") trim(sql, started);
 		});
 		if (["device", "web", "poll", "cancel", "confirm", "callback"].includes(op))
 			return yield* signIn(req, storage, env, op);
+		const payload = yield* body(req, op === "send" ? 33792 : 32768);
+		if (op === "capacity" && !req.headers.has("x-formola-session")) {
+			yield* decode(empty, payload);
+			return yield* attempt(() =>
+				json({ available: env.ADMISSION === "open" && hasSpace(storage.sql) }),
+			);
+		}
 		const session = yield* digest(req.headers.get("x-formola-session") ?? "");
-		const payload = yield* body(req);
+		const t = yield* seconds;
 		const { account } = yield* attempt(() => login(storage.sql, session, t));
 		if (op === "recovery-info") {
 			const { handle } = yield* decode(hw, payload);
@@ -342,20 +395,29 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				state.retired ||
 				!state.gen ||
 				state.owner !== input.owner ||
-				!state.roster.some((d) => d.slot === state.owner && d.digest === proof)
+				!state.roster.some((d) => d.slot === state.owner && matchesDigest(d.digest, proof))
 			)
 				return yield* denied();
 			if (state.roster.length >= 8) return yield* limit();
 			const alias = yield* token(16);
+			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				login(sql, session, t);
-				trim(sql, t);
+				login(sql, session, now);
+				trim(sql, now);
 				if (
 					!one(sql, "SELECT 1 FROM spaces WHERE handle=? AND owner=?", input.handle, account) ||
 					!one(sql, "SELECT 1 FROM users WHERE account=? AND closed=0", input.recipient)
 				)
 					throw denied();
-				if (one(sql, "SELECT 1 FROM invites WHERE handle=?", input.handle)) throw stale();
+				const active = one(
+					sql,
+					"SELECT ref,gen FROM invites LEFT JOIN invite_epoch USING(ref) WHERE handle=?",
+					input.handle,
+				);
+				if (active) {
+					if (active.gen === state.gen) throw stale();
+					closeInvite(sql, String(active.ref));
+				}
 				const known = one(
 					sql,
 					"SELECT alias FROM links WHERE account=? AND handle=?",
@@ -373,6 +435,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 					input.recipient,
 					t + 300,
 				);
+				sql.exec("INSERT INTO invite_epoch VALUES(?,?)", input.ref, state.gen);
 				return json({ alias: known?.alias ?? alias, expires: t + 300 });
 			});
 		}
@@ -384,21 +447,28 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 						? { ...(yield* decode(packet, payload)), kind: "send" as const }
 						: { ...(yield* decode(ref, payload)), kind: "ref" as const };
 			const reference = yield* digest(input.ref);
+			const original = yield* attempt(() => mailbox(storage.sql, reference, account, t));
+			const state = yield* readAcl(env, String(original.handle));
+			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				const r = one(
-					sql,
-					"SELECT invites.*,owner FROM invites JOIN spaces USING(handle) WHERE ref=? AND invites.expires>?",
-					reference,
-					t,
-				);
-				if (!r || (r.owner !== account && r.recipient !== account)) throw denied();
+				login(sql, session, now);
+				const r = mailbox(sql, reference, account, now);
+				if (r.handle !== original.handle || r.gen !== original.gen) throw denied();
+				if (!state || state.retired || state.pending || state.gen !== r.gen) {
+					closeInvite(sql, reference);
+					return json({ error: "denied", v: 1 }, 403);
+				}
 				if (op === "abort") {
-					sql.exec("DELETE FROM invites WHERE ref=?", reference);
-					sql.exec("DELETE FROM mailbox WHERE ref=?", reference);
+					closeInvite(sql, reference);
 					return json({ ended: true });
 				}
 				if (input.kind === "pair") {
-					if (r.recipient !== account || r.applied) throw denied();
+					if (
+						r.recipient !== account ||
+						r.applied ||
+						state.roster.some((d) => d.slot === input.slot || d.digest === input.digest)
+					)
+						throw denied();
 					sql.exec(
 						"UPDATE invites SET slot=?,digest=?,applied=1 WHERE ref=?",
 						input.slot,
@@ -411,6 +481,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 							?.alias,
 					});
 				}
+				if (!r.applied) throw denied();
 				if (input.kind === "send") {
 					if (
 						!Number.isInteger(input.seq) ||
@@ -436,7 +507,9 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			const { handle } = yield* decode(hw, payload);
 			const state = yield* readAcl(env, handle);
 			if (state) return yield* denied();
+			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
+				login(sql, session, now);
 				if (
 					!one(
 						sql,
@@ -472,8 +545,9 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 					}),
 				{ concurrency: 2 },
 			);
+			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				login(sql, session, t);
+				login(sql, session, now);
 				for (const c of candidates)
 					if (c && one(sql, "SELECT 1 FROM spaces WHERE handle=? AND active=0", c.handle))
 						sql.exec("UPDATE spaces SET active=1,ticket=NULL WHERE handle=?", c.handle);
@@ -486,8 +560,9 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				yield* call(env.COPIES, "inventory", { account }),
 			);
 			if (status.live) return yield* denied();
+			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				if (!login(sql, session, t).fresh || one(sql, "SELECT 1 FROM links WHERE account=?", account))
+				if (!login(sql, session, now).fresh || one(sql, "SELECT 1 FROM links WHERE account=?", account))
 					throw denied();
 				sql.exec("DELETE FROM sessions WHERE account=?", account);
 				sql.exec("DELETE FROM users WHERE account=?", account);
@@ -542,6 +617,6 @@ export default {
 		);
 	},
 	scheduled(_event: ScheduledController, env: Env) {
-		return serve(remote((signal) => db(env).fetch(post("sweep", {}, signal)))).then(() => {});
+		return scheduledSweep(db(env));
 	},
 };

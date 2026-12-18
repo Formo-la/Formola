@@ -27,7 +27,7 @@ pub fn parse_mail(raw: &[u8]) -> Result<(Request, &[u8])> {
     if !(1..=1024).contains(&n) || n + 4 > raw.len() || raw.len() - n - 4 > 16384 {
         return Err(Invalid);
     }
-    let r: Request = serde_json::from_slice(&raw[4..4 + n]).map_err(|_| Invalid)?;
+    let Object(r): Object<Request> = serde_json::from_slice(&raw[4..4 + n]).map_err(|_| Invalid)?;
     if r.v != 1 || !valid(&r.handle, 64) || !valid(&r.slot, 32) || r.index >= 24 {
         return Err(Invalid);
     }
@@ -46,7 +46,7 @@ pub fn run(
     ticket: &str,
     t: u64,
 ) -> Result<Vec<u8>> {
-    let mut state = load::<State>(db, "state")?.ok_or(Denied)?;
+    let mut state = load_state(db)?.ok_or(Denied)?;
     if state.retired || state.r#gen < 1 || state.pending.is_some() {
         return Err(Denied);
     }

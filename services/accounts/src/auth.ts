@@ -139,7 +139,8 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 			!env.APP_ORIGIN.startsWith("https://")
 		)
 			return yield* denied();
-		if (web && req.headers.get("Origin") !== env.APP_ORIGIN) return yield* denied();
+		if (web ? req.headers.get("Origin") !== env.APP_ORIGIN : req.headers.has("origin"))
+			return yield* denied();
 		const now = yield* seconds;
 		const transaction = yield* token();
 		const verifier = yield* token();
@@ -217,7 +218,6 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 function exchange(req: Request, storage: DurableObjectStorage, env: Settings, callback: boolean) {
 	return Effect.gen(function* () {
 		const url = new URL(req.url);
-		const now = yield* seconds;
 		const cookie = req.headers
 			.get("Cookie")
 			?.split("; ")
@@ -227,12 +227,15 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 		const transaction = callback
 			? yield* decode(id, url.searchParams.get("state"))
 			: (yield* decode(check, yield* body(req))).transaction;
+		const now = yield* seconds;
 		if (
 			callback &&
 			(req.method !== "GET" ||
 				url.origin + url.pathname !== env.CALLBACK ||
 				url.searchParams.getAll("state").length !== 1 ||
-				url.searchParams.getAll("code").length !== 1)
+				url.searchParams.getAll("code").length !== 1 ||
+				!url.searchParams.get("code") ||
+				url.searchParams.size !== 2)
 		)
 			return yield* denied();
 		const row = yield* atomic(storage, (sql) => {
@@ -246,6 +249,7 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 					)
 				: load(sql, transaction, proof, now);
 			if (!r || r.busy || (!r.code && !r.account)) throw denied();
+			if (!callback && r.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
 			if (!callback && r.account) return r;
 			if (callback !== (r.mode === "web") || r.account) throw denied();
 			if (now < Number(r.after)) throw limit();
@@ -289,16 +293,33 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 		const a = yield* S.decodeUnknownEffect(access)(reply).pipe(Effect.mapError(denied));
 		const profile = yield* identify(env, a.access_token, a.scope);
 		const done = yield* seconds;
-		yield* atomic(storage, (sql) => {
+		const admitted = yield* atomic(storage, (sql) => {
 			const same = load(sql, transaction, String(row.proof), done);
 			if (same.busy !== 1) throw denied();
+			// Sign-out and cancellation cannot replenish the hourly login allowance.
+			if (
+				Number(
+					one(
+						sql,
+						"SELECT COUNT(*) n FROM login_rate WHERE github=? AND at>?",
+						profile.account,
+						done - 3600,
+					)?.n,
+				) >= 5
+			) {
+				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
+				return false;
+			}
+			sql.exec("INSERT INTO login_rate VALUES(?,?)", profile.account, done);
 			sql.exec(
 				"UPDATE login SET busy=0,account=?,revoked=?,code='' WHERE transaction_id=?",
 				profile.account,
 				+profile.revoked,
 				transaction,
 			);
+			return true;
 		});
+		if (!admitted) return yield* limit();
 		if (!callback) return json(profile);
 		return new Response(null, {
 			status: 303,
@@ -317,12 +338,13 @@ export function signIn(req: Request, storage: DurableObjectStorage, env: Setting
 		if (op === "device" || op === "web") return yield* start(req, storage, env, op === "web");
 		if (op === "callback" || op === "poll") return yield* exchange(req, storage, env, op === "callback");
 		const proof = yield* initiator(req);
-		const now = yield* seconds;
 		const payload = yield* body(req);
+		const now = yield* seconds;
 		if (op === "cancel") {
 			const { transaction } = yield* decode(check, payload);
 			return yield* atomic(storage, (sql) => {
-				load(sql, transaction, proof, now);
+				const row = load(sql, transaction, proof, now);
+				if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
 				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
 				return json({ canceled: true });
 			});
@@ -343,15 +365,7 @@ export function signIn(req: Request, storage: DurableObjectStorage, env: Setting
 				Number(
 					one(sql, "SELECT COUNT(*) n FROM sessions WHERE account=? AND expires>?", user.account, now)
 						?.n,
-				) >= 8 ||
-				Number(
-					one(
-						sql,
-						"SELECT COUNT(*) n FROM sessions WHERE account=? AND issued>?",
-						user.account,
-						now - 3600,
-					)?.n,
-				) >= 5
+				) >= 8
 			)
 				throw limit();
 			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);

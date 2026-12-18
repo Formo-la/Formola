@@ -10,6 +10,7 @@ import {
 	decode,
 	denied,
 	digest,
+	empty,
 	id,
 	invalid,
 	json,
@@ -17,6 +18,7 @@ import {
 	one,
 	post,
 	remote,
+	scheduledSweep,
 	seconds,
 	serve,
 	slot,
@@ -46,11 +48,13 @@ CREATE TABLE IF NOT EXISTS reports(link TEXT,reason TEXT,at INTEGER,PRIMARY KEY(
 CREATE TABLE IF NOT EXISTS blocked(account TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS audits(id TEXT PRIMARY KEY,code TEXT,at INTEGER);
 CREATE TABLE IF NOT EXISTS spend(owner TEXT,day INTEGER,n INTEGER,PRIMARY KEY(owner,day));
+CREATE TABLE IF NOT EXISTS retiring(handle TEXT PRIMARY KEY, until INTEGER);
 CREATE TABLE IF NOT EXISTS outage(id INTEGER PRIMARY KEY,at INTEGER);
 `;
 const report = S.Struct({ link: id, reason: S.Literals(["privacy", "abuse", "illegal", "spam"]) });
 const moderation = S.Struct({ link: id, action: S.Literals(["remove", "block", "dismiss"]) });
 const inventory = S.Union([S.Struct({ account: slot }), S.Struct({ handle: id })]);
+const retirement = S.Struct({ handle: id });
 const status = S.Struct({ op: slot, ref: id });
 const retained = 86400 * 30;
 function charge(sql: SqlStorage, key: string, t: number, max: number) {
@@ -77,6 +81,7 @@ function sweep(sql: SqlStorage, t: number) {
 			t - retained,
 		);
 	sql.exec("DELETE FROM dead WHERE removed<=?", t - retained);
+	sql.exec("DELETE FROM retiring WHERE until<=?", t);
 	sql.exec("DELETE FROM spend WHERE day<?", day(t));
 }
 function maintain(storage: DurableObjectStorage) {
@@ -163,6 +168,7 @@ function write(env: Env, storage: DurableObjectStorage, req: Request) {
 			}
 			if (
 				env.ENABLE !== "open" ||
+				one(sql, "SELECT 1 FROM retiring WHERE handle=? AND until>?", handle, now) ||
 				one(sql, "SELECT 1 FROM outage") ||
 				one(sql, "SELECT 1 FROM blocked WHERE account=?", account) ||
 				one(sql, "SELECT 1 FROM pages WHERE expires<=?", now - 86400)
@@ -248,6 +254,17 @@ function handler(req: Request, env: Env, storage: DurableObjectStorage) {
 				return json({ removed: true });
 			});
 		}
+		if (path === "/retire") {
+			const input = yield* decode(retirement, yield* body(req));
+			const started = yield* seconds;
+			return yield* atomic(storage, (sql) => {
+				const live = !!one(sql, "SELECT 1 FROM pages WHERE handle=?", input.handle);
+				// A permit could already have been consumed. Fence its final write
+				// past both the retirement deadline (15s) and permit lifetime (30s).
+				if (!live) sql.exec("INSERT OR REPLACE INTO retiring VALUES(?,?)", input.handle, started + 60);
+				return json({ live });
+			});
+		}
 		if (path === "/inventory") {
 			const input = yield* decode(inventory, yield* body(req));
 			return yield* attempt(() =>
@@ -282,13 +299,15 @@ function handler(req: Request, env: Env, storage: DurableObjectStorage) {
 				)
 			)
 				return yield* denied();
-			if (path === "/v1/queue")
+			if (path === "/v1/queue") {
+				yield* decode(empty, yield* body(req));
 				return yield* attempt(() =>
 					json({
 						reports: storage.sql.exec("SELECT * FROM reports ORDER BY at LIMIT 50").toArray(),
 						overdue: !!one(storage.sql, "SELECT 1 FROM outage"),
 					}),
 				);
+			}
 			const r = yield* decode(moderation, yield* body(req));
 			return yield* atomic(storage, (sql) => {
 				const item = one(sql, "SELECT ref,account FROM pages WHERE link=?", r.link);
@@ -343,6 +362,10 @@ export class Inventory extends WorkerEntrypoint<Env> {
 		const env = this.env;
 		return serve(
 			Effect.gen(function* () {
+				if (new URL(req.url).pathname === "/retire") {
+					const query = yield* decode(retirement, yield* body(req));
+					return yield* remote((signal) => db(env).fetch(post("retire", query, signal)));
+				}
 				if (new URL(req.url).pathname === "/remove") {
 					const query = yield* decode(emergency, yield* body(req));
 					return yield* remote((signal) => db(env).fetch(post("remove", query, signal)));
@@ -369,7 +392,11 @@ export default {
 			env.PUBLIC_ORIGIN === env.MANAGE_ORIGIN ||
 			(!view && !manage) ||
 			url.search ||
-			["cookie", "authorization", "x-formola-session"].some((header) => req.headers.has(header))
+			req.headers.has("cookie") ||
+			req.headers.has("authorization") ||
+			[...req.headers.keys()].some((header) => header.toLowerCase().startsWith("x-formola-")) ||
+			(view && req.headers.has("x-operator")) ||
+			(manage && req.headers.has("origin"))
 		)
 			return json({ error: "denied" }, 403);
 		const response = await serve(
@@ -386,6 +413,6 @@ export default {
 		return output;
 	},
 	scheduled(_event: ScheduledController, env: Env) {
-		return serve(remote((signal) => db(env).fetch(post("sweep", {}, signal)))).then(() => {});
+		return scheduledSweep(db(env));
 	},
 };

@@ -232,8 +232,28 @@ fn maximum_checkpoint_is_paged_in_both_directions() {
         assert_eq!(h["total"], 512);
         assert_eq!(raw, page);
     }
+    let recovery = issue(&mut db, &workspace(), "recovery", 265).unwrap();
+    let mut index = 0;
+    for i in 0..64_u64 {
+        let body = pack(json!({"gen":1, "index":index, "slot":"ef".repeat(16)}), &[]);
+        let output = request(&mut db, "recovery", &body, "", &recovery, 266 + 2 * i).unwrap();
+        let (h, raw) = unpack(&output);
+        let frames = h["frames"].as_array().unwrap();
+        assert_eq!(h["total"], 511);
+        assert_eq!(h["index"], index);
+        for metadata in frames {
+            index += 1;
+            assert_eq!(metadata["id"], format!("{index:032x}"));
+            assert_eq!(
+                metadata["kind"],
+                if index == 1 { "descriptor" } else { "archive" }
+            );
+        }
+        assert_eq!(raw, &page[..frames.len() * 65536]);
+    }
+    assert_eq!(index, 511);
     println!(
-        "512-frame checkpoint: {rows} rows, {bytes} value bytes, {} ms for stage, publish and read",
+        "512-frame checkpoint: {rows} rows, {bytes} value bytes, {} ms for stage, publish, read and recovery",
         begin.elapsed().as_millis()
     );
     assert_eq!(
@@ -242,9 +262,9 @@ fn maximum_checkpoint_is_paged_in_both_directions() {
             "pause",
             json!({"gen":1,"head":0,"prev":digest,"cut":"09".repeat(16)}),
             &[],
-            300
+            420
         ),
-        Err(Fault::Rate(86100))
+        Err(Fault::Rate(85980))
     );
     send(
         &mut db,
@@ -254,4 +274,89 @@ fn maximum_checkpoint_is_paged_in_both_directions() {
         86401,
     )
     .unwrap();
+}
+
+#[test]
+fn retirement_must_name_the_current_generation() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    assert_eq!(
+        send(&mut db, "retire", json!({"gen":2}), &[], 4),
+        Err(Fault::Stale)
+    );
+    send(&mut db, "head", json!({"gen":1}), &[], 5).unwrap();
+}
+
+#[test]
+fn recovery_cannot_claim_an_enrolled_slot() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let key = issue(&mut db, &workspace(), "recovery", 20).unwrap();
+    let input = pack(json!({"gen":1,"index":0}), &[]);
+    assert_eq!(
+        request(&mut db, "recovery", &input, "", &key, 21).err(),
+        Some(Fault::Denied)
+    );
+}
+
+#[test]
+fn append_rejects_null_stage_field() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let append = input("append");
+    let (mut h, d) = unpack(&append);
+    h["frames"][0]["kind"] = Value::Null;
+    assert_eq!(send(&mut db, "append", h, d, 4).err(), Some(Fault::Invalid));
+}
+
+#[test]
+fn store_version_protects_operator_and_mailbox_paths() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    db.execute_batch("UPDATE records SET value=CAST(json_set(CAST(value AS TEXT),'$.format',2) AS BLOB) WHERE key='state'").unwrap();
+    assert_eq!(
+        issue(&mut db, &workspace(), "recovery", 10).err(),
+        Some(Fault::Version)
+    );
+    let h = pack(json!({"index":0}), &[]);
+    assert_eq!(
+        request(&mut db, "invite", &h, &bearer(), &"66".repeat(32), 10).err(),
+        Some(Fault::Version)
+    );
+}
+
+#[test]
+fn only_named_fields_define_wire_records() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let command = |n| {
+        let data = json!([1, workspace(), OWNER, n]).to_string();
+        [
+            (data.len() as u32).to_be_bytes().as_slice(),
+            data.as_bytes(),
+        ]
+        .concat()
+    };
+    let mut failures = Vec::new();
+    for (op, n) in [("head", 1), ("invite", 0)] {
+        let ticket = if op == "invite" {
+            "aa".repeat(32)
+        } else {
+            String::new()
+        };
+        if request(&mut db, op, &command(n), &bearer(), &ticket, 5) != Err(Fault::Invalid) {
+            failures.push(op);
+        }
+    }
+    let append = input("append");
+    let (mut h, d) = unpack(&append);
+    let f = &h["frames"][0];
+    h["frames"][0] = json!([f["id"], f["size"], f["digest"]]);
+    if send(&mut db, "append", h, d, 6) != Err(Fault::Invalid) {
+        failures.push("frame");
+    }
+    assert!(
+        failures.is_empty(),
+        "unexpected positional records: {failures:?}"
+    );
 }

@@ -7,10 +7,31 @@ from pathlib import Path
 
 base = Path(__file__).resolve().parent
 projects = {
-    "accounts": ("Directory", ["ACL", "COPIES"]),
-    "relay": ("Workspace", ["ACCOUNTS"]),
-    "publication": ("Publications", ["CONSENT"]),
+    "accounts": ("Directory", {"ACL": ("relay", "Acl"), "COPIES": ("publication", "Inventory")},
+                 ("CLIENT_ID", "CLIENT_SECRET", "CALLBACK", "APP_ORIGIN"), {"ADMISSION": "closed"}),
+    "relay": ("Workspace", {"ACCOUNTS": ("accounts", "Gate")}, (), {}),
+    "publication": ("Publications", {"CONSENT": ("relay", "Consume")}, ("OPERATOR_DIGEST",),
+                    {"ENABLE": "closed", "PUBLIC_ORIGIN": "https://public.invalid",
+                     "MANAGE_ORIGIN": "https://publish.invalid"}),
 }
+
+
+def validate_bindings(project, cfg):
+    cls, services, secrets, settings = projects[project]
+    name = f"formola-{project}-staging"
+    expected = {
+        "DB": {"type": "durable-object", "worker": name, "exportName": cls},
+        **{k: {"type": "worker", "worker": f"formola-{target}-staging", "exportName": entry}
+           for k, (target, entry) in services.items()},
+        **{k: {"type": "secret"} for k in secrets},
+        **{k: {"type": "text", "value": value} for k, value in settings.items()},
+    }
+    scheduled = [] if project == "relay" else [{"type": "scheduled", "schedule": "17 * * * *"}]
+    # Do not render an unexpected binding. It could contain literal credentials.
+    if cfg["name"] != name or cfg["env"] != expected or cfg.get("triggers", []) != scheduled:
+        raise RuntimeError("unexpected staging bindings or triggers")
+    if cfg["exports"][cls] != {"type": "durable-object", "storage": "sqlite"}:
+        raise RuntimeError("unexpected staging object")
 
 
 def reject(folder, command, reason):
@@ -24,24 +45,17 @@ def reject(folder, command, reason):
 
 def audit(project):
     folder = base / project
-    cls, services = projects[project]
+    if not __debug__:
+        raise RuntimeError("assertions disabled")
     build = folder / ".cloudflare/output/v1"
     worker = build / "workers/default"
     context = json.loads((build / "config.json").read_text())
     assert context["buildContext"]["mode"] == "staging"
     assert context["producer"]["version"] == "2.2.0"
     cfg = json.loads((worker / "worker.config.json").read_text())
-    assert cfg["name"] == f"formola-{project}-staging"
+    validate_bindings(project, cfg)
     assert cfg["observability"]["enabled"] is False and cfg["logpush"] is False
     assert cfg["compatibilityDate"] == "2026-12-16"
-    assert cfg["exports"][cls] == {"type": "durable-object", "storage": "sqlite"}
-    env = cfg["env"]
-    assert env["DB"]["worker"] == cfg["name"] and env["DB"]["exportName"] == cls
-    assert sorted(key for key, v in env.items() if v["type"] == "worker") == sorted(services)
-    assert all(env[name]["worker"].endswith("-staging") for name in services)
-    assert all(v == {"type": "secret"} for v in env.values() if v["type"] == "secret")
-    if project != "relay":
-        assert env["ADMISSION" if project == "accounts" else "ENABLE"]["value"] == "closed"
     generated = (folder / ".cloudflare/types/index.d.ts").read_text()
     assert "InferEnv<__WorkerConfig>" in generated and "InferDurableNamespaces<__WorkerConfig>" in generated
     digest = hashlib.sha256()
@@ -63,7 +77,5 @@ def audit(project):
 
 
 if __name__ == "__main__":
-    if not __debug__:
-        raise RuntimeError("assertions disabled")
     for package in projects:
         audit(package)

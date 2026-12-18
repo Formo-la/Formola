@@ -26,7 +26,7 @@ import {
 	token,
 } from "../../boundary";
 import { acl, claim, identity, permit } from "../../host-schema";
-import { execute, initSync } from "./generated/relay";
+import { debit, execute, initSync } from "./generated/relay";
 import module from "./generated/relay_bg.wasm";
 
 interface Env {
@@ -78,7 +78,9 @@ function decodeAcl(sql: SqlStorage) {
 	if (!checkSQL(sql)) return null;
 	const row = one(sql, "SELECT value FROM records WHERE key='state'");
 	if (!row || !(row.value instanceof ArrayBuffer)) return null;
-	return S.decodeUnknownSync(acl)(JSON.parse(new TextDecoder().decode(row.value)));
+	const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(row.value));
+	if (raw.format !== 1) throw denied();
+	return S.decodeUnknownSync(acl)(raw);
 }
 const consumeSchema = S.Struct({
 	permit: id,
@@ -88,6 +90,10 @@ const consumeSchema = S.Struct({
 	policy: slot,
 	issued: S.Finite,
 });
+function charge(sql: SqlStorage, device: string, operation: string, now: number, removed = 0) {
+	const retryAfter = debit(device, operation, removed, now, adapter(sql));
+	if (retryAfter) throw new Reject({ status: 429, code: "throttled", retryAfter });
+}
 function policyAction(
 	sql: SqlStorage,
 	verb: string,
@@ -115,7 +121,8 @@ function policyAction(
 		if (input.slot !== state.owner || !slotProof(input.slot)) throw denied();
 		if ((current?.revision ?? null) !== input.expected || input.expected === input.revision)
 			throw stale();
-		sql.exec("DELETE FROM permits");
+		const removed = sql.exec("DELETE FROM permits").rowsWritten;
+		charge(sql, input.slot, "policy", now, removed);
 		sql.exec(
 			"INSERT OR REPLACE INTO policy VALUES(1,?,?,?)",
 			input.revision,
@@ -133,6 +140,7 @@ function policyAction(
 	)
 		throw denied();
 	if (!Number.isSafeInteger(input.edition) || input.edition < 0) throw invalid();
+	let removed = 0;
 	const last = one(sql, "SELECT * FROM operations WHERE op=?", input.op);
 	const fingerprint = JSON.stringify(input);
 	if (last) {
@@ -143,15 +151,21 @@ function policyAction(
 		if (
 			timestamp < now - 300 ||
 			timestamp > now + 30 ||
-			(input.edition === 0 && (referenceTime < now - 86400 || referenceTime > now + 30))
+			(input.edition === 0 && (referenceTime < now - 300 || referenceTime > now + 30))
 		)
 			throw stale();
-		sql.exec("DELETE FROM operations WHERE started<=?", now - 86400);
-		if (Number(one(sql, "SELECT COUNT(*) n FROM operations")?.n) >= 120) throw limit();
+		removed += sql.exec("DELETE FROM operations WHERE started<=?", now - 86400).rowsWritten;
+		if (
+			Number(one(sql, "SELECT COUNT(*) n FROM operations")?.n) >=
+			(input.action === "withdraw" ? 120 : 100)
+		)
+			throw limit();
 		sql.exec("INSERT INTO operations VALUES(?,?,?)", input.op, now, fingerprint);
 	}
-	sql.exec("DELETE FROM permits WHERE issued<=?", now - 30);
-	if (Number(one(sql, "SELECT COUNT(*) n FROM permits")?.n) >= 32) throw limit();
+	removed += sql.exec("DELETE FROM permits WHERE issued<=?", now - 30).rowsWritten;
+	charge(sql, input.slot, input.action === "withdraw" ? "withdraw" : "permit", now, removed);
+	if (Number(one(sql, "SELECT COUNT(*) n FROM permits")?.n) >= (input.action === "withdraw" ? 32 : 24))
+		throw limit();
 	sql.exec(
 		"INSERT INTO permits VALUES(?,?,?,?,?,?,?,?,?,?,?)",
 		key,
@@ -202,6 +216,7 @@ function consume(env: Env, storage: DurableObjectStorage, req: Request) {
 			const current = one(sql, "SELECT * FROM permits WHERE permit=?", key);
 			if (
 				!current ||
+				now >= verify.deadline ||
 				!state ||
 				state.pending ||
 				state.retired ||
@@ -217,6 +232,7 @@ function consume(env: Env, storage: DurableObjectStorage, req: Request) {
 				input.projection !== current.projection
 			)
 				throw denied();
+			charge(sql, ticket.device, input.action === "withdraw" ? "consume-withdraw" : "consume", now);
 			sql.exec("DELETE FROM permits WHERE permit=?", key);
 			return json({
 				account: ticket.account,
@@ -282,10 +298,10 @@ function transfer(env: Env, req: Request) {
 		if (b.length < 4) return yield* invalid();
 		const n = new DataView(b.buffer, b.byteOffset).getUint32(0);
 		if (n > 32768 || b.length < n + 4) return yield* invalid();
-		const meta = yield* parse(b.slice(4, 4 + n));
+		const meta = yield* parse(b.subarray(4, 4 + n));
 		const { handle } = yield* S.decodeUnknownEffect(request)(meta).pipe(Effect.mapError(invalid));
 		const initial =
-			op === "activate"
+			op === "activate" || op === "retire"
 				? yield* S.decodeUnknownEffect(S.Struct({ slot }))(meta).pipe(Effect.mapError(invalid))
 				: undefined;
 		const auth = yield* authenticate(env, req, handle, op, initial?.slot);
@@ -391,7 +407,8 @@ function route(req: Request, storage: DurableObjectStorage, env: Env) {
 				const error = JSON.parse(new TextDecoder().decode(output.slice(2)));
 				throw new Reject({ status, code: error.error, retryAfter: error.retryAfter });
 			}
-			return new Response(output.slice(2), { headers });
+			if (op === "transition" || op === "retire") sql.exec("DELETE FROM permits");
+			return new Response(output.subarray(2), { headers });
 		});
 	});
 }
