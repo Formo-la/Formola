@@ -270,12 +270,25 @@ fn filters(q: &Selection, p: &Value, stream: bool) -> (String, Vec<Param>) {
     }
     (predicate, args)
 }
-fn counts(db: &Connection, q: &Selection, predicate: &str, args: &[Param]) -> Result<[usize; 6]> {
+fn counts(
+    db: &Connection,
+    q: &Selection,
+    predicate: &str,
+    args: &[Param],
+    label: bool,
+) -> Result<[usize; 6]> {
     let mut values = [0; 6];
     let sql = if args.is_empty() && !q.trash {
         "SELECT status,n FROM totals".to_owned()
     } else {
-        format!("SELECT status,count(*) FROM issues WHERE {predicate} GROUP BY status")
+        // For a label visit matching IDs, not every active status entry.
+        // Leave page selection on the ordered index so LIMIT can stop early.
+        let index = if label {
+            "INDEXED BY sqlite_autoindex_issues_1"
+        } else {
+            ""
+        };
+        format!("SELECT status,count(*) FROM issues {index} WHERE {predicate} GROUP BY status")
     };
     let mut stmt = db.prepare_cached(&sql)?;
     let mut rows = stmt.query(params_from_iter(args))?;
@@ -449,7 +462,7 @@ fn list(
         }
         return Ok(result);
     }
-    let counts = counts(db, &q, &predicate, &args)?;
+    let counts = counts(db, &q, &predicate, &args, p.get("label").is_some())?;
     let total = counts.iter().sum();
     let mut w = Window {
         total,

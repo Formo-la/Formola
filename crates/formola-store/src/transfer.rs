@@ -53,7 +53,13 @@ fn copy_database(src: &Connection, dest: &Path) -> Result<()> {
     let mut out = sql::open(tmp.path(), true)?;
     let started = Instant::now();
     {
-        let backup = Backup::new(src, &mut out)?;
+        // Keep a single WAL snapshot across steps. Without this transaction a
+        // racing writer can restart the copy at page one on every step.
+        let snapshot = src.unchecked_transaction()?;
+        snapshot.query_row("SELECT generation FROM metadata WHERE id=1", [], |row| {
+            row.get::<_, u64>(0)
+        })?;
+        let backup = Backup::new(&snapshot, &mut out)?;
         loop {
             if started.elapsed() > Duration::from_secs(30) {
                 return Err(Error::new("timeout"));

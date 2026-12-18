@@ -69,6 +69,7 @@ def exercise(home, size, measure_idle):
         result["plans"] = {key: [row[-1] for row in connection.execute("EXPLAIN QUERY PLAN "+stmt)] for key, stmt in [
             ("first", "SELECT id,terms,seq FROM issues WHERE live=1 AND status='todo' ORDER BY seq DESC,id LIMIT 50"),
             ("seek", "SELECT id,terms,seq FROM issues WHERE live=1 AND status='todo' AND seq<=41 AND (seq<41 OR id>'x') ORDER BY seq DESC,id LIMIT 100"),
+            ("label", "SELECT status,count(*) FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE live=1 AND id IN (SELECT issue FROM labels WHERE label='label-03') GROUP BY status"),
             ("count", "SELECT id,terms,status FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE live=1 AND id>'x' ORDER BY id"),
             ("history", "SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')='x' ORDER BY id DESC LIMIT 100"),
         ]}
@@ -77,7 +78,14 @@ def exercise(home, size, measure_idle):
 
     def call(*args):
         start = time.monotonic_ns()
-        response = json.loads(sp.check_output([BIN,*args,"--json"],env=env,timeout=1800))["result"]
+        result = sp.run([BIN,*args,"--json"],env=env,timeout=1800,capture_output=True)
+        packet = json.loads(result.stdout)
+        if result.returncode:
+            print(json.dumps(dict(operation=args[1],exit=result.returncode,
+                                  error=packet["error"]["code"],
+                                  elapsed_us=(time.monotonic_ns()-start)//1000)),flush=True)
+            raise RuntimeError("capacity command failed")
+        response = packet["result"]
         return response, (time.monotonic_ns()-start)//1000
 
     if measure_idle:
