@@ -103,19 +103,18 @@ pub(super) fn edit(
     }
     let issue = p["issue"].as_str();
     let mut selected = issue.into_iter().collect::<BTreeSet<_>>();
-    if matches!(method, "issue.create" | "comment.create") {
-        if let Some(id) = p[if method == "issue.create" {
+    if matches!(method, "issue.create" | "comment.create")
+        && let Some(id) = p[if method == "issue.create" {
             "issue"
         } else {
             "comment"
         }]
         .as_str()
-        {
-            selected.insert(id);
-            for kind in ["comment", "retired"] {
-                if let Some(r) = lookup(db, kind, id)? {
-                    rows.push(r)
-                }
+    {
+        selected.insert(id);
+        for kind in ["comment", "retired"] {
+            if let Some(r) = lookup(db, kind, id)? {
+                rows.push(r)
             }
         }
     }
