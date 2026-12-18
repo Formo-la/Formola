@@ -130,6 +130,7 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
 /// its transaction's durable generation, including reads after a competing write.
 pub struct Workspace {
     conn: Connection,
+    seek: std::cell::RefCell<Option<pages::Seek>>,
     _lease: File,
     identity: sql::Identity,
     path: PathBuf,
@@ -159,6 +160,15 @@ impl Workspace {
     }
 
     fn install(path: &Path, state: State, sealed: Option<&[u8]>) -> Result<Self> {
+        Self::stage(path, state, sealed, |_| Ok(()))
+    }
+
+    fn stage(
+        path: &Path,
+        state: State,
+        sealed: Option<&[u8]>,
+        populate: impl FnOnce(&mut Connection) -> Result<()>,
+    ) -> Result<Self> {
         state.validate()?;
         let guard = sql::lease(path, true, ".lease")?;
         if path.try_exists()? {
@@ -169,6 +179,7 @@ impl Workspace {
         let mut conn = sql::open(staged.path(), true)?;
         let location = sql::anchor_for(path, staged.path())?;
         sql::init(&mut conn, &state, &location, sql::VERSION, sealed)?;
+        populate(&mut conn)?;
         sql::integrity(&conn)?;
         transfer::finish(conn)?;
         staged.as_file().sync_all()?;
@@ -201,6 +212,7 @@ impl Workspace {
         identity.floor.publish(generation)?;
         Ok(Self {
             conn,
+            seek: Default::default(),
             _lease: lease,
             identity,
             path: path.canonicalize()?,
@@ -231,6 +243,17 @@ impl Workspace {
         &self.prefix
     }
 
+    /// A local invalidation hint for trusted brokers. Compare only within
+    /// the same open handle. A generation is never an authorization credential.
+    pub fn generation(&self) -> Result<u64> {
+        self.read(|db, _| {
+            Ok(
+                db.query_row("SELECT generation FROM metadata WHERE id=1", [], |r| {
+                    r.get(0)
+                })?,
+            )
+        })
+    }
     pub fn capabilities(&mut self) -> Result<Value> {
         self.read(|db,s|{
             let id=&self.identity;
@@ -310,7 +333,7 @@ impl Workspace {
         let c = Context::local(&random(), clock()?);
         let (mut value, name) = self.read(|db, h| {
             Ok((
-                pages::query(db, h, &c, method, p, cancel)?,
+                pages::query(db, h, &c, method, p, cancel, &self.seek)?,
                 h.name().to_owned(),
             ))
         })?;
@@ -383,7 +406,7 @@ impl Workspace {
         };
         sql::consistent(&tx)?;
         if matches!(source, Source::Local)
-            && let Some((mut receipt, changed)) = pages::edit(&tx, &ctx, method, p)?
+            && let Some((mut receipt, changed, name)) = pages::edit(&tx, &ctx, method, p)?
         {
             check_cancel(cancel)?;
             sql::commit(tx)?;
@@ -391,6 +414,7 @@ impl Workspace {
                 .floor
                 .publish(generation + u64::from(changed))?;
             receipt["durability"] = json!("local");
+            self.name = name;
             return Ok(receipt);
         }
         let mut s = sql::load(&tx)?;

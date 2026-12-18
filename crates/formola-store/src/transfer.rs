@@ -89,9 +89,33 @@ impl Workspace {
         let tx = conn.transaction()?;
         sql::inspect(&tx)?;
         sql::integrity(&tx)?;
-        let state = sql::load(&tx)?;
-        tx.commit()?;
-        Self::fork(path, &state)
+        let local = tx
+            .prepare("SELECT * FROM records WHERE kind='local' AND id='0'")?
+            .query([])?
+            .next()?
+            .map(pages::record)
+            .transpose()?
+            .ok_or_else(Error::storage)?;
+        let suffix = Uuid::new_v4().simple().to_string()[..12].to_ascii_uppercase();
+        let fresh = State::new(&random(), "Recovery", &random(), &random(), &random())?;
+        let (mut recovery, state) =
+            formola_core::rows::Recovery::start(local, fresh, &suffix, clock()?)?;
+        Self::stage(path, state, None, |dest| {
+            let out = dest.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+            let mut source=tx.prepare("SELECT * FROM records WHERE kind IN ('issue','comment','person','history','retired') ORDER BY kind,id")?;
+            let mut rows = source.query([])?;
+            while let Some(raw) = rows.next()? {
+                let mut row = pages::record(raw)?;
+                if let Some(issue) = recovery.transfer(&mut row)? {
+                    sql::index(&out, issue, &row.id, true)?;
+                }
+                let digest = sql::checksum(&row.kind, &row.id, &row.data);
+                out.prepare_cached("INSERT INTO records VALUES(?,?,?,?)")?
+                    .execute(params![row.kind, row.id, row.data, digest])?;
+            }
+            sql::clean(&out)?;
+            sql::commit(out)
+        })
     }
 
     /// Stream a consistent portable snapshot to a new file. Includes Trash.

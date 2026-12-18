@@ -749,3 +749,67 @@ impl Audit {
         Ok(None)
     }
 }
+
+/// Stream a verified, immutable native backup into a new local identity.
+/// Only these portable collections may cross. The installation must verify
+/// the complete destination before exposing it.
+pub struct Recovery {
+    prefix: String,
+    incarnation: String,
+    now: u64,
+    current: Option<Record>,
+}
+impl Recovery {
+    pub fn start(
+        local: StorageRow,
+        mut destination: State,
+        suffix: &str,
+        now: u64,
+    ) -> Result<(Self, State)> {
+        check(
+            local.kind == "local"
+                && local.id == "0"
+                && destination.head == 0
+                && !destination.shared
+                && destination.people.len() == 1,
+        )?;
+        let from: Local = local.decode()?;
+        check(
+            from.workspace != destination.workspace && from.incarnation != destination.incarnation,
+        )?;
+        destination.head = from.head;
+        destination.name = from.name;
+        destination.settings = from.settings;
+        destination.sample = from.sample;
+        destination.imported_policies = from.imported_policies;
+        let state =
+            destination.finish_import(suffix, &from.prefix, from.issued, BTreeSet::new())?;
+        Ok((
+            Self {
+                prefix: state.prefix.clone(),
+                incarnation: state.incarnation.clone(),
+                now,
+                current: None,
+            },
+            state,
+        ))
+    }
+    pub fn transfer(&mut self, row: &mut StorageRow) -> Result<Option<IndexedIssue<'_>>> {
+        match row.kind.as_str() {
+            "person" | "issue" | "comment" => {
+                let mut value: Record = row.decode()?;
+                check(!value.key.starts_with(&self.prefix))?;
+                value.revision = derive_id(&self.incarnation, &value.id);
+                value.deleted_at = (value.deleted() && !value.live()).then_some(self.now);
+                row.data = serde_json::to_vec(&value).map_err(|_| INVALID)?;
+                if row.kind == "issue" {
+                    return Ok(Some(State::project(self.current.insert(value))?));
+                }
+            }
+            "retired" => check(!row.decode::<String>()?.starts_with(&self.prefix))?,
+            "history" => {}
+            _ => return Err(INVALID),
+        }
+        Ok(None)
+    }
+}

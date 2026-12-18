@@ -384,7 +384,7 @@ pub(crate) fn load(db: &Connection) -> Result<State> {
     Ok(s)
 }
 
-fn index(
+pub(super) fn index(
     db: &Connection,
     issue: formola_core::rows::IndexedIssue<'_>,
     id: &str,

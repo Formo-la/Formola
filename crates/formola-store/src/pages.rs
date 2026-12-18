@@ -55,8 +55,11 @@ pub(super) fn header(db: &Connection) -> Result<Segment> {
     Ok(h)
 }
 pub(super) fn due(db: &Connection, now: u64) -> Result<bool> {
-    let mut stmt=db.prepare("SELECT * FROM records INDEXED BY tombstones WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') IS NOT NULL ELSE 0 END")?;
-    let mut r = stmt.query([])?;
+    let Some(cutoff) = formola_core::Segment::retention_cutoff(now) else {
+        return Ok(false);
+    };
+    let mut stmt=db.prepare("SELECT * FROM records INDEXED BY tombstones WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') END <= ?")?;
+    let mut r = stmt.query([cutoff])?;
     while let Some(row) = r.next()? {
         let mut rows = base(db)?;
         rows.push(record(row)?);
@@ -82,27 +85,72 @@ pub(super) fn edit(
     c: &Context,
     method: &str,
     p: &Value,
-) -> Result<Option<(Value, bool)>> {
-    if !matches!(method, "issue.create" | "issue.update" | "issue.resolve")
-        || p.get("source").is_some()
-        || p["fields"].get("parent").is_some()
+) -> Result<Option<(Value, bool, String)>> {
+    // Cycle settings depend on all assignments including hidden alternatives.
+    if method == "workspace.update" && p["patch"].get("cycles").is_some()
         || db.prepare_cached("SELECT 1 FROM sync_record")?.exists([])?
     {
         return Ok(None);
     }
     let mut rows = base(db)?;
     people(db, &mut rows)?;
-    for (kind, key) in [
-        ("issue", "issue"),
-        ("retired", "issue"),
-        ("comment", "issue"),
-        ("event", "op"),
-        ("receipt", "op"),
-    ] {
-        if let Some(id) = p[key].as_str()
-            && let Some(r) = lookup(db, kind, id)?
+    if let Some(op) = p["op"].as_str() {
+        for kind in ["event", "receipt"] {
+            if let Some(row) = lookup(db, kind, op)? {
+                rows.push(row)
+            }
+        }
+    }
+    let issue = p["issue"].as_str();
+    let mut selected = issue.into_iter().collect::<BTreeSet<_>>();
+    if matches!(method, "issue.create" | "comment.create") {
+        if let Some(id) = p[if method == "issue.create" {
+            "issue"
+        } else {
+            "comment"
+        }]
+        .as_str()
         {
-            rows.push(r)
+            selected.insert(id);
+            for kind in ["comment", "retired"] {
+                if let Some(r) = lookup(db, kind, id)? {
+                    rows.push(r)
+                }
+            }
+        }
+    }
+    match method {
+        "issue.delete" | "issue.restore" => {
+            if let Some(id) = issue {
+                scope(db, &mut rows, id, method == "issue.restore")?;
+            }
+        }
+        _ => {
+            if method == "issue.create" {
+                selected.extend(p["source"]["issue"].as_str());
+                selected.extend(p["fields"]["parent"].as_str());
+            } else if method == "plan.move" {
+                selected.extend(p["parent"].as_str());
+                selected.extend(
+                    p["rewrite"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v["issue"].as_str()),
+                );
+            } else if method.starts_with("comment.") {
+                let target = if method == "comment.create" {
+                    p["replyTo"].as_str().filter(|id| p["comment"] != *id)
+                } else {
+                    p["comment"].as_str()
+                };
+                if let Some(id) = target
+                    && let Some(r) = lookup(db, "comment", id)?
+                {
+                    rows.push(r)
+                }
+            }
+            issues(db, &mut rows, selected.into_iter().map(String::from), false)?;
         }
     }
     let mut segment = decode(rows)?;
@@ -121,7 +169,7 @@ pub(super) fn edit(
             true,
         )?;
     }
-    Ok(Some((receipt, changed)))
+    Ok(Some((receipt, changed, segment.name().to_owned())))
 }
 
 // A summary needs the whole ancestor chain for deterministic cycle breaking,
@@ -159,6 +207,33 @@ fn issues(
         }
     }
     Ok(())
+}
+
+fn comments(db: &Connection, rows: &mut Vec<StorageRow>, id: &str) -> Result<()> {
+    let mut stmt=db.prepare_cached("SELECT * FROM records WHERE kind='comment' AND json_extract(CAST(payload AS TEXT),'$.issue')=?")?;
+    let mut data = stmt.query([id])?;
+    while let Some(r) = data.next()? {
+        rows.push(record(r)?)
+    }
+    Ok(())
+}
+fn scope(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, restore: bool) -> Result<()> {
+    // Include all possible descendants (also suppressed edges) or all members
+    // of the original deletion group. The reducer computes the exact scope.
+    let sql = if restore {
+        "SELECT id FROM records WHERE kind='issue' AND json_extract(CAST(payload AS TEXT),'$.group')=(SELECT json_extract(CAST(payload AS TEXT),'$.group') FROM records WHERE kind='issue' AND id=?)"
+    } else {
+        "WITH RECURSIVE plan(id) AS (SELECT ? UNION SELECT issues.id FROM issues JOIN plan ON issues.parent=plan.id) SELECT id FROM plan"
+    };
+    let mut stmt = db.prepare_cached(sql)?;
+    let mut ids = stmt
+        .query_map([id], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<BTreeSet<_>>>()?;
+    ids.insert(id.to_owned());
+    for key in &ids {
+        comments(db, rows, key)?;
+    }
+    issues(db, rows, ids.into_iter(), false)
 }
 
 fn filters(q: &Selection, p: &Value) -> (String, Vec<Param>) {
@@ -206,15 +281,27 @@ fn counts(db: &Connection, q: &Selection, predicate: &str, args: &[Param]) -> Re
     }
     Ok(values)
 }
+// One position only, bound to the validated opaque token. Arbitrary jumps,
+// interleaved cursors and other processes always have the offset fallback.
+pub(super) struct Seek {
+    token: String,
+    group: Option<String>,
+    sequence: i64,
+    id: String,
+    end: usize,
+}
+type Hint = std::cell::RefCell<Option<Seek>>;
 fn candidates(
     db: &Connection,
     q: &Selection,
-    predicate: &str,
-    args: &[Param],
+    filters: (&str, &[Param]),
     w: &mut Window,
     start: usize,
     counts: &[usize; 6],
+    seek: &mut Option<Seek>,
 ) -> Result<()> {
+    let (predicate, args) = filters;
+    let prior = seek.take();
     let order = if q.by_key {
         "substr(human_key,1,instr(human_key,'-')-1),cast(substr(human_key,instr(human_key,'-')+1) as integer),id"
     } else {
@@ -249,8 +336,21 @@ fn candidates(
             continue;
         }
         let take = left.min(n - skip);
+        let mut after = "";
+        if skip > 0
+            && let Some(h) = &prior
+            && h.group.as_deref() == group
+        {
+            bind.extend([
+                Param::Integer(h.sequence),
+                Param::Integer(h.sequence),
+                Param::Text(h.id.clone()),
+            ]);
+            after = " AND seq<=? AND (seq<? OR id>?)";
+            skip = 0;
+        }
         bind.extend([Param::Integer(take as i64), Param::Integer(skip as i64)]);
-        let mut stmt=db.prepare_cached(&format!("SELECT id,terms FROM issues WHERE {predicate} AND {status} ORDER BY {order} LIMIT ? OFFSET ?"))?;
+        let mut stmt=db.prepare_cached(&format!("SELECT id,terms,seq FROM issues WHERE {predicate} AND {status}{after} ORDER BY {order} LIMIT ? OFFSET ?"))?;
         let mut rows = stmt.query(params_from_iter(bind))?;
         for _ in 0..take {
             let row = rows.next()?.ok_or_else(Error::storage)?;
@@ -258,6 +358,15 @@ fn candidates(
                 w.ids.push((offset, row.get(0)?))
             }
             offset += 1;
+            if !q.by_key && start + offset == w.end {
+                *seek = Some(Seek {
+                    token: String::new(),
+                    group: group.map(str::to_owned),
+                    sequence: row.get(2)?,
+                    id: row.get(0)?,
+                    end: w.end,
+                })
+            }
         }
         skip = 0;
         left -= take;
@@ -274,6 +383,7 @@ fn list(
     method: &str,
     p: &Value,
     cancel: &dyn Fn() -> bool,
+    hint: &Hint,
 ) -> Result<Value> {
     let q = h.selection(c, method, p)?;
     let (predicate, args) = filters(&q, p);
@@ -323,13 +433,32 @@ fn list(
         return Err(Error::new("cursor_reset"));
     }
     w.end = total.min(start.saturating_add(n));
-    candidates(db, &q, &predicate, &args, &mut w, start, &counts)?;
-    if w.ids.is_empty() {
-        return Ok(h.list(c, method, p, &w)?);
+    let mut position = hint
+        .take()
+        .filter(|h| !q.by_key && h.end == start && p["cursor"] == h.token);
+    candidates(
+        db,
+        &q,
+        (&predicate, &args),
+        &mut w,
+        start,
+        &counts,
+        &mut position,
+    )?;
+    let page = if w.ids.is_empty() {
+        h.list(c, method, p, &w)?
+    } else {
+        let mut rows = base(db)?;
+        issues(db, &mut rows, w.ids.iter().map(|(_, id)| id.clone()), false)?;
+        decode(rows)?.list(c, method, p, &w)?
+    };
+    if let Some(mut last) = position
+        && let Some(next) = page["next"].as_str()
+    {
+        last.token = next.into();
+        hint.replace(Some(last));
     }
-    let mut rows = base(db)?;
-    issues(db, &mut rows, w.ids.iter().map(|(_, id)| id.clone()), false)?;
-    Ok(decode(rows)?.list(c, method, p, &w)?)
+    Ok(page)
 }
 
 pub(super) fn query(
@@ -339,11 +468,12 @@ pub(super) fn query(
     method: &str,
     p: &Value,
     cancel: &dyn Fn() -> bool,
+    hint: &Hint,
 ) -> Result<Value> {
     let mut rows = base(db)?;
     let mut len = 0;
     match method {
-        "issue.list" | "issue.count" => return list(db, h, c, method, p, cancel),
+        "issue.list" | "issue.count" => return list(db, h, c, method, p, cancel, hint),
         "workspace.status" => len = history_len(db)?,
         "workspace.settings" => {}
         "people.list" | "person.alternatives" => people(db, &mut rows)?,
@@ -372,7 +502,21 @@ pub(super) fn query(
                 n += 1;
             }
         }
-        "issue.get" | "issue.history" | "issue.alternatives" | "plan.list" => {
+        "comment.alternatives" => {
+            if let Some(id) = p["comment"].as_str()
+                && let Some(r) = lookup(db, "comment", id)?
+            {
+                let parent:String=db.prepare_cached("SELECT json_extract(CAST(payload AS TEXT),'$.issue') FROM records WHERE kind='comment' AND id=?")?.query_row([id],|r|r.get(0))?;
+                rows.push(r);
+                issues(db, &mut rows, std::iter::once(parent), false)?;
+            }
+        }
+        "comment.list"
+        | "issue.deletePreview"
+        | "issue.get"
+        | "issue.history"
+        | "issue.alternatives"
+        | "plan.list" => {
             let id = if let Some(key) = p["key"].as_str() {
                 db.prepare_cached("SELECT id FROM issues WHERE human_key=?")?
                     .query_row([key], |r| r.get::<_, String>(0))
@@ -381,12 +525,19 @@ pub(super) fn query(
                 p["issue"].as_str().map(String::from)
             };
             if let Some(id) = id {
-                issues(
-                    db,
-                    &mut rows,
-                    std::iter::once(id.clone()),
-                    matches!(method, "issue.get" | "plan.list"),
-                )?;
+                if method == "issue.deletePreview" {
+                    scope(db, &mut rows, &id, p["action"] == "restore")?;
+                } else {
+                    issues(
+                        db,
+                        &mut rows,
+                        std::iter::once(id.clone()),
+                        matches!(method, "issue.get" | "plan.list"),
+                    )?;
+                    if method == "comment.list" {
+                        comments(db, &mut rows, &id)?;
+                    }
+                }
                 if method == "issue.history" {
                     let mut stmt=db.prepare_cached("SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')=? ORDER BY id DESC LIMIT 100")?;
                     let mut data = stmt.query([id])?;
@@ -401,7 +552,7 @@ pub(super) fn query(
                 }
             }
         }
-        _ => return Ok(sql::load(db)?.query(c, method, p)?),
+        _ => return Err(Error::new("unsupported")),
     }
     Ok(decode(rows)?.query(c, method, p, len)?)
 }

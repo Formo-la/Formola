@@ -754,6 +754,9 @@ impl Segment {
     pub fn indexed_issue(&self, id: &str) -> Result<rows::IndexedIssue<'_>> {
         self.0.indexed_issue(id)
     }
+    pub fn retention_cutoff(now: u64) -> Option<u64> {
+        now.checked_sub(2_592_000)
+    }
     pub fn retention_due(&self, now: u64) -> bool {
         self.0.maintenance_summary(now)["retentionDue"] != "0"
     }
@@ -826,13 +829,7 @@ impl Segment {
         p: &Value,
         history_len: usize,
     ) -> Result<(Value, Vec<StorageRow>)> {
-        check(
-            c.source == "person"
-                && !self.0.shared
-                && matches!(method, "issue.update" | "issue.resolve" | "issue.create")
-                && p.get("source").is_none()
-                && p["fields"].get("parent").is_none(),
-        )?;
+        check(c.source == "person" && !self.0.shared && is_write(method))?;
         let value = self.0.apply(c, method, p)?;
         let mut rows = self.0.delta()?;
         for row in &mut rows {

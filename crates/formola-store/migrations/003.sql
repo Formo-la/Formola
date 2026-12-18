@@ -37,7 +37,9 @@ ALTER TABLE issues ADD COLUMN terms INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX issue_recent ON issues(live,seq DESC,id);
 CREATE INDEX issue_number ON issues(live,substr(human_key,1,instr(human_key,'-')-1),cast(substr(human_key,instr(human_key,'-')+1) as integer),id);
 CREATE INDEX issue_history ON records(json_extract(CAST(payload AS TEXT),'$.issue'),id DESC) WHERE kind='history';
-CREATE INDEX tombstones ON records(kind,id) WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') IS NOT NULL ELSE 0 END;
+CREATE INDEX issue_comments ON records(json_extract(CAST(payload AS TEXT),'$.issue')) WHERE kind='comment';
+CREATE INDEX tombstones ON records(CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') END)
+WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') END IS NOT NULL;
 
 -- Fail closed on out-of-band DML. A domain write clears this in that same
 -- transaction only after updating both authority and derived rows.
