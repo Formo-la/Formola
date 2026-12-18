@@ -10,6 +10,7 @@ use formola_core::{
     Context, IssueId, IssueIndex, METHODS, OperationId, Segment, State, StorageRow, Window,
     is_write,
 };
+use formola_core::{CountMemo, Selection};
 use formola_protocol as protocol;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -59,7 +60,7 @@ fn selection(method: &str, p: &Value) -> Option<Vec<String>> {
         keys.push(id.to_owned());
     };
     match method {
-        "hello" | "workspace.status" | "workspace.settings" => {}
+        "hello" | "workspace.status" | "workspace.settings" | "changes.list" => {}
         "operation.get" => {
             let op = OperationId::parse(p["op"].as_str()?).ok()?;
             add("receipt", op.as_str());
@@ -136,12 +137,14 @@ pub struct BrowserList {
     local: Vec<u8>,
     header: Segment,
     index: IssueIndex,
+    count_memo: CountMemo,
     page: Option<PendingPage>,
 }
 
 struct PendingPage {
     request: protocol::Request,
     window: Option<Window>,
+    count: Option<(Selection, String)>,
     rows: Vec<StorageRow>,
 }
 
@@ -151,11 +154,10 @@ impl BrowserList {
         let req = protocol::decode(request)
             .and_then(protocol::request)
             .map_err(|e| e.code())?;
-        Ok(match req.method.as_str() {
-            "issue.list" | "issue.count" => req.params["text"].as_str().is_none_or(str::is_empty),
-            "issue.get" | "plan.list" | "issue.alternatives" => true,
-            _ => false,
-        })
+        Ok(matches!(
+            req.method.as_str(),
+            "issue.list" | "issue.count" | "issue.get" | "plan.list" | "issue.alternatives"
+        ))
     }
 
     pub fn start(
@@ -174,6 +176,7 @@ impl BrowserList {
             local: data,
             header,
             index: IssueIndex::default(),
+            count_memo: CountMemo::default(),
             page: None,
         })
     }
@@ -198,23 +201,37 @@ impl BrowserList {
             .and_then(protocol::request)
             .map_err(|e| e.code())?;
         let ctx = Context::local("", 0);
+        let mut count = None;
         let window = match req.method.as_str() {
             "issue.list" | "issue.count" => {
-                let q = self
+                let query = self
                     .header
                     .selection(&ctx, &req.method, &req.params)
                     .map_err(code)?;
-                Some(
-                    self.index
-                        .list(&q, &req.method, &req.params)
-                        .map_err(code)?,
-                )
+                if req.method == "issue.count" && !query.search.is_empty() {
+                    let (window, last) = self
+                        .index
+                        .text_count(&query, &req.params, &self.count_memo)
+                        .map_err(code)?;
+                    count = Some((query, last));
+                    Some(window)
+                } else {
+                    Some(
+                        self.index
+                            .list(&query, &req.method, &req.params)
+                            .map_err(code)?,
+                    )
+                }
             }
             _ => None,
         };
         let rows = if let Some(window) = &window {
-            self.index
-                .with_ancestors(window.ids.iter().map(|(_, id)| id.clone()))
+            if count.is_some() {
+                window.ids.iter().map(|(_, id)| id.clone()).collect()
+            } else {
+                self.index
+                    .with_ancestors(window.ids.iter().map(|(_, id)| id.clone()))
+            }
         } else {
             let children = req.method != "issue.alternatives";
             self.index
@@ -223,6 +240,7 @@ impl BrowserList {
         self.page = Some(PendingPage {
             request: req,
             window,
+            count,
             rows: vec![Self::local_row(&self.local)],
         });
         Ok(rows)
@@ -230,12 +248,28 @@ impl BrowserList {
 
     pub fn detail(&mut self, id: String, data: Vec<u8>, digest: &[u8]) -> Result<()> {
         let row = self.issue(id, data, digest)?;
-        self.page.as_mut().ok_or("storage")?.rows.push(row);
+        let page = self.page.as_mut().ok_or("storage")?;
+        if let Some((query, _)) = &page.count {
+            let window = page.window.as_mut().ok_or("storage")?;
+            let index = window
+                .ids
+                .binary_search_by(|(_, id)| id.cmp(&row.id))
+                .map_err(|_| "storage")?;
+            let status = window.ids[index].0;
+            if query.text_match(&row).map_err(code)? {
+                window.counts.as_mut().ok_or("storage")?[status] += 1;
+            }
+        } else {
+            page.rows.push(row);
+        }
         Ok(())
     }
 
     pub fn finish(&mut self) -> Result<String> {
-        let page = self.page.take().ok_or("storage")?;
+        let mut page = self.page.take().ok_or("storage")?;
+        if page.count.is_some() {
+            page.window.as_mut().ok_or("storage")?.ids.clear();
+        }
         let view = Segment::read(page.rows).map_err(|_| "storage")?;
         let req = page.request;
         let ctx = Context::local("", 0);
@@ -245,6 +279,12 @@ impl BrowserList {
             view.query(&ctx, &req.method, &req.params, 0)
         }
         .map_err(code)?;
+        if let Some((_, last)) = page.count
+            && let Some(next) = result["next"].as_str()
+            && let Some(counts) = page.window.and_then(|w| w.counts)
+        {
+            self.count_memo.remember(next, last, counts);
+        }
         reply(&req.id, result)
     }
 }
@@ -362,12 +402,32 @@ impl Batch {
         if segment.shared() {
             return Err("storage".into());
         }
-        Ok(Engine(View::Selected(
+        let req = protocol::decode(&request)
+            .and_then(protocol::request)
+            .map_err(|e| e.code())?;
+        if selection(&req.method, &req.params).is_none() {
+            return Err("storage".into());
+        }
+        let changes = if req.method == "changes.list" {
+            let (start, count) = segment.page(&req.method, &req.params).map_err(code)?;
+            if start > history {
+                return Err("cursor_reset".into());
+            }
+            Some(ChangePage {
+                start,
+                next: start,
+                end: history.min(start.saturating_add(count)),
+            })
+        } else {
+            None
+        };
+        Ok(Engine(View::Selected(Selected {
             segment,
             history,
             request,
-            Vec::new(),
-        )))
+            delta: Vec::new(),
+            changes,
+        })))
     }
 
     /// Only for a previously validated local store with checked rows.
@@ -553,7 +613,21 @@ fn unpack_operations(rows: &mut Vec<StorageRow>) {
 enum View {
     Complete(State),
     Browse(Segment, usize),
-    Selected(Segment, usize, Vec<u8>, Vec<StorageRow>),
+    Selected(Selected),
+}
+
+struct Selected {
+    segment: Segment,
+    history: usize,
+    request: Vec<u8>,
+    delta: Vec<StorageRow>,
+    changes: Option<ChangePage>,
+}
+
+struct ChangePage {
+    start: usize,
+    next: usize,
+    end: usize,
 }
 
 #[wasm_bindgen]
@@ -646,7 +720,8 @@ impl Engine {
     pub fn current(&self, workspace: &str, incarnation: &str, head: &str) -> bool {
         let (ws, inc) = match &self.0 {
             View::Complete(s) => (s.workspace(), s.incarnation()),
-            View::Browse(s, _) | View::Selected(s, ..) => (s.workspace(), s.incarnation()),
+            View::Browse(s, _) => (s.workspace(), s.incarnation()),
+            View::Selected(s) => (s.segment.workspace(), s.segment.incarnation()),
         };
         ws == workspace && inc == incarnation && self.head() == head
     }
@@ -654,34 +729,38 @@ impl Engine {
     pub fn name(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.name(),
-            View::Browse(s, _) | View::Selected(s, ..) => s.name(),
+            View::Browse(s, _) => s.name(),
+            View::Selected(s) => s.segment.name(),
         }
         .to_owned()
     }
     pub fn prefix(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.prefix(),
-            View::Browse(s, _) | View::Selected(s, ..) => s.prefix(),
+            View::Browse(s, _) => s.prefix(),
+            View::Selected(s) => s.segment.prefix(),
         }
         .to_owned()
     }
     pub fn head(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.head(),
-            View::Browse(s, _) | View::Selected(s, ..) => s.head(),
+            View::Browse(s, _) => s.head(),
+            View::Selected(s) => s.segment.head(),
         }
         .to_string()
     }
     pub fn is_sample(&self) -> bool {
         match &self.0 {
             View::Complete(s) => s.is_sample(),
-            View::Browse(s, _) | View::Selected(s, ..) => s.is_sample(),
+            View::Browse(s, _) => s.is_sample(),
+            View::Selected(s) => s.segment.is_sample(),
         }
     }
 
     pub fn batch(&mut self, initial: bool) -> Result<Batch> {
         let mut rows = match &mut self.0 {
-            View::Selected(_, _, _, delta) if !initial => std::mem::take(delta),
+            View::Selected(s) if !initial => std::mem::take(&mut s.delta),
             _ if initial => self.complete()?.snapshot().map_err(code)?,
             _ => self.complete()?.delta().map_err(code)?,
         };
@@ -708,14 +787,53 @@ impl Engine {
         })
     }
 
+    /// Inclusive start and exclusive end of the logical change page.
+    /// An empty result means this request does not need change rows.
+    pub fn change_range(&self) -> Vec<usize> {
+        match &self.0 {
+            View::Selected(s) => s
+                .changes
+                .as_ref()
+                .map(|r| vec![r.start, r.end])
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn change_page(&mut self, id: &str, data: &[u8], digest: &[u8]) -> Result<bool> {
+        let View::Selected(s) = &mut self.0 else {
+            return Err("storage".into());
+        };
+        let range = s.changes.as_mut().ok_or("storage")?;
+        let end = history_length(s.segment.workspace(), id, data, digest)?;
+        let rows = data.split(|b| *b == b'\n');
+        let len = rows.clone().count();
+        let first = end.checked_sub(len).ok_or("storage")?;
+        if len > HISTORY_PAGE
+            || end > s.history
+            || range.next >= range.end
+            || range.next >= end
+            || first > range.next
+            || (range.next > range.start && first != range.next)
+        {
+            return Err("storage".into());
+        }
+        let count = range.end.min(end) - range.next;
+        for bytes in rows.skip(range.next - first).take(count) {
+            s.segment.append_change(bytes).map_err(code)?;
+        }
+        range.next += count;
+        Ok(range.next == range.end)
+    }
+
     /// A transaction-local candidate only. Do not return to a caller until
     /// the browser's transaction complete event. Discard on any error.
     pub fn execute(&mut self, request: &[u8], revision: &str, now_secs: u64) -> Result<String> {
         let req = protocol::decode(request)
             .and_then(protocol::request)
             .map_err(|e| e.code())?;
-        if let View::Selected(_, _, packet, _) = &mut self.0
-            && (packet != request || selection(&req.method, &req.params).is_none())
+        if let View::Selected(s) = &self.0
+            && (s.request != request || s.changes.as_ref().is_some_and(|r| r.next != r.end))
         {
             return Err("storage".into());
         }
@@ -733,13 +851,14 @@ impl Engine {
                 View::Browse(s, history) if can_browse(method) => {
                     s.query(&ctx, method, params, *history)
                 }
-                View::Selected(s, history, _, delta) if is_write(method) => s
-                    .local_edit(&ctx, method, params, *history)
+                View::Selected(s) if is_write(method) => s
+                    .segment
+                    .local_edit(&ctx, method, params, s.history)
                     .map(|(result, rows)| {
-                        *delta = rows;
+                        s.delta = rows;
                         result
                     }),
-                View::Selected(s, history, _, _) => s.query(&ctx, method, params, *history),
+                View::Selected(s) => s.segment.query(&ctx, method, params, s.history),
                 View::Browse(..) => return Err("read_only".into()),
             }
             .map_err(code)?
@@ -764,9 +883,8 @@ impl Engine {
     fn base(&self) -> Value {
         match &self.0 {
             View::Complete(state) => state.local_capabilities(),
-            View::Browse(segment, history) | View::Selected(segment, history, ..) => {
-                segment.local_capabilities(*history)
-            }
+            View::Browse(segment, history) => segment.local_capabilities(*history),
+            View::Selected(s) => s.segment.local_capabilities(s.history),
         }
     }
 }
@@ -884,6 +1002,11 @@ mod tests {
                 json!({"label":"missing","view":"trash","sortBy":"key","groupBy":"none"}),
             ),
             ("issue.count", json!({"priority":"urgent"})),
+            ("issue.count", json!({"text":"COR-128"})),
+            (
+                "issue.list",
+                json!({"text":"COR-128","limit":1,"sortBy":"key"}),
+            ),
             ("issue.get", json!({"key":"COR-128"})),
             ("plan.list", json!({"key":"COR-128"})),
         ] {
@@ -935,6 +1058,149 @@ mod tests {
         let mut damaged = pack_history((0..20).map(item).collect());
         damaged[0].data = vec![b'\n'; 19];
         assert!(unpack_history(damaged).is_err());
+    }
+
+    #[test]
+    fn compact_text_count_reconstructs_a_cold_prefix() {
+        let id = |n: u32, slot: u32| format!("00000041-0000-4000-8{slot:03x}-{n:012x}");
+        let (ws, incarnation) = (id(0, 1), id(0, 2));
+        let mut engine = Engine::create(&ws, "Core", &id(0, 3), &id(0, 4), &incarnation).unwrap();
+        for n in 1..=530 {
+            let body = if n % 10 == 0 { "needle41" } else { "content" };
+            let packet = json!({"v":2,"id":"create","method":"issue.create","params":{
+                "issue":id(n,0),"incarnation":incarnation,"op":id(n,1),
+                "fields":{"title":"Synthetic","body":body}
+            }});
+            engine
+                .execute(packet.to_string().as_bytes(), &id(n, 2), 0)
+                .unwrap();
+        }
+        let snapshot = engine.batch(true).unwrap();
+        let local = snapshot
+            .rows
+            .iter()
+            .find(|row| row.kind == "local")
+            .unwrap();
+        let sum = checksum(&ws, "local", "0", &local.data);
+        let build = || {
+            let mut view =
+                BrowserList::start(&ws, &incarnation, &engine.head(), local.data.clone(), &sum)
+                    .unwrap();
+            for row in snapshot.rows.iter().filter(|r| r.kind == "issue") {
+                let digest = checksum(&ws, "issue", &row.id, &row.data);
+                view.candidate(row.id.clone(), row.data.clone(), &digest)
+                    .unwrap();
+            }
+            view
+        };
+        let mut view = build();
+        let mut cold = build();
+        let mut params = json!({"text":"needle41"});
+        for page in 0..3 {
+            let packet =
+                json!({"v":2,"id":"count","method":"issue.count","params":params}).to_string();
+            let client = if page == 0 { &mut cold } else { &mut view };
+            for id in client.select(packet.as_bytes()).unwrap() {
+                let row = snapshot
+                    .rows
+                    .iter()
+                    .find(|r| r.kind == "issue" && r.id == id)
+                    .unwrap();
+                let digest = checksum(&ws, "issue", &id, &row.data);
+                client.detail(id, row.data.clone(), &digest).unwrap();
+            }
+            let actual = client.finish().unwrap();
+            assert_eq!(actual, engine.execute(packet.as_bytes(), "", 0).unwrap());
+            let result = &serde_json::from_str::<Value>(&actual).unwrap()["result"];
+            if page < 2 {
+                assert!(result["counts"].is_null());
+                assert!(result["next"].is_string());
+                params["cursor"] = result["next"].clone();
+            } else {
+                assert_eq!(result["counts"]["total"], 53);
+                assert!(result["next"].is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn projected_change_feed_resumes_across_packed_pages() {
+        let id = |n: u32, slot: u32| format!("00000041-0000-4000-8{slot:03x}-{n:012x}");
+        let (ws, incarnation) = (id(0, 1), id(0, 2));
+        let mut engine = Engine::create(&ws, "Core", &id(0, 3), &id(0, 4), &incarnation).unwrap();
+        for n in 1..=130 {
+            let packet = json!({"v":2,"id":"create","method":"issue.create","params":{
+                "issue":id(n,0),"incarnation":incarnation,"op":id(n,1),"fields":{"title":"Synthetic"}
+            }});
+            engine
+                .execute(packet.to_string().as_bytes(), &id(n, 2), 0)
+                .unwrap();
+        }
+        let stored = engine.batch(true).unwrap();
+        let append = json!({"v":2,"id":"create","method":"issue.create","params":{
+            "issue":id(131,0),"incarnation":incarnation,"op":id(131,1),"fields":{"title":"Appended"}
+        }});
+        engine
+            .execute(append.to_string().as_bytes(), &id(131, 2), 0)
+            .unwrap();
+        let delta = engine.batch(false).unwrap();
+        let local = delta.rows.iter().find(|row| row.kind == "local").unwrap();
+        let mut all_pages = stored
+            .rows
+            .iter()
+            .chain(&delta.rows)
+            .filter(|row| row.kind == "history")
+            .collect::<Vec<_>>();
+        all_pages.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        let mut params = json!({"limit":50});
+        for expected_range in [(0, 50), (50, 100), (100, 131), (131, 131)] {
+            let packet =
+                json!({"v":2,"id":"change","method":"changes.list","params":params}).to_string();
+            let mut batch = Batch::new();
+            let digest = checksum(&ws, "local", "0", &local.data);
+            batch
+                .push_verified(&ws, "local".into(), "0".into(), local.data.clone(), &digest)
+                .unwrap();
+            let mut candidate = batch
+                .select(
+                    &ws,
+                    &incarnation,
+                    &engine.head(),
+                    131,
+                    packet.as_bytes().into(),
+                )
+                .unwrap();
+            let (start, end) = expected_range;
+            assert_eq!(candidate.change_range(), vec![start, end]);
+            if start < end {
+                assert_eq!(
+                    candidate.execute(packet.as_bytes(), "", 0).unwrap_err(),
+                    "storage"
+                );
+                for page in all_pages
+                    .iter()
+                    .filter(|row| history_end(&row.id).unwrap() > start)
+                {
+                    let digest = checksum(&ws, "history", &page.id, &page.data);
+                    assert!(
+                        candidate
+                            .change_page(&page.id, &page.data, &[0; 32])
+                            .is_err()
+                    );
+                    if candidate
+                        .change_page(&page.id, &page.data, &digest)
+                        .unwrap()
+                    {
+                        break;
+                    }
+                }
+            }
+            let full = engine.execute(packet.as_bytes(), "", 0).unwrap();
+            let bounded = candidate.execute(packet.as_bytes(), "", 0).unwrap();
+            assert_eq!(bounded, full);
+            params["cursor"] =
+                serde_json::from_str::<Value>(&full).unwrap()["result"]["cursor"].clone();
+        }
     }
 
     #[test]

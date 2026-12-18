@@ -875,6 +875,7 @@ struct IndexEntry {
     assignee: Value,
     cycle: Value,
     labels: Value,
+    terms: i64,
 }
 
 impl<'a> From<&'a IndexEntry> for ListFields<'a> {
@@ -909,12 +910,13 @@ impl IssueIndex {
             assignee: fields.assignee.clone(),
             cycle: fields.cycle.clone(),
             labels: fields.labels.clone(),
+            terms: terms(&record),
         };
         check(self.0.insert(row.id, entry).is_none())
     }
 
     pub fn list(&self, q: &Selection, method: &str, p: &Value) -> Result<Window> {
-        check(matches!(method, "issue.list" | "issue.count") && q.search.is_empty())?;
+        check(method == "issue.list" || method == "issue.count" && q.search.is_empty())?;
         let mut counts = [0; 6];
         let mut entries = Vec::new();
         for (id, row) in &self.0 {
@@ -930,17 +932,23 @@ impl IssueIndex {
         let mut window = Window {
             total,
             end: total,
-            counts: Some(counts),
+            counts: q.search.is_empty().then_some(counts),
             ids: vec![],
         };
         if method == "issue.count" {
             return Ok(window);
         }
-        let start = q.start;
+        let (start, limit) = if q.search.is_empty() {
+            (q.start, q.limit)
+        } else if q.bounded(method, total) {
+            (q.start, 100)
+        } else {
+            (0, total)
+        };
         if start > total {
             return Err(RESET);
         }
-        window.end = total.min(start.saturating_add(q.limit));
+        window.end = total.min(start.saturating_add(limit));
         let order = |(a, r, g): &(&String, &IndexEntry, usize),
                      (b, s, h): &(&String, &IndexEntry, usize)| {
             g.cmp(h)
@@ -964,14 +972,64 @@ impl IssueIndex {
             entries.select_nth_unstable_by(start, order);
         }
         entries[start..].sort_unstable_by(order);
+        let mask = q.mask();
         window.ids.extend(
             entries
                 .into_iter()
                 .skip(start)
                 .enumerate()
-                .map(|(n, (id, _, _))| (n, id.clone())),
+                .filter(|(_, (_, row, _))| row.terms & mask == mask)
+                .map(|(index, (id, _, _))| (index, id.clone())),
         );
         Ok(window)
+    }
+
+    /// Count in UUID order. Offsets include candidates rejected by the
+    /// text mask so the same cursor can resume on every storage host.
+    pub fn text_count(
+        &self,
+        q: &Selection,
+        p: &Value,
+        memo: &CountMemo,
+    ) -> Result<(Window, String)> {
+        check(!q.search.is_empty())?;
+        let (mut last, counts, mut scanned) = memo
+            .resume(p)
+            .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
+        let from = last.clone();
+        let end = q.count_end()?;
+        let mask = q.mask();
+        let mut more = false;
+        let mut ids = vec![];
+        for (id, entry) in self
+            .0
+            .range((std::ops::Bound::Excluded(from), std::ops::Bound::Unbounded))
+        {
+            let Some(pos) = q.includes(p, &entry.into())? else {
+                continue;
+            };
+            if scanned == end {
+                more = true;
+                break;
+            }
+            scanned += 1;
+            last.clone_from(id);
+            if entry.terms & mask == mask {
+                ids.push((pos, id.clone()));
+            }
+        }
+        if q.start > scanned {
+            return Err(RESET);
+        }
+        Ok((
+            Window {
+                total: scanned + usize::from(more),
+                end: scanned,
+                counts: Some(counts),
+                ids,
+            },
+            last,
+        ))
     }
 
     pub fn detail(&self, p: &Value, children: bool) -> Vec<String> {
@@ -1134,6 +1192,14 @@ impl Segment {
         }
         check_size(v)
     }
+    /// Append one checked local change for a projected changes.list read.
+    /// The host supplies the contiguous slice starting at the requested cursor.
+    pub fn append_change(&mut self, checked: &[u8]) -> Result<()> {
+        let value = serde_json::from_slice(checked).map_err(|_| Error::storage_error())?;
+        self.0.history.push(value);
+        Ok(())
+    }
+
     pub fn local_edit(
         &mut self,
         c: &Context,

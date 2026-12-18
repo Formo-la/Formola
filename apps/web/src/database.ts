@@ -585,10 +585,28 @@ export function execute<A>(job: Job<A>) {
           const loaded = () => {
             if (--remaining === 0) {
               batch = undefined;
-              ready(
-                wasm(() => loading.select(workspace, h.incarnation, h.head, changes, packet)),
-                h,
+              const selected = wasm(() =>
+                loading.select(workspace, h.incarnation, h.head, changes, packet),
               );
+              const [start, end] = selected.change_range();
+              if (start === undefined || end === undefined || start === end) {
+                ready(selected, h);
+              } else {
+                engine = selected;
+                const from = [workspace, "history", start.toString().padStart(20, "0")];
+                const to = [workspace, "history", []];
+                const next = store.openCursor(IDBKeyRange.bound(from, to));
+                next.onsuccess = d.guard(() => {
+                  const cursor = next.result;
+                  if (!cursor) throw failure("storage");
+                  const item = row(cursor.value, workspace, h.format);
+                  const digest = item.digest;
+                  if (item.kind !== "history" || !digest) throw failure("storage");
+                  if (wasm(() => selected.change_page(item.id, item.data, digest)))
+                    ready(selected, h);
+                  else cursor.continue();
+                });
+              }
             }
           };
           const stored = storageCount();
