@@ -61,6 +61,8 @@ pub struct IndexedIssue<'a> {
     pub key: &'a str,
     pub sequence: u64,
     pub live: bool,
+    pub deleted: bool,
+    pub terms: i64,
     pub status: &'a str,
     pub priority: &'a str,
     pub assignee: Option<&'a str>,
@@ -71,11 +73,15 @@ pub struct IndexedIssue<'a> {
 
 impl State {
     pub fn indexed_issue(&self, id: &str) -> Result<IndexedIssue<'_>> {
-        let r = self.issues.get(id).ok_or(ABSENT)?;
+        Self::project(self.issues.get(id).ok_or(ABSENT)?)
+    }
+    fn project(r: &Record) -> Result<IndexedIssue<'_>> {
         Ok(IndexedIssue {
             key: &r.key,
             sequence: r.sequence,
             live: r.live(),
+            deleted: r.deleted(),
+            terms: read::terms(r),
             status: r.value("status").as_str().ok_or(INVALID)?,
             priority: r.value("priority").as_str().ok_or(INVALID)?,
             assignee: r.value("assignee").as_str(),
@@ -164,6 +170,11 @@ impl State {
     /// Load internal rows from a single, verified local storage generation.
     /// Supply history in index order. Reject ambiguous or unknown data.
     pub fn hydrate(rows: Vec<StorageRow>) -> Result<Self> {
+        let state = Self::decode_rows(rows)?;
+        state.validate()?;
+        Ok(state)
+    }
+    pub(super) fn decode_rows(rows: Vec<StorageRow>) -> Result<Self> {
         let mut local = None;
         let mut people = BTreeMap::new();
         let mut issues = BTreeMap::new();
@@ -238,7 +249,6 @@ impl State {
             dirty: BTreeSet::new(),
             plans: Default::default(),
         };
-        state.validate()?;
         Ok(state)
     }
 
@@ -658,5 +668,84 @@ impl State {
         }
         self.validate()?;
         Ok(self)
+    }
+}
+
+/// Two-pass maintenance audit over one immutable snapshot. Keep identities and
+/// graph edges, never the body, event or receipt collection. No State escapes.
+pub struct Audit {
+    state: State,
+    current: Option<Record>,
+    previous: Option<(u64, u64)>,
+    ordinal: usize,
+}
+impl Audit {
+    pub fn binding(&self) -> (&str, &str, &str, &str, u64) {
+        let s = &self.state;
+        (
+            s.workspace(),
+            s.incarnation(),
+            s.person(),
+            s.device(),
+            s.head(),
+        )
+    }
+    /// Local metadata, people and retired keys precede the reference pass.
+    pub fn new(rows: Vec<StorageRow>) -> Result<Self> {
+        let state = State::decode_rows(rows)?;
+        Ok(Self {
+            state,
+            current: None,
+            previous: None,
+            ordinal: 0,
+        })
+    }
+    pub fn reference(&mut self, row: StorageRow) -> Result<()> {
+        let mut r: Record = row.decode()?;
+        r.fields.clear();
+        let map = match row.kind.as_str() {
+            "issue" => &mut self.state.issues,
+            "comment" => &mut self.state.comments,
+            _ => return Err(INVALID),
+        };
+        check(map.insert(row.id, r).is_none())
+    }
+    pub fn references_complete(&self) -> Result<()> {
+        self.state.validate_structure(true)
+    }
+    /// Call for every row, with history in primary-key order. Issue projections
+    /// are borrowed only for the current row.
+    pub fn inspect(&mut self, row: &StorageRow) -> Result<Option<IndexedIssue<'_>>> {
+        let s = &mut self.state;
+        match row.kind.as_str() {
+            "person" | "local" | "retired" => {}
+            "issue" | "comment" => {
+                let r: Record = row.decode()?;
+                check(row.id == r.id)?;
+                s.validate_record(&r, &row.kind)?;
+                if row.kind == "issue" {
+                    return Ok(Some(State::project(self.current.insert(r))?));
+                }
+            }
+            "history" => {
+                check(row.id == format!("{:020}", self.ordinal))?;
+                s.history.push(row.decode()?);
+                s.validate_history(&mut self.previous)?;
+                s.history.clear();
+                self.ordinal += 1;
+            }
+            "receipt" | "event" => {
+                if row.kind == "event" {
+                    s.events.insert(row.id.clone(), row.decode()?);
+                } else {
+                    s.receipts.insert(row.id.clone(), row.decode()?);
+                }
+                s.validate_ops()?;
+                s.receipts.clear();
+                s.events.clear();
+            }
+            _ => return Err(INVALID),
+        }
+        Ok(None)
     }
 }

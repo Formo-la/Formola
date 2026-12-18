@@ -123,6 +123,7 @@ pub use embedding::{
 mod edit;
 mod maintenance;
 mod read;
+pub use read::{Segment, Selection, Window};
 mod replication;
 mod values;
 use values::*;

@@ -9,7 +9,8 @@ use std::path::PathBuf;
 const BASE: &str = include_str!("../migrations/001.sql");
 const EXTENSIONS: &str = include_str!("../migrations/002.sql");
 const APPLICATION: i64 = 1179603533;
-const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;
+const PAGES: &str = include_str!("../migrations/003.sql");
 const MAX_STATE: usize = 256 * 1024 * 1024;
 
 pub(crate) fn parent(path: &Path) -> &Path {
@@ -180,8 +181,11 @@ fn shape(db: &Connection) -> Result<Vec<u8>> {
 
 fn schema(conn: &Connection, v: i64) -> Result<()> {
     conn.execute_batch(BASE)?;
-    if v == VERSION {
+    if v >= 2 {
         conn.execute_batch(EXTENSIONS)?;
+    }
+    if v == VERSION {
+        conn.execute_batch(PAGES)?;
     }
     Ok(())
 }
@@ -189,7 +193,7 @@ fn schema(conn: &Connection, v: i64) -> Result<()> {
 pub(crate) fn inspect(db: &Connection) -> Result<i64> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
-    if app != APPLICATION || !matches!(version, 1 | VERSION) {
+    if app != APPLICATION || !matches!(version, 1..=VERSION) {
         return Err(Error::incompatible());
     }
     let model = Connection::open_in_memory()?;
@@ -211,13 +215,19 @@ pub(crate) fn inspect(db: &Connection) -> Result<i64> {
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
-    if inspect(&tx)? != 1 {
+    let version = inspect(&tx)?;
+    if version >= VERSION {
         return Err(Error::incompatible());
     }
-    tx.execute_batch(EXTENSIONS)?;
+    integrity(&tx)?;
+    let state = load(&tx)?;
+    if version == 1 {
+        tx.execute_batch(EXTENSIONS)?;
+    }
+    tx.execute_batch(PAGES)?;
     tx.execute("UPDATE metadata SET objects=? WHERE id=1", [shape(&tx)?])?;
     inspect(&tx)?;
-    integrity(&tx)?;
+    rebuild(&tx, &state)?;
     commit(tx)
 }
 
@@ -335,7 +345,7 @@ impl Identity {
     }
 }
 
-fn checksum(kind: &str, id: &str, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn checksum(kind: &str, id: &str, bytes: &[u8]) -> Vec<u8> {
     let mut hash = Sha256::new();
     hash.update(kind.as_bytes());
     hash.update([0]);
@@ -374,20 +384,41 @@ pub(crate) fn load(db: &Connection) -> Result<State> {
     Ok(s)
 }
 
-fn index(db: &Connection, s: &State, id: &str) -> Result<()> {
-    let issue = s.indexed_issue(id)?;
-    db.prepare_cached("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?)")?
-        .execute(params![
-            id,
-            issue.key,
-            issue.sequence,
-            issue.live,
-            issue.status,
-            issue.priority,
-            issue.assignee,
-            issue.cycle,
-            issue.parent
-        ])?;
+fn index(
+    db: &Connection,
+    issue: formola_core::rows::IndexedIssue<'_>,
+    id: &str,
+    v3: bool,
+) -> Result<()> {
+    if v3 {
+        db.prepare_cached("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?,?,?)")?
+            .execute(params![
+                id,
+                issue.key,
+                issue.sequence,
+                issue.live,
+                issue.status,
+                issue.priority,
+                issue.assignee,
+                issue.cycle,
+                issue.parent,
+                issue.deleted,
+                issue.terms
+            ])?;
+    } else {
+        db.prepare_cached("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?)")?
+            .execute(params![
+                id,
+                issue.key,
+                issue.sequence,
+                issue.live,
+                issue.status,
+                issue.priority,
+                issue.assignee,
+                issue.cycle,
+                issue.parent
+            ])?;
+    }
     for label in issue.labels {
         db.prepare_cached("INSERT INTO labels VALUES(?,?)")?
             .execute(params![id, label])?;
@@ -402,13 +433,29 @@ pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
     } else {
         s.delta()?
     };
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    save(
+        db,
+        s.head(),
+        rows,
+        |id| Ok(s.indexed_issue(id)?),
+        version == VERSION,
+    )
+}
+pub(super) fn save<'a>(
+    db: &Connection,
+    head: u64,
+    rows: Vec<StorageRow>,
+    lookup: impl Fn(&str) -> Result<formola_core::rows::IndexedIssue<'a>>,
+    v3: bool,
+) -> Result<()> {
     let mut upsert=db.prepare_cached("INSERT INTO records(kind,id,payload,checksum) VALUES (?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,checksum=excluded.checksum")?;
     for row in rows {
         if row.kind == "issue" {
             db.prepare_cached("DELETE FROM issues WHERE id=?")?
                 .execute([&row.id])?;
             if !row.data.is_empty() {
-                index(db, s, &row.id)?;
+                index(db, lookup(&row.id)?, &row.id, v3)?;
             }
         }
         if row.data.is_empty() {
@@ -420,7 +467,10 @@ pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
         }
     }
     db.prepare_cached("UPDATE metadata SET head=?,generation=generation+1 WHERE id=1")?
-        .execute([s.head()])?;
+        .execute([head])?;
+    if v3 {
+        clean(db)?;
+    }
     Ok(())
 }
 
@@ -429,9 +479,31 @@ pub(crate) fn rebuild(db: &Connection, state: &State) -> Result<()> {
     let mut ids = db.prepare("SELECT id FROM records WHERE kind='issue' ORDER BY id")?;
     let mut rows = ids.query([])?;
     while let Some(row) = rows.next()? {
-        index(db, state, &row.get::<_, String>(0)?)?;
+        let id: String = row.get(0)?;
+        index(db, state.indexed_issue(&id)?, &id, true)?;
     }
+    clean(db)?;
     integrity(db)
+}
+
+pub(super) fn clean(db: &Connection) -> Result<()> {
+    if db
+        .prepare_cached("UPDATE consistency SET dirty=0 WHERE id=1")?
+        .execute([])?
+        != 1
+    {
+        return Err(Error::storage());
+    }
+    Ok(())
+}
+pub(super) fn consistent(db: &Connection) -> Result<()> {
+    if !db
+        .prepare_cached("SELECT 1 FROM consistency WHERE id=1 AND dirty=0")?
+        .exists([])?
+    {
+        return Err(Error::storage());
+    }
+    Ok(())
 }
 
 pub(crate) fn integrity(db: &Connection) -> Result<()> {
@@ -439,20 +511,48 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
     if ok != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(Error::storage());
     }
-    let state = load(db)?;
+    let mut roots = vec![];
+    let mut initial =
+        db.prepare("SELECT * FROM records WHERE kind IN ('local','person','retired')")?;
+    let mut rows = initial.query([])?;
+    while let Some(r) = rows.next()? {
+        roots.push(pages::record(r)?)
+    }
+    let mut audit = formola_core::rows::Audit::new(roots).map_err(|_| Error::storage())?;
+    let mut refs = db.prepare("SELECT * FROM records WHERE kind IN ('issue','comment')")?;
+    let mut rows = refs.query([])?;
+    while let Some(r) = rows.next()? {
+        audit
+            .reference(pages::record(r)?)
+            .map_err(|_| Error::storage())?;
+    }
+    audit.references_complete().map_err(|_| Error::storage())?;
     let mut counts = std::collections::BTreeMap::new();
     let mut issue_count = 0;
     let mut label_count = 0;
-    let mut stmt = db.prepare(
-        "SELECT id,human_key,seq,live,status,priority,assignee,cycle,parent FROM issues",
-    )?;
+    let current = db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))? == VERSION;
+    if current {
+        consistent(db)?;
+    }
+    let mut stmt = db.prepare("SELECT * FROM records ORDER BY kind,id")?;
     let mut data = stmt.query([])?;
-    while let Some(row) = data.next()? {
+    let (mut n, mut bytes) = (0u64, 0u64);
+    let mut projection = db.prepare("SELECT * FROM issues WHERE id=?")?;
+    while let Some(raw) = data.next()? {
+        let record = pages::record(raw)?;
+        n += 1;
+        bytes += record.data.len() as u64;
+        let Some(core) = audit.inspect(&record).map_err(|_| Error::storage())? else {
+            continue;
+        };
+        let id = &record.id;
         issue_count += 1;
-        let id: String = row.get(0)?;
-        let core = state.indexed_issue(&id).map_err(|_| Error::storage())?;
+        let mut matches = projection.query([id])?;
+        let row = matches.next()?.ok_or_else(Error::storage)?;
         if row.get::<_, String>(1)? != core.key
             || row.get::<_, u64>(2)? != core.sequence
+            || current
+                && (row.get::<_, bool>(9)? != core.deleted || row.get::<_, i64>(10)? != core.terms)
             || row.get::<_, bool>(3)? != core.live
             || row.get::<_, String>(4)? != core.status
             || row.get::<_, String>(5)? != core.priority
@@ -475,7 +575,9 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
             }
         }
     }
-    let mismatch:bool=db.query_row("SELECT (SELECT count(*) FROM records WHERE kind='issue')!=? OR (SELECT count(*) FROM labels)!=? OR (SELECT count(*) FROM totals)!=?",params![issue_count,label_count,counts.len()],|r|r.get(0))?;
+    let (workspace, incarnation, person, device, head) = audit.binding();
+    if !db.prepare("SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?")?.exists(params![workspace,incarnation,person,device,head,n,bytes])? {return Err(Error::storage())}
+    let mismatch:bool=db.query_row("SELECT (SELECT count(*) FROM issues)!=? OR (SELECT count(*) FROM labels)!=? OR (SELECT count(*) FROM totals)!=?",params![issue_count,label_count,counts.len()],|r|r.get(0))?;
     if mismatch {
         return Err(Error::storage());
     }

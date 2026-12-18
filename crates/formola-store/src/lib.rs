@@ -18,6 +18,7 @@
 mod continuity;
 mod database;
 mod grants;
+mod pages;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -125,7 +126,7 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
     }
 }
 
-/// A writer and reader handle. The cache is disposable. Every call verifies
+/// A writer and reader handle. Every call verifies
 /// its transaction's durable generation, including reads after a competing write.
 pub struct Workspace {
     conn: Connection,
@@ -134,8 +135,6 @@ pub struct Workspace {
     path: PathBuf,
     name: String,
     prefix: String,
-    cache: Option<(u64, State)>,
-    data_version: u64,
     suspect: bool,
     initial_retention_review: bool,
 }
@@ -169,7 +168,7 @@ impl Workspace {
         let staged = tempfile::NamedTempFile::new_in(sql::parent(path))?;
         let mut conn = sql::open(staged.path(), true)?;
         let location = sql::anchor_for(path, staged.path())?;
-        sql::init(&mut conn, &state, &location, 2, sealed)?;
+        sql::init(&mut conn, &state, &location, sql::VERSION, sealed)?;
         sql::integrity(&conn)?;
         transfer::finish(conn)?;
         staged.as_file().sync_all()?;
@@ -196,10 +195,9 @@ impl Workspace {
         let identity = sql::Identity::read(&conn, expected, location, &path.canonicalize()?)?;
         let tx = conn.transaction()?;
         let generation = identity.check(&tx)?;
-        let state = sql::load(&tx)?;
-        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let state = pages::header(&tx)?;
+        let initial_retention_review = pages::due(&tx, clock()?)?;
         tx.commit()?;
-        let initial_retention_review = state.maintenance_summary(clock()?)["retentionDue"] != "0";
         identity.floor.publish(generation)?;
         Ok(Self {
             conn,
@@ -208,8 +206,6 @@ impl Workspace {
             path: path.canonicalize()?,
             name: state.name().into(),
             prefix: state.prefix().into(),
-            cache: Some((generation, state)),
-            data_version,
             suspect: false,
             initial_retention_review,
         })
@@ -236,16 +232,18 @@ impl Workspace {
     }
 
     pub fn capabilities(&mut self) -> Result<Value> {
-        self.inspect_state(|s|{
-            let rights=if s.is_owner(){json!(["read","write","owner"])}else{json!(["read","write"])};
-            Ok(json!({"workspace":s.workspace(),"incarnation":s.incarnation(),"changeCursor":s.cursor(),
-                "operations":METHODS,"rights":rights,"person":s.person(),"device":s.device()}))
+        self.read(|db,s|{
+            let id=&self.identity;
+            let rights=if s.owner(){json!(["read","write","owner"])}else{json!(["read","write"])};
+            Ok(json!({"workspace":id.workspace,"incarnation":id.incarnation,"changeCursor":s.cursor(pages::history_len(db)?),
+                "operations":METHODS,"rights":rights,"person":id.person,"device":id.device}))
         })
     }
 
     pub fn can_delegate(&mut self) -> Result<bool> {
-        Ok(self.inspect_state(|s| Ok(s.can_delegate()))?
-            && !self.conn.prepare("SELECT 1 FROM sync_record")?.exists([])?)
+        self.read(|db, s| {
+            Ok(s.can_delegate() && !db.prepare("SELECT 1 FROM sync_record")?.exists([])?)
+        })
     }
 
     /// On startup, request elapsed-time proof before collecting eligible
@@ -284,21 +282,22 @@ impl Workspace {
         Ok(())
     }
 
-    fn inspect_state<T>(&mut self, read: impl FnOnce(&State) -> Result<T>) -> Result<T> {
+    fn read<T>(
+        &self,
+        f: impl FnOnce(&Connection, &formola_core::Segment) -> Result<T>,
+    ) -> Result<T> {
         self.check_file()?;
-        let tx = self.conn.transaction()?;
-        let generation = self.identity.check(&tx)?;
-        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
-        if data_version != self.data_version
-            || self.cache.as_ref().is_none_or(|(g, _)| *g != generation)
-        {
-            self.cache = Some((generation, sql::load(&tx)?));
-            self.data_version = data_version;
-        }
+        let tx = self.conn.unchecked_transaction()?;
+        self.identity.check(&tx)?;
+        let h = pages::header(&tx)?;
+        let value = f(&tx, &h)?;
         tx.commit()?;
-        let (_, s) = self.cache.as_ref().ok_or_else(Error::storage)?;
+        Ok(value)
+    }
+    fn inspect_state<T>(&mut self, read: impl FnOnce(&State) -> Result<T>) -> Result<T> {
+        let s = self.read(|db, _| sql::load(db))?;
         self.name = s.name().to_owned();
-        read(s)
+        read(&s)
     }
 
     /// Read a consistent snapshot. `cancel` must be a nonblocking cancellation
@@ -309,7 +308,13 @@ impl Workspace {
         }
         check_cancel(cancel)?;
         let c = Context::local(&random(), clock()?);
-        let mut value = self.inspect_state(|s| Ok(s.query(&c, method, p)?))?;
+        let (mut value, name) = self.read(|db, h| {
+            Ok((
+                pages::query(db, h, &c, method, p, cancel)?,
+                h.name().to_owned(),
+            ))
+        })?;
+        self.name = name;
         if method == "operation.get" {
             value["durability"] = json!("local");
         }
@@ -369,12 +374,6 @@ impl Workspace {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let generation = self.identity.check(&tx)?;
         check_cancel(cancel)?;
-        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
-        let mut s = match self.cache.take() {
-            Some((g, s)) if g == generation && data_version == self.data_version => s,
-            _ => sql::load(&tx)?,
-        };
-        self.data_version = data_version;
         let (revision, now) = (random(), clock()?);
         let ctx = match source {
             Source::Local => Context::local(&revision, now),
@@ -382,6 +381,19 @@ impl Workspace {
             Source::Grant(g) if g.command => Context::command(&revision, now),
             Source::Grant(_) => Context::delegated(&revision, now),
         };
+        sql::consistent(&tx)?;
+        if matches!(source, Source::Local)
+            && let Some((mut receipt, changed)) = pages::edit(&tx, &ctx, method, p)?
+        {
+            check_cancel(cancel)?;
+            sql::commit(tx)?;
+            self.identity
+                .floor
+                .publish(generation + u64::from(changed))?;
+            receipt["durability"] = json!("local");
+            return Ok(receipt);
+        }
+        let mut s = sql::load(&tx)?;
         let delegated = if let Source::Grant(g) = source {
             if !s.can_delegate() || tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
                 return Err(Error::denied());
@@ -389,7 +401,6 @@ impl Workspace {
             match g.prepare(&tx, &s, method, p)? {
                 grants::Prepared::Retry(receipt) => {
                     check_cancel(cancel)?;
-                    self.cache = Some((generation, s));
                     return Ok(receipt);
                 }
                 grants::Prepared::Submit(mapped) => Some(mapped),
@@ -415,7 +426,6 @@ impl Workspace {
         sql::commit(tx)?;
         self.identity.floor.publish(generation)?;
         self.name = s.name().into();
-        self.cache = Some((generation, s));
         Ok(receipt)
     }
 
@@ -431,7 +441,6 @@ impl Workspace {
         sql::rebuild(&tx, &state)?;
         sql::commit(tx)?;
         self.suspect = false;
-        self.cache = None;
         Ok(())
     }
 

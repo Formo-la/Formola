@@ -3,6 +3,11 @@ use super::*;
 impl State {
     /// Verify local or imported material before exposing it to clients.
     pub fn validate(&self) -> Result<()> {
+        self.validate_structure(false)?;
+        self.validate_history(&mut None)?;
+        self.validate_ops()
+    }
+    pub(super) fn validate_structure(&self, references_only: bool) -> Result<()> {
         check(
             [
                 &self.workspace,
@@ -77,7 +82,9 @@ impl State {
         ] {
             for (id, r) in records {
                 check(id == &r.id && !self.retired.contains_key(id))?;
-                self.validate_record(r, kind)?;
+                if !references_only || kind == "person" {
+                    self.validate_record(r, kind)?;
+                }
             }
         }
         for id in self
@@ -92,7 +99,9 @@ impl State {
             !self.people.contains_key(&self.workspace)
                 && self.comments.keys().all(|id| !self.issues.contains_key(id)),
         )?;
-        self.validate_history()?;
+        Ok(())
+    }
+    pub(super) fn validate_ops(&self) -> Result<()> {
         for (k, v) in &self.events {
             check(
                 valid_id(k)
@@ -113,8 +122,7 @@ impl State {
         Ok(())
     }
 
-    fn validate_history(&self) -> Result<()> {
-        let mut previous = None;
+    pub(super) fn validate_history(&self, previous: &mut Option<(u64, u64)>) -> Result<()> {
         for h in &self.history {
             closed(
                 h,
@@ -130,7 +138,7 @@ impl State {
                     && ordinal.to_string() == text(h, "ordinal")?
                     && previous.is_none_or(|last| last < (sequence, ordinal)),
             )?;
-            previous = Some((sequence, ordinal));
+            *previous = Some((sequence, ordinal));
             id(h, "op")?;
             id(h, "revision")?;
             check(

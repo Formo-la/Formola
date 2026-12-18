@@ -242,7 +242,7 @@ impl State {
         let next = (end < total).then(|| self.token(method, p, end));
         Ok(json!({"items":items,"next":next,"viewSequence":self.head.to_string()}))
     }
-    fn list(&self, method: &str, p: &Value) -> Result<Value> {
+    fn selection(&self, method: &str, p: &Value) -> Result<Selection> {
         closed(
             p,
             "status showDone priority assignee cycle label text view groupBy sortBy limit cursor",
@@ -288,6 +288,38 @@ impl State {
             String::new()
         };
         let (start, limit) = self.pagination(method, p)?;
+        let statuses = STATUS
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                (filter.is_empty()
+                    || s == filter
+                    || filter == "open" && (i < 4 || (done && s == "done")))
+                    .then_some(s)
+            })
+            .collect();
+        Ok(Selection {
+            statuses,
+            trash,
+            group,
+            by_key,
+            priority: priority.into(),
+            assignee,
+            search,
+            start,
+            limit,
+        })
+    }
+    fn list(&self, method: &str, p: &Value) -> Result<Value> {
+        let q = self.selection(method, p)?;
+        let Selection {
+            trash,
+            group,
+            by_key,
+            ..
+        } = q;
+        let priority = q.priority.as_str();
+        let assignee = &q.assignee;
         let mut candidates = vec![];
         for r in self.issues.values() {
             if !(if trash { r.deleted() } else { r.live() }) {
@@ -298,14 +330,11 @@ impl State {
             if pos >= 6 {
                 return Err(INVALID);
             }
-            if !(filter.is_empty()
-                || status == filter
-                || filter == "open" && (pos < 4 || (done && status == "done")))
-            {
+            if !q.statuses.contains(&STATUS[pos]) {
                 continue;
             }
             if !priority.is_empty() && r.value("priority") != priority
-                || p.get("assignee").is_some() && r.value("assignee") != &assignee
+                || p.get("assignee").is_some() && r.value("assignee") != assignee
                 || p.get("cycle").is_some() && r.value("cycle") != &p["cycle"]
                 || p.get("label").is_some()
                     && r.value("labels")
@@ -329,29 +358,55 @@ impl State {
         } else {
             candidates.sort_by_key(|(r, g, _)| (*g, Reverse(r.sequence), &r.id));
         }
-        // Scan by candidate offset. Once a row would overflow the frame, leave
-        // that candidate unexamined for the next cursor. A page with no hits can
-        // therefore still have a continuation.
-        let bounded = !search.is_empty() && method == "issue.list" && candidates.len() > 100;
-        let (first, end) = if bounded {
-            (start, candidates.len().min(start.saturating_add(100)))
+        let total = candidates.len();
+        let scan = q.bounded(method, total);
+        let range = if scan {
+            q.start..total.min(q.start.saturating_add(100))
         } else {
-            (0, candidates.len())
+            0..total
         };
-        if first > end {
+        if range.start > range.end {
             return Err(RESET);
         }
+        let end = range.end;
+        let records = candidates[range].iter().map(|x| x.0).enumerate();
+        self.render(
+            method,
+            p,
+            &q,
+            records,
+            &Window {
+                total,
+                end,
+                counts: None,
+                ids: vec![],
+            },
+        )
+    }
+    fn render<'a>(
+        &'a self,
+        method: &str,
+        p: &Value,
+        q: &Selection,
+        records: impl Iterator<Item = (usize, &'a Record)>,
+        window: &Window,
+    ) -> Result<Value> {
+        let search = q.search.as_str();
+        let scan = q.bounded(method, window.total);
+        let external = window.counts.is_some();
         let mut counts = [0usize; 6];
         let mut items = Vec::new();
-        for (index, &(r, _, pos)) in candidates.iter().enumerate().take(end).skip(first) {
+        for (index, r) in records {
+            let pos = position(r.value("status"));
+            check(pos < 6)?;
             let alt = if !search.is_empty() && r.key.to_ascii_lowercase() != search {
                 let matched = |v: &Value| {
                     v.as_str()
-                        .is_some_and(|s| s.to_lowercase().contains(&search))
+                        .is_some_and(|s| s.to_lowercase().contains(search))
                         || v.as_array().is_some_and(|a| {
                             a.iter()
                                 .filter_map(Value::as_str)
-                                .any(|s| s.to_lowercase().contains(&search))
+                                .any(|s| s.to_lowercase().contains(search))
                         })
                 };
                 let fields = ["title", "body", "labels"];
@@ -384,22 +439,26 @@ impl State {
                 }
                 v
             };
-            if bounded {
-                let mut page = self.page(method, &json!({"limit":limit}), items.len(), row)?;
+            if scan || external {
+                let mut page = self.page(method, &json!({"limit":q.limit}), items.len(), row)?;
                 let used = page["items"].as_array().ok_or(INVALID)?.len();
-                let offset = items.get(used).map_or(end, |item| item.1);
+                let offset = items.get(used).map_or(window.end, |item| q.start + item.1);
                 page["next"] =
-                    json!((offset < candidates.len()).then(|| self.token(method, p, offset)));
-                page["counts"] = Value::Null;
-                return Ok(page);
+                    json!((offset < window.total).then(|| self.token(method, p, offset)));
+                if scan {
+                    page["counts"] = Value::Null;
+                    return Ok(page);
+                }
+                page
+            } else {
+                self.page(method, p, items.len(), row)?
             }
-            self.page(method, p, items.len(), row)?
         };
+        let counts = window.counts.unwrap_or(counts);
         let by_status = STATUS.into_iter().zip(counts).collect::<BTreeMap<_, _>>();
-        v["counts"] = json!({"total":items.len(),"open":counts[..4].iter().sum::<usize>(),"byStatus":by_status});
+        v["counts"] = json!({"total":counts.iter().sum::<usize>(),"open":counts[..4].iter().sum::<usize>(),"byStatus":by_status});
         Ok(v)
     }
-
     /// Read only after verifying the selected workspace and active principal.
     pub fn query(&self, c: &Context, method: &str, p: &Value) -> Result<Value> {
         self.authorize(c)?;
@@ -591,4 +650,208 @@ impl State {
         out["observed"] = json!(r.digest(k));
         Ok(out)
     }
+}
+
+/// Validated domain filters and continuation for indexed hosts.
+pub struct Selection {
+    pub statuses: Vec<&'static str>,
+    pub trash: bool,
+    pub group: bool,
+    pub by_key: bool,
+    pub priority: String,
+    pub assignee: Value,
+    pub search: String,
+    pub start: usize,
+    pub limit: usize,
+}
+impl Selection {
+    pub fn bounded(&self, method: &str, total: usize) -> bool {
+        !self.search.is_empty() && method == "issue.list" && total > 100
+    }
+    pub fn mask(&self) -> i64 {
+        mask(&self.search)
+    }
+    pub fn position(status: &str) -> Result<usize> {
+        STATUS.iter().position(|s| *s == status).ok_or(INVALID)
+    }
+}
+
+// Negative filter only. Every real substring contributes all its byte trigrams.
+// Collisions and short queries go through the exact same matcher as in memory.
+fn mask(lowercase: &str) -> i64 {
+    lowercase.as_bytes().windows(3).fold(0, |bits, w| {
+        let gram = u32::from_be_bytes([0, w[0], w[1], w[2]]);
+        bits | (1i64 << (gram.wrapping_mul(0x9e3779b1) >> 26))
+    })
+}
+pub(super) fn terms(r: &Record) -> i64 {
+    let mut bits = mask(&r.key.to_ascii_lowercase());
+    for key in ["title", "body", "labels"] {
+        for v in r
+            .fields
+            .get(key)
+            .into_iter()
+            .flat_map(|fields| fields.values())
+        {
+            for s in v
+                .as_str()
+                .into_iter()
+                .chain(v.as_array().into_iter().flatten().filter_map(Value::as_str))
+            {
+                bits |= mask(&s.to_lowercase());
+            }
+        }
+    }
+    bits
+}
+
+/// Offsets refer to pre-search candidates including those rejected by the mask.
+pub struct Window {
+    pub total: usize,
+    pub end: usize,
+    pub counts: Option<[usize; 6]>,
+    pub ids: Vec<(usize, String)>,
+}
+
+/// A checked local storage host supplies one transaction's dependency closure.
+/// A segment cannot be exported, installed, joined or converted into a State.
+pub struct Segment(State);
+impl Segment {
+    pub fn read(rows: Vec<StorageRow>) -> Result<Self> {
+        Ok(Self(State::decode_rows(rows)?))
+    }
+    pub fn matches(
+        &self,
+        workspace: &str,
+        incarnation: &str,
+        person: &str,
+        device: &str,
+        head: u64,
+    ) -> bool {
+        let s = &self.0;
+        s.workspace == workspace
+            && s.incarnation == incarnation
+            && s.person == person
+            && s.device == device
+            && s.head == head
+            && s.authorize(&Context::local("", 0)).is_ok()
+    }
+    pub fn name(&self) -> &str {
+        self.0.name()
+    }
+    pub fn prefix(&self) -> &str {
+        self.0.prefix()
+    }
+    pub fn owner(&self) -> bool {
+        self.0.is_owner()
+    }
+    pub fn can_delegate(&self) -> bool {
+        self.0.can_delegate()
+    }
+    pub fn head(&self) -> u64 {
+        self.0.head()
+    }
+    pub fn indexed_issue(&self, id: &str) -> Result<rows::IndexedIssue<'_>> {
+        self.0.indexed_issue(id)
+    }
+    pub fn retention_due(&self, now: u64) -> bool {
+        self.0.maintenance_summary(now)["retentionDue"] != "0"
+    }
+    pub fn cursor(&self, len: usize) -> String {
+        self.0.token("changes.list", &json!({}), len)
+    }
+    pub fn page(&self, method: &str, p: &Value) -> Result<(usize, usize)> {
+        self.0.pagination(method, p)
+    }
+    pub fn selection(&self, c: &Context, method: &str, p: &Value) -> Result<Selection> {
+        self.0.authorize(c)?;
+        if c.source != "person" {
+            return Err(DENIED);
+        }
+        self.0.selection(method, p)
+    }
+    pub fn list(&self, c: &Context, method: &str, p: &Value, w: &Window) -> Result<Value> {
+        let q = self.selection(c, method, p)?;
+        if method == "issue.list" && q.start > w.total {
+            return Err(RESET);
+        }
+        let records = w
+            .ids
+            .iter()
+            .map(|(i, id)| self.0.issues.get(id).map(|r| (*i, r)).ok_or(INVALID))
+            .collect::<Result<Vec<_>>>()?;
+        let result = self.0.render(method, p, &q, records.into_iter(), w)?;
+        check_size(result)
+    }
+    pub fn query(&self, c: &Context, method: &str, p: &Value, history_len: usize) -> Result<Value> {
+        if method == "changes.list" {
+            self.0.authorize(c)?;
+            if c.source != "person" {
+                return Err(DENIED);
+            }
+            closed(p, "cursor limit")?;
+            let (start, _) = self.page(method, p)?;
+            let mut v = self.0.page(method, p, history_len, |i| {
+                self.0
+                    .history
+                    .get(i - start)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })?;
+            if v["items"]
+                .as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .any(Value::is_null)
+            {
+                return Err(Error::storage_error());
+            }
+            v["cursor"] = if v["next"].is_null() {
+                json!(self.cursor(history_len))
+            } else {
+                v["next"].clone()
+            };
+            return check_size(v);
+        }
+        let mut v = self.0.query(c, method, p)?;
+        if method == "workspace.status" {
+            v["changeCursor"] = json!(self.cursor(history_len))
+        }
+        check_size(v)
+    }
+    pub fn local_edit(
+        &mut self,
+        c: &Context,
+        method: &str,
+        p: &Value,
+        history_len: usize,
+    ) -> Result<(Value, Vec<StorageRow>)> {
+        check(
+            c.source == "person"
+                && !self.0.shared
+                && matches!(method, "issue.update" | "issue.resolve" | "issue.create")
+                && p.get("source").is_none()
+                && p["fields"].get("parent").is_none(),
+        )?;
+        let value = self.0.apply(c, method, p)?;
+        let mut rows = self.0.delta()?;
+        for row in &mut rows {
+            if row.kind == "history" {
+                let index = history_len
+                    .checked_add(row.id.parse::<usize>().map_err(|_| INVALID)?)
+                    .ok_or(LIMIT)?;
+                row.id = format!("{index:020}");
+            }
+        }
+        Ok((value, rows))
+    }
+    pub fn shared(&self) -> bool {
+        self.0.shared
+    }
+}
+fn check_size(v: Value) -> Result<Value> {
+    if serde_json::to_vec(&v).map_err(|_| INVALID)?.len() > 255 * 1024 {
+        return Err(LIMIT);
+    }
+    Ok(v)
 }

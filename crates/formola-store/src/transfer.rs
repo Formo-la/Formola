@@ -144,13 +144,13 @@ impl Workspace {
         Self::install(path, state, None)
     }
 
-    /// Upgrade internal SQLite layout one to two under the exclusive maintenance
+    /// Upgrade internal SQLite layouts one or two to three under the exclusive maintenance
     /// lease. A verified copy must have been published first. Never auto-upgrade.
     pub fn upgrade(path: &Path, expected: &str, backup: &Path) -> Result<()> {
         let _exclusive = sql::lease(path, true, ".lease")?;
         let anchor = sql::anchor(path)?;
         let mut db = sql::open(path, true)?;
-        if sql::inspect(&db)? != 1 {
+        if sql::inspect(&db)? >= sql::VERSION {
             return Err(Error::incompatible());
         }
         if !db

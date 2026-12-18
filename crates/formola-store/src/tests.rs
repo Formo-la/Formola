@@ -281,7 +281,7 @@ fn unsupported_layout_and_migration_rollback() {
     let mut w = Workspace::open(&p, s.workspace()).unwrap();
     w.verify().unwrap();
     let db = sql::open(&p, true).unwrap();
-    db.pragma_update(None, "user_version", 3).unwrap();
+    db.pragma_update(None, "user_version", 4).unwrap();
     assert_eq!(
         w.call("issue.create", &create(&w), &|| false)
             .unwrap_err()
@@ -772,5 +772,106 @@ fn concurrent_publication_does_not_invalidate_a_pinned_wal_read() {
     assert_eq!(
         reader.call("issue.count", &json!({}), &|| false).unwrap()["counts"]["open"],
         1
+    );
+}
+
+#[test]
+fn sqlite_matches_domain_across_windows_and_external_writes() {
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("pages");
+    let mut w = Workspace::create(&db, "Core").unwrap();
+    let mut ids = vec![];
+    for i in 0..157 {
+        let mut p = create(&w);
+        p["fields"] = json!({"title":format!("Row {i}"),
+            "body":if i%17==0{"İstanbul اَلْعَرَبِيَّةُ Straße"}else{"équipe"},
+            "labels":[if i%3==0 {"north"}else{"south"}],
+            "status":(["todo","done","progress","review","backlog","canceled"][i%6]),
+            "assignee":if i%3==0{Some(w.person())}else{None},
+            "priority":if i%4==0{"high"}else{"none"}});
+        ids.push(p["issue"].clone());
+        w.execute("issue.create", &p, &|| false).unwrap();
+    }
+    let s = w.state().unwrap();
+    let c = Context::local(&random(), clock().unwrap());
+    let compare = |w: &mut Workspace, method: &str, mut p: Value| {
+        for _ in 0..200 {
+            let expected = s.query(&c, method, &p).unwrap();
+            let actual = w.query(method, &p, &|| false).unwrap();
+            assert_eq!(actual, expected, "{method} {p}");
+            if !actual["next"].is_string() {
+                return;
+            }
+            p["cursor"] = actual["next"].clone();
+        }
+        panic!("nonterminating continuation");
+    };
+    for p in [
+        json!({"limit":9,"showDone":true}),
+        json!({"assignee":"me","label":"north","cycle":null,"limit":7}),
+        json!({"assignee":null,"priority":"high","groupBy":"none"}),
+        json!({"sortBy":"key","limit":13,"groupBy":"none"}),
+        json!({"sortBy":"key","status":"done","limit":3}),
+        json!({"text":"i\u{307}st","limit":2,"showDone":true}),
+        json!({"text":"Row","limit":1,"showDone":true}),
+        json!({"text":"no match anywhere","limit":3,"showDone":true}),
+        json!({"text":"éQ","sortBy":"key","limit":8}),
+        json!({"text":"Cor-12","showDone":true}),
+        json!({"text":"south","limit":7,"label":"south","showDone":true}),
+        json!({"view":"trash"}),
+    ] {
+        compare(&mut w, "issue.list", p.clone());
+        compare(&mut w, "issue.count", p);
+    }
+    compare(&mut w, "issue.get", json!({"key":"COR-8"}));
+    compare(&mut w, "issue.history", json!({"issue":ids[0]}));
+    compare(&mut w, "changes.list", json!({"limit":8}));
+    compare(&mut w, "workspace.status", json!({}));
+    let page = w.query("issue.list", &json!({}), &|| false).unwrap();
+    let mut other = Workspace::open(&db, w.workspace()).unwrap();
+    let p = create(&other);
+    other.execute("issue.create", &p, &|| false).unwrap();
+    assert_eq!(
+        w.query("issue.list", &json!({"cursor":page["next"]}), &|| false)
+            .unwrap_err()
+            .code(),
+        "cursor_reset"
+    );
+    assert_eq!(
+        w.query("issue.count", &json!({"showDone":true}), &|| false)
+            .unwrap()["counts"]["total"],
+        132
+    );
+    w.verify().unwrap();
+}
+
+#[test]
+fn populated_layout_two_requires_backup_then_preserves_identity_and_history() {
+    let d = tempdir().unwrap();
+    let p = d.path().join("v2");
+    let backup = d.path().join("kept");
+    let s = State::sample(&random(), &random(), &random(), &random()).unwrap();
+    tempfile::NamedTempFile::new_in(d.path())
+        .unwrap()
+        .persist_noclobber(&p)
+        .unwrap();
+    let mut c = sql::open(&p, true).unwrap();
+    let location = sql::anchor(&p).unwrap();
+    sql::init(&mut c, &s, &location, 2, None).unwrap();
+    continuity::Floor::new(&p, &location, s.workspace(), s.incarnation())
+        .create(1)
+        .unwrap();
+    drop(c);
+    assert!(Workspace::open(&p, s.workspace()).is_err());
+    Workspace::upgrade(&p, s.workspace(), &backup).unwrap();
+    assert_eq!(
+        sql::inspect(&sql::open(&backup, false).unwrap()).unwrap(),
+        2
+    );
+    let mut w = Workspace::open(&p, s.workspace()).unwrap();
+    w.verify().unwrap();
+    assert_eq!(
+        w.state().unwrap().export_jsonl().unwrap(),
+        s.export_jsonl().unwrap()
     );
 }

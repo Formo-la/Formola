@@ -124,14 +124,11 @@ impl Workspace {
         {
             return Err(Error::stale());
         }
+        sql::consistent(&tx)?;
         tx.execute("UPDATE metadata SET generation=generation+1 WHERE id=1", [])?;
+        sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
-        if let Some((g, _)) = &mut self.cache
-            && *g == generation
-        {
-            *g += 1;
-        }
         Ok(next)
     }
 
@@ -193,7 +190,6 @@ impl Workspace {
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
         self.name = state.name().into();
-        self.cache = None;
         Ok(next)
     }
 }
