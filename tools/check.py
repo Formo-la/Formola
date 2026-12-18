@@ -20,7 +20,8 @@ LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", 
 FOLLOW = {
     "core": {"store", "protocol"},
     "publication": {"publication-client","accounts"},
-    "store": {"publication-client", "native", "sync", "powers", "web"},
+    # The account and publication drivers open real workspaces in the Worker suite.
+    "store": {"relay", "native", "powers", "web"},
     "protocol": {"native", "web", "powers"},
     "cli": {"native", "powers", "mac"},
     "native": {"mac"},
@@ -177,7 +178,9 @@ def verify(args):
     rejects(lambda: vectors(bad, cases), "valid case 0 rejected")
     rejects(lambda: edges({"formola-core": ["rusqlite"]}), "forbidden core dependency")
     require(select(["contracts/local/v2/schema.json"]) == LANES, "incomplete contract fan-out")
-    require(select(["crates/formola-core/src/lib.rs"]) == LANES - {"accounts","publication","relay"}, "core closure")
+    require(select(["crates/formola-core/src/lib.rs"]) == LANES, "core closure")
+    require(select(["crates/formola-store/src/database.rs"]) == LANES, "store driver closure")
+    require(select(["crates/formola-protocol/src/lib.rs"]) == {"native","mac","powers","web"}, "protocol scope")
     require(changed(b"apps/web/client.ts\0apps/mac/Package.swift\0") == {"web","mac"}, "git path decoding")
     require(changed(b"docs/old\0crates/formola-core/src/lib.rs\0") == select(["crates/formola-core/src/lib.rs"]), "rename fan-out")
     require(select(["apps/web/src/main.ts"]) == {"web"}, "web fan-out")

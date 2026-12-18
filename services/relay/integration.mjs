@@ -64,6 +64,18 @@ async function run(){
  assert(!JSON.stringify(value).includes("only-synthetic"))
  return value
  }
+ // Race independent requests. Keep both receipts internal to the harness.
+ async function compete(route, attempts, refusal) {
+  const answers=await Promise.all(attempts.map(async({input,auth})=>{
+   const response=await mf.dispatchFetch(accounts+route,{
+    method:"POST",redirect:"manual",body:JSON.stringify(input),
+    headers:{"content-type":"application/json",...auth}
+   })
+   return {input,auth,status:response.status,value:await response.json()}
+  }))
+  assert.deepEqual(answers.map(a=>a.status).sort(),[200,refusal])
+  return [answers.find(a=>a.status===200),answers.find(a=>a.status===refusal)]
+ }
  const initiator=secret()
  const originProof={"x-formola-initiator":initiator}
  const {transaction}=await send(accounts,"/v1/device",{initiator:proof(initiator)})
@@ -149,8 +161,11 @@ async function run(){
  const nextBearer=secret()
  const nextSlot=secret(16)
  const owner={slot,digest:proof(bearer),alias:reservation.alias}
- const invitation={handle,owner:slot,recipient:guest.account,ref:secret()}
- const grant=await send(accounts,"/v1/invite",invitation,device)
+ const [accepted,rejected]=await compete("/v1/invite",[1,2].map(()=>({
+  input:{handle,owner:slot,recipient:guest.account,ref:secret()},auth:device
+ })),409)
+ const {input:invitation,value:grant}=accepted
+ await send(accounts,"/v1/pair",{ref:rejected.input.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
  await send(accounts,"/v1/invite",{...invitation,ref:secret()},device,409)
  const registration={ref:invitation.ref,slot:nextSlot,digest:proof(nextBearer)}
  await send(accounts,"/v1/pair",registration,guestHeaders)
@@ -271,6 +286,37 @@ async function run(){
  assert.equal(profile.account,"123")
  await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
  console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
+ if(accountFlag!==-1) {
+  // Two earlier owners have one active space each. Eight synthetic accounts
+  // fill sixteen unconfirmed slots. The last two compete for place nineteen.
+  const logins=[]
+  for(let i=0;i<10;i++) {
+   const seed=secret()
+   const {transaction}=await send(accounts,"/v1/device",{initiator:proof(seed)})
+   logins.push({transaction,auth:{"x-formola-initiator":seed}})
+  }
+  await sleep(1150)
+  const participants=[]
+  const reserve=()=>({op:secret(16),slot:secret(16),digest:proof(secret())})
+  for(const [i,{transaction,auth}] of logins.entries()) {
+   providerAccount=700+i
+   const identity=await send(accounts,"/v1/poll",{transaction},auth)
+   assert.equal(identity.account,String(providerAccount))
+   const {session}=await send(accounts,"/v1/confirm",{transaction,account:identity.account},auth)
+   const access={"x-formola-session":session}
+   if(i<8) {
+    for(let count=0;count<2;count++) await send(accounts,"/v1/reserve",reserve(),access)
+   } else participants.push({auth:access,input:reserve()})
+  }
+  const [last,blocked]=await compete("/v1/reserve",participants,429)
+  assert.deepEqual(await send(accounts,"/v1/reserve",last.input,last.auth),last.value)
+  await send(accounts,"/v1/reserve",blocked.input,blocked.auth,429)
+  for(const {auth} of participants) {
+   assert.deepEqual((await send(accounts,"/v1/discover",{},auth)).workspaces,[])
+   await send(accounts,"/v1/signout",{},auth)
+  }
+  console.log("concurrent final-slot requests, exact replay, capacity refusal and hidden reservations passed")
+ }
 }
 try {
  await run()
