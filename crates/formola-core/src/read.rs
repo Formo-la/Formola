@@ -118,7 +118,7 @@ impl State {
     pub(super) fn detached(&self) -> &BTreeSet<String> {
         &self.plan_index().detached
     }
-    fn children(&self, r: &Record) -> Vec<&Record> {
+    pub(super) fn children(&self, r: &Record) -> Vec<&Record> {
         let mut items = self
             .plan_index()
             .children

@@ -115,7 +115,9 @@ struct Change {
     observed: BTreeMap<String, Vec<String>>,
 }
 
+pub mod draft;
 mod embedding;
+pub mod preview;
 pub use embedding::{
     Command, Decision, DomainError, Incarnation, Issue, IssueId, OperationId, Query, Revision,
     Status,

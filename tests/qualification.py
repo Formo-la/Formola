@@ -129,7 +129,10 @@ def scenario(home, child, workspace):
     move(last, root, "512", "stale", rewrite=rewrite)
     assert [get(i)["rank"] for i in (low, high, last)] == ["2", "2", "10"]
     rewrite[1]["expected"] = get(high)["revision"]
-    move(last, root, "512", rewrite=rewrite)
+    reordered = move(last, root, "512", rewrite=rewrite)
+    assert reordered["children"] == [
+        dict(issue=i, key=key, revision=get(i)["revision"], changed=["placement"])
+        for i, key in [(low, "QAX-2"), (high, "QAX-3")]]
     move(last, None, None)
     assert get(last)["parent"] is None and get(last)["rank"] is None
     assert get(root)["plan"] == {"done": 1, "total": 2}
@@ -183,8 +186,18 @@ def scenario(home, child, workspace):
     intent = dict(**scope("delete"), incarnation=inc, op=uid())
     deleted = call("issue.delete", **intent)
     assert request("issue.delete", **intent) == deleted
+    assert deleted["children"] == [
+        dict(issue=i, key=key, revision=get(i)["revision"], changed=["life"])
+        for i, key in [(high, "QAX-3"), (low, "QAX-2")]]
     call("comment.list", "absent", issue=root)
+    # The only cycle assignment lives in Trash. A partial write snapshot
+    # must still find it before permitting a schedule migration.
+    schedule = call("workspace.settings")
+    write("workspace.update", "conflict", expected=schedule["revision"],
+          patch={"cycles": dict(cycles, anchor="2028-02-19")})
+    assert call("workspace.settings") == schedule
     check_view(call, [1, 2, 3], view="trash", sortBy="key", groupBy="none")
+    check_view(call, [1, 3, 2], view="trash", groupBy="none")
     changes, _ = walk(call, "changes.list", cursor=cursor, limit=1)
     assert [(r["sequence"], r["ordinal"], r["op"]) for r in changes] == [
         (deleted["sequence"], str(i), deleted["op"]) for i in range(3)]

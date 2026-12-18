@@ -229,6 +229,20 @@ impl State {
         if main.kind == "issue" {
             receipt["issue"] = json!(main.id);
             receipt["key"] = json!(main.key);
+            // A plan or Trash group is one local commit. Return the exact
+            // subordinate effects for review and revision-checked follow-up.
+            if e.changes.len() > 1 && e.changes[1].kind == "issue" {
+                let children = staged
+                    .iter()
+                    .zip(&e.changes)
+                    .skip(1)
+                    .map(|(row, change)| {
+                        json!({"issue":row.id,"key":row.key,"revision":row.revision,
+                           "changed":changed(change)})
+                    })
+                    .collect::<Vec<_>>();
+                receipt["children"] = Value::Array(children);
+            }
         }
         if let Some((i, c)) = e
             .changes
