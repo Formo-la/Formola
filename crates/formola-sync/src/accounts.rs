@@ -462,6 +462,16 @@ impl<B: Boundary> Hosted<B> {
         check(g.r#gen > 0 && g.r#gen >= kit.floor())?;
         Ok(g.r#gen)
     }
+    /// Read the signed archive using only a fresh owner session. The service
+    /// checks freshness and account ownership again on each page.
+    pub fn retrieve(
+        &self,
+        kit: &RecoveryKit,
+        generation: u32,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<u8>> {
+        kit.hosted_archive(self.relay()?, generation, cancel)
+    }
     /// Always discards this local account capability. Device unlink is separate.
     pub fn sign_out(mut self, cancel: Cancel<'_>) -> Result<()> {
         let r: SignedOut = self.call("/v1/signout", json!({}), cancel)?;

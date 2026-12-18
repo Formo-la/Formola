@@ -58,7 +58,7 @@ async function run(){
  const client=clients.get(origin)
  const init=payload===undefined?{headers}:{method:"POST",body:JSON.stringify(payload),headers:{"content-type":"application/json",...headers}}
  const reply=await (origin===accounts?mf.dispatchFetch(origin+path,{...init,redirect:"manual"}):client.fetch(origin+path,{...init,redirect:"manual"}))
- assert.equal(reply.status,expected,path)
+ assert.equal(reply.status,expected,path.split("?")[0])
  if(reply.status===303)return reply
  const value=await reply.json()
  assert(!JSON.stringify(value).includes("only-synthetic"))
@@ -76,7 +76,8 @@ async function run(){
   const { accountFixture }=await import("./account-fixture.mjs")
   providerAccount=234
   try {
-   await accountFixture(process.argv[accountFlag+1],(path,init)=>mf.dispatchFetch(accounts+path,init))
+   await accountFixture(process.argv[accountFlag+1],(path,init)=>mf.dispatchFetch(accounts+path,init),
+    (path,init)=>clients.get(relay).fetch(relay+path,init))
    assert.equal(revoked,2)
   } finally { providerAccount=123 }
  }
@@ -103,7 +104,7 @@ async function run(){
  const body=Buffer.from(raw(name),"latin1")
  const res=await clients.get(relay).fetch(relay+fixture.cases[name].route,{method:"POST",body,headers})
  const data=Buffer.from(await res.arrayBuffer())
- assert.equal(res.status,expected,name+" "+(res.ok?"":data.toString().slice(0,100)))
+ assert.equal(res.status,expected,name)
  if(res.ok){
  const end=4+data.readUInt32BE(0)
  return {header:JSON.parse(data.subarray(4,end)),data:data.subarray(end)}
@@ -271,4 +272,12 @@ async function run(){
  await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
  console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
 }
-try {await run()} finally {await mf.dispose()}
+try {
+ await run()
+} catch {
+ // Do not print requests, dynamic callback parameters or assertion payloads.
+ console.error("Synthetic Worker integration failed")
+ process.exitCode=1
+} finally {
+ await mf.dispose()
+}

@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from check import LANES, changed, require
-from lane import GROUPS
+from lane import placement
 
 
 def choose(base):
@@ -18,9 +18,11 @@ def choose(base):
 
 if __name__ == "__main__":
     selected = set() if os.environ.get("ADVISORY_ONLY") == "true" else choose(os.environ.get("BASE",""))
+    scheduled = placement(selected)
     groups = [{"group":name,"os":"macos-15" if name=="mac" else "ubuntu-24.04"}
-              for name, members in GROUPS.items() if members & selected]
-    require(selected.issubset(set().union(*GROUPS.values())), "uncovered lane")
+              for name, members in scheduled.items() if members]
+    require(set().union(*scheduled.values()) == selected, "uncovered lane")
+    require(sum(map(len, scheduled.values())) == len(selected), "duplicate lane")
     print("Selected", sorted(selected), "excluded", sorted(LANES - selected))
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
         print("selected="+json.dumps(sorted(selected)),file=out)

@@ -33,7 +33,7 @@ ROUTES = {
     "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
     "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
-    "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"sync",
+    "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"accounts",
     "services/accounts/":"accounts", "services/publication/":"publication",
     "services/relay/":"relay", "services/self-host/":"relay", "services/":"relay",
     "contracts/sync/":"relay", "contracts/hosted/":"relay",
@@ -184,8 +184,15 @@ def verify(args):
     require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client"}, "relay closure")
     require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers"}, "cli closure")
     require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client"}, "service scope")
-    for joined in ["crates/formola-sync/src/accounts.rs","integrations/publication/src/https.rs"]:
+    for joined in ["crates/formola-sync/src/accounts.rs","crates/formola-sync/src/exchange.rs","integrations/publication/src/https.rs"]:
         require(select([joined]) == select(["services/relay/src/index.ts"]), "missing client and Worker exchange")
+    from lane import placement
+    for change in [LANES, {"sync"}, {"sync","relay"}, set()]:
+        placed = placement(change)
+        require(set().union(*placed.values()) == change, "missing scheduled checks")
+        require(sum(map(len, placed.values())) == len(change), "duplicate scheduled checks")
+    require(placement({"sync"})["rust"] == {"sync"}, "unrelated Worker build")
+    require(placement(LANES)["services"] == {"accounts","relay","publication","sync"}, "joined sync")
     require(select(["docs/systems.md"]) == set(), "docs scope")
     rejects(lambda: aggregate({"native","web"},{"native":"success"}),"missing or failed")
     rejects(lambda: aggregate({"native"},{"native":"failure"}),"missing or failed")

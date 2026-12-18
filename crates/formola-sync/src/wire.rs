@@ -374,15 +374,20 @@ impl Relay {
         Ok(body.to_vec())
     }
     fn post(&self, auth: &Access, op: &str, body: &[u8], ticket: Option<&str>) -> Result<Vec<u8>> {
+        if op == "recovery" && self.session.is_some() == ticket.is_some() {
+            return Err(Error::Authentication);
+        }
         self.verify()?;
         let mut req = self
             .agent
             .post(format!("{}/v1/{op}", self.origin()))
-            .header("content-type", "application/octet-stream")
-            .header(
+            .header("content-type", "application/octet-stream");
+        if op != "recovery" {
+            req = req.header(
                 "authorization",
                 format!("Bearer {}", hex::encode(auth.bearer)),
             );
+        }
         if let Some(s) = &self.session {
             unhex::<32>(s)?;
             req = req.header("x-formola-session", s.as_str())

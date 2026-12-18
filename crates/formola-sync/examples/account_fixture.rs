@@ -82,11 +82,19 @@ fn run() -> Result<()> {
         .take(32)
         .read_line(&mut hello)
         .map_err(|_| Error::Offline)?;
-    require(hello == "account-fixture-v1\n")?;
+    let port = hello
+        .strip_prefix("account-v2 ")
+        .and_then(|s| s.strip_suffix('\n'))
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|p| *p >= 1024)
+        .ok_or(Error::Invalid)?;
     let dir = tempfile::tempdir().map_err(|_| Error::Storage)?;
     let mut w = Workspace::create(&dir.path().join("disposable.db"), "Synthetic W12")?;
     let c = &|| false;
-    let mut flow = DeviceFlow::start(Pipe { lost: false }, 1234, c)?;
+    let issue = uuid::Uuid::new_v4().to_string();
+    let canary = "checkpoint sky orchard";
+    w.call("issue.create",&serde_json::json!({"incarnation":w.incarnation(),"op":uuid::Uuid::new_v4().to_string(),"issue":issue,"fields":{"title":canary}}),c)?;
+    let mut flow = DeviceFlow::start(Pipe { lost: false }, port, c)?;
     require(
         flow.challenge().0 == "https://github.com/login/device" && flow.challenge().1 == "test",
     )?;
@@ -96,14 +104,14 @@ fn run() -> Result<()> {
     let mut hosted = flow.confirm("234", c)?;
     require(hosted.discover(c)?.is_empty())?;
     require(matches!(hosted.reserve(&w, c), Err(Error::Unknown)))?;
-    let (enrollment, kit) = hosted.reserve(&w, c)?;
+    let (enrollment, mut kit) = hosted.reserve(&w, c)?;
     require(matches!(
         hosted.recovery_info(&kit, c),
         Err(Error::Authentication)
     ))?;
     let mut d = enrollment.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
     let ticket = hosted.initialize(&w, &mut d, c)?;
-    // This fixture must never issue a network request to the relay.
+    // A cancelled attempt must not reach the loopback relay.
     require(matches!(
         hosted.activate(&mut w, &mut d, ticket, &|| true),
         Err(Error::Cancelled)
@@ -113,6 +121,31 @@ fn run() -> Result<()> {
         Err(Error::Authentication)
     ))?;
     require(hosted.discover(c)?.is_empty())?;
+    let fresh = hosted.initialize(&w, &mut d, c)?;
+    kit.advance(&hosted.activate(&mut w, &mut d, fresh, c)?)?;
+    let linked = hosted.discover(c)?;
+    require(
+        linked.len() == 1
+            && linked[0].handle == kit.handle()
+            && linked[0].slots.len() == 1
+            && linked[0].slots[0].owner,
+    )?;
+    let g = hosted.recovery_info(&kit, c)?;
+    require(g == 1 && kit.floor() == g)?;
+    require(matches!(
+        hosted.retrieve(&kit, g, &|| true),
+        Err(Error::Cancelled)
+    ))?;
+    require(matches!(
+        kit.retrieve(hosted.relay()?, g, &"00".repeat(32), c),
+        Err(Error::Authentication)
+    ))?;
+    let bytes = hosted.retrieve(&kit, g, c)?;
+    let recovered = kit.inspect(&bytes)?;
+    require(recovered.generation == g && !recovered.gap)?;
+    let mut fork = recovered.fork(&dir.path().join("fork.db"))?;
+    require(fork.workspace() != w.workspace() && fork.sync_record()?.1.is_empty())?;
+    require(fork.query("issue.get", &serde_json::json!({"issue":issue}), c)?["title"] == canary)?;
     hosted.sign_out(c)
 }
 fn main() -> ExitCode {

@@ -30,20 +30,25 @@ pub enum Outcome {
         generation: u32,
     },
 }
+enum ReadAccess<'a> {
+    Device,
+    OperatorTicket(&'a str),
+    OwnerSession,
+}
 fn download(
     relay: &Relay,
     access: &Access,
     g: u32,
-    ticket: Option<&str>,
+    proof: ReadAccess<'_>,
     cancel: &dyn Fn() -> bool,
 ) -> Result<Vec<Frame>> {
     let mut frames = vec![];
     let mut size = 0;
     let mut count = None;
-    let op = if ticket.is_some() {
-        "recovery"
-    } else {
-        "checkpoint"
+    let (op, ticket) = match proof {
+        ReadAccess::Device => ("checkpoint", None),
+        ReadAccess::OperatorTicket(t) => ("recovery", Some(t)),
+        ReadAccess::OwnerSession => ("recovery", None),
     };
     loop {
         if cancel() {
@@ -128,7 +133,7 @@ impl Joiner {
         let scope = self.offer.scope;
         check(scope.origin == relay.origin())?;
         let g = self.offer.at.r#gen.checked_add(1).ok_or(Error::Limit)?;
-        let mut frames = download(relay, &self.access, g, None, cancel)?;
+        let mut frames = download(relay, &self.access, g, ReadAccess::Device, cancel)?;
         let welcome = frames.pop().ok_or(Error::Invalid)?;
         check(welcome.kind == Some(Kind::Welcome))?;
         let (keys, mut session) =
@@ -207,9 +212,26 @@ impl RecoveryKit {
         ticket: &str,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>> {
+        self.read_archive(relay, g, ReadAccess::OperatorTicket(ticket), cancel)
+    }
+    pub(crate) fn hosted_archive(
+        &self,
+        relay: &Relay,
+        g: u32,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        self.read_archive(relay, g, ReadAccess::OwnerSession, cancel)
+    }
+    fn read_archive(
+        &self,
+        relay: &Relay,
+        g: u32,
+        proof: ReadAccess<'_>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
         check(relay.origin() == self.scope.origin && g >= self.floor.r#gen)?;
         let access = Access::fresh(self.scope.handle)?;
-        let records = download(relay, &access, g, Some(ticket), cancel)?;
+        let records = download(relay, &access, g, proof, cancel)?;
         let archive = encode(&records)?;
         check(self.inspect(&archive)?.generation == g)?;
         Ok(archive)
@@ -383,7 +405,7 @@ impl Device {
             )?;
             expected = Some((reply.at, cut))
         }
-        let mut frames = download(relay, &r.access, g, None, cancel)?;
+        let mut frames = download(relay, &r.access, g, ReadAccess::Device, cancel)?;
         if frames.last().is_some_and(|f| f.kind == Some(Kind::Welcome)) {
             frames.pop();
         }

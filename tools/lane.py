@@ -79,7 +79,17 @@ def npm(directory, *steps):
         run("npm", "run", step, cwd=directory)
 
 
-def systems(selected):
+def placement(lanes):
+    # When testing the Worker and Rust client together, use the runner that
+    # already built both the native relay and the account example's MLS provider.
+    groups = {name: members.intersection(lanes) for name, members in GROUPS.items()}
+    if {"sync", "relay"}.issubset(lanes):
+        groups["rust"].remove("sync")
+        groups["services"].add("sync")
+    return groups
+
+
+def systems(selected, *, relay_built=False):
     if "native" in selected:
         run("python3","tools/audit.py","--graph")
         names = ("core", "protocol", "store", "cli")
@@ -108,7 +118,8 @@ def systems(selected):
         cargo("test","publication",features="https")
     if "sync" in selected:
         lint("sync")
-        cargo("build","self-host")
+        if not relay_built:
+            cargo("build","self-host")
         run("cargo","test","--locked","-p","formola-sync","--","--include-ignored",
             extra={"FORMOLA_SELF_HOST":str(OUT/"debug/formola-self-host")})
 
@@ -145,7 +156,7 @@ def main():
     args = parser.parse_args()
     selected = GROUPS[args.group]
     if args.lanes is not None:
-        selected = selected.intersection(args.lanes)
+        selected = placement(args.lanes)[args.group]
     if not selected or not __debug__:
         raise SystemExit("No selected checks or assertions disabled")
     completed = False
@@ -155,7 +166,9 @@ def main():
         if args.group == "rust":
             systems(selected)
         elif args.group == "services":
-            services(selected)
+            services(selected & HOSTED)
+            if "sync" in selected:
+                systems({"sync"}, relay_built="relay" in selected)
         elif args.group == "web":
             lint("web")
             cargo("test","web")
