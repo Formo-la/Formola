@@ -365,7 +365,7 @@ impl State {
         if let Some(key) = &scope
             && let Some((page, window)) = self.cached_page(&q, key)?
         {
-            return self.render(method, p, &q, page.into_iter().enumerate(), &window);
+            return self.render(method, p, &q, page.into_iter(), &window);
         }
         let Selection {
             trash,
@@ -447,10 +447,13 @@ impl State {
         if let Some(scope) = scope {
             candidates.sort_unstable_by(order);
             if let Ok(mut memo) = self.list_memo.0.lock() {
-                let ids = candidates
-                    .iter()
-                    .map(|(r, _)| uuid::Uuid::parse_str(&r.id).map_err(|_| INVALID))
-                    .collect::<Result<Vec<_>>>()?;
+                let mut ids = Vec::with_capacity(total);
+                for (r, _) in &candidates {
+                    ids.push(Candidate {
+                        id: uuid::Uuid::parse_str(&r.id).map_err(|_| INVALID)?,
+                        terms: None,
+                    });
+                }
                 *memo = Some(Ordered {
                     head: self.head,
                     scope,
@@ -482,12 +485,12 @@ impl State {
             },
         )
     }
-    fn cached_page(&self, q: &Selection, key: &Value) -> Result<Option<(Vec<&Record>, Window)>> {
-        let Ok(memo) = self.list_memo.0.lock() else {
+    fn cached_page(&self, q: &Selection, key: &Value) -> Result<Option<CachedPage<'_>>> {
+        let Ok(mut memo) = self.list_memo.0.lock() else {
             return Ok(None);
         };
         let Some(view) = memo
-            .as_ref()
+            .as_mut()
             .filter(|view| view.head == self.head && view.scope == *key)
         else {
             return Ok(None);
@@ -501,10 +504,20 @@ impl State {
             ids: vec![],
         };
         let mut rows = Vec::with_capacity(range.len());
-        for id in &view.ids[range] {
+        // Compute the same negative filter used by row-based hosts only
+        // when visiting a text window. Count skipped positions in the
+        // cursor. A possible hit always reaches the authoritative matcher.
+        let mask = q.mask();
+        for (position, candidate) in view.ids[range].iter_mut().enumerate() {
+            if candidate.terms.is_some_and(|bits| bits & mask != mask) {
+                continue;
+            }
             let mut buf = [0u8; 36];
-            let key: &str = id.as_hyphenated().encode_lower(&mut buf);
-            rows.push(self.issues.get(key).ok_or(INVALID)?);
+            let key: &str = candidate.id.as_hyphenated().encode_lower(&mut buf);
+            let row = self.issues.get(key).ok_or(INVALID)?;
+            if mask == 0 || *candidate.terms.get_or_insert_with(|| terms(row)) & mask == mask {
+                rows.push((position, row));
+            }
         }
         Ok(Some((rows, window)))
     }
@@ -759,10 +772,15 @@ impl State {
 
 // At most one non-text filter, six totals and 100,000 packed UUIDs per
 // in-memory state. Never serialized or carried to another state by clone.
+type CachedPage<'a> = (Vec<(usize, &'a Record)>, Window);
+struct Candidate {
+    id: uuid::Uuid,
+    terms: Option<i64>,
+}
 struct Ordered {
     head: u64,
     scope: Value,
-    ids: Vec<uuid::Uuid>,
+    ids: Vec<Candidate>,
     counts: [usize; 6],
 }
 #[derive(Default)]

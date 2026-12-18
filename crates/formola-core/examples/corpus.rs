@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Bounded, deterministic, in-memory engine probe. No host persistence.
 //! cargo run -p formola-core --example corpus --release -- 100
+//! Optional second argument "journeys" includes continuation and exhaustion.
 use formola_core::{Context, Error, State};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -113,6 +114,37 @@ fn main() -> Result<(), Error> {
             "probe={name} iterations=20 p50_us={} p95_us={} max_us={}",
             times[9], times[18], times[19]
         );
+    }
+    if std::env::args().nth(2).as_deref() == Some("journeys") {
+        for (name, text, done, expected) in [
+            ("distant", "rare41", true, (size / 100).min(50)),
+            ("common", "common", false, 50),
+            ("miss", "absent", false, 0),
+        ] {
+            let mut samples = Vec::new();
+            for _ in 0..20 {
+                let mut p = json!({"text":text, "showDone":done});
+                let mut calls = 0;
+                let mut items = 0;
+                let start = Instant::now();
+                loop {
+                    p["limit"] = json!(50 - items);
+                    let page = state.query(&context, "issue.list", &p)?;
+                    calls += 1;
+                    items += page["items"].as_array().unwrap().len();
+                    if items == 50 || page["next"].is_null() {
+                        break;
+                    }
+                    p["cursor"] = page["next"].clone();
+                }
+                samples.push(start.elapsed().as_micros());
+                assert_eq!(items, expected);
+                if samples.len() == 1 {
+                    println!("journey={name} items={items} calls={calls}");
+                }
+            }
+            println!("journey={name} samples_us={samples:?}");
+        }
     }
     Ok(())
 }

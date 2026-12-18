@@ -1630,3 +1630,43 @@ fn undo_verifies_the_whole_deletion_group_and_rechecks_intervening_edits() {
     assert_eq!(undo(&s, &[(10, 503, 505)])["items"][0]["error"], "stale");
     assert_eq!(issue(&s, 11)["title"], "intervening child");
 }
+
+#[test]
+fn negative_filter_preserves_sparse_and_mixed_script_offsets() {
+    let mut s = fresh();
+    for i in 20..145 {
+        create(&mut s, i);
+    }
+    for (n, issue) in [22, 118, 119, 123, 131, 144].into_iter().enumerate() {
+        update(&mut s, issue, 301 + n, json!({"body":"Áβ界 مرحبا review"})).unwrap();
+    }
+    let scope = json!({"sortBy":"key","groupBy":"none","limit":2});
+    let baseline = query(&s, "issue.list", scope.clone());
+    for search in ["absent", "áΒ界", "review", "مرحبا", "COR-125", "i", ""] {
+        let mut args = scope.clone();
+        args["text"] = json!(search);
+        let mut matched = vec![];
+        loop {
+            let page = query(&s, "issue.list", args.clone());
+            assert_eq!(page, query(&s.clone(), "issue.list", args.clone()));
+            matched.extend(
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|row| row["issue"].clone()),
+            );
+            if page["next"].is_null() {
+                break;
+            }
+            args["cursor"] = page["next"].clone();
+        }
+        match search {
+            "absent" => assert!(matched.is_empty()),
+            "COR-125" => assert_eq!(matched, vec![json!(id(144))]),
+            "i" | "" => assert_eq!(matched.len(), 125),
+            _ => assert_eq!(matched, [22, 118, 119, 123, 131, 144].map(|n| json!(id(n)))),
+        }
+    }
+    assert_eq!(baseline, query(&s, "issue.list", scope));
+}
