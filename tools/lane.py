@@ -160,7 +160,8 @@ def plan(group, selected, *, paired=False, scheduled=False):
             # One build of the two cross-language drivers, sharing the native crypto provider.
             cargo("build","sync","publication",features="formola-publication/https",
                   suffix=("--example","account_fixture","--example","hosted_fixture"))
-            step("node","services/relay/integration.mjs","--account-fixture","@target/debug/examples/account_fixture")
+            step("node","services/relay/integration.mjs","--account-fixture",
+                 "@target/debug/examples/account_fixture","--account-pairing")
             step("node","services/relay/integration.mjs","--publication-fixture")
 
     if selected - {"accounts", "publication"}:
