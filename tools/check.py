@@ -10,7 +10,6 @@ import re
 from urllib.parse import unquote
 from copy import deepcopy
 
-from jsonschema import Draft202012Validator
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PIN = "2f8ce11cd1853f8b848bcc50eb3c79074b17eb61"
@@ -21,24 +20,24 @@ FOLLOW = {
     "core": {"store", "protocol"},
     "publication": {"publication-client","accounts"},
     # The account and publication drivers open real workspaces in the Worker suite.
-    "store": {"relay", "native", "powers", "web"},
-    "protocol": {"native", "web", "powers"},
+    "store": {"relay", "native", "powers", "web", "mac"},
+    "protocol": {"native", "web", "powers", "mac"},
     "cli": {"native", "powers", "mac"},
-    "native": {"mac"},
     "relay": {"sync", "accounts", "publication"},
     "accounts": {"publication","relay"},
 }
 ROUTES = {
-    "crates/formola-sync/examples/account_fixture.rs":"accounts",
-    "crates/formola-sync/src/accounts":"accounts",
     "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
     "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
     "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"accounts",
     "services/accounts/":"accounts", "services/publication/":"publication",
-    "services/relay/":"relay", "services/self-host/":"relay", "services/":"relay",
+    "services/relay/":"relay", "services/self-host/":"relay",
+    "services/boundary.ts":"relay", "services/host-schema.ts":"relay",
+    "services/build-policy.sh":"relay","services/capacity.py":"relay","services/verify.py":"relay",
     "contracts/sync/":"relay", "contracts/hosted/":"relay",
-    "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/":"powers",
+    "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/powers/":"powers",
+    "integrations/github/":"powers", "tests/qualification.py":"native",
     "tests/headless.py":"native", "tests/native.py":"mac", "tests/stress.py":"native",
 }
 def require(value, message):
@@ -76,6 +75,7 @@ def load(path):
 
 
 def vectors(schema, cases):
+    from jsonschema import Draft202012Validator
     Draft202012Validator.check_schema(schema)
     check = Draft202012Validator(schema)
     for i, value in enumerate(cases["valid"]):
@@ -95,9 +95,14 @@ def changed(raw):
 def select(paths):
     needed = set()
     for path in paths:
-        if path.startswith("docs/") or path == "README.md":
+        if path == "README.md" or (path.startswith(("docs/systems/", "docs/qualification/"))
+                                  and path.endswith(".md")):
             continue
-        target = next((v for k,v in ROUTES.items() if path.startswith(k)), None)
+        # Changes to the dependency graph itself cover both old and new consumers.
+        if path.endswith("/Cargo.toml"):
+            return LANES.copy()
+        target = next((v for k,v in ROUTES.items() if path == k or
+                       (k.endswith("/") and path.startswith(k))), None)
         if not target:
             return LANES.copy()
         needed.add(target)
@@ -145,6 +150,11 @@ def edges(graph):
                 require(dep in allowed.get(name, set()), "forbidden layer dependency")
 
 
+def declared_edges(metadata):
+    edges({p["name"]: [d["name"] for d in p["dependencies"] if d["kind"] != "dev"]
+           for p in metadata["packages"]})
+
+
 def rejects(fn, why):
     try:
         fn()
@@ -162,14 +172,14 @@ def verify(args):
     schema = load(LOCAL / "schema.json")
     cases = load(LOCAL / "vectors.json")
     manifest = load(LOCAL / "manifest.json")
+    require(set(manifest) == {"schema.json", "vectors.json"}, "incomplete contract manifest")
     for path, digest in manifest.items():
         require(sha((LOCAL / path).read_bytes()) == digest, f"unreviewed change to {path}")
     vectors(schema, cases)
     if args.graph:
         metadata = json.loads(subprocess.check_output(
             ["cargo", "metadata", "--no-deps", "--locked", "--format-version", "1"], cwd=ROOT))
-        edges({p["name"]: [d["name"] for d in p["dependencies"] if d["kind"] != "dev"]
-               for p in metadata["packages"]})
+        declared_edges(metadata)
     if args.break_contract:
         vectors(schema, {**cases, "valid": cases["invalid"]})
     bad = deepcopy(schema)
@@ -196,7 +206,11 @@ def verify(args):
         require(sum(map(len, placed.values())) == len(change), "duplicate scheduled checks")
     require(placement({"sync"})["rust"] == {"sync"}, "unrelated Worker build")
     require(placement(LANES)["services"] == {"accounts","relay","publication","sync"}, "joined sync")
-    require(select(["docs/systems.md"]) == set(), "docs scope")
+    require(select(["tests/stress.py"]) == {"native"}, "Linux stress-only change")
+    require(select(["docs/systems/README.md"]) == set(), "docs scope")
+    for path in ["docs/genesis/budgets.md", "docs/systems/example.rs", "tests/native.pyX",
+                 "integrations/unknown/new", "apps/cli/Cargo.toml", "services/unknown.ts"]:
+        require(select([path]) == LANES, "unknown or shared input")
     rejects(lambda: aggregate({"native","web"},{"native":"success"}),"missing or failed")
     rejects(lambda: aggregate({"native"},{"native":"failure"}),"missing or failed")
     rejects(lambda: edges({"formola-store":["formola-sync"]}), "forbidden layer")

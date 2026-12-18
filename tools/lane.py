@@ -1,11 +1,11 @@
 """Run exactly one affected group from the repository root, without credentials."""
 import argparse
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess as sp
-import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,36 +47,24 @@ def run(*args, cwd=".", expect=0, extra=None):
             link += int(linking > 0)
         except psutil.Error:
             pass
-        time.sleep(0.1)
+        try:
+            proc.wait(timeout=0.1)
+        except sp.TimeoutExpired:
+            pass
     row = dict(command=args, cwd=cwd, expected=expect, actual=proc.returncode,
                seconds=round(time.monotonic()-started, 3), sampled_tree_rss=rss,
                sampled_link_rss=link_rss, link_samples=link)
+    if args[:2] == ["npm", "ci"] and not proc.returncode:
+        folder = ROOT / cwd / "node_modules"
+        row["installed_bytes"] = sum(path.lstat().st_size for path in folder.rglob("*"))
+    if args == ["npm","run","build"] and cwd.startswith("services/") and not proc.returncode:
+        bundle = ROOT / cwd / ".cloudflare/output/v1/workers/default/bundle"
+        row["bundle_gzip"] = sum(len(gzip.compress(p.read_bytes(), mtime=0))
+                                 for p in bundle.rglob("*") if p.is_file())
     REPORT.append(row)
     print(json.dumps(row), flush=True)
     if proc.returncode != expect:
         raise SystemExit(f"Expected {expect}, received {proc.returncode}")
-
-
-def cargo(action, *names, features="", suffix=()):
-    args = ["cargo", action, "--locked"]
-    for name in names:
-        args.extend(["-p", f"formola-{name}"])
-    if features:
-        args.extend(["--features", features])
-    if action == "clippy":
-        args.extend(["--all-targets", "--no-deps", "--", "-D", "warnings"])
-    run(*args, *suffix)
-
-
-def lint(*names, features=""):
-    run("cargo", "fmt", *[arg for n in names for arg in ("-p", "formola-"+n)], "--", "--check")
-    cargo("clippy", *names, features=features)
-
-
-def npm(directory, *steps):
-    run("npm", "ci", "--ignore-scripts", cwd=directory)
-    for step in steps:
-        run("npm", "run", step, cwd=directory)
 
 
 def placement(lanes):
@@ -89,64 +77,135 @@ def placement(lanes):
     return groups
 
 
-def systems(selected, *, relay_built=False):
-    if "native" in selected:
-        run("python3","tools/audit.py","--graph")
-        names = ("core", "protocol", "store", "cli")
-        lint(*names)
-        cargo("test", *names)
-        cargo("build", "cli", "store", suffix=("--bin","formola","--example","independent"))
-        run("python3","tests/headless.py")
-        run("python3","tests/stress.py","--debug")
-        run("python3","tools/package.py", "cli")
-    if "powers" in selected:
-        lint("powers","github","cli",features="formola-powers/remote,formola-cli/powers,formola-github/https")
-        run("python3","contracts/machine/v1/check.py")
-        cargo("test","github",features="https")
-        cargo("build","cli",features="powers")
-        cargo("build","powers",suffix=("--example","discovery"))
-        binary = OUT / "debug/formola"
-        npm("contracts/extensions/probes")
-        run("python3","contracts/extensions/check_mcp.py",binary)
-        run("python3","contracts/extensions/check_mcp.py",binary,"--broken",expect=42)
-        run("node","contracts/extensions/probes/check_mcp.mjs",binary)
-        run("python3","contracts/extensions/probes/controller.py",binary)
-        run("cargo","test","--locked","-p","formola-powers","--features","remote",
-            "--","--include-ignored", extra={"FORMOLA_TEST_BRIDGE":str(OUT/"debug/examples/discovery")})
-    if "publication-client" in selected:
-        lint("publication",features="https")
-        cargo("test","publication",features="https")
-    if "sync" in selected:
-        lint("sync")
-        if not relay_built:
-            cargo("build","self-host")
-        run("cargo","test","--locked","-p","formola-sync","--","--include-ignored",
-            extra={"FORMOLA_SELF_HOST":str(OUT/"debug/formola-self-host")})
+def plan(group, selected, *, paired=False, scheduled=False):
+    """Use the same ordered command specifications at execution and aggregation."""
+    steps = []
 
+    def step(*args, cwd=".", expect=0, extra=None):
+        steps.append(dict(command=list(args), cwd=cwd, expected=expect, extra=extra or {}))
+
+    def cargo(action, *names, features="", suffix=()):
+        args = ["cargo", action, "--locked"]
+        for name in names:
+            args.extend(["-p", f"formola-{name}"])
+        if features:
+            args.extend(["--features", features])
+        if action == "clippy":
+            args.extend(["--all-targets", "--no-deps", "--", "-D", "warnings"])
+        step(*args, *suffix)
+
+    def lint(*names, features=""):
+        step("cargo", "fmt", *[arg for n in names for arg in ("-p", "formola-"+n)], "--", "--check")
+        cargo("clippy", *names, features=features)
+
+    def npm(directory, *steps):
+        step("npm", "ci", "--ignore-scripts", cwd=directory)
+        for command in steps:
+            step("npm", "run", command, cwd=directory)
+
+    def systems(selected, *, relay_built=False):
+        if "native" in selected:
+            step("python3","tools/audit.py","--graph")
+            names = ("core", "protocol", "store", "cli")
+            lint(*names)
+            cargo("test", *names)
+            cargo("build", "cli", "store", suffix=("--bin","formola","--example","independent"))
+            step("python3","tests/headless.py")
+            step("python3","tests/qualification.py")
+            step("python3","tests/stress.py","--debug")
+            step("python3","tools/package.py", "cli")
+            if paired:
+                step("python3","tools/package.py","self-host")
+        if "powers" in selected:
+            lint("powers","github","cli",features="formola-powers/remote,formola-cli/powers,formola-github/https")
+            step("python3","contracts/machine/v1/check.py")
+            cargo("test","github",features="https")
+            cargo("build","cli",features="powers")
+            cargo("build","powers",suffix=("--example","discovery"))
+            binary = "@target/debug/formola"
+            npm("contracts/extensions/probes")
+            step("python3","contracts/extensions/check_mcp.py",binary)
+            step("python3","contracts/extensions/check_mcp.py",binary,"--broken",expect=42)
+            step("node","contracts/extensions/probes/check_mcp.mjs",binary)
+            step("python3","contracts/extensions/probes/controller.py",binary)
+            step("cargo","test","--locked","-p","formola-powers","--features","remote",
+                "--","--include-ignored", extra={"FORMOLA_TEST_BRIDGE":"@target/debug/examples/discovery"})
+        if "publication-client" in selected:
+            lint("publication",features="https")
+            cargo("test","publication",features="https")
+        if "sync" in selected:
+            lint("sync")
+            if not relay_built:
+                cargo("build","self-host")
+            step("cargo","test","--locked","-p","formola-sync","--","--include-ignored",
+                extra={"FORMOLA_SELF_HOST":"@target/debug/formola-self-host"})
+
+            step("cargo","run","--locked","-p","formola-sync","--example","age_vectors","--","@age-testkit")
+
+    def services(selected):
+        if "relay" in selected:
+            lint("self-host")
+            cargo("test","self-host")
+            cargo("build","self-host")
+            if not paired:
+                step("python3","tools/package.py","self-host")
+            step("python3","services/self-host/probe.py","@target/debug/formola-self-host")
+            step("python3","services/capacity.py")
+            step("bash","services/build-policy.sh")
+        for name in sorted(selected):
+            npm(f"services/{name}","types","check","test","build","dry")
+            step("python3","-c",f"import verify; verify.audit('{name}')",cwd="services")
+        if selected == HOSTED:
+            step("services/relay/node_modules/.bin/biome","ci","--config-path=services/relay/biome.json","services/boundary.ts","services/host-schema.ts")
+            # One build of the two cross-language drivers, sharing the native crypto provider.
+            cargo("build","sync","publication",features="formola-publication/https",
+                  suffix=("--example","account_fixture","--example","hosted_fixture"))
+            step("node","services/relay/integration.mjs","--account-fixture","@target/debug/examples/account_fixture")
+            step("node","services/relay/integration.mjs","--publication-fixture")
+
+    if selected - {"accounts", "publication"}:
+        step("python3","tools/check.py","--graph")
+    if group == "rust":
+        systems(selected)
+    elif group == "services":
+        services(selected & HOSTED)
+        if "sync" in selected:
+            systems({"sync"}, relay_built="relay" in selected)
+    elif group == "web":
+        lint("web")
+        cargo("test","web")
+        npm("apps/web","check","test")
+        step("node","apps/web/test/raster.mjs")
+    elif group == "mac":
+        cargo("build","cli")
+        step("python3","tests/native.py")
+    if group == "rust" and "native" in selected and scheduled:
+        # Reuse the package job's remapped release units for the stress binaries.
+        step("cargo","build","--locked","-p","formola-cli","-p","formola-store",
+             "--release","--bin","formola","--example","store_perf",
+             extra={"CARGO_ENCODED_RUSTFLAGS":"@release-flags"})
+        step("python3","tools/runtime.py","S")
+        step("python3","tests/stress.py","--full")
+    return steps
+
+
+def resolve(value):
+    if value == "@release-flags":
+        from package import release_flags
+        return release_flags()
+    if value == "@age-testkit":
         registry = Path(os.getenv("CARGO_HOME",Path.home()/".cargo"))/"registry/src"
         fixtures, = registry.glob("index*/age-0.13.0/tests/testdata/testkit")
-        run("cargo","run","--locked","-p","formola-sync","--example","age_vectors","--",fixtures)
+        return str(fixtures)
+    return value.replace("@target/", str(OUT)+"/")
 
 
-def services(selected):
-    if "relay" in selected:
-        lint("self-host")
-        cargo("test","self-host")
-        cargo("build","self-host")
-        run("python3","tools/package.py","self-host")
-        run("python3","services/self-host/probe.py",OUT/"debug/formola-self-host")
-        run("python3","services/capacity.py")
-        run("bash","services/build-policy.sh")
-    for name in sorted(selected):
-        npm(f"services/{name}","types","check","test","build","dry")
-        run("python3","-c",f"import verify; verify.audit('{name}')",cwd="services")
-    if selected == HOSTED:
-        run("services/relay/node_modules/.bin/biome","ci","--config-path=services/relay/biome.json","services/boundary.ts","services/host-schema.ts")
-        # One build of the two cross-language drivers, sharing the native crypto provider.
-        cargo("build","sync","publication",features="formola-publication/https",
-              suffix=("--example","account_fixture","--example","hosted_fixture"))
-        run("node","services/relay/integration.mjs","--account-fixture",OUT/"debug/examples/account_fixture")
-        run("node","services/relay/integration.mjs","--publication-fixture")
+def inputs():
+    files = sp.check_output(["git", "ls-files", "-z", "--", "Cargo.lock", "rust-toolchain.toml",
+                             "governance/bible.lock", "contracts", "tools", ".github",
+                             "*/package-lock.json"], cwd=ROOT)
+    return {p: hashlib.sha256((ROOT/p).read_bytes()).hexdigest()
+            for p in files.decode().split("\0") if p}
 
 
 def main():
@@ -154,45 +213,31 @@ def main():
     parser.add_argument("group", choices=GROUPS)
     parser.add_argument("--lanes", type=json.loads)
     args = parser.parse_args()
-    selected = GROUPS[args.group]
-    if args.lanes is not None:
-        selected = placement(args.lanes)[args.group]
+    selected = GROUPS[args.group] if args.lanes is None else placement(args.lanes)[args.group]
     if not selected or not __debug__:
         raise SystemExit("No selected checks or assertions disabled")
-    completed = False
+    # The two unsigned Linux packages share release intermediates only on joined runs.
+    paired = {"native", "relay"}.issubset(args.lanes or [])
+    scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"
+    manifest = dict(completed=False, image=os.getenv("ImageVersion","unknown"),
+                    group=args.group, commit=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
+                    run=os.getenv("GITHUB_RUN_ID"), attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
+                    base=os.getenv("BASE",""), inputs=inputs(), lanes=sorted(selected),
+                    cache=os.getenv("CACHE_MATCH","unclassified"), commands=REPORT)
+    out = ROOT/".local/evidence"
     try:
-        if selected - {"accounts", "publication"}:
-            run("python3","tools/check.py","--graph")
-        if args.group == "rust":
-            systems(selected)
-        elif args.group == "services":
-            services(selected & HOSTED)
-            if "sync" in selected:
-                systems({"sync"}, relay_built="relay" in selected)
-        elif args.group == "web":
-            lint("web")
-            cargo("test","web")
-            npm("apps/web","check","test")
-            run("node","apps/web/test/raster.mjs")
-        else:
-            cargo("build","cli")
-            run("python3","tests/native.py")
-        if args.group == "rust" and "native" in selected and os.getenv("GITHUB_EVENT_NAME") == "schedule":
-            cargo("build","cli","store",suffix=("--release","--bin","formola","--example","store_perf"))
-            run("python3","tools/runtime.py","S")
-            run("python3","tests/stress.py","--full")
-        completed = True
+        for step in plan(args.group, selected, paired=paired, scheduled=scheduled):
+            extra = {k:resolve(v) for k,v in step["extra"].items()}
+            prior = len(REPORT)
+            try:
+                run(*map(resolve,step["command"]), cwd=step["cwd"], expect=step["expected"], extra=extra)
+            finally:
+                if len(REPORT) > prior:
+                    REPORT[-1].update(command=step["command"], extra=step["extra"])
+        manifest["completed"] = True
     finally:
-        for row in REPORT:
-            row["command"] = [arg.replace(str(ROOT),".").replace(str(Path.home()),"~") for arg in row["command"]]
-        manifest = dict(completed=completed, image=os.getenv("ImageVersion","unknown"),
-                        group=args.group, commit=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
-                        lanes=sorted(selected), cache=os.getenv("CACHE_MATCH","unclassified"),
-                        inputs={p:hashlib.sha256(Path(p).read_bytes()).hexdigest()
-                                for p in ["Cargo.lock","governance/bible.lock","contracts/local/v2/manifest.json"]},
-                        commands=REPORT)
+        manifest["artifacts"] = sorted(p.stem for p in out.glob("*.json"))
         data = json.dumps(manifest,sort_keys=True,indent=2).encode()+b"\n"
-        out = ROOT/".local/evidence"
         out.mkdir(parents=True,exist_ok=True)
         (out/(hashlib.sha256(data).hexdigest()+".json")).write_bytes(data)
 

@@ -10,6 +10,8 @@ on:
 permissions:
   contents: read
 env:
+  ADVISORY_ONLY: ${{ github.event.schedule == '11 3 * * 0,2-6' }}
+  BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
   CARGO_BUILD_JOBS: 4
   CF_SEND_TELEMETRY: 'false'
   CARGO_TERM_COLOR: never
@@ -30,12 +32,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/env"
           echo "$RUNNER_TEMP/env/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/env/bin/python" -m pip install jsonschema==4.26.0
-      - run: python3 tools/check.py
+      - run: |
+          python3 tools/check.py
+          python3 tools/ci_test.py
       - run: python3 tools/audit.py
       - id: choose
-        env:
-          ADVISORY_ONLY: ${{ github.event.schedule == '11 3 * * 0,2-6' }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: python3 tools/selection.py
       - name: Prove a broken contract fails
         run: |
@@ -63,15 +64,16 @@ jobs:
           node-version: 24.22.3
           package-manager-cache: false
       - name: Restore dependency downloads only
+        if: github.event_name != 'schedule'
         id: downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: |
             ~/.cargo/registry/cache
             ~/.npm/_cacache
-          key: deps-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-${{ matrix.group }}-${{ hashFiles('Cargo.lock', '**/package-lock.json', 'tools/lane.py') }}
+          key: deps-v2-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-npm11.19.1-${{ matrix.group }}-${{ matrix.scope }}-${{ hashFiles('Cargo.lock', '**/package-lock.json', 'rust-toolchain.toml', '**/Cargo.toml') }}
           restore-keys: |
-            deps-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-${{ matrix.group }}-
+            deps-v2-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-npm11.19.1-${{ matrix.group }}-
       - name: Prepare Python tools
         run: |
           python3 -m venv "$RUNNER_TEMP/env"
@@ -88,6 +90,8 @@ jobs:
         run: |
           rustup show active-toolchain
           rustc -Vv
+          rustfmt -V
+          cargo clippy -V
           cargo -V
       - if: matrix.group == 'web' || (matrix.group == 'services' && contains(env.LANES, 'relay'))
         run: |
@@ -103,7 +107,7 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then swift --version && xcodebuild -version; fi
       - name: Run selected systems checks
         env:
-          CACHE_MATCH: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || steps.downloads.outputs.cache-hit == 'false' && 'partial' || 'miss' }}
+          CACHE_MATCH: ${{ github.event_name == 'schedule' && 'clean' || steps.downloads.outputs.cache-hit == 'true' && 'hit' || steps.downloads.outputs.cache-hit == 'false' && 'partial' || 'miss' }}
           GROUP: ${{ matrix.group }}
         run: python3 tools/lane.py "$GROUP" --lanes "$LANES"
       - if: always()
@@ -114,7 +118,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
-      - if: github.event_name == 'push' && ((matrix.group == 'rust' && contains(env.LANES, 'native')) || (matrix.group == 'services' && contains(env.LANES, 'relay')))
+      - if: github.event_name == 'push' && ((matrix.group == 'rust' && contains(env.LANES, 'native')) || (matrix.group == 'services' && contains(env.LANES, 'relay') && !contains(env.LANES, 'native')))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-linux-${{ matrix.group }}-${{ github.run_attempt }}
@@ -131,6 +135,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+          fetch-depth: 0
       - if: needs.contracts.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:

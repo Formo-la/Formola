@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import subprocess as sp
+import tempfile
 import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,12 +61,22 @@ def files():
                     continue
                 check(npm_license(key,package), (path,key,"license"))
                 check(package["resolved"].startswith("https://registry.npmjs.org/")
-                      and package["integrity"].startswith("sha512-"),path)
+                      and re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==",package["integrity"]), path)
+                if package.get("hasInstallScript"):
+                    # CI installs with scripts disabled. Re-review any new declared hooks.
+                    check((key,package["version"]) in {
+                        ("node_modules/fsevents","2.3.3"), ("node_modules/esbuild","0.28.2"),
+                        ("node_modules/workerd","1.20261216.1")}, (path,key,"install script"))
         if path.name=="Cargo.lock":
             for package in tomllib.loads(data.decode())["package"]:
                 if package.get("source"):
                     check(package["source"]=="registry+https://github.com/rust-lang/crates.io-index"
-                          and len(package["checksum"])==64,path)
+                          and re.fullmatch("[0-9a-f]{64}",package["checksum"]),path)
+        if path.suffix in {".ts",".tsx",".mts",".cts"}:
+            check(path.parts[:2] == ("apps","web") or
+                  path.parts[:2] in {("services", name) for name in ("relay","accounts","publication")} or
+                  path.as_posix() in {"services/boundary.ts","services/host-schema.ts"},
+                  (path,"unreviewed TypeScript package"))
         if path.name=="package.json" and path.parts[0] in {"services","apps"}:
             pkg = json.loads(data)
             check(pkg["private"] and pkg["dependencies"].get("effect")=="4.2.1"
@@ -86,7 +97,23 @@ def tree(package):
     return sorted({tuple(row.split()[:2]) for row in output.splitlines()})
 
 
+def reject_dependency():
+    # Exercise the actual Cargo manifest reader, including renames and build-only edges.
+    from check import declared_edges, rejects
+    with tempfile.TemporaryDirectory() as work:
+        folder = Path(work)
+        source = (ROOT/"crates/formola-core/Cargo.toml").read_text()
+        (folder/"Cargo.toml").write_text(source + '\n[build-dependencies]\nalias={package="rusqlite",version="0.44"}\n')
+        (folder/"src").mkdir()
+        (folder/"src/lib.rs").touch()
+        meta = json.loads(sp.check_output(
+            ["cargo","metadata","--no-deps","--locked","--offline","--format-version","1",
+             "--manifest-path",folder/"Cargo.toml"], cwd=ROOT))
+        rejects(lambda: declared_edges(meta), "forbidden core dependency")
+
+
 def graph():
+    reject_dependency()
     reports = {}
     for name in ["core","protocol","store","cli"]:
         deps = tree(name)

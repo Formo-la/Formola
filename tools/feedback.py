@@ -1,9 +1,10 @@
-"""Paired edit probe in an isolated, tracked-only copy. No production source mutations."""
+"""Time the CLI edit loop in isolated tracked-only copies with verified downloads."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess as sp
 import tempfile
@@ -11,60 +12,85 @@ import tempfile
 from lane import REPORT, ROOT, run
 
 
-def probe(base, case, command, suffix=()):
-    prior=len(REPORT)
-    run("cargo",command,"--locked","--offline","-p","formola-cli","--timings",*suffix,
-        cwd=str(base),extra={"CARGO_TARGET_DIR":str(working_target or base/"target"),"CARGO_BUILD_JOBS":"4"})
-    REPORT[prior]["case"]=case
-    REPORT[prior]["cwd"]="disposable"
+def probe(base, target, case, command, jobs, *suffix):
+    prior = len(REPORT)
+    try:
+        run("cargo",command,"--locked","--offline","-p","formola-cli","--timings",*suffix,
+            cwd=str(base),extra={"CARGO_TARGET_DIR":str(target), "CARGO_BUILD_JOBS":str(jobs)})
+    finally:
+        if len(REPORT) > prior:
+            REPORT[prior].update(case=case, cwd="disposable")
 
 
-def edit(file,old,new):
-    text=file.read_text()
-    if text.count(old)!=1:
+def edit(file, old, new):
+    text = file.read_text()
+    if text.count(old) != 1:
         raise ValueError("Outdated edit probe")
     file.write_text(text.replace(old,new))
 
 
-def series():
+def series(args, result):
     with tempfile.TemporaryDirectory() as temp:
-        base=Path(temp)
-        entries=sp.check_output(["git","ls-files","-z"],cwd=ROOT).decode().split("\0")
+        base = Path(temp)
+        digest = hashlib.sha256()
+        entries = sp.check_output(["git","ls-files","-z"],cwd=ROOT).decode().split("\0")
         for key in filter(bool,entries):
-            dest=base/key
+            dest = base/key
             dest.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(ROOT/key,dest)
-        probe(base,"existing dependencies" if working_target else "clean","build")
-        probe(base,"identical","build")
-        main=base/"apps/cli/src/main.rs"
+            digest.update(key.encode()+b"\0"+hashlib.sha256(dest.read_bytes()).digest())
+        result["sources"] = digest.hexdigest()
+        target = args.warm_target or base/"target"
+        check = args.warm_target or base/"check"
+        initial = "clean"
+        if args.warm_target:
+            initial = "existing dependencies" if (target/"debug/formola").is_file() else "prime dependencies"
+        probe(base,target,initial,"build",args.jobs)
+        probe(base,target,"identical","build",args.jobs)
+        probe(base,check,"cached check" if args.warm_target else "fresh check","check",args.jobs)
+        probe(base,check,"identical check","check",args.jobs)
+        main = base/"apps/cli/src/main.rs"
         edit(main,"No results on this page.","This page has no results.")
-        probe(base,"private implementation","build")
-        api=base/"crates/formola-protocol/src/lib.rs"
-        for file in [api,*list((base/"apps/cli/src").glob("*.rs"))]:
+        probe(base,target,"private implementation","build",args.jobs)
+        probe(base,check,"incremental check","check",args.jobs)
+        api = base/"crates/formola-protocol/src/lib.rs"
+        for file in [api,*(base/"apps/cli/src").glob("*.rs")]:
             file.write_text(file.read_text().replace("exit_code(","command_exit_code("))
         if "command_exit_code(" not in api.read_text() or "command_exit_code(" not in main.read_text():
             raise ValueError("Public API probe did not change a consumer")
-        probe(base,"public protocol API and client","build")
-        probe(base,"check","check")
-        probe(base,"identical check","check")
-        if not working_target:
-            probe(base,"release","build",("--release",))
+        probe(base,target,"public protocol API and client","build",args.jobs)
+        if not args.warm_target and not args.dev_only:
+            probe(base,target,"release","build",args.jobs,"--release")
 
 
-if __name__=="__main__":
-    parser=argparse.ArgumentParser()
-    parser.add_argument("--series",type=int,default=5)
-    parser.add_argument("--warm-target",type=Path,help="Reuse an isolated target for dev probes. Skip clean and release.")
-    args=parser.parse_args()
-    working_target = args.warm_target.resolve() if args.warm_target else None
-    if not 1<=args.series<=10:
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--series", type=int, default=5)
+    parser.add_argument("--jobs", type=int, default=4, choices=(1,2,4))
+    parser.add_argument("--warm-target", type=Path, help="Reuse a dedicated probe target. Skip release.")
+    parser.add_argument("--dev-only", action="store_true", help="Omit the release measurement.")
+    args = parser.parse_args()
+    if args.warm_target:
+        args.warm_target = args.warm_target.resolve()
+    if not 1 <= args.series <= 10:
         parser.error("series out of range")
+    for key in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS",
+                "CARGO_BUILD_BUILD_DIR", "CARGO_PROFILE_DEV_DEBUG", "CARGO_INCREMENTAL"):
+        if os.getenv(key):
+            parser.error("Use the default profile without "+key)
     for index in range(args.series):
-        series()
-        result={"commit":sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
-                "iteration":index,"results":REPORT}
-        data=json.dumps(result,indent=2,sort_keys=True).encode()+b"\n"
-        out=ROOT/".local/evidence"
-        out.mkdir(exist_ok=True,parents=True)
-        (out/(hashlib.sha256(data).hexdigest()+".json")).write_bytes(data)
-        REPORT.clear()
+        result = dict(commit=sp.check_output(["git","rev-parse","HEAD"],text=True,cwd=ROOT).strip(),
+                      probe=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+                      rustc=sp.check_output(["rustc","-Vv"],text=True).strip(),
+                      cargo=sp.check_output(["cargo","-V"],text=True).strip(), system=platform.system(),
+                      kernel=platform.release(), free_bytes=shutil.disk_usage(tempfile.gettempdir()).free,
+                      iteration=index, jobs=args.jobs, results=REPORT, completed=False)
+        try:
+            series(args,result)
+            result["completed"] = True
+        finally:
+            data = json.dumps(result,indent=2,sort_keys=True).encode()+b"\n"
+            out = ROOT/".local/evidence"
+            out.mkdir(exist_ok=True,parents=True)
+            (out/(hashlib.sha256(data).hexdigest()+".json")).write_bytes(data)
+            REPORT.clear()

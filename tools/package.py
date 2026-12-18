@@ -13,6 +13,8 @@ import tarfile
 import tempfile
 import tomllib
 
+from cost import CLI_LIMITS
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / ".local/artifacts"
 META = ROOT / ".local/evidence"
@@ -26,6 +28,11 @@ def capture(*args):
     return sp.check_output(args,cwd=ROOT,text=True).strip()
 
 
+def release_flags():
+    home = Path(os.getenv("CARGO_HOME",Path.home()/".cargo")).resolve()
+    return f"--remap-path-prefix={ROOT}=/formola\x1f--remap-path-prefix={home}=/cargo"
+
+
 def build(product):
     if platform.system() != "Linux":
         raise SystemExit("Use an audited Linux build host")
@@ -35,8 +42,7 @@ def build(product):
     target = capture("rustc","-vV").split("host: ")[1].splitlines()[0]
     if "linux" not in target or not capture("rustc","--version").startswith("rustc 1.100.1 "):
         raise SystemExit("Unsupported packaging compiler")
-    flags = [f"--remap-path-prefix={p}={d}" for p,d in [(ROOT,"/formola"),(home,"/cargo")]]
-    env = {**os.environ,"CARGO_ENCODED_RUSTFLAGS":"\x1f".join(flags)}
+    env = {**os.environ,"CARGO_ENCODED_RUSTFLAGS":release_flags()}
     command = ["cargo","build","--release","--locked","-p",pkg,"--bin",program,
                "--message-format=json-render-diagnostics","--timings"]
     paths = {}
@@ -114,13 +120,14 @@ def build(product):
     result = dict(program=program,target=target,compiler=capture("rustc","--version"),
                   lock=sha((ROOT/"Cargo.lock").read_bytes()), sha256=sha(archive.read_bytes()),
                   executable=sha(data), binary=len(data),download=archive.stat().st_size,
-                  installed=sum(map(len,files.values())), linked=linked, build_dependencies=len(paths),
-                  proposed_size_check=all(v<=n*1024**2 for v,n in zip(
-                      [len(data),archive.stat().st_size,sum(map(len,files.values()))],[10,6,15]))
-                      if product=="cli" else None)
+                  installed=sum(map(len,files.values())), linked=linked, build_dependencies=len(paths))
+    result["proposed_size_check"] = (all(result[key] <= cap for key,cap in CLI_LIMITS.items())
+                                     if product == "cli" else None)
     payload = json.dumps(result,indent=2,sort_keys=True).encode()+b"\n"
     (META/(sha(payload)+".json")).write_bytes(payload)
     print(payload.decode())
+    if result["proposed_size_check"] is False:
+        raise SystemExit("CLI archive exceeds PERF-01")
 
 
 if __name__=="__main__":
