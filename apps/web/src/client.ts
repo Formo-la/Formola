@@ -24,11 +24,13 @@ import {
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
 
 import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
+import { commit, type DraftTrigger, type DraftView, draft } from "./drafts";
 
 export { schemaDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
 export type { Workspace } from "./database";
 export type { Appearance, AppearanceChange, StoredAppearance } from "./preferences";
+export type { DraftTrigger, DraftView } from "./drafts";
 
 const services = Layer.merge(platform, noLogs);
 type Task<A> = Effect.Effect<A, HostError, Platform>;
@@ -168,6 +170,44 @@ async function run<A>(
   return classify(exit);
 }
 
+type DraftCall = (
+  workspace: string,
+  input: Uint8Array,
+  signal?: AbortSignal,
+) => Promise<Result<DraftView>>;
+const sessions = new WeakMap<Client, DraftCall>();
+
+/** Host-local recovery only. The caller must dispatch any pending issue.update explicitly. */
+export function editDraft(
+  client: Client,
+  workspace: string,
+  input: Uint8Array,
+  signal?: AbortSignal,
+) {
+  const call = sessions.get(client);
+  return call
+    ? call(workspace, input, signal)
+    : run<DraftView>(Effect.fail(failure("denied")), signal);
+}
+
+/** Explicit commit trigger with receipt reconciliation. No timer or implicit retry. */
+export async function commitDraft(
+  client: Client,
+  workspace: string,
+  trigger: DraftTrigger,
+  signal?: AbortSignal,
+) {
+  const task = commit(
+    trigger,
+    (bytes, cancel) => editDraft(client, workspace, bytes, cancel),
+    (bytes, cancel) => client.request(workspace, bytes, cancel),
+  );
+  const result = await run(task, signal);
+  if (!result.ok && result.error.outcome === "unknown")
+    return { ok: false as const, error: { ...result.error, recovery: "check_draft" } };
+  return result;
+}
+
 const client = (): DeviceClient => {
   const cache = new Projection();
   const lifetime = new AbortController();
@@ -215,7 +255,7 @@ const client = (): DeviceClient => {
       return { ok: false, error: { ...installed.error, recovery: "check_registry" } };
     return installed;
   };
-  return {
+  const handle:DeviceClient = {
     appearance: (change, signal) => invoke(appearance(cache, change), signal),
     list: (after, signal) =>
       invoke(
@@ -287,6 +327,13 @@ const client = (): DeviceClient => {
       cache.close();
     },
   };
+  sessions.set(handle, async (workspace, input, signal) => {
+    const result = await invoke(draft(cache, workspace, input), signal);
+    if (!result.ok && result.error.outcome === "unknown")
+      return { ok: false, error: { ...result.error, recovery: "check_draft" } };
+    return result;
+  });
+  return handle;
 };
 
 // One Wasm module per JavaScript realm. A waiting client's signal owns

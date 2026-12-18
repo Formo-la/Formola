@@ -17,7 +17,7 @@ pub(super) fn record(row: &rusqlite::Row<'_>) -> Result<StorageRow> {
     }
     Ok(r)
 }
-fn lookup(db: &Connection, kind: &str, id: &str) -> Result<Option<StorageRow>> {
+pub(super) fn lookup(db: &Connection, kind: &str, id: &str) -> Result<Option<StorageRow>> {
     let mut stmt = db.prepare_cached("SELECT * FROM records WHERE kind=? AND id=?")?;
     let mut rows = stmt.query([kind, id])?;
     rows.next()?.map(record).transpose()

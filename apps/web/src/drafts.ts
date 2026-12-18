@@ -1,0 +1,265 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { edit_draft, verified } from "../gen/formola_web.js";
+import { faultCodes } from "../gen/version";
+import {
+  failure,
+  frameLimit,
+  HostError,
+  Platform,
+  type Reply,
+  type Result,
+  reply,
+  strict,
+  uuid,
+} from "./boundary";
+import { execute, open, type Projection, transaction } from "./database";
+
+// Decode only routing information. Rust checks the original bytes, including
+// duplicate keys, closed command shapes, revision, generation and intent.
+const route = Schema.Struct({
+  issue: uuid,
+  incarnation: uuid,
+  action: Schema.String,
+  generation: Schema.optionalKey(Schema.NullOr(uuid)),
+  op: Schema.optionalKey(uuid),
+});
+const field = Schema.Literals(["title", "body"]);
+const view = Schema.Struct({
+  generation: Schema.NullOr(uuid),
+  draft: Schema.NullOr(
+    Schema.Struct({
+      base: uuid,
+      title: Schema.String,
+      body: Schema.String,
+      composing: Schema.Array(field),
+      pending: Schema.NullOr(
+        Schema.Struct({
+          issue: uuid,
+          incarnation: uuid,
+          op: uuid,
+          expected: uuid,
+          patch: Schema.Struct({
+            title: Schema.optionalKey(Schema.String),
+            body: Schema.optionalKey(Schema.String),
+          }),
+        }),
+      ),
+      settled: Schema.Boolean,
+      group: Schema.optionalKey(
+        Schema.Struct({
+          session: uuid,
+          field,
+          before: Schema.String,
+          after: Schema.String,
+          op: uuid,
+          sequence: Schema.String,
+        }),
+      ),
+    }),
+  ),
+});
+export type DraftView = typeof view.Type;
+const receiptShape = Schema.Struct({
+  workspace: uuid,
+  id: uuid,
+  kind: Schema.Literal("receipt"),
+  data: Schema.Uint8Array,
+  digest: Schema.Uint8Array,
+});
+
+function receipt(cache: Projection, workspace: string, op: string, until: number) {
+  return Effect.gen(function* () {
+    const host = yield* Platform;
+    const db = yield* open(host.database, cache);
+    return yield* transaction<Uint8Array | undefined>(db, until, false, ({ tx, guard, queue }) => {
+      const get = tx.objectStore("records").get([workspace, "receipt", op]);
+      get.onsuccess = guard(() => {
+        const row: unknown = get.result;
+        if (row === undefined) return queue(undefined);
+        if (
+          !Schema.is(receiptShape)(row) ||
+          row.workspace !== workspace ||
+          row.id !== op ||
+          row.data.byteLength > frameLimit ||
+          row.digest.byteLength !== 32 ||
+          !verified(workspace, "receipt", op, row.data, row.digest)
+        )
+          throw failure("storage");
+        queue(row.data);
+      });
+    });
+  });
+}
+
+function lookup(
+  cache: Projection,
+  workspace: string,
+  method: string,
+  params: object,
+  until: number,
+) {
+  const packet = new TextEncoder().encode(JSON.stringify({ v: 2, id: "draft", method, params }));
+  const job = {
+    workspace,
+    cache,
+    until,
+    packet,
+    browse: true,
+    token: undefined,
+    decide: (engine: import("../gen/formola_web.js").Engine) => engine.execute(packet, "", 0n),
+  };
+  return Effect.gen(function* () {
+    const raw = yield* execute(job);
+    const message = yield* strict(reply, JSON.parse(raw));
+    return JSON.stringify(message.result);
+  });
+}
+
+export function draft(cache: Projection, workspace: string, source: Uint8Array) {
+  return Effect.scoped(
+    Effect.gen(function* () {
+      const until = performance.now() + 30_000;
+      yield* strict(uuid, workspace);
+      if (!(source instanceof Uint8Array) || !source.length) return yield* failure("invalid");
+      if (source.length > frameLimit) return yield* failure("limit");
+      const bytes = new Uint8Array(source);
+      const value: unknown = yield* Effect.try({
+        try: () => JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+        catch: () => failure("invalid"),
+      });
+      const cmd = yield* Schema.decodeUnknownEffect(route)(value).pipe(
+        Effect.mapError(() => failure("invalid")),
+      );
+      const owner = yield* lookup(
+        cache,
+        workspace,
+        "hello",
+        { workspace, maxMinor: 0, require: [] },
+        until,
+      );
+      const issue =
+        cmd.action === "input" && cmd.generation === null
+          ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
+          : "null";
+      const proof = cmd.op ? yield* receipt(cache, workspace, cmd.op, until) : undefined;
+      const host = yield* Platform;
+      const db=yield* open(host.database,cache);
+      const key = [workspace, cmd.incarnation, cmd.issue];
+      return yield* transaction<DraftView>(
+        db,
+        until,
+        cmd.action !== "read",
+        ({ tx, guard, queue }) => {
+          const present=tx.objectStore("workspaces").get(workspace);
+          present.onsuccess=guard(()=>{
+            if(!present.result || present.result.incarnation!==cmd.incarnation) throw failure("stale");
+          });
+          const store=tx.objectStore("drafts");
+          const get = store.get(key);
+          get.onsuccess = guard(() => {
+            const previous: unknown = get.result;
+            if (
+              previous !== undefined &&
+              (!(previous instanceof Uint8Array) || previous.length > 512 * 1024)
+            )
+              throw failure("storage");
+            try {
+              const change = edit_draft(
+                bytes,
+                previous,
+                host.crypto.randomUUID(),
+                owner,
+                issue,
+                proof,
+              );
+              try {
+                const result: unknown = JSON.parse(change.view());
+                if (!Schema.is(view)(result)) throw failure("storage");
+                const next = change.take();
+                if (next?.length === 0) store.delete(key);
+                else if (next && previous === undefined) {
+                  const count = store.count(
+                    IDBKeyRange.bound(
+                      [workspace, cmd.incarnation],
+                      [workspace, cmd.incarnation, []],
+                    ),
+                  );
+                  count.onsuccess = guard(() => {
+                    if (count.result >= 64) throw failure("limit");
+                    store.add(next, key);
+                  });
+                } else if (next) store.put(next, key);
+                queue(result);
+              } finally {
+                change.free();
+              }
+            } catch (e) {
+              if (typeof e === "string" && faultCodes.has(e)) throw failure(e);
+              throw e;
+            }
+          });
+        },
+        ["drafts","workspaces"],
+      );
+    }),
+  );
+}
+
+const trigger = Schema.Struct({
+  incarnation: uuid,
+  issue: uuid,
+  generation: uuid,
+  trigger: Schema.Literals(["enter", "blur", "pause", "close"]),
+  field,
+  now: Schema.String.check(Schema.isMaxLength(20)),
+});
+export type DraftTrigger = typeof trigger.Type;
+
+// Only a new operation armed by this call may dispatch. A racing edit can
+// advance the checkpoint generation during dispatch. Leave that generation
+// intact and reconcile the same op instead of clearing the newer text.
+export function commit(
+  input: DraftTrigger,
+  edit: (bytes: Uint8Array, cancel: AbortSignal) => Promise<Result<DraftView>>,
+  request: (bytes: Uint8Array, cancel: AbortSignal) => Promise<Result<Reply>>,
+) {
+  return Effect.gen(function* () {
+    const params = yield* strict(trigger, input);
+    const { crypto } = yield* Platform;
+    const op = crypto.randomUUID();
+    const encode = (value: object) => new TextEncoder().encode(JSON.stringify(value));
+    const first = yield* Effect.promise((signal) =>
+      edit(encode({ v: 1, ...params, action: "submit", op }), signal),
+    );
+    if (!first.ok) return yield* new HostError(first.error);
+    const pending = first.value.draft?.pending;
+    if (!pending || pending.op !== op) return first.value;
+    const result = yield* Effect.promise((signal) =>
+      request(encode({ v: 2, id: "draft", method: "issue.update", params: pending }), signal),
+    );
+    if (!result.ok && result.error.outcome === "unknown") return yield* new HostError(result.error);
+    const final = yield* Effect.promise((signal) =>
+      edit(
+        encode({
+          v: 1,
+          incarnation: params.incarnation,
+          issue: params.issue,
+          generation: first.value.generation,
+          action: result.ok ? "acknowledge" : "rejected",
+          op,
+        }),
+        signal,
+      ),
+    );
+    if (!final.ok)
+      return yield* new HostError({
+        ...final.error,
+        outcome: "unknown",
+        retryable: false,
+        recovery: "check_draft",
+      });
+    if (!result.ok) return yield* new HostError(result.error);
+    return final.value;
+  });
+}

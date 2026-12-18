@@ -123,7 +123,7 @@ fn filters(args: &mut Vec<String>) -> Result<Value> {
     }
     Ok(Value::Object(q))
 }
-fn one(mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool) -> Result<Value> {
+fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool) -> Result<Value> {
     let start = Instant::now();
     let selected = take_option(&mut args, "--workspace")?;
     let args_ref: Vec<_> = args.iter().map(String::as_str).collect();
@@ -166,6 +166,15 @@ fn one(mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool) -> Result<Val
         _ => {}
     }
     let packet = match items {
+        ["draft"] if machine && selected.is_some() => {
+            let input = read_one()?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(Fault::new("cancelled"));
+            }
+            return Ok(registry
+                .workspace(selected.as_deref())?
+                .edit_draft(&input)?);
+        }
         ["request"] => {
             let packet = read_one()?;
             *id = packet["id"].clone();
@@ -295,7 +304,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore\nformola capabilities | issue list | issue get KEY | request | schema\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         return ExitCode::SUCCESS;
     }
@@ -318,7 +327,7 @@ fn main() -> ExitCode {
         return ExitCode::from(7);
     }
     let mut id = Value::String(channel_id());
-    let result = one(args, &mut id, &cancel);
+    let result = one(machine, args, &mut id, &cancel);
     let (out, code) = response(id, result);
     let (bytes, limited) = if machine {
         serialize(&out)

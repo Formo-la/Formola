@@ -1005,3 +1005,154 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
     120_000,
   );
 });
+
+layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", (it) => {
+  it.effect(
+    "reload, contention, composition and lost receipt without implicit dispatch",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page, context } = yield* launch;
+        yield* visit(page, origin);
+        const other = yield* Effect.promise(() => context.newPage());
+        yield* visit(other, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Drafts" })),
+          ),
+        );
+        const create = createPayload(incarnation);
+        const base = unwrap(yield* send(page, workspace, create)).result.revision;
+        const issue = create.params.issue;
+        const prefix = { v: 1, incarnation, issue };
+        const draft = (tab: Page, options: object | string) => {
+          const raw =
+            typeof options === "string" ? options : JSON.stringify({ ...prefix, ...options });
+          return Effect.promise(() =>
+            tab.evaluate(
+              ({ workspace, raw }) =>
+                window.adapter.editDraft(window.client, workspace, new TextEncoder().encode(raw)),
+              { workspace, raw },
+            ),
+          );
+        };
+        const read = { action: "read" };
+        expect(yield* draft(page, { ...read, incarnation: crypto.randomUUID() })).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
+        expect(
+          yield* draft(page, JSON.stringify({ ...prefix, ...read }).replace("{", `{"v":1,`)),
+        ).toMatchObject({ ok: false, error: { code: "invalid" } });
+        const entry = {
+          action: "input",
+          generation: null,
+          base,
+          field: "title",
+          text: "編",
+          editedAt: "0",
+          composing: true,
+          session: crypto.randomUUID(),
+        };
+        const first = unwrap(yield* draft(page, entry));
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(page, read))).toEqual(first);
+        const submit = {
+          action: "submit",
+          field: "title",
+          trigger: "blur",
+          now: "2100",
+          op: crypto.randomUUID(),
+        };
+        const deferred = unwrap(yield* draft(other, { ...submit, generation: first.generation }));
+        expect(deferred.draft).toMatchObject({
+          pending: null,
+          settled: false,
+          composing: ["title"],
+        });
+        const edits = { ...entry, generation: deferred.generation, text: "編集", composing: false };
+        const race = yield* Effect.all([draft(page, edits), draft(other, edits)], {
+          concurrency: 2,
+        });
+        expect(race.filter((r) => r.ok)).toHaveLength(1);
+        expect(race.find((r) => !r.ok)).toMatchObject({ error: { code: "stale" } });
+        const edited = unwrap(yield* draft(page, read));
+        const armed = unwrap(yield* draft(page, { ...submit, generation: edited.generation }));
+        expect(armed.draft?.pending).toMatchObject({
+          op: submit.op,
+          expected: base,
+          patch: { title: "編集" },
+        });
+        const ack = { action: "acknowledge", op: submit.op, generation: armed.generation };
+        expect(yield* draft(page, ack)).toMatchObject({ ok: false, error: { code: "absent" } });
+        const lookup = { v: 2, id: "a", method: "issue.get", params: { issue } };
+        expect(unwrap(yield* send(other, workspace, lookup)).result.title).toBe("Synthetic");
+        const receipt = unwrap(
+          yield* send(other, workspace, {
+            v: 2,
+            id: "b",
+            method: "issue.update",
+            params: armed.draft?.pending,
+          }),
+        );
+        const later = unwrap(
+          yield* draft(page, { ...edits, generation: armed.generation, text: "Keep later input" }),
+        );
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(page, read))).toEqual(later);
+        expect(yield* draft(page, ack)).toMatchObject({ ok: false, error: { code: "stale" } });
+        const confirmed = unwrap(yield* draft(page, { ...ack, generation: later.generation }));
+        expect(confirmed.draft).toMatchObject({
+          base: receipt.result.revision,
+          pending: null,
+          settled: false,
+          title: "Keep later input",
+          group: { before: "Synthetic", after: "編集" },
+        });
+        const cancelled = yield* Effect.promise(() =>
+          page.evaluate(
+            ({ workspace, prefix, generation }) =>
+              window.adapter.editDraft(
+                window.client,
+                workspace,
+                new TextEncoder().encode(
+                  JSON.stringify({ ...prefix, generation, action: "discard" }),
+                ),
+                AbortSignal.abort(),
+              ),
+            { workspace, prefix, generation: confirmed.generation },
+          ),
+        );
+        expect(cancelled).toMatchObject({
+          ok: false,
+          error: { code: "cancelled", recovery: "check_draft" },
+        });
+        expect(unwrap(yield* draft(other, read))).toEqual(confirmed);
+        const committed = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, incarnation, issue, generation }) =>
+                window.adapter.commitDraft(window.client, workspace, {
+                  incarnation,
+                  issue,
+                  generation,
+                  field: "title",
+                  trigger: "close",
+                  now: "2200",
+                }),
+              { workspace, incarnation, issue, generation: confirmed.generation ?? "" },
+            ),
+          ),
+        );
+        expect(committed.draft).toMatchObject({
+          pending: null,
+          settled: true,
+          group: { before: "Synthetic", after: "Keep later input" },
+        });
+        expect(unwrap(yield* send(other, workspace, lookup)).result.title).toBe("Keep later input");
+        const discard = { action: "discard", generation: committed.generation };
+        expect(unwrap(yield* draft(other, discard))).toEqual({ generation: null, draft: null });
+        expect(unwrap(yield* draft(page, read)).draft).toBeNull();
+      }),
+    90_000,
+  );
+});

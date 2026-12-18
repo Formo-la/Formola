@@ -5,6 +5,7 @@
 //! Drop it on any abort. A new origin or untrusted import must not call
 //! `hydrate` with arbitrary records. Use `import_jsonl` instead.
 #![forbid(unsafe_code)]
+mod draft;
 
 mod bridge;
 
