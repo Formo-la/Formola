@@ -10,4 +10,8 @@
 
 ## Review a consent surface
 
-Show the proposed action, destination and fields before the grant. Name any persistence, cost and irreversible disclosure. Offer a reduced scope where practical. For example, "Send the error code and app version to support? The report excludes your document. Preview report." Use that copy only if the serialized report proves it. Check the failure path too. An analytics outage should never convert a successful edit into an error.
+Show the proposed action, destination and fields before the grant. Name any persistence, cost and irreversible disclosure. Offer a reduced scope where practical. For example, "Send the error code and app version to support? The report excludes your document. Preview report." Use that copy only if the serialized report proves it. Check the failure path too.
+
+Under PRIV-01 and PRIV-04, trace the application's handoff separately from a supplied tool's ambient access. An application grant limits mediated operations. A process may independently read files, use credentials or contact other services under its operating privileges. Disclose that boundary before launch. Enforce and test any promised isolation separately. Withhold execution when a required boundary cannot be established. Recheck the [delegation grant](interaction.md) after changes.
+
+Review optional diagnostics separately. An analytics outage should never convert a successful edit into an error.

@@ -13,7 +13,7 @@ Apply [SE-06](../../../governance/snapshot/chapters/engineering.md). The followi
 | serde_json + JSON Schema 2020-12 | Portable, inspectable, predictable framing with size limits. Extra bytes over binary and duplicate-key handling need tests. No dynamic RPC framework required. | Adopt the wire format. Use typed deserialization with duplicate detection. Retain schema and fixtures if library changes. |
 | Private stdio vs socket broker | Already available on desktop. A dedicated child avoids public listeners and version races. Requires child supervision, backpressure and database coordination. A broker would add discovery, upgrade and cross-client authorization. | Adopt child stdio. Revisit for demonstrated need for shared background work. |
 | wasm-bindgen | JS glue around Rust decisions. Matching CLI, generated artifacts and module size cost. IndexedDB and host UI remain separate. | Integrate for web only after matched-version fixture. Preserve a byte-oriented interface if replaced. |
-| Git CLI, GitHub REST, MCP | Keep integrations outside the engine. Git requires a local tool, REST introduces network permission and limits, MCP needs a separate negotiation lifecycle. | Integrate first two on demand. Reference MCP transport for a possible later adapter. |
+| Git CLI, GitHub REST, MCP | Keep integrations outside the engine. Git requires a local tool, REST introduces network permission and limits, MCP needs a separate negotiation lifecycle. | Integrate first two on demand. Use MCP over local stdio for the scoped assistant bridge. See [integration evidence](powers.md) for updated permissions and constraints. |
 | Wasmtime vs ordinary processes | Imported capabilities can constrain a Wasm guest, at substantial host/runtime and ABI cost. A process isolates faults but ambient OS rights limit confinement. | Defer Wasm. Use reviewed local tools only. See [extensions](../extensions.md). |
 
 ## Evidence register
@@ -71,3 +71,14 @@ PY
 ```
 
 Observed WAL, SQLITE_BUSY, (1, 0), (2, 1) and a zero-row stale update. A conflicting connection was busy. An uncommitted process exit left neither change. A committed exit retained both. This supports one transactional writer protocol across independent clients. It tests two connections for contention and a sequential child exit for recovery. It cannot establish power-loss behavior, performance, network filesystem safety or results on 3.55.0. Repeat with two real processes on every supported filesystem before accepting the shipping build.
+
+## Check the desktop and link boundaries
+
+P · Inspected 2026-12-18. SHA-256 prefixes identify mutable responses.
+
+| Evidence | Observation | D · consequence and pending proof |
+| --- | --- | --- |
+| PL1 · [KeyboardShortcuts](https://raw.githubusercontent.com/sindresorhus/KeyboardShortcuts/main/Sources/KeyboardShortcuts/KeyboardShortcuts.swift) `8acc06d6b433`, [MIT](https://raw.githubusercontent.com/sindresorhus/KeyboardShortcuts/main/license) `5c932d88256b` | Registration depends on active handlers and a configured shortcut. Removing the hotkey releases the registration. | Trial the existing Swift package under ARC-04 before custom event handling. Require measured on-device registration failure reporting, unregister, input-source and OS-version tests. Reject broad keyboard capture. No automatic launch at login. |
+| PL2 · [HTTP Semantics](https://raw.githubusercontent.com/httpwg/http-core/main/rfc9110.xml) `22797e1c392d`, request target and Disclosure of Fragment after Redirects | Request targets exclude fragments. User agents, scripts, extensions and redirect targets can still see them. | Use a fixed route, deny cross-origin redirects and third-party script, set no-referrer and test history, service-worker fetches, telemetry, logs and clipboard. No confidentiality guarantee for URLs. |
+
+T-14 · Use `https://app.formo.la/open#<opaque-workspace-id>/<opaque-issue-id>` as a proposed shape. Use the configured trusted app origin for self-hosting. Accept only the canonical two IDs on this route. Do no work from arbitrary supplied origins. Resolve via the recipient's existing local membership, never by publicly querying an issue. Missing and forbidden share a nonrevealing response. Keep keys and titles in the view. Strip the fragment with history replacement before any sign-in navigation. Do not put it in return URLs, notifications or account state. A verified app association may open the same local route. W7 must record request traces on success, missing access, malformed links and attempted redirect. Private links neither enroll nor publish.

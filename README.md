@@ -1,17 +1,16 @@
 # Formola
 
-Formola is a proposed local-first issue tracker. The goal is to create, find and finish issues on your own device without an account. This repository contains the accepted Genesis research and design decisions. Product implementation has not started.
+Issues that stay small until you select one.
 
-## Read Genesis
+[Genesis 2.0.0](docs/genesis/README.md) specifies a local-first issue tracker for people who build software. This release contains documentation. It supplies no installer or hosted service.
 
-- [Product brief and scope](docs/genesis/README.md)
-- [Compare the two layouts](docs/genesis/design.md) and [open the static study](docs/genesis/study.html). View the HTML locally to see the layouts.
-- [Architecture](docs/genesis/architecture.md), [local contract](docs/genesis/contract.md) and [data recovery](docs/genesis/storage.md)
-- [Replication and encryption](docs/genesis/replication.md), [hosting costs](docs/genesis/hosting.md) and [privacy](docs/genesis/extensions.md)
-- [Decision record](docs/genesis/decisions.md), [evidence and requirement coverage](docs/genesis/genesis.md) and [future work packages](docs/genesis/work.md)
+## Read the decisions
+
+- Start with the [experience](docs/genesis/design.md), [Core scenario](docs/genesis/fixtures.md), [brand](docs/genesis/brand.md) and [words on each surface](docs/genesis/language.md).
+- Check [decision history](docs/genesis/decisions.md), [requirements](docs/genesis/genesis.md), [design reconciliation](docs/genesis/parity.md), [canvas corrections](docs/genesis/handoff.md) and [release claims](docs/genesis/claims.md).
+- Follow a write through [architecture](docs/genesis/architecture.md), [local contract](docs/genesis/contract.md), [storage](docs/genesis/storage.md), [replication](docs/genesis/replication.md), [services](docs/genesis/hosting.md) and [optional tools](docs/genesis/extensions.md).
+- For later implementation see [W0 and dependencies](docs/genesis/work.md) and [measurement gates](docs/genesis/budgets.md). The [original study](docs/genesis/study.html) is historical.
 
 ## Check the governing revision
 
-Formola owns the decisions in `docs/genesis/`. The [adoption record](governance/README.md) pins the independent engineering Bible and explains how to check the [offline snapshot](governance/snapshot/BIBLE.md). Read [AGENTS.md](AGENTS.md) before changing the documents.
-
-The tag `genesis-v1.0.0` identifies the first separate documentation edition. It does not denote a product release.
+`genesis-v2.0.0` supersedes `genesis-v1.0.0`. Formola owns its profile in `docs/genesis/`. The [adoption record](governance/README.md) pins Bible 3.0.0 and explains the [offline snapshot](governance/snapshot/BIBLE.md). Read [AGENTS.md](AGENTS.md) before changing the documents.

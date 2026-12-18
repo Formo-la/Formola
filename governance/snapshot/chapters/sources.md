@@ -4,8 +4,8 @@
 | --- | --- | --- |
 | Quality, restraint, high agency | Generalized | CORE-01 to CORE-05 express outcomes that can be challenged. Slogans alone cannot guide a review. |
 | Editing voice, short messages, precise claims and delivery | Adopted | WR-01 to WR-06 preserve the exclusions with scope for technical literals and clear documents. |
-| Visual exclusions, real states and keyboard use | Adopted | UI-01 to UI-04 bind interaction quality to observable evidence. The more recent ban on glass blur prevails. |
-| Delegation and corrections | Generalized | AI-01 to AI-03 distinguish grants, effects and verification independent of any model. |
+| Visual exclusions, real states and keyboard use | Scoped | UI-01 to UI-04 bind hierarchy, accessible motion, state and fixture isolation. Chosen samples are removable user data. UI-05 makes visual exclusions defaults. UI-06 and UI-07 set defaults for discovery and interruption. |
+| Delegation and corrections | Generalized | AI-01 to AI-03 distinguish grants, effects and verification independent of any model. AI-01 and PRIV-01 require an honest boundary around a supplied tool. |
 | Data minimization and local operation | Generalized | PRIV-01 to PRIV-05 cover data flows. Specific offline and hosting promises belong to a profile. |
 | Reuse, efficiency and measured validation | Adopted | SE, QA and language rules require proof proportionate to risk. Numeric targets depend on workloads. |
 | Language mandates | Scoped | Effect applies to every first-party TypeScript package. Rust practice applies to Rust. Neither creates a universal stack. |
@@ -13,6 +13,12 @@
 | Names, private history, prior aesthetics and launch rhetoric | Excluded | They do not determine reusable behavior. Keep only relevant product hypotheses in a profile. |
 | Quick experiments, universal stack, unlimited logging or skipping CI | Excluded as doctrine | Bound a research exception to a question. Never convert it into production permission. |
 | Project-specific architecture, infrastructure and distribution constraints | Scoped | The adopting repository's profile records these choices and their costs. |
+
+## Interaction decisions
+
+Reviewed 2026-12-18 against edition 2 and the evidence below. D · Selection reduces competing actions but can hide them. Test discoverability with the same task and an alternate route. A style preference cannot establish contrast or focus visibility. A reversible local action can have an irreversible audience. Keep authority checks independent of prompt frequency. Sample removal must handle real edits and any prior sharing under the normal retention policy.
+
+P · W3C working sources, SHA-256 prefixes of the observed files. [Pause, Stop, Hide](https://raw.githubusercontent.com/w3c/wcag/main/guidelines/sc/20/pause-stop-hide.html) `fc401c6ba406` addresses moving and updating information under stated conditions. [Animation from Interactions](https://raw.githubusercontent.com/w3c/wcag/main/guidelines/sc/21/animation-from-interactions.html) `ebf2dad0e24d` addresses disabling nonessential interaction animation at AAA. [Label in Name](https://raw.githubusercontent.com/w3c/wcag/main/guidelines/sc/21/label-in-name.html) `8a0408330163` connects visible text to accessible naming. The one-shot, still and selection rules are editorial decisions. They do not follow from an AA threshold alone.
 
 ## Primary evidence
 

@@ -1,10 +1,10 @@
 # Choose interface foundations
 
-The native client earns its place through system editing, input and accessibility. The terminal needs its own interaction model. Neither owns a second issue model. Use the [design study](../design.md) to decide whether the selected tools meet these goals.
+The native client earns its place through system editing, input and accessibility. The terminal needs its own interaction model. Neither owns a second issue model. Use the [experience specification](../design.md) to decide whether the selected tools meet these goals.
 
 ## Source register
 
-All entries are P, accessed 2026-12-13. Each linked revision resolved. For each UI candidate the review covered license material, manifests or samples and selected source at the linked revision. Release observations come from the corresponding GitHub repository API (`releases/latest`, separately from `commits/HEAD`). A release label does not identify the inspected development source. Dates indicate maintenance activity, never support commitments. Test citations record test content only.
+Entries S1 through S11 are P, accessed 2026-12-13. Each linked revision resolved. For each UI candidate the review covered license material, manifests or samples and selected source at the linked revision. Release observations come from the corresponding GitHub repository API (`releases/latest`, separately from `commits/HEAD`). A release label does not identify the inspected development source. Dates indicate maintenance activity, never support commitments. Test citations record test content only.
 
 | ID and upstream | Revision and release signal | Inspection and limits |
 | --- | --- | --- |
@@ -36,10 +36,66 @@ These are shell choices. None provides issue permissions, conflict policy, key h
 
 | Rule and scope | Candidate and cost | Consequences, proof and reversal | Recommendation |
 | --- | --- | --- | --- |
-| SUR-01 P, native | SwiftUI table and navigation with an AppKit adapter for plain text editing where needed (S4, S5). OS frameworks avoid a bundled renderer. Swift and Xcode cost a second toolchain and a Mac runner. | Start on macOS 14+ arm64 as a bounded test target. Keep IPC asynchronous and use fake responses during shell development. M build separately, measure both processes and installed bytes including any redistributed runtimes. H require VoiceOver, input methods and keyboard evidence. Replace the table with its AppKit equivalent first if large-list behavior fails. | Adopt provisionally |
+| SUR-01 P, native | Separate compact list and issue windows. AppKit manages native windows, custom title content, bottom tab coordination and text editing where needed. SwiftUI hosts controls and rows (S4, S5, S12). OS frameworks avoid a bundled renderer. Swift and Xcode cost a second toolchain and a Mac runner. | Start on macOS 14+ arm64 as a bounded test target. Keep IPC asynchronous and use fake responses during shell development. M build separately, measure both processes and installed bytes including any redistributed runtimes. H require VoiceOver, input methods and keyboard evidence. Replace the table with its AppKit equivalent first if large-list behavior fails. | Adopt provisionally |
 | SUR-01 alternative | Rune is the closest reusable Rust option (S1). README requires five workspace patches at one revision, including winit and GPU dependencies. The manifest defaults include fonts, media and PDF. Disabling them still leaves rendering, text, windowing and platform testing. | Revisit for a demonstrated second desktop need. Isolate dependency resolution, keep accessibility enabled, inspect THIRD_PARTY_NOTICES including fonts, cursors and vendored forks. Require same workloads, packaging, startup and editing gates. Propose missing controls upstream before maintaining any fork. | Reference |
 | SUR-01 alternatives | OpenCode Rune's headless script pattern is useful. Its transcript, part grammar and app cache solve other tasks (S2). Xilem offers shared Rust views but brings a custom widget and rendering stack (S3). | Draw on scripted interaction and semantic tree checks. Keeping a fork aligned with UI or transcript changes adds maintenance without replacing our issue view. Reconsider Xilem if OS parity is shown on next targets. | Reference S2, reject S3 for first shell |
 | SUR-02 D, TUI | Use Ratatui 0.30.2 with defaults off and `crossterm_0_29`. Lock adapter 0.1.2 and Crossterm 0.29.0 (S8, S9). Skip calendar and macro extras. Buffer rendering and input are reusable. The shell still owns editing, view state and recovery. | M inspect resolved features and a single backend version, terminal fixtures and real pseudo-terminal runs. H check input, resize and restoration. Keep state apart from rendering to swap backend on terminal compatibility failures. Linux x86_64 and macOS arm64 first. Windows x64 follows redirected I/O and console validation. | Adopt |
 | SUR-02 alternatives | OpenCode's TUI is an application (S6). Its actual reusable renderer OpenTUI (S7) would introduce JS orchestration and native bindings to the terminal build. | Borrow the command discovery and delayed-result dismissal tests. Revisit the renderer only if measured editing gaps outweigh the extra runtime, distribution and first-party Effect costs. | Reference S6, reject S7 |
 | SUR-03 D, browser | Semantic HTML controls, CSS and Effect, with Rust domain validation in Wasm. A second GPU UI (S1, S2) duplicates platform editing and semantics work. | M test keyboard paths, offline saves and bundle size. H screen reader and zoom review. Revisit rendering libraries only if measured update costs justify them. Keep view state separate from IndexedDB authority. | Adopt platform controls |
-| SUR-04 B, distribution | MIT source licensing for S8 and S9 permits inclusion with preserved copyright and permission notices. SDK terms are separate. | M generate complete notices from the actual locked graph for each target and diff on upgrades. H review transitive licenses, fonts, SDK and redistribution terms before shipping. Block unverified assets. Pin releases, rerun fixture and OS checks on each bump, report narrow bugs upstream. | Integrate notices |
+| SUR-04 B, distribution | MIT source licensing for S8 and S9 permits inclusion with preserved copyright and permission notices. Preserve OFL 1.1 notices for all three bundled families under S13. SDK terms are separate. | M generate complete notices from the actual locked graph for each target and diff on upgrades. H review transitive licenses, fonts, SDK and redistribution terms before shipping. Block unverified assets. Pin releases, rerun fixture and OS checks on each bump, report narrow bugs upstream. | Integrate notices |
+
+## Revised shell evidence · December 18, 2026
+
+**S12 P.** Apple's [sample app scene](https://raw.githubusercontent.com/apple/sample-food-truck/3954a769e99f3cc53297d94f2b960ceb2665b3d6/App/App.swift) combines WindowGroup and MenuBarExtra. CotEditor's [window controller](https://raw.githubusercontent.com/coteditor/CotEditor/2e25e660033b86fa69a4624a8eee6b2d8a36db6d/CotEditor/Sources/Document%20Window/DocumentWindowController.swift) customizes a document title. Its [window subclass](https://raw.githubusercontent.com/coteditor/CotEditor/2e25e660033b86fa69a4624a8eee6b2d8a36db6d/CotEditor/Sources/Document%20Window/DocumentWindow.swift) handles restoration, floating level and tab preferences. [Magnet's registration code](https://raw.githubusercontent.com/Clipy/Magnet/b032d40687253bdaabfb7422d2525bd937f2538c/Sources/Magnet/HotKeyCenter.swift) calls RegisterEventHotKey and UnregisterEventHotKey. Reference only. No sample dependency is selected.
+
+**I.** Use an AppKit coordinator for window lifetime, system controls, restoration, focus and a custom accessible title area. Put the document tabs in the content area along the bottom to control placement. Do not assume native window tabbing puts them there. Use a menu extra to reach a resident shell when quick capture is enabled. Keep standard close and Quit distinct. **U** verify the supported registration API, sandbox, signing and shortcut contention on the chosen SDK. Reject a global keyboard tap as disproportionate. If safe registration fails, keep ordinary in-app capture and report the unavailable shortcut. Verify the custom tab strip with VoiceOver, text scaling, keyboard traversal, detach, reordering and restoration before relying on it. These readings establish implementation precedents only.
+
+### SUR-04 · Font rights and cost
+
+**S13 P.** Inspected the font binaries, METADATA.pb and OFL.txt under each linked Google Fonts directory at revision `ff5f6bca9517e1875f133deba6cc680c1212a936`. Each includes SIL Open Font License 1.1. Use these as candidate pins for repeatable sizing. Ship verified local assets, never third-party runtime requests. The terminal uses the person's font.
+
+| Family and license directory | Inspected file | Version | Raw bytes | X subset gzip bytes |
+| --- | --- | --- | ---: | ---: |
+| [Inter](https://github.com/google/fonts/tree/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/inter) | `Inter[opsz,wght].ttf` | 4.001 | 876576 | 77057 |
+| [Geist Mono](https://github.com/google/fonts/tree/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/geistmono) | `GeistMono[wght].ttf` | 1.701 | 171948 | 24700 |
+| [Instrument Serif](https://github.com/google/fonts/tree/ff5f6bca9517e1875f133deba6cc680c1212a936/ofl/instrumentserif) | `InstrumentSerif-Regular.ttf` | 1.000 | 70012 | 24240 |
+
+**D.** Include all three in Mac package sizing, 1,118,536 raw bytes before notices and packaging. Include the complete respective notices and OFL texts in Mac distribution and in accessible web legal resources accompanying the fonts. Preserve embedded notices. The headers name The Inter Project Authors (2020), The Geist Project Authors (2024) and The Instrument Serif Project Authors (2022). Keep Inter's separate embedded 2016 copyright too. No Reserved Font Name was declared in those license headers. Review every pin before modifying. Treat subsetting as modification, retain OFL on the font, comply with any reserved name restrictions, use no endorsement and never sell the font alone. This does not license the surrounding program or other artwork. M inventory the actual outputs, source hashes, license files, copyright and name records. H verify permissions and accessible notices for each redistribution before release.
+
+**X.** In scratch on Linux, name each downloaded source `inter.ttf`, `geistmono.ttf`, `instrumentserif.ttf` respectively. Used fontTools 4.61.1 and gzip 1.13. Reproduce the provisional web measurement with the following commands.
+
+```sh
+for f in inter geistmono instrumentserif
+do
+  pyftsubset "$f.ttf" --output-file="$f-latin.ttf" \
+    --unicodes=U+0020-007E,U+00A0-00FF,U+0192,U+2000-206F \
+    --name-IDs=0,1,2,3,4,5,6,13,14
+  gzip -n -9 -c "$f-latin.ttf" > "$f-latin.gz"
+done
+wc -c *-latin.gz
+```
+
+Inspected source and subset with `TTFont(path).getBestCmap().get(0x0192)`. Inter and Geist Mono retain the florin glyph. Instrument Serif has no ƒ in this source. Use the approved thin mark alongside the serif equation, with Geist Mono as a literal-text fallback. Verify fallback metrics for scripts outside these ranges, bidirectional text, symbols and combining marks using system fonts. Subsetting warned of a dropped `meta` table. Name IDs 0, 13 and 14 survived. Recheck metadata, shaping, identifiers and license text on final artifacts.
+
+**I.** 125,997 compressed bytes leave 398,291 bytes of the 512 KiB cold web route for everything else. The JavaScript and Wasm ceilings cannot both be spent in full alongside this sample. Minimize the initial graph and measure all headers, notices and delivered assets under PERF-01. This is a Latin-oriented TTF gzip experiment, with no WOFF2, visual quality, render speed, network or full-route result. No fonts are distributed by this research.
+
+### Contrast review
+
+**P.** Used the S11 source for [relative luminance](https://raw.githubusercontent.com/w3c/wcag/1c963c2e30c429e04071ce0d4d564f2382642d29/guidelines/terms/20/relative-luminance.html), [contrast ratio](https://raw.githubusercontent.com/w3c/wcag/1c963c2e30c429e04071ce0d4d564f2382642d29/guidelines/terms/20/contrast-ratio.html) and [pausing movement](https://raw.githubusercontent.com/w3c/wcag/1c963c2e30c429e04071ce0d4d564f2382642d29/guidelines/sc/20/pause-stop-hide.html).
+
+**X.** For each opaque sRGB channel divide its byte by 255. Linearize with `c / 12.92` up to 0.04045 and `((c + 0.055) / 1.055)^2.4` above it. Sum linear RGB weighted by 0.2126, 0.7152 and 0.0722. Compute `(lighter + 0.05) / (darker + 0.05)` before rounding. Values below are ratios to one.
+
+| Foreground | Black | Panel 0a | Raised 14 | Disposition |
+| --- | ---: | ---: | ---: | --- |
+| #4d4d4d | 2.484 | 2.342 | 2.179 | Fails even meaningful boundaries |
+| #5c5c5c | 3.140 | 2.961 | 2.755 | Exclude from information |
+| #6b6b6b | 3.941 | 3.715 | 3.457 | Fails normal text |
+| #707070 | 4.241 | 3.998 | 3.720 | Fails normal text |
+| #858585 | 5.691 | 5.365 | 4.993 | Quiet text minimum |
+| #c1c1c1 | 11.666 | 10.998 | 10.234 | Secondary |
+| #ededed | 17.937 | 16.911 | 15.736 | Body |
+| #ffffff | 21.000 | 19.798 | 18.423 | Focus |
+| #a5b4fc | 10.534 | 9.931 | 9.241 | Agent |
+| #ff8484 | 8.886 | 8.377 | 7.795 | Urgent and warnings |
+
+The six proposed status colors on raised fill scored 5.920, 10.234, 10.632, 9.907, 10.370 and 9.806 in UX-02 order. Black on white is 21. These measurements cover opaque token pairs only. F test actual compositing, terminal themes, forced colors, focus against adjacent colors and disabled controls with explanatory text. No rendered product or conformance result is implied.

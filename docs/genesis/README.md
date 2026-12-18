@@ -1,31 +1,42 @@
 # Formola
 
-Keep track of work on the device in front of you. Open the issue list, enter a title, then find, edit or finish the issue without an account. This is the intended experience. Genesis produced research and specifications only.
+Issues that stay small until you select one.
 
-This profile adopts [the Bible 2.0.0](../../governance/snapshot/BIBLE.md) without exceptions. The [adoption record](../../governance/README.md) identifies the exact upstream commit. Formola maintains this profile in its own repository. The intended domain is `formo.la`. Ownership, availability and registration are unverified.
+Genesis 2.0.0 · 18 December 2026. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 3.0.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
 
-## Start here
+## Start with the work
 
-- For a first implementation, use [work packages W0 to W4](work.md), [the process and dependency map](architecture.md), [local contract](contract.md) and [local model](storage.md).
-- For interaction review, open the [static comparison](study.html), [task walkthrough](design.md) and [language and recovery matrix](language.md).
-- For decisions and scope, see [alternatives and release gates](decisions.md), [performance budgets](budgets.md), [evidence and coverage](genesis.md).
-- For later capabilities, read [replication and trust](replication.md), [hosting and cost](hosting.md) or [extensions and privacy](extensions.md).
+At rest show issues and a way to add one. Create a workspace, type a title and press Enter. Select an issue for Status, Priority, Start work, Agent and Share. Capture and editing work locally without technical setup. Follow [Core](fixtures.md) through the [client flows](design.md), [language](language.md) and [brand](brand.md).
 
-## Keep the product small
-
-| ID | Commitment and reason | Acceptance |
+| Profile ID | Commitment and reason | Acceptance |
 | --- | --- | --- |
-| F-01 B | Keep Formola general-purpose, compact and accessible. Technical setup cannot precede ordinary work. | H complete the community hall scenario without developer terminology. M offline and small-window checks. |
-| F-02 B | Provide a Rust library, scriptable CLI, interactive TUI, independent native client and engine, useful offline browser client and public client contract. Preserve an agent path independent of any AI vendor. | M common command fixtures and direct embedding. H demonstrate each task on its intended surface before claiming availability. |
-| F-03 B | Local operation stands alone. Offer optional, on-demand end-to-end encrypted hosted sync completely free to users. Capacity can limit admission. No paid feature tier. | M prove full local flow during outage. H review [SY-08](replication.md) evidence and operating capacity before launch. |
-| F-04 B | Open source the product and document extension interfaces. Keep extras removable and private by default. | H review source distribution, notices, build instructions and rights. M test a clean build and operation without any integration. |
-| F-05 D | Plan MIT OR Apache-2.0 for first-party code, subject to rights review before distribution. Permissive options reduce embedding friction. | M audit resolved inputs and artifacts. H confirm grants, bundled notices and terms for each platform. No license or publication action is implied by this proposal. |
-| F-06 B | Apply TS-01 to every first-party TypeScript package. Use Rust by default for systems code. Use cf for the selected Cloudflare workflow. Keep tooling out of user runtimes. | M inspect feature closures, approved runners and release jobs. H trace behavior and portability. |
+| F-01 B | Serve people who build software and want issue tracking. Keep it compact and accessible. Selection reveals tools in place. | H create a workspace, capture, select, set priority, Start work, observe a pull request open and merge, then enable sync. M replay the local prefix offline, with all Powers off. |
+| F-02 B | Offer direct Rust embedding, scriptable CLI, independent TUI, native frontend and separate engine, local web client and public client contract. Keep the agent path vendor independent. | M cross-client [contract](contract.md) vectors. H test actual target tasks before claiming support. |
+| F-03 B | Local work requires no account. Optional sync runs on events and protects issue content end to end. Hosted discovery uses GitHub sign-in. Pairing controls keys. Keep hosted use free, with explicit capacity limits and no paid feature tier. | M outage, offline restart and denial tests. H require [SY-08](replication.md), cost and [admission](hosting.md) review. Show capacity closure before sign-in and on a lost slot race. |
+| F-04 B | Open source the product including the terminal and a provider-independent self-hosted relay. Provide portable exports and documented extension points. | H check rights, reproducible source and self-host guide. M install and restore without a vendor account. |
+| F-05 D | Target MIT OR Apache-2.0 for first-party code subject to rights review. Fonts and other inputs retain their terms. | M inventory resolved assets and artifacts. H verify grants and notices before distribution. |
+| F-06 B | Use Effect in every first-party TypeScript package including tools. Prefer Rust for systems work. Use official `cf` for the intended Cloudflare workflow. | M graph and release job checks. H verify portability, CLI limits and authorized fallback. |
 
-The competitive hypothesis is that people who find Linear too busy may value quieter capture and review. Borrow the emphasis on fast retrieval. From Notion take only relevant flexibility, beginning with labels and filtering. Evaluate named views later. Omit database builders, arbitrary formulas, AI prompts on every row, plugins by default and an enterprise role system. Software projects can add Git context deliberately.
+A Power is an optional capability turned on in Settings, removable without rewriting issue records. GitHub, Agents, Plugins and Public API start off. A setup affordance grants nothing. Prior external effects survive disabling. Cycles are an optional planning setting grouped alongside Powers. Local commands, direct library use and the app's private child remain available. Omit database builders, user formulas, per-row assistant prompts, default plugins and enterprise roles.
 
-[Research on product fit](research/engines.md) supports testing this position. It establishes neither a migration trend nor a speed advantage. Use neutral language and a real demonstration if launch work is authorized later. No launch claims here.
+## Follow the product map
 
-## Assign the first proof
+| Site section | F-02 surface and proof owner |
+| --- | --- |
+| Product | W5 native windows, W7 browser and phone width, W1 to W3 library, store and CLI. Complete capture through restart. |
+| GitHub | W10 device adapter. Verify branch, observed review and merge plus disclosure. |
+| Agents | W10 command and [local interfaces](extensions.md). Verify grant, Stop and retained effects. |
+| Sync | W8 client, W9 relay, W12 account. W13 verifies separate public copies. Prove removal and recovery. |
+| Terminal | W4 TUI and W3 scripts. Compare one history and key hints. |
 
-A contract owner and a validation owner should establish W0 together. On the first successful slice, a new issue survives a disconnected restart, an external client can close it conditionally, a stale edit is rejected with the draft intact and an interactive terminal shows the same result. Desktop is the primary intended human experience. The terminal is the shortest first test of a complete independent interaction loop. Other surfaces stay on the delivery path.
+The approved site, two share images, downloads and Homebrew example are design targets. The positioning line is a hypothesis under [ENG-02](research/engines.md). Apply [claims gates](claims.md) before separate launch authorization.
+
+## Apply the defaults
+
+UI-05 delegates palette, radius and type to [the design system](design.md). The lit edge and state shapes preserve hierarchy in compact windows. UI-06 allows one quiet, dismissible setup strip while GitHub is disconnected. It addresses discovery of a hidden capability. The UX owner must test distraction and keyboard dismissal at W5 and W7 and remove the strip if it obstructs work. Keep the five tools in order, including setup routes.
+
+UI-07 normally uses Undo for reversible edits. Retain a confirmation for moving an issue tree to Trash because the action can hide others' work and starts a purge clock. W2 and the UX owner verify scope, restoration and time wording, then revisit if deletion becomes purely local without timed loss. Unpublish and Remove device explain irreversible limits. Authorization before disclosure always applies. [Bible dispositions](parity.md) record the checks.
+
+## Find the first proof
+
+Read [architecture](architecture.md), [data](storage.md), [priorities](decisions.md), [budgets](budgets.md) and [W0](work.md). The first joined slice exercises a durable local edit, a stale external update and terminal review. Keep hosted work off that path. The [correction register](parity.md) and [canvas handoff](handoff.md) distinguish changed specifications from evidence still owed.

@@ -1,6 +1,6 @@
 # Verify the Bible pin
 
-The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/6e87d42b6fb1b1482553bd630e38997c124d41f2/BIBLE.md). The [lock](bible.lock) records tag `bible-v2.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
+The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/1ff63415cb400028ac2e430320c35fd1f935be5d/BIBLE.md). The [lock](bible.lock) records tag `bible-v3.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
 
 Use [the offline entry point](snapshot/BIBLE.md) for routine work. The [snapshot](snapshot/README.md) is a read-only copy of upstream guidance. Its files have the same paths and bytes as the selected source. It is excluded from the product runtime.
 
@@ -37,3 +37,7 @@ PY
 ## Adopt a revision
 
 Follow [PIN-01 and PIN-02](snapshot/chapters/agents.md). Resolve the tag in a trusted source checkout, compare its full commit to the lock and independently compare the selected Git blobs with the snapshot. Record differences in rules and profile assumptions. Update the lock, exact snapshot, onboarding and affected links in one reviewed project change. Retain the previous revision until review completes. An upstream release never switches a task's pin automatically.
+
+## Adoption for Genesis 2
+
+On 18 December 2026 the integration review moved from `bible-v2.0.0` to `bible-v3.0.0`. Lock format 2 and all 13 paths remain stable. The [upstream change](snapshot/CHANGES.md) separates visual defaults from binding outcomes. The [profile](../docs/genesis/README.md) applies UI-05 to UI-07 and records limited exceptions. Recheck UI-02 to UI-04, AI-01 and PRIV-01 with the new fixtures before shipping. No installed workflow or existing executable product needs migration at this documentation base. W0 owns automation. The prior adoption remains reproducible at `genesis-v1.0.0`.

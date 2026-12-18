@@ -1,6 +1,6 @@
 # Work on Formola
 
-Use the Bible 2.0.0 at `6e87d42b6fb1b1482553bd630e38997c124d41f2` with [the Formola profile](docs/genesis/README.md) at the approved project commit. Check the [lock and offline snapshot](governance/README.md). Read [BIBLE.md](governance/snapshot/BIBLE.md) and the relevant rules and contract. Record the revision, applicable IDs, intended outcome, owned paths and evidence before substantive work.
+Use the Bible 3.0.0 at `1ff63415cb400028ac2e430320c35fd1f935be5d` with [the Formola profile](docs/genesis/README.md) at the approved project commit. Check the [lock and offline snapshot](governance/README.md). Read [BIBLE.md](governance/snapshot/BIBLE.md) and the relevant rules and contract. Record the revision, applicable IDs, intended outcome, owned paths and evidence before substantive work.
 
 - Edit project research and decisions under `docs/genesis/`. Submit shared changes to the upstream Bible. Treat `governance/snapshot/` as read-only. Its AGENTS file concerns authors of the upstream repository.
 - Preserve unrelated edits. Use isolated checkouts for independent writers. Coordinate shared contracts, pin updates and integration with one owner.
@@ -8,3 +8,5 @@ Use the Bible 2.0.0 at `6e87d42b6fb1b1482553bd630e38997c124d41f2` with [the Form
 - Check affected links, review privacy and document actual verification. Do not call a proposed product check a passing result.
 
 This edition contains documentation only. Do not scaffold the product, provision services or deploy from this assignment.
+
+Start from `genesis-v2.0.0` or its reviewed successor. Consult the [parity register](docs/genesis/parity.md), [design authority and limits](docs/genesis/genesis.md), [outstanding canvas work](docs/genesis/handoff.md) and [claims gates](docs/genesis/claims.md). The site is a design target. Publishing documentation grants no authority to change the canvas, release software, publish marketing, send user data or open enrollment.

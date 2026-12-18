@@ -19,7 +19,7 @@ Read this page at the project's pinned revision, then its local adoption profile
 | --- | --- |
 | Design a boundary, persist data, add a dependency | [Engineering](chapters/engineering.md) and [privacy](chapters/privacy.md) |
 | Write, edit, translate, explain a change | [Language and delivery](chapters/language.md) |
-| Build an interface or delegate work | [Interaction and AI](chapters/interaction.md), language, privacy |
+| Build an interface or delegate work | [Interaction and AI](chapters/interaction.md), UI-01 to UI-04 and AI-01 to AI-03 bind outcomes. UI-05 to UI-07 set defaults. Read language and privacy too. |
 | Change Rust or TypeScript | [Rust](chapters/rust.md) or [TypeScript](chapters/typescript.md) |
 | Choose tests, tune performance or run CI | [Validation](chapters/validation.md) and the profile's budgets |
 | Divide work, recover it, integrate or adopt rules | [Agents and revisions](chapters/agents.md) |
