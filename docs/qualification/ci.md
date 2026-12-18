@@ -1,0 +1,88 @@
+# Verify feedback and build costs
+
+Keep PERF-05 and PERF-06 open. The controls below run on the systems revision. Reference hardware, repeated clean schedules and 30 comparable CI runs per graph and cache class are still required. Follow the [Genesis budgets](../genesis/budgets.md) and [QA-01 through QA-07](../../governance/snapshot/chapters/validation.md). No timing limit changed.
+
+The independent build review started at `fd4e1fcf1cb9074270fff9e1212dea0a56473bf3` under Genesis 3.0.0 and Bible 4.0.0. The reviewer owned [the workflow](../../.github/workflows/check.yml) and [its tools](../../tools). The integration and service owners also assigned the relay dependency change. All local inputs were synthetic or previously recorded build files. Keep public launch, signing and enrollment on hold.
+
+## Reproduce the checks
+
+Start with the [pinned tools](../systems/README.md) in a fresh checkout. These commands use Python 3.12.14 with jsonschema 4.26.0 and psutil 7.2.2, Rust 1.100.1, rustfmt 1.11.0, Clippy 0.1.100 and Cargo 1.100.1. Fetch locked dependencies before the offline checks. Run `bash tools/dependencies.sh` separately on Linux for a fresh advisory scan.
+
+```sh
+python3 tools/check.py --graph
+python3 tools/audit.py --graph
+python3 tools/ci_test.py
+(cd docs/systems/runs && sha256sum --check SHA256SUMS)
+python3 tools/cost.py docs/systems/runs
+```
+
+The local checks above passed. The cost replay found an overrun in a previous development attempt. Append `--review` to make individual provisional findings return exit 1. An absence of findings in a partial sample cannot qualify a target. Run the [affected lanes](../systems/README.md) on the integrated revision. The standalone local groups retain their own builds. The workflow assigns shared checks once.
+
+| Requirement | Status and independent evidence | Limit |
+| --- | --- | --- |
+| W0, PIN-01, QA-01 | Verified the offline pin, manifest coverage, contract fan-out, path ownership and all 512 subsets of nine lanes. The aggregate independently computes the affected set. | Human review still owns policy changes and new runtime edges. |
+| QA-02, QA-05, QA-07 | The bad schema exited 1 with `valid case 0 rejected`. Changing V5 open count failed. A real copied core manifest with a renamed rusqlite build dependency failed the declared-edge rule. The independent consumer follows the headless test on the same binaries. | These controls do not establish the entire compatibility window or a future host's semantic behavior. |
+| QA-03, RS-03, CORE-04 | Resolved locked minimal and optional trees, checked sources and license policy, inspected install hooks and compared package inventories and digests. Verified the SHA-2 change below. | The scan covers the configured graph. Release rights, native host boundaries and distribution review remain separate. |
+| QA-04 | Reproduced stale cache classification and altered crate acceptance. Corrected verification rejected the changed archive before extraction. Scheduled full runs skip the download cache action. | Cache checks assume a clean source and build directory. They cannot certify an already modified unpacked tree. |
+| QA-06, RS-04, RS-05, PERF-05, PERF-06 | Partial. Replayed raw build series and job timelines, compared linker and monitor costs, checked deterministic size and time controls. | The shared host saturates. Hold component medians, whole-run memory, no-op targets and latency approval for reference sessions. |
+| W11 | Partial. Original failed Mac setup and stale-writer expectation both failed the real aggregate. A fresh verification step now requires the whole plan and artifact set. | No scheduled matrix history, signed distribution, platform approval or 30-run series follows from this review. |
+
+## Fail closed
+
+The old selector skipped `docs/genesis/budgets.md` and a Rust example under `docs/`. It treated `tests/native.pyX` as a Mac test and an unknown integration as Powers. The corrected [selector](../../tools/selection.py) covers both paths on a rename, checks ancestry and runs all lanes on a missing or divergent base, changed Rust manifest, shared input or unknown owner. This conservative union covers removed and added Cargo edges without trusting a new graph alone. Only editorial paths in the root README, systems and qualification notes take the prose shortcut. Changed fenced examples trigger full validation. A disposable Git history confirmed a prose edit, a changed fenced body, a source move, a divergent base and an all-zero base. Linux-only test changes avoid a Mac rebuild. Engine, storage, protocol and CLI changes still reach their Mac reader.
+
+The old aggregate accepted a newly hashed receipt with one command, matching forged exit codes, missing inputs or a different group. [Verification](../../tools/required.py) now regenerates the ordered [command plan](../../tools/lane.py) per group. It checks the revision, base, run, attempt, input hashes, cache class, working directories, explicit environment overrides, expected and actual exits, durations and process samples. The group receipt names the exact hashes of its graph, stress, package or browser evidence. Missing, repeated or unexpected evidence fails. Historical receipts remain replayable only against the recorded [index](../systems/runs/SHA256SUMS). Hashes detect alteration. They cannot authenticate a malicious runner or approve a changed verifier. Review workflow and gate changes separately.
+
+[Controls](../../tools/ci_test.py) reject rehashed omissions, changed commands or exits, stale attempts, incorrect inputs, malformed timing and a one-byte overrun of CLI, Worker or TypeScript install limits. Synthetic aggregate fixtures also rejected an absent stress record and an ordinary cached receipt in the scheduled plan. These are checker tests. Product success requires the actual jobs. The weekly plan still requires eight clients for 900 seconds on M and the S runtime series. A memory stop still fails. Other days refresh advisories separately. actionlint 1.7.12 accepted the workflow.
+
+## Check dependency costs
+
+* The Linux normal and build trees included core 27, protocol 15, store 49, CLI 55, CLI with Powers 56, Powers 51 or 63 with remote, sync 215 and publication and GitHub each 72 with HTTPS. The Apple arm64 CLI tree had 54 packages and browser Wasm 35. Counts include each root and distinguish resolved versions. Use `cargo tree --locked -p PACKAGE --edges normal,build --prefix none --format '{p}|{f}'` with the relevant features and target. Repeat the isolated minimal builds to detect feature unification.
+* The self-host relay was the sole SHA-2 0.10.9 consumer. It calls `hex::encode(Sha256::digest(bytes))`. It now uses [the existing 0.11 family](../../services/self-host/Cargo.toml) locked to 0.11.3 without default allocation or OID features. Inspected the RustCrypto source, known-answer tests, MIT and Apache-2.0 texts and manifest. No build script. Compared both native implementations with Python hashlib over prefixes of repeating bytes 0 through 255, lengths 0, 1, 32, 53, 55, 56, 57, 63, 64, 65, 127, 128, 257, 32,768 and 524,288. All 30 comparisons matched. A test-only LowerHex formatter did not compile on 0.11.3. The comparison used the relay's actual hex conversion. No stored digest, public protocol or migration changed. Revert the manifest and corresponding lock resolution together if needed.
+* The relay tree fell from 66 to 65 native packages and 34 to 33 for Wasm with default features off. The combined CLI and native relay union fell from 91 to 84. Their intersection rose from 30 to 36. The relay owner exercised ten native checks and the release Wasm and Worker dry build. The registry lock lost seven entries and gained none. Base64 0.23 enables additional unsafe SIMD by default. Retain the separate CLI 0.22 scalar path pending an independent cost and compatibility review.
+* Rehashed all 277 original Cargo archives and the remaining 270 against the two locks. Rechecked the cargo-deny and wasm-bindgen downloads against [the tool](../../tools/dependencies.sh) [pins](../../tools/install-bindgen.sh). cargo-deny 0.22.3 with `--frozen check --hide-inclusion-graph --show-stats` and advisory database `d1dd20eee77ca1ca60ed63d7bc9c0d1db691e284` from 18 December 2026 returned zero errors on both. Duplicate warnings fell from ten to five for base64, syn, thiserror, thiserror-impl and untrusted. The configured maximum database age stays 48 hours. This snapshot cannot clear later advisories.
+* In a disposable Cargo home, changed one source comment inside cached hex 0.4.3. `cargo tree --locked --offline -p formola-core` returned 0 and extracted the changed bytes. [Explicit archive verification](../../tools/audit.py) rejected that same file. An invalid hit requires a fresh verified cache. Preserve the failure and investigate the writer before reuse. The workflow caches replaceable downloads only, with separate event, OS, architecture, manager, group, feature scope and manifest inputs.
+* Node 24.22.3 and npm 11.19.1 used isolated script-disabled installs. The service lock graphs matched except for package identity. A local inventory after use measured 831,426,177, 831,381,486 and 831,366,220 apparent bytes for accounts, publication and relay, totaling 2,494,173,883 bytes. Web was 622,335,550. A shared writable install would couple their generated tools and failure states. Retain isolated installs and the shared download cache. Audit flags new install hooks and unowned TypeScript packages. Each browser and service dependency tree must stay within 1 GiB. Inventory and human Effect review remain complementary.
+
+## Trace one hosted run
+
+Rechecked [50374165229](https://github.com/Formo-la/Formola/actions/runs/50374165229) at `d56cb028f810d19a5271f54a7172cff79f7857f6` through the GitHub jobs, logs and artifact index. Compared GitHub's six ZIP digests and sizes with the retained bytes, all 12 members with the [recorded index](../systems/runs/9cbe541071e94697053a767c15dd4e921f110415c83a27a6ff452a869c1ddc40.json), all 110 CLI and 117 relay inner checksums and the receipt inputs with the tested Git blobs. All matched. Also confirmed [50375722941](https://github.com/Formo-la/Formola/actions/runs/50375722941) at the documentation successor, where contracts and required succeeded with no selected matrix leg.
+
+The old key hashed seven files. Hashing each matching blob and then the concatenated binary digests reproduced `b8f9ba6b4664ce96e923e249e0ec9ac135fad9f73d2af1e96586686371d13bb8` on Linux and macOS. The services job restored `ec2f62df149cd1230f6e14e27248f440afca8a3f64db19bebd3ba9300fb4a268`, reproduced at `deec904`. This was a partial restore. The three other jobs hit exactly. The revised key includes Rust manifests and compiler pin. The selected feature scope replaces the coarse script-content invalidation.
+
+| Historical leg | Job seconds | Measured command seconds | Main recurring cost |
+| --- | ---: | ---: | --- |
+| Contracts | 26 | Outside command monitor | About 6 s Python setup and 14 s dependency checks |
+| Services | 449 | 412.431 | 108.430 s Rust fixture build, 87.493 s relay package, 66.723 s sync Clippy, 21.727 s npm installs |
+| Rust | 235 | 200.978 | 67.038 s CLI package, 31.842 s GitHub tests, 26.483 s minimal Clippy |
+| Browser | 135 | 99.980 | 37.311 s bindings and checks, 19.031 s Clippy and 18.485 s Rust tests |
+| Mac | 46 | 27.292 | 9.268 s helper build, 17.600 s Swift tests and live children |
+| Required | 6 | Outside command monitor | Checkout, artifact download and aggregate |
+
+The [job timeline](../systems/runs/b0846779c653e8808a0ffe2208659691620220447cd3b0f1baf4061d192509b9.json) has 4 s initial queue, 486 s allocation through result, 491 s end to end and 897 summed runner seconds. The services log shows about 2 s for cache restore, 5 s for Python setup, 11 s for Rust initialization, 5 s for Wasm tooling and 4 s for the two uploads. Setup, scheduling, cache save and cleanup are outside command samples. The largest sampled command tree was 1,645,797,376 bytes. Shared pages may be counted twice and short processes missed.
+
+All 73 prior command, directory and expected-exit combinations survived the initial plan refactor. One independent consumer was added beside headless checks. The account fixture then gained the pairing and abort exercise in its existing invocation. On joined builds the Rust runner now packages the relay beside the CLI, off the longest historical leg. Both archives are in its unsigned artifact. The scheduled load build uses the same remapped release flags to permit reuse. Standalone services still package the relay. No additional job or compiled cache was introduced. Measure the actual new critical path before attributing savings.
+
+## Compare build feedback
+
+All 43 archived samples passed their checksum list. The six timing records matched the retained job exports. The [raw series](../systems/runs/README.md) include both failed joined runs. The earlier private CLI edit at `ca66f3e` took 15.428 s. Later medians below use five repeats in each series. The clean samples at `988368d` and `d56cb02` shared Rust inputs. The cached series at `635692c` shared build output. The old check followed the builds and reused their target.
+
+| Historical CLI seconds | Initial | No-op | Private edit | Public edit and caller | Check | No-op check |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty output | 46.095 | 0.213 | 1.100 | 1.425 | 17.451 | 0.212 |
+| Existing output | 3.178 | 0.211 | 1.122 | 1.305 | 0.635 | 0.323 |
+
+[The revised probe](../../tools/feedback.py) uses an independent empty check directory in clean mode. It now measures incremental check after the private change, identifies priming of an empty warm target, records compiler and input digests and preserves failed command records. Use `python3 tools/feedback.py --series 5 --jobs 4 --dev-only`. Omit `--dev-only` for separate release builds. For warm trials use `--warm-target .local/paired` with a dedicated disposable target. Separate initial priming from the next five trials. Repeat at two jobs on the 8 GiB reference before tuning.
+
+The monitor previously slept a full 100 ms after each sample. Waiting for exit with the same polling bound reduced median measured `cargo -V` time from 160 to 76.5 ms over ten alternating pairs on the loaded Linux host. Original milliseconds were 153, 158, 174, 235, 153, 147, 162, 169, 144, 165. Revised values were 96, 167, 70, 48, 74, 79, 89, 215, 66, 28. This changes measurement overhead and the resolution of short observations.
+
+Five alternating pairs compiled and linked the [embedded example](../../crates/formola-core/examples/embedded.rs) with Rust 1.100.1, edition 2024, `-Copt-level=3 -Cstrip=symbols` and the same previously built release library `382570380baca5d8d10541d95da3cb58fa6d8623b4d87d63a3900607c5659afb`. Inspected `--print link-args` and executed every output. All ten created and completed the issue and rejected a stale write. This measures the consuming executable with the domain prebuilt.
+
+| Link configuration | Elapsed seconds in pair order | Median | Binary bytes |
+| --- | --- | ---: | ---: |
+| Stock bundled LLD 23.1.5 | 14.593, 15.544, 12.485, 10.306, 14.742 | 14.593 | 993,680 |
+| GNU ld 2.44 with `-Clinker-features=-lld` | 9.762, 21.521, 11.767, 10.486, 9.383 | 10.486 | 971,720 |
+
+The ranges exceed the 10% noise limit. Keep the default linker and diagnostic profile. The earlier line-table-only result lay within the stock build range. A compiler wrapper or a shared compiled cache still needs trusted keys and a clean paired comparison.
+
+The [cost checker](../../tools/cost.py) distinguishes exact hit, miss, clean schedule and mixed restores. It reports first feedback above 90 s, exact-hit path above 480 s or allocation at least 1,500 s, miss above 840 s, scheduled above 2,400 s and sampled runner memory above 12 GiB. The live aggregate has command-only lower bounds. Use completed job timelines for whole-run costs. CLI diagnostic ceilings remain 90 s clean, 2 s repeated, 5 s private, 35 s fresh check and 5 GiB peak. Recheck the other components against the original table. Timing findings require reference repeats before ratification. Keep deterministic byte gates blocking and preserve failures.
