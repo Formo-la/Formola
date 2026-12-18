@@ -392,23 +392,34 @@ pub(crate) fn load(db: &Connection) -> Result<State> {
     let mut stmt =
         db.prepare_cached("SELECT kind,id,payload,checksum FROM records ORDER BY kind,id")?;
     let mut data = stmt.query([])?;
-    let mut rows = Vec::new();
+    let mut count = 0;
     let mut bytes = 0usize;
-    while let Some(row) = data.next()? {
-        let kind: String = row.get(0)?;
-        let id: String = row.get(1)?;
-        let data: Vec<u8> = row.get(2)?;
-        bytes = bytes.checked_add(data.len()).ok_or_else(Error::limit)?;
-        if bytes > MAX_STATE || rows.len() >= 2_000_000 {
-            return Err(Error::limit());
-        }
-        if row.get::<_, Vec<u8>>(3)? != checksum(&kind, &id, &data) {
-            return Err(Error::storage());
-        }
-        rows.push(StorageRow { kind, id, data });
-    }
-    let count = rows.len();
-    let s = State::hydrate(rows).map_err(|_| Error::storage())?;
+    let mut failure = None;
+    // Keep one encoded preimage live at a time. Never turn a failed read
+    // into an early EOF, even if the remaining prefix could validate.
+    let stream = std::iter::from_fn(|| {
+        let next = (|| -> Result<Option<StorageRow>> {
+            let Some(row) = data.next()? else {
+                return Ok(None);
+            };
+            let record = pages::record(row)?;
+            count += 1;
+            bytes = bytes
+                .checked_add(record.data.len())
+                .ok_or_else(Error::limit)?;
+            if bytes > MAX_STATE || count > 2_000_000 {
+                return Err(Error::limit());
+            }
+            Ok(Some(record))
+        })();
+        next.transpose().map(|item| {
+            item.map_err(|error| {
+                failure = Some(error);
+                formola_core::Error::storage_error()
+            })
+        })
+    });
+    let s = State::hydrate_rows(stream).map_err(|_| failure.unwrap_or_else(Error::storage))?;
     let matches:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?)",
       params![s.workspace(),s.incarnation(),s.person(),s.device(),s.head(),count,bytes],|r|r.get(0))?;
     if !matches {
@@ -460,20 +471,34 @@ pub(super) fn index(
 }
 
 pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
-    let rows = if rebuild {
-        db.execute_batch("DELETE FROM records; DELETE FROM issues; DELETE FROM totals;")?;
-        s.snapshot()?
-    } else {
-        s.delta()?
-    };
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    save(
-        db,
-        s.head(),
-        rows,
-        |id| Ok(s.indexed_issue(id)?),
-        version == VERSION,
-    )
+    let v3 = version == VERSION;
+    if !rebuild {
+        return save(db, s.head(), s.delta()?, |id| Ok(s.indexed_issue(id)?), v3);
+    }
+    db.execute_batch("DELETE FROM records; DELETE FROM issues; DELETE FROM totals;")?;
+    let mut insert =
+        db.prepare_cached("INSERT INTO records(kind,id,payload,checksum) VALUES (?,?,?,?)")?;
+    let mut failure = None;
+    let result = s.visit_rows(|row| {
+        let store = (|| -> Result<()> {
+            if row.kind == "issue" {
+                index(db, s.indexed_issue(&row.id)?, &row.id, v3)?;
+            }
+            let digest = checksum(&row.kind, &row.id, &row.data);
+            insert.execute(params![row.kind, row.id, row.data, digest])?;
+            Ok(())
+        })();
+        store.map_err(|error| {
+            failure = Some(error);
+            formola_core::Error::storage_error()
+        })
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result?;
+    finish_generation(db, s.head(), v3)
 }
 pub(super) fn save<'a>(
     db: &Connection,
@@ -499,6 +524,10 @@ pub(super) fn save<'a>(
             upsert.execute(params![row.kind, row.id, row.data, digest])?;
         }
     }
+    finish_generation(db, head, v3)
+}
+
+fn finish_generation(db: &Connection, head: u64, v3: bool) -> Result<()> {
     db.prepare_cached("UPDATE metadata SET head=?,generation=generation+1 WHERE id=1")?
         .execute([head])?;
     if v3 {

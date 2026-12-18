@@ -502,7 +502,22 @@ fn list(
         h.list(c, method, p, &w)?
     } else {
         let mut rows = base(db)?;
-        issues(db, &mut rows, w.ids.iter().map(|(_, id)| id.clone()), false)?;
+        // One primary-key walk replaces two SQLite calls per row. UNION
+        // deduplicates shared ancestors and terminates parent cycles.
+        let ids = serde_json::to_string(&w.ids.iter().map(|(_, id)| id).collect::<Vec<_>>())
+            .map_err(|_| Error::storage())?;
+        let mut stmt = db.prepare_cached(
+            "WITH RECURSIVE needed(id) AS (
+            SELECT value FROM json_each(?)
+            UNION SELECT issues.parent FROM needed CROSS JOIN issues
+              ON issues.id=needed.id WHERE issues.parent IS NOT NULL
+        ) SELECT records.* FROM needed CROSS JOIN records
+          ON records.kind='issue' AND records.id=needed.id",
+        )?;
+        let mut data = stmt.query([ids])?;
+        while let Some(row) = data.next()? {
+            rows.push(record(row)?);
+        }
         decode(rows)?.list(c, method, p, &w)?
     };
     if let Some(mut last) = position
