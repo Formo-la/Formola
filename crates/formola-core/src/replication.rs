@@ -155,6 +155,12 @@ impl State {
                     {
                         return Err(CONFLICT);
                     }
+                    // A checkpoint can drop receipts and events while their
+                    // operation IDs are still visible as candidate tags.
+                    // Reusing one must not change a value under the same digest.
+                    if old.fields.values().any(|tags| tags.contains_key(&e.op)) {
+                        return Err(Error("op_reused"));
+                    }
                     old.clone()
                 }
                 None => {
@@ -205,23 +211,9 @@ impl State {
             } else {
                 ctx.revision.clone()
             };
-            if r.deleted() {
-                // Concurrent group deletions project by tag order rather than arrival.
-                r.group = r.fields.get("life").and_then(|m| {
-                    m.iter()
-                        .rev()
-                        .find(|(_, v)| *v == "deleted")
-                        .map(|(id, _)| id.clone())
-                });
-                r.deleted_at = if self.shared || r.live() {
-                    None
-                } else {
-                    Some(ctx.now)
-                };
-            } else {
-                r.deleted_at = None;
-                r.group = None;
-            }
+            // Concurrent group deletions project by tag order rather than arrival.
+            r.group = r.deletion_group().cloned();
+            r.deleted_at = (r.group.is_some() && !self.shared && !r.live()).then_some(ctx.now);
             staged.push(r);
         }
         let changed = |c: &Change| {
@@ -437,9 +429,15 @@ impl State {
                     if let Some(id) = &c.reply_to {
                         check(self.comments.get(id).is_some_and(|n| n.issue == c.issue))?
                     }
-                    if !create && e.method != "comment.react" && r.ok_or(ABSENT)?.author != e.actor
-                    {
-                        return Err(DENIED);
+                    if let Some(comment) = r {
+                        if e.method != "comment.react" && comment.author != e.actor {
+                            return Err(DENIED);
+                        }
+                        // Retirement retains the reply target and life tags,
+                        // never a restorable comment or a target for late work.
+                        if !comment.fields.contains_key("content") {
+                            return Err(ABSENT);
+                        }
                     }
                     for (k, v) in &c.values {
                         match k.as_str() {

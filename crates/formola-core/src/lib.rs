@@ -267,6 +267,14 @@ impl Record {
             .get("life")
             .is_some_and(|m| m.values().any(|v| v == "deleted"))
     }
+    fn deletion_group(&self) -> Option<&String> {
+        self.fields
+            .get("life")?
+            .iter()
+            .rev()
+            .find(|(_, value)| *value == "deleted")
+            .map(|(op, _)| op)
+    }
     fn disputed(&self, f: &str) -> bool {
         self.fields
             .get(f)

@@ -947,3 +947,188 @@ fn cycle_assignment_in_a_hidden_candidate_still_protects_the_schedule() {
     );
     a.validate().unwrap();
 }
+
+#[test]
+fn checkpoint_cannot_rewind_allocations_or_reissue_retired_keys() {
+    // The frozen high-water is 2. Writer 1 owns blocks 2 and 4.
+    let (mut owner, mut peer) = pair();
+    for n in 0..=100 {
+        let r = create(&mut peer, 200 + n);
+        if n == 0 || n == 100 {
+            assert_eq!(r["key"], if n == 0 { "COR-203" } else { "COR-403" });
+        }
+        deliver(&mut owner, &remote_event(&peer, 300 + n), 500 + n).unwrap();
+    }
+    let mut cut = owner.checkpoint();
+    assert!(State::join(&cut, &id(6), &id(90)).is_ok());
+    for invalid in [0, 1, 100, u64::MAX] {
+        cut["ordinals"]["1"] = json!(invalid);
+        assert!(State::join(&cut, &id(6), &id(90)).is_err());
+    }
+
+    let delete = scope(&owner, 300, "delete");
+    apply(&mut owner, "issue.delete", 700, delete).unwrap();
+    assert_eq!(owner.purge_checkpoint(&[id(700)]).unwrap(), 1);
+    owner.revoke(&id(6)).unwrap();
+    let mut cut = owner.checkpoint();
+    assert_eq!(cut["retired"][id(300)], "COR-403");
+    assert!(State::join(&cut, &id(3), &id(90)).is_ok());
+    cut["ordinals"]["1"] = json!(100);
+    assert!(State::join(&cut, &id(3), &id(90)).is_err());
+}
+
+#[test]
+fn checkpoint_must_not_accept_changed_intent_for_a_surviving_tag() {
+    let (mut owner, mut peer) = pair();
+    let before = issue(&peer, 10);
+    assert_eq!(
+        update(&mut peer, 10, 110, json!({"title":"Replacement"}))
+            .unwrap_err()
+            .code(),
+        "op_reused"
+    );
+    update(&mut owner, 10, 120, json!({"title":"Replacement"})).unwrap();
+    let mut event = serde_json::to_value(remote_event(&owner, 120)).unwrap();
+    event["op"] = json!(id(110));
+    let reused: DomainEvent = serde_json::from_value(event).unwrap();
+    assert_eq!(
+        deliver(&mut peer, &reused, 121).unwrap_err().code(),
+        "op_reused"
+    );
+    assert_eq!(issue(&peer, 10), before);
+    assert_eq!(peer.head(), 2);
+}
+
+#[test]
+fn invalid_checkpoint_cannot_forge_discussion_or_trash_links() {
+    let (mut owner, _) = pair();
+    for (n, parent) in [(20, None), (21, Some(id(20)))] {
+        let note = json!({"issue":id(10),"expected":issue(&owner,10)["revision"],
+                          "comment":id(n),"body":"Note","replyTo":parent});
+        apply(&mut owner, "comment.create", n, note).unwrap();
+    }
+    let trash = scope(&owner, 11, "delete");
+    apply(&mut owner, "issue.delete", 33, trash).unwrap();
+    let cut = owner.checkpoint();
+    assert!(State::join(&cut, &id(6), &id(90)).is_ok());
+    let mut malformed = cut.clone();
+    malformed["comments"][id(20)]["reply_to"] = json!(id(21));
+    assert!(State::join(&malformed, &id(6), &id(91)).is_err());
+    let mut malformed = cut;
+    malformed["issues"][id(11)]["group"] = json!(id(99));
+    assert!(State::join(&malformed, &id(6), &id(92)).is_err());
+}
+
+#[test]
+fn unseen_child_can_still_be_planned_after_ancestor_deletion() {
+    let (mut a, mut b) = pair();
+    let trash = scope(&a, 10, "delete");
+    apply(&mut a, "issue.delete", 410, trash).unwrap();
+    place(&mut b, 11, 411, 10, "0").unwrap();
+    deliver(&mut a, &remote_event(&b, 411), 412).unwrap();
+    deliver(&mut b, &remote_event(&a, 410), 413).unwrap();
+    for state in [&mut a, &mut b] {
+        assert_eq!(issue(state, 11)["detached"], true);
+        assert_eq!(issue(state, 11)["parent"], Value::Null);
+        assert_eq!(query(state, "issue.list", json!({}))["counts"]["total"], 1);
+    }
+    let child = json!({"title":"Grandchild", "parent":id(11), "rank":"0"});
+    let params = json!({"issue":id(12),"fields":child});
+    apply(&mut b, "issue.create", 414, params).unwrap();
+    deliver(&mut a, &remote_event(&b, 414), 415).unwrap();
+    let restore = scope(&a, 10, "restore");
+    apply(&mut a, "issue.restore", 416, restore).unwrap();
+    deliver(&mut b, &remote_event(&a, 416), 417).unwrap();
+    for state in [&a, &b] {
+        assert_eq!(issue(state, 11)["parent"], id(10));
+        assert_eq!(issue(state, 12)["parent"], id(11));
+        assert_eq!(issue(state, 10)["plan"]["total"], 1);
+        assert_eq!(issue(state, 11)["plan"]["total"], 1);
+    }
+}
+
+#[test]
+fn a_third_edit_survives_a_simultaneous_choice_and_duplicate_delivery() {
+    let (mut owner, _) = pair();
+    owner.bind(&id(8), &id(9), "Third", 2).unwrap();
+    let cut = owner.checkpoint();
+    let mut b = State::join(&cut, &id(6), &id(7)).unwrap();
+    let mut c = State::join(&cut, &id(9), &id(12)).unwrap();
+    update(&mut owner, 10, 601, json!({"title":"A","priority":"low"})).unwrap();
+    update(&mut b, 10, 602, json!({"title":"B"})).unwrap();
+    update(&mut c, 10, 603, json!({"title":"C"})).unwrap();
+    deliver(&mut owner, &remote_event(&b, 602), 610).unwrap();
+    update(&mut owner, 10, 604, json!({"due":"2028-02-29"})).unwrap();
+    let reviewed = issue(&owner, 10);
+    let mut p = json!({"issue":id(10),"expected":reviewed["revision"],
+                        "patch":{"title":"A"},"observed":{"title":reviewed["observed"]["title"]}});
+    let mut race = owner.clone();
+    apply(&mut owner, "issue.resolve", 605, p.clone()).unwrap();
+    deliver(&mut race, &remote_event(&c, 603), 611).unwrap();
+    assert_eq!(
+        apply(&mut race, "issue.resolve", 605, p.clone())
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    p["expected"] = issue(&race, 10)["revision"].clone();
+    assert_eq!(
+        apply(&mut race, "issue.resolve", 605, p)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    deliver(&mut race, &remote_event(&owner, 605), 612).unwrap();
+    deliver(&mut owner, &remote_event(&c, 603), 613).unwrap();
+    for state in [&mut owner, &mut race] {
+        let before = issue(state, 10);
+        deliver(state, &remote_event(&c, 603), 614).unwrap();
+        assert_eq!(before, issue(state, 10));
+        assert_eq!(before["title"], "A");
+        assert_eq!(before["priority"], "low");
+        assert_eq!(before["due"], "2028-02-29");
+        let p = json!({"issue":id(10),"field":"title","revision":before["revision"]});
+        let alternatives = query(state, "issue.alternatives", p);
+        assert_eq!(alternatives["items"].as_array().unwrap().len(), 2);
+        assert_eq!(alternatives["items"][0]["value"], "A");
+        assert_eq!(alternatives["items"][1]["value"], "C");
+        let page = query(state, "issue.list", json!({"text":"C"}));
+        assert_eq!(page["counts"]["total"], 1);
+        assert_eq!(page["items"][0]["matchedAlternative"], "title");
+        let copy = State::hydrate(state.snapshot().unwrap()).unwrap();
+        assert_eq!(issue(&copy, 10), before);
+    }
+}
+
+#[test]
+fn owner_retirement_scrubs_payloads_and_a_late_restore_cannot_revive_a_placeholder() {
+    let (mut a, _) = pair();
+    let note = json!({"issue":id(10),"expected":issue(&a,10)["revision"],
+                      "comment":id(20),"body":"private-note-sentinel"});
+    let receipt = apply(&mut a, "comment.create", 321, note).unwrap();
+    let p = json!({"issue":id(10),"issueRevision":receipt["revision"],
+                   "comment":id(20),"expected":receipt["commentRevision"]});
+    let deleted = apply(&mut a, "comment.delete", 322, p).unwrap();
+    let mut late = a.clone();
+    let p = json!({"issue":id(10),"issueRevision":deleted["revision"],
+                   "comment":id(20),"expected":deleted["commentRevision"]});
+    apply(&mut late, "comment.restore", 323, p).unwrap();
+    assert_eq!(a.purge_checkpoint(&[id(322)]).unwrap(), 1);
+    let before = serde_json::to_string(&a).unwrap();
+    assert!(!before.contains("private-note-sentinel"));
+    assert!(deliver(&mut a, &remote_event(&late, 323), 324).is_err());
+    assert_eq!(serde_json::to_string(&a).unwrap(), before);
+    assert_eq!(query(&a, "operation.get", json!({"op":id(321)})), receipt);
+    let notes = query(&a, "comment.list", json!({"issue":id(10)}));
+    assert_eq!(notes["items"][0]["life"], "deleted");
+    assert!(notes["items"][0].get("body").is_none());
+    update(&mut a, 10, 325, json!({"title":"private-title-sentinel"})).unwrap();
+    let trash = scope(&a, 10, "delete");
+    apply(&mut a, "issue.delete", 326, trash).unwrap();
+    assert_eq!(a.purge_checkpoint(&[id(326)]).unwrap(), 1);
+    let bytes = String::from_utf8(a.export_jsonl().unwrap()).unwrap();
+    for residue in [bytes, serde_json::to_string(&a).unwrap()] {
+        assert!(!residue.contains("private-note-sentinel"));
+        assert!(!residue.contains("private-title-sentinel"));
+    }
+}

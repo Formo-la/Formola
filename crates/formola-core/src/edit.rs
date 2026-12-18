@@ -315,10 +315,22 @@ impl State {
         let mut parent = placement["parent"].as_str();
         let mut seen = BTreeSet::new();
         while let Some(id) = parent {
-            if id == issue || !seen.insert(id) {
+            if id == issue {
                 return Err(CONFLICT);
             }
-            let r = self.issues.get(id).filter(|r| r.live()).ok_or(ABSENT)?;
+            let Some(r) = self.issues.get(id).filter(|r| r.live()) else {
+                // A missing destination is invalid. A hidden ancestor ends
+                // the displayed chain without disabling its live descendants.
+                if seen.is_empty() {
+                    return Err(ABSENT);
+                }
+                break;
+            };
+            if !seen.insert(id) {
+                // An existing concurrent cycle is already suppressed. This
+                // move did not create it, since the child was never reached.
+                break;
+            }
             parent = r.value("placement")["parent"].as_str();
         }
         Ok(placement)

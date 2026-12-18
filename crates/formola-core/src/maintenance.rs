@@ -44,6 +44,18 @@ impl State {
                     && (!self.shared || self.ordinals.contains_key(serial)),
             )?;
         }
+        if self.shared {
+            check(
+                self.bindings
+                    .get(&self.owner)
+                    .is_some_and(|(_, serial)| *serial == 0)
+                    && self.ordinals.iter().all(|(&writer, &next)| {
+                        key_number(self.issued, writer, next.saturating_sub(1)).is_ok()
+                    }),
+            )?;
+        } else {
+            check(self.ordinals.is_empty())?;
+        }
         self.authorize(&Context::local("", 0))?;
         self.validate_record(&self.settings, "workspace")?;
         let mut keys = BTreeSet::new();
@@ -70,9 +82,7 @@ impl State {
                     && n == num.to_string()
                     && num > 0
                     && num <= i64::MAX as u64
-                    && (!self.shared && prefix == self.prefix)
-                        .then_some(num)
-                        .is_none_or(|n| n <= self.issued),
+                    && (prefix != self.prefix || self.key_reserved(num)),
             )?;
         }
         for (kind, records) in [
@@ -80,10 +90,23 @@ impl State {
             ("comment", &self.comments),
             ("person", &self.people),
         ] {
+            let mut legacy_threads = BTreeMap::new();
             for (id, r) in records {
                 check(id == &r.id && !self.retired.contains_key(id))?;
                 if !references_only || kind == "person" {
                     self.validate_record(r, kind)?;
+                }
+                if kind == "comment" && r.created_sequence == 0 && r.reply_to.is_some() {
+                    // Legacy rows without creation positions cannot prove order.
+                    // Walk each edge at most once and reject revisiting this path.
+                    let mut row = r;
+                    while let Some(target) = &row.reply_to {
+                        if let Some(path) = legacy_threads.insert(&row.id, id) {
+                            check(path != id)?;
+                            break;
+                        }
+                        row = self.comments.get(target).ok_or(INVALID)?;
+                    }
                 }
             }
         }
@@ -120,6 +143,28 @@ impl State {
             )?;
         }
         Ok(())
+    }
+
+    // DATA-06 partitions all numbers above the frozen high-water into
+    // triangular blocks. Invert one block to verify the writer and its
+    // watermark, including for a revoked writer or a retired issue.
+    fn key_reserved(&self, number: u64) -> bool {
+        if number <= self.issued {
+            return true;
+        }
+        if !self.shared {
+            return false;
+        }
+        // Input is at most i64::MAX. Dividing by 100 before multiplying
+        // keeps the discriminant, triangular product and ordinal in u64.
+        let offset = number - self.issued - 1;
+        let block = offset / 100;
+        let t = ((8 * block + 1).isqrt() - 1) / 2;
+        let writer = block - t * (t + 1) / 2;
+        let ordinal = (t - writer) * 100 + offset % 100;
+        self.ordinals
+            .get(&writer)
+            .is_some_and(|next| ordinal < *next)
     }
 
     pub(super) fn validate_history(&self, previous: &mut Option<(u64, u64)>) -> Result<()> {
@@ -227,11 +272,12 @@ impl State {
                     && (!r.live() || r.fields.contains_key("content")),
             )?;
             if let Some(target) = &r.reply_to {
-                check(
-                    self.comments
-                        .get(target)
-                        .is_some_and(|c| c.issue == r.issue && c.id != r.id),
-                )?;
+                check(self.comments.get(target).is_some_and(|c| {
+                    c.issue == r.issue
+                        && c.id != r.id
+                        && (c.created_sequence < r.created_sequence
+                            || c.created_sequence == 0 && r.created_sequence == 0)
+                }))?;
             }
         } else {
             check(
@@ -245,8 +291,7 @@ impl State {
             check(r.key.is_empty())?
         }
         check(
-            r.group.as_deref().is_none_or(valid_id)
-                && r.deleted() == r.group.is_some()
+            r.group.as_ref() == r.deletion_group()
                 && r.deleted_at.is_none_or(|_| r.deleted() && !r.live()),
         )?;
         for (field, tags) in &r.fields {
@@ -458,11 +503,7 @@ impl State {
                     let row = out.issues.get_mut(issue).ok_or(INVALID)?;
                     row.fields.insert(field.clone(), candidates);
                     if field == "life" {
-                        row.group = row.fields["life"]
-                            .iter()
-                            .rev()
-                            .find(|(_, v)| *v == "deleted")
-                            .map(|(op, _)| op.clone());
+                        row.group = row.deletion_group().cloned();
                         row.deleted_at = (row.deleted() && !row.live()).then_some(now_secs);
                     }
                 }
