@@ -10,7 +10,7 @@ import Glibc
 /// Hold drafts and operation IDs outside it. An unknown result needs a fresh session.
 public final class Session {
     private static let frame = 262_144
-    private static let digest = "b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee"
+    static let digest = "b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee"
     private let child: Process
     private let input: FileHandle
     private let output: FileHandle
@@ -44,7 +44,7 @@ public final class Session {
     // Internal for test fixtures. Production code must use the platform verifier.
     init(executable: URL, home: URL, workspace: String) throws {
         guard executable.isFileURL, home.isFileURL, executable.path.hasPrefix("/"),
-              home.path.hasPrefix("/"), UUID(uuidString: workspace) != nil
+              home.path.hasPrefix("/"), canonicalUUID(workspace)
         else { throw ProcessFailure.invalid }
         let child = Process()
         let requests = Pipe()
@@ -58,7 +58,10 @@ public final class Session {
         self.child = child
         input = requests.fileHandleForWriting
         output = replies.fileHandleForReading
-        do { try child.run() } catch { throw ProcessFailure.unavailable }
+        do { try child.run() } catch {
+            closed = true
+            throw ProcessFailure.unavailable
+        }
         try? requests.fileHandleForReading.close()
         try? replies.fileHandleForWriting.close()
         #if os(macOS)
@@ -80,7 +83,8 @@ public final class Session {
             ], timeout: 5000, cancelled: nil)
             guard caps.major == 2, caps.minor == 0, caps.workspace == workspace,
                   caps.schema.id == "urn:formola:local:2:0", caps.schema.sha256 == Self.digest,
-                  caps.operations.isSuperset(of: required), UUID(uuidString: caps.incarnation) != nil
+                  caps.operations.isSuperset(of: required), canonicalUUID(caps.incarnation),
+                  caps.rights.contains("read")
             else { throw ProcessFailure.incompatible }
             negotiated = caps
         } catch {
@@ -101,9 +105,7 @@ public final class Session {
     /// Read after transport loss, preserving the original incarnation and op.
     public func receipt(for op: String, incarnation: String) throws -> Receipt {
         guard capabilities?.incarnation == incarnation else { throw ProcessFailure.incompatible }
-        let found = try request("operation.get", ["op": .string(op)], as: Receipt.self)
-        guard found.op == op else { throw ProcessFailure.incompatible }
-        return found
+        return try request("operation.get", ["op": .string(op), "incarnation": .string(incarnation)], as: Receipt.self)
     }
 
     private func exchange<R: Decodable>(_ method: String, _ params: [String: Value],
@@ -132,17 +134,14 @@ public final class Session {
                 buffer.append(contentsOf: bytes.prefix(n))
                 guard let lf = buffer.firstIndex(of: 10) else { continue }
                 guard lf == buffer.count - 1 else { throw ProcessFailure.incompatible }
-                let reply = try JSONDecoder().decode(Reply<R>.self, from: buffer)
-                guard reply.id == id, reply.v == 2, (reply.error == nil) != (reply.result == nil)
-                else { throw ProcessFailure.incompatible }
-                if let failure = reply.error { throw failure }
-                if let value = reply.result { return value }
+                return try checkedReply(buffer, id: id, operation: params["op"]?.string, method: method, as: R.self)
             }
             throw ProcessFailure.incompatible
         } catch let failure as Failure {
             throw failure
         } catch {
             close()
+            if method == "hello" { throw ProcessFailure.incompatible }
             throw ProcessFailure.unknown(operation: params["op"]?.string)
         }
     }

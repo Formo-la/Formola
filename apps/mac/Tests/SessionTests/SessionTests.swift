@@ -13,6 +13,59 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(result["params"]?["limit"], .integer(1))
     }
 
+    func testSharedVectorsAndTamperedReceipts() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        func file(_ name: String) throws -> Data {
+            try Data(contentsOf: root.appendingPathComponent("contracts/local/v2/\(name).json"))
+        }
+        let manifest = try JSONDecoder().decode([String: String].self, from: file("manifest"))
+        XCTAssertEqual(manifest["schema.json"], Session.digest)
+        let schema = try JSONDecoder().decode(Value.self, from: file("schema"))
+        let codes = try XCTUnwrap(schema["$defs"]?["error"]?["properties"]?["code"]?["enum"])
+        guard case let .array(values) = codes else { return XCTFail("Missing failure codes") }
+        XCTAssertEqual(Set(values.compactMap(\.string)), Failure.codes)
+        let statuses = try XCTUnwrap(schema["$defs"]?["patch"]?["properties"]?["status"]?["enum"])
+        guard case let .array(statusValues) = statuses else { return XCTFail("Missing statuses") }
+        XCTAssertEqual(Set(statusValues.compactMap(\.string)), Set(KnownStatus.allCases.map(\.rawValue)))
+        let future = #"{"v":2,"id":"a","result":{"items":[{"status":"unknown"}]}}"#
+        XCTAssertThrowsError(try checkedReply(Data((future + "\n").utf8), id: "a", operation: nil,
+                                              method: "issue.list", as: Value.self))
+        let vectors = try JSONDecoder().decode(Value.self, from: file("vectors"))
+        guard case let .array(valid) = vectors["valid"] else { return XCTFail("Missing vectors") }
+        let op = try XCTUnwrap(valid[6]["result"]?["op"]?.string)
+        let bytes = try JSONEncoder().encode(valid[6]) + Data([10])
+        XCTAssertEqual(try checkedReply(bytes, id: "2", operation: op, as: Receipt.self).op, op)
+        let wrong = UUID().uuidString.lowercased()
+        XCTAssertThrowsError(try checkedReply(bytes, id: "2", operation: wrong, as: Value.self))
+        let changed = String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "local", with: "queued")
+        XCTAssertThrowsError(try checkedReply(Data(changed.utf8), id: "2", operation: op, as: Receipt.self))
+        let stale = try JSONEncoder().encode(valid[7]) + Data([10])
+        XCTAssertThrowsError(try checkedReply(stale, id: "4", operation: op, as: Receipt.self)) {
+            XCTAssertEqual(($0 as? Failure)?.code, "stale")
+        }
+    }
+
+    func testClosedReplyEnvelope() throws {
+        let deep = String(repeating: "[", count: 15) + "0" + String(repeating: "]", count: 15)
+        for source in [
+            #"{"v":2,"id":"a","result":{},"error":null}"#,
+            #"{"v":2,"id":"a","result":{},"method":"other"}"#,
+            #"{"v":2,"id":"a","result":{"key":2,"\u006bey":3}}"#,
+            #"{"v":2,"id":"a","result":{},"\u0076":1}"#,
+            #"{"v":2,"id":"a","result":[]}"#,
+            #"{"v":2,"id":"a","result":{"nested":\#(deep)}}"#,
+            #"{"v":2,"id":"a","error":{"code":"bogus","outcome":"unknown","retryable":true,"recovery":"retry"}}"#
+        ] {
+            XCTAssertThrowsError(try checkedReply(Data((source + "\n").utf8), id: "a", operation: nil, as: Value.self)) {
+                XCTAssertFalse($0 is Failure)
+            }
+        }
+        let extra = #"{"id":"a","v":2,"result":{"value":"\"a\":{}"},"optional":true}"#
+        let result = try checkedReply(Data((extra + "\n").utf8), id: "a", operation: nil, as: Value.self)
+        XCTAssertEqual(result["value"], .string(#""a":{}"#))
+    }
+
     func testFakeAndReal() throws {
         let env = ProcessInfo.processInfo.environment
         guard let executable = env["TEST_HELPER"], let root = env["TEST_HOME"],

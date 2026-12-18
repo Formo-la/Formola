@@ -119,6 +119,12 @@ impl Session {
             let id = v["workspace"].as_str().ok_or_else(invalid)?;
             let mut ws = Registry::open()?.workspace(Some(id))?;
             let hello = wire::hello(capabilities(&mut ws, true)?, v)?;
+            if expired() {
+                return Err(Fault::new("timeout"));
+            }
+            if cancelled() {
+                return Err(Fault::new("cancelled"));
+            }
             self.ws = Some(ws);
             return Ok(hello);
         }
@@ -219,6 +225,7 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
             let _ = tx.send(Incoming::Bad(Value::Null, Fault::new(code), true));
             break;
         }
+        let started = Instant::now();
         let packet = match wire::decode(&bytes) {
             Ok(v) => v,
             Err(e) => {
@@ -228,7 +235,9 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
         };
         let first = seen.is_empty();
         let id = packet["id"].clone();
-        if seen.len() >= 65536 || (wire::valid_id(&id) && !seen.insert(id.clone())) {
+        if seen.len() >= 65536
+            || (wire::valid_id(&id) && !seen.insert(id.as_str().unwrap_or_default().to_owned()))
+        {
             let _ = tx.send(Incoming::Bad(id, invalid(), true));
             break;
         }
@@ -266,7 +275,7 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
             .send(Incoming::Call(Pending {
                 req,
                 cancel,
-                started: Instant::now(),
+                started,
             }))
             .is_err()
         {

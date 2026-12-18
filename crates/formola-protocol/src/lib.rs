@@ -104,7 +104,20 @@ pub fn decode(bytes: &[u8]) -> Result<Value, Error> {
     if data.contains(&b'\n') {
         return Err(INVALID);
     }
-    let mut d = serde_json::Deserializer::from_slice(data);
+    object(data)
+}
+
+/// Decode a local JSON document with duplicate-key and depth checks.
+/// Callers must also bound the read itself. For wire packets use [decode].
+pub fn document(bytes: &[u8], limit: usize) -> Result<Value, Error> {
+    if bytes.len() > limit {
+        return Err(LIMIT);
+    }
+    object(bytes)
+}
+
+fn object(bytes: &[u8]) -> Result<Value, Error> {
+    let mut d = serde_json::Deserializer::from_slice(bytes);
     let value = Checked(0).deserialize(&mut d).map_err(|_| INVALID)?;
     d.end().map_err(|_| INVALID)?;
     if !value.is_object() {

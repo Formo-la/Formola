@@ -64,6 +64,9 @@ fn read_one() -> Result<Value> {
     io::stdin()
         .take(wire::MAX_FRAME as u64 + 1)
         .read_to_end(&mut buf)?;
+    if buf.len() > wire::MAX_FRAME {
+        return Err(Fault::new("limit"));
+    }
     if buf.last() != Some(&b'\n') {
         return Err(invalid());
     }
@@ -179,6 +182,9 @@ fn one(mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool) -> Result<Val
         ["issue", "list", ..] => {
             json!({"v":2,"method":"issue.list","id":id,"params":filters(&mut args[2..].to_vec())?})
         }
+        ["workspace", "upgrade", path] => {
+            return registry.upgrade(selected.as_deref(), Path::new(path));
+        }
         ["capabilities"] | ["workspace", "verify"] | ["workspace", "backup" | "export", _] => {
             let mut ws = registry.workspace(selected.as_deref())?;
             match items {
@@ -198,7 +204,14 @@ fn one(mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool) -> Result<Val
     }
     let mut ws = registry.workspace(selected.as_deref())?;
     if req.method == "hello" {
-        return Ok(wire::hello(ws.capabilities()?, &req.params)?);
+        let hello = wire::hello(ws.capabilities()?, &req.params)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(Fault::new("cancelled"));
+        }
+        if start.elapsed().as_millis() >= req.timeout_ms as u128 {
+            return Err(Fault::new("timeout"));
+        }
+        return Ok(hello);
     }
     if matches!(
         req.method.as_str(),
@@ -282,7 +295,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|backup|export|import|restore\nformola capabilities | issue list | issue get KEY | request | schema\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore\nformola capabilities | issue list | issue get KEY | request | schema\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         return ExitCode::SUCCESS;
     }

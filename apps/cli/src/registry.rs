@@ -1,15 +1,16 @@
 //! Trusted setup only. A registered locator is never a caller-provided file name.
-use crate::{Fault, Result, invalid, new_id};
+use crate::{Fault, Result, invalid, new_id, wire};
 use formola_store::Workspace;
 use serde_json::{Value, json};
 use std::{
     env,
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
 
+const MAX_MANIFEST: usize = 8 * 1024 * 1024;
 pub struct Registry(PathBuf);
 
 fn owned(path: &Path, directory: bool) -> Result<()> {
@@ -66,17 +67,39 @@ impl Registry {
 
     fn manifest(&self) -> Result<Value> {
         let path = self.0.join("registry.json");
-        if !path.try_exists()? {
-            return Ok(json!({"stores":{},"generation":"0"}));
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(json!({"stores":{},"generation":"0"}));
+            }
+            Err(error) => return Err(error.into()),
+            Ok(_) => owned(&path, false)?,
         }
-        owned(&path, false)?;
-        if path.metadata()?.len() > 8 * 1024 * 1024 {
-            return Err(Fault::new("limit"));
-        }
-        let v: Value =
-            serde_json::from_reader(File::open(path)?).map_err(|_| Fault::new("storage"))?;
-        if !v["stores"].is_object() || !v["generation"].is_string() {
-            return Err(Fault::new("storage"));
+        // A duplicate key can otherwise silently discard a registration at
+        // the next save. Validate one bounded snapshot for the whole call.
+        let mut bytes = Vec::new();
+        File::open(path)?
+            .take(MAX_MANIFEST as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let corrupt = || Fault::new("storage");
+        let v = wire::document(&bytes, MAX_MANIFEST).map_err(|error| {
+            if error.code() == "limit" {
+                error.into()
+            } else {
+                corrupt()
+            }
+        })?;
+        let stores = v["stores"].as_object().ok_or_else(corrupt)?;
+        if v.as_object().is_none_or(|obj| {
+            obj.keys()
+                .any(|k| !matches!(k.as_str(), "stores" | "generation" | "default"))
+        }) || !v["generation"].as_str().is_some_and(formola_core::valid_id)
+            || v.get("default")
+                .is_some_and(|id| !id.as_str().is_some_and(|id| stores.contains_key(id)))
+            || stores.iter().any(|(id, slot)| {
+                !formola_core::valid_id(id) || !slot.as_str().is_some_and(formola_core::valid_id)
+            })
+        {
+            return Err(corrupt());
         }
         Ok(v)
     }
@@ -104,7 +127,7 @@ impl Registry {
         value["generation"] = new_id().into();
         let mut tmp = NamedTempFile::new_in(&self.0)?;
         let data = serde_json::to_vec(&value).map_err(|_| invalid())?;
-        if data.len() > 8 * 1024 * 1024 {
+        if data.len() > MAX_MANIFEST {
             return Err(Fault::new("limit"));
         }
         tmp.write_all(&data)?;
@@ -143,21 +166,26 @@ impl Registry {
     pub fn select(&self, id: &str) -> Result<Value> {
         let _lease = self.lock()?;
         let mut data = self.manifest()?;
-        let info = summary(&self.workspace(Some(id))?);
+        let info = summary(&self.registered(&data, id)?);
         data["default"] = id.into();
         self.save(data)?;
         Ok(info)
     }
 
+    #[cfg(feature = "powers")]
     pub fn locate(&self, id: &str) -> Result<PathBuf> {
+        self.path(&self.manifest()?, id)
+    }
+
+    fn registered(&self, data: &Value, id: &str) -> Result<Workspace> {
+        Ok(Workspace::open(&self.path(data, id)?, id)?)
+    }
+
+    fn path(&self, data: &Value, id: &str) -> Result<PathBuf> {
         if !formola_core::valid_id(id) {
             return Err(invalid());
         }
-        let data = self.manifest()?;
-        let slot = data["stores"][id]
-            .as_str()
-            .filter(|s| formola_core::valid_id(s))
-            .ok_or(Fault::new("absent"))?;
+        let slot = data["stores"][id].as_str().ok_or(Fault::new("absent"))?;
         let path = self.0.join(format!("{slot}.sqlite"));
         owned(&path, false)?;
         Ok(path)
@@ -168,7 +196,29 @@ impl Registry {
         let chosen = id
             .or_else(|| data["default"].as_str())
             .ok_or(Fault::new("absent"))?;
-        Ok(Workspace::open(&self.locate(chosen)?, chosen)?)
+        self.registered(&data, chosen)
+    }
+
+    pub fn upgrade(&self, id: Option<&str>, backup: &Path) -> Result<Value> {
+        if !backup.is_absolute() {
+            return Err(invalid());
+        }
+        let _lease = self.lock()?;
+        let data = self.manifest()?;
+        let chosen = id
+            .or_else(|| data["default"].as_str())
+            .ok_or(Fault::new("absent"))?;
+        let path = self.path(&data, chosen)?;
+        Workspace::upgrade(&path, chosen, backup)?;
+        // The migration may have committed even if reopening or verification
+        // fails. Preserve that uncertainty for recovery.
+        Workspace::open(&path, chosen)
+            .and_then(|mut store| store.verify())
+            .map_err(|error| Fault {
+                code: error.code(),
+                unknown: true,
+            })?;
+        Ok(json!({"workspace":chosen,"completed":true}))
     }
 
     pub fn list(&self, limit: usize, cursor: Option<&str>) -> Result<Value> {
@@ -176,10 +226,11 @@ impl Registry {
         let generation = data["generation"].as_str().ok_or_else(invalid)?;
         let offset = match cursor {
             None => 0,
+            Some(c) if c.len() > 512 => return Err(invalid()),
             Some(c) => c
                 .split_once(':')
                 .filter(|(g, _)| *g == generation)
-                .and_then(|(_, n)| n.parse::<usize>().ok())
+                .and_then(|(_, n)| n.parse::<usize>().ok().filter(|i| i.to_string() == n))
                 .ok_or(Fault::new("cursor_reset"))?,
         };
         let entries = data["stores"].as_object().ok_or_else(invalid)?;
@@ -188,7 +239,7 @@ impl Registry {
         }
         let mut items = vec![];
         for id in entries.keys().skip(offset).take(limit) {
-            let item = match self.workspace(Some(id)) {
+            let item = match self.registered(&data, id) {
                 Ok(ws) => summary(&ws),
                 Err(e) => json!({"workspace":id,"error":e.code}),
             };
@@ -202,4 +253,70 @@ impl Registry {
 }
 fn summary(w: &Workspace) -> Value {
     json!({"workspace":w.workspace(),"name":w.name(),"prefix":w.prefix(),"incarnation":w.incarnation()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrade_needs_a_registered_legacy_workspace_and_absolute_backup() {
+        let home = tempfile::tempdir().unwrap();
+        let registry = Registry(home.path().into());
+        let target = home.path().join("old.sqlite");
+        assert_eq!(registry.upgrade(None, &target).unwrap_err().code, "absent");
+        let first = registry.setup("create", "Core").unwrap();
+        let id = first["workspace"].as_str().unwrap();
+        registry.select(id).unwrap();
+        assert_eq!(
+            registry
+                .upgrade(Some(id), Path::new("old.sqlite"))
+                .unwrap_err()
+                .code,
+            "invalid"
+        );
+        assert_eq!(
+            registry.upgrade(None, &target).unwrap_err().code,
+            "incompatible"
+        );
+        assert!(!target.exists());
+        registry.workspace(None).unwrap().verify().unwrap();
+    }
+
+    #[test]
+    fn corrupt_registry_cannot_be_rewritten_as_valid() {
+        let home = tempfile::tempdir().unwrap();
+        let registry = Registry(home.path().into());
+        let first = registry.setup("create", "Core").unwrap();
+        let id = first["workspace"].as_str().unwrap();
+        let path = home.path().join("registry.json");
+        let original = fs::read_to_string(&path).unwrap();
+        for corrupted in [
+            original.replacen("{", r#"{"stores":{},"#, 1),
+            original.replacen(id, "../outside", 1),
+            original.replacen("{", r#"{"default":"missing","#, 1),
+        ] {
+            fs::write(&path, &corrupted).unwrap();
+            assert_eq!(
+                registry.setup("create", "Other").unwrap_err().code,
+                "storage"
+            );
+            assert_eq!(fs::read_to_string(&path).unwrap(), corrupted);
+        }
+        fs::write(&path, original).unwrap();
+        registry.setup("create", "Other").unwrap();
+        let first = registry.list(1, None).unwrap();
+        let cursor = first["next"].as_str().unwrap();
+        let last = registry.list(1, Some(cursor)).unwrap();
+        assert_ne!(
+            first["items"][0]["workspace"],
+            last["items"][0]["workspace"]
+        );
+        assert_eq!(last["next"], Value::Null);
+        registry.select(id).unwrap();
+        assert_eq!(
+            registry.list(1, Some(cursor)).unwrap_err().code,
+            "cursor_reset"
+        );
+    }
 }
