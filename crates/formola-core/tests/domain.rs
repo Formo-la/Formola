@@ -971,7 +971,32 @@ fn checkpoint_cannot_rewind_allocations_or_reissue_retired_keys() {
     assert_eq!(owner.purge_checkpoint(&[id(700)]).unwrap(), 1);
     owner.revoke(&id(6)).unwrap();
     let mut cut = owner.checkpoint();
-    assert_eq!(cut["retired"][id(300)], "COR-403");
+    assert_eq!(cut["retired"][id(300)]["key"], "COR-403");
+    assert_eq!(cut["retired"][id(300)]["life"], json!([id(700)]));
+    assert_eq!(cut["retired"][id(300)]["cut"], owner.head());
+    for invalid in [json!([]), json!([id(700), id(700)]), json!(["bad"])] {
+        let mut forged = cut.clone();
+        forged["retired"][id(300)]["life"] = invalid;
+        assert!(State::join(&forged, &id(3), &id(90)).is_err());
+    }
+    let mut legacy = cut.clone();
+    legacy["retired"][id(300)] = json!("COR-403");
+    assert!(State::join(&legacy, &id(3), &id(90)).is_ok());
+    let mut forged = cut.clone();
+    forged["retired"][id(300)]["cut"] = json!(owner.head() + 1);
+    assert!(State::join(&forged, &id(3), &id(90)).is_err());
+    assert!(State::hydrate(owner.snapshot().unwrap()).is_ok());
+    let bytes = owner.export_jsonl().unwrap();
+    let fork = State::import_jsonl(
+        &bytes,
+        &id(901),
+        &id(902),
+        &id(903),
+        &id(904),
+        "123456789ABC",
+    )
+    .unwrap();
+    assert_eq!(fork.checkpoint()["retired"], cut["retired"]);
     assert!(State::join(&cut, &id(3), &id(90)).is_ok());
     cut["ordinals"]["1"] = json!(100);
     assert!(State::join(&cut, &id(3), &id(90)).is_err());

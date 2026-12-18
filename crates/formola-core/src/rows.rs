@@ -197,7 +197,7 @@ impl State {
                 "person" => put!(people, Record),
                 "issue" => put!(issues, Record),
                 "comment" => put!(comments, Record),
-                "retired" => put!(retired, String),
+                "retired" => put!(retired, Retirement),
                 "receipt" => put!(receipts, Receipt),
                 "event" => put!(events, DomainEvent),
                 "history" if row.id == format!("{:020}", history.len()) => {
@@ -435,7 +435,7 @@ impl State {
             .issues
             .values()
             .map(|i| &i.key)
-            .chain(self.retired.values())
+            .chain(self.retired.values().map(Retirement::key))
         {
             if let Some((prefix, n)) = key.split_once('-')
                 && prefix == self.prefix
@@ -587,13 +587,14 @@ impl State {
                     }
                 }
                 "retired" => {
-                    let k: String = decode(value)?;
-                    if (!k.is_empty() && (!historical_key(&k) || !keys.insert(k.clone())))
+                    let reservation: Retirement = decode(value)?;
+                    let k = reservation.key();
+                    if (!k.is_empty() && (!historical_key(k) || !keys.insert(k.clone())))
                         || state.issues.contains_key(&id)
                     {
                         return Err(INVALID);
                     }
-                    state.retired.insert(id, k);
+                    state.retired.insert(id, reservation);
                 }
                 _ => {
                     // State::validate owns history schema and causal reference checks.
@@ -807,7 +808,7 @@ impl Recovery {
                     return Ok(Some(State::project(self.current.insert(value))?));
                 }
             }
-            "retired" => check(!row.decode::<String>()?.starts_with(&self.prefix))?,
+            "retired" => check(!row.decode::<Retirement>()?.key().starts_with(&self.prefix))?,
             "history" => {}
             _ => return Err(INVALID),
         }

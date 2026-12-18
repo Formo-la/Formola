@@ -58,12 +58,13 @@ impl State {
         }
         self.authorize(&Context::local("", 0))?;
         self.validate_record(&self.settings, "workspace")?;
+        check(self.retired.values().all(|r| r.valid_at(self.head)))?;
         let mut keys = BTreeSet::new();
         for (id, key) in self
             .issues
             .iter()
             .map(|(i, r)| (i, &r.key))
-            .chain(self.retired.iter())
+            .chain(self.retired.iter().map(|(id, v)| (id, v.key())))
         {
             check(valid_id(id))?;
             if key.is_empty() && self.retired.contains_key(id) {
@@ -374,12 +375,12 @@ impl State {
         let mut count = expired.len();
         for i in &expired {
             if let Some(r) = self.issues.remove(i) {
-                self.retired.insert(i.clone(), r.key);
+                self.retired.insert(i.clone(), Retirement::marker(&r, next));
             }
         }
         self.comments.retain(|id, c| {
             if expired.contains(&c.issue) {
-                self.retired.insert(id.clone(), String::new());
+                self.retired.insert(id.clone(), Retirement::marker(c, next));
                 affected.insert(id.clone());
                 return false;
             }

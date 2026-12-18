@@ -587,6 +587,15 @@ impl State {
             return Err(DENIED);
         }
         check(valid_id(fresh_revision_seed) && fresh_revision_seed != self.incarnation)?;
+        // A later authenticated snapshot cannot discard an existing cut or
+        // reintroduce an identity which the local owner already retired.
+        if self
+            .retired
+            .iter()
+            .any(|(id, r)| incoming.retired.get(id) != Some(r))
+        {
+            return Err(STALE);
+        }
         let marker = derive_id(fresh_revision_seed, "checkpoint adoption");
         let known = self
             .history

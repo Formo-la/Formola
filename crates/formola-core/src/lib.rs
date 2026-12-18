@@ -49,12 +49,55 @@ state_fields! {
  issues:BTreeMap<String,Record>,
  comments:BTreeMap<String,Record>,
  // IDs -> reserved key including retired records
- retired:BTreeMap<String,String>,
+ retired:BTreeMap<String,Retirement>,
  receipts:BTreeMap<String,Receipt>,
  events:BTreeMap<String,DomainEvent>,
  history:Vec<Value>,
  #[serde(skip)] dirty:BTreeSet<(String,String)>,
  #[serde(skip)] plans:std::sync::OnceLock<read::PlanIndex>,
+}
+// A legacy reservation carries no invented observations. New cuts preserve
+// the life frontier, including the original parent cut for cascaded comments.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Retirement {
+    Legacy(String),
+    Cut {
+        key: String,
+        life: Vec<String>,
+        cut: u64,
+    },
+}
+impl Retirement {
+    fn marker(record: &Record, cut: u64) -> Self {
+        let life = record
+            .fields
+            .get("life")
+            .into_iter()
+            .flat_map(|m| m.keys().cloned())
+            .collect();
+        Self::Cut {
+            key: record.key.clone(),
+            life,
+            cut,
+        }
+    }
+    fn key(&self) -> &String {
+        match self {
+            Self::Legacy(key) | Self::Cut { key, .. } => key,
+        }
+    }
+    fn valid_at(&self, head: u64) -> bool {
+        match self {
+            Self::Legacy(_) => true,
+            Self::Cut { life, cut, .. } => {
+                (1..=head).contains(cut)
+                    && (1..=512).contains(&life.len())
+                    && life.windows(2).all(|pair| pair[0] < pair[1])
+                    && life.iter().all(|v| valid_id(v))
+            }
+        }
+    }
 }
 impl<'de> Deserialize<'de> for State {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {

@@ -1,6 +1,34 @@
 //! Query semantics and scope-bound pagination.
 use super::*;
-use std::cmp::Reverse;
+fn number_key(r: &Record) -> Option<(&str, u64)> {
+    r.key
+        .split_once('-')
+        .map(|(s, n)| (s, n.parse().unwrap_or_default()))
+}
+/// A successful match optionally identifies the non-projected field.
+fn hit(r: &Record, search: &str) -> Option<Option<&'static str>> {
+    if search.is_empty() || r.key.eq_ignore_ascii_case(search) {
+        return Some(None);
+    }
+    let matched = |v: &Value| {
+        v.as_str()
+            .into_iter()
+            .chain(v.as_array().into_iter().flatten().filter_map(Value::as_str))
+            .any(|s| s.to_lowercase().contains(search))
+    };
+    let fields = ["title", "body", "labels"];
+    if fields.iter().any(|k| matched(r.value(k))) {
+        return Some(None);
+    }
+    fields
+        .into_iter()
+        .find(|k| {
+            r.fields
+                .get(*k)
+                .is_some_and(|m| m.values().rev().skip(1).any(matched))
+        })
+        .map(Some)
+}
 
 /// Local derivation only. The reducer invalidates this when an edge or its
 /// eligibility changes. All authoritative values remain in the records.
@@ -320,6 +348,7 @@ impl State {
         } = q;
         let priority = q.priority.as_str();
         let assignee = &q.assignee;
+        let mut counts = [0usize; 6];
         let mut candidates = vec![];
         for r in self.issues.values() {
             if !(if trash { r.deleted() } else { r.live() }) {
@@ -343,42 +372,61 @@ impl State {
             {
                 continue;
             }
-            candidates.push((r, if group { pos } else { 0 }, pos));
+            if method == "issue.count" {
+                if hit(r, &q.search).is_some() {
+                    counts[pos] += 1;
+                }
+                continue;
+            }
+            counts[pos] += 1;
+            candidates.push((r, if group { pos } else { 0 }));
         }
-        if by_key {
-            candidates.sort_by_key(|(r, g, _)| {
-                (
-                    *g,
-                    r.key
-                        .split_once('-')
-                        .map(|(s, n)| (s, n.parse::<u64>().unwrap_or_default())),
-                    &r.id,
-                )
-            });
-        } else {
-            candidates.sort_by_key(|(r, g, _)| (*g, Reverse(r.sequence), &r.id));
-        }
+        // A page needs only its ordered subrange. Counting needs neither a
+        // materialized vector nor a sort. The issue UUID breaks every tie.
         let total = candidates.len();
         let scan = q.bounded(method, total);
-        let range = if scan {
-            q.start..total.min(q.start.saturating_add(100))
+        let known = q.search.is_empty() || method == "issue.count";
+        let (start, end) = if method == "issue.count" {
+            (0, 0)
+        } else if known || scan {
+            (
+                q.start,
+                total.min(q.start.saturating_add(if scan { 100 } else { q.limit })),
+            )
         } else {
-            0..total
+            (0, total)
         };
-        if range.start > range.end {
+        if start > end {
             return Err(RESET);
         }
-        let end = range.end;
-        let records = candidates[range].iter().map(|x| x.0).enumerate();
+        let order = |(a, g): &(&Record, usize), (b, h): &(&Record, usize)| {
+            g.cmp(h)
+                .then_with(|| {
+                    if by_key {
+                        number_key(a).cmp(&number_key(b))
+                    } else {
+                        b.sequence.cmp(&a.sequence)
+                    }
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        };
+        if end < total {
+            candidates.select_nth_unstable_by(end, order);
+        }
+        if start > 0 && start < end {
+            candidates[..end].select_nth_unstable_by(start, order);
+        }
+        let page = &mut candidates[start..end];
+        page.sort_unstable_by(order);
         self.render(
             method,
             p,
             &q,
-            records,
+            page.iter().map(|x| x.0).enumerate(),
             &Window {
                 total,
                 end,
-                counts: None,
+                counts: known.then_some(counts),
                 ids: vec![],
             },
         )
@@ -399,31 +447,7 @@ impl State {
         for (index, r) in records {
             let pos = position(r.value("status"));
             check(pos < 6)?;
-            let alt = if !search.is_empty() && r.key.to_ascii_lowercase() != search {
-                let matched = |v: &Value| {
-                    v.as_str()
-                        .is_some_and(|s| s.to_lowercase().contains(search))
-                        || v.as_array().is_some_and(|a| {
-                            a.iter()
-                                .filter_map(Value::as_str)
-                                .any(|s| s.to_lowercase().contains(search))
-                        })
-                };
-                let fields = ["title", "body", "labels"];
-                if fields.iter().any(|k| matched(r.value(k))) {
-                    None
-                } else {
-                    let Some(k) = fields
-                        .into_iter()
-                        .find(|k| r.fields.get(*k).is_some_and(|m| m.values().any(matched)))
-                    else {
-                        continue;
-                    };
-                    Some(k)
-                }
-            } else {
-                None
-            };
+            let Some(alt) = hit(r, search) else { continue };
             counts[pos] += 1;
             items.push((r, index, alt));
         }
@@ -665,6 +689,14 @@ pub struct Selection {
     pub limit: usize,
 }
 impl Selection {
+    /// Candidate already passed the same non-text filters in the host index.
+    pub fn text_match(&self, row: &StorageRow) -> Result<bool> {
+        check(row.kind == "issue")?;
+        let record: Record =
+            serde_json::from_slice(&row.data).map_err(|_| Error::storage_error())?;
+        check(record.id == row.id)?;
+        Ok(hit(&record, &self.search).is_some())
+    }
     pub fn bounded(&self, method: &str, total: usize) -> bool {
         !self.search.is_empty() && method == "issue.list" && total > 100
     }

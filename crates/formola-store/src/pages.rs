@@ -410,11 +410,9 @@ fn list(
                     continue;
                 }
                 let id: String = row.get(0)?;
-                let mut batch = base(db)?;
-                batch.push(lookup(db, "issue", &id)?.ok_or_else(Error::storage)?);
-                let s = decode(batch)?;
-                if s.query(c, method, p, 0)?["counts"]["total"] == 1 {
-                    matches[Selection::position(s.indexed_issue(&id)?.status)?] += 1
+                let issue = lookup(db, "issue", &id)?.ok_or_else(Error::storage)?;
+                if q.text_match(&issue)? {
+                    matches[Selection::position(&row.get::<_, String>(2)?)?] += 1;
                 }
             }
             w.counts = Some(matches)
