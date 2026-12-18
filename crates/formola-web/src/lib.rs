@@ -634,25 +634,27 @@ pub fn history_length(workspace: &str, id: &str, data: &[u8], digest: &[u8]) -> 
     history_end(id)
 }
 
-fn pack_history(rows: Vec<StorageRow>) -> Vec<StorageRow> {
-    let mut out: Vec<StorageRow> = Vec::with_capacity(rows.len());
-    let mut used = 0;
-    for row in rows {
+#[derive(Default)]
+struct PackedSnapshot {
+    rows: Vec<StorageRow>,
+    history_in_page: usize,
+}
+
+impl PackedSnapshot {
+    fn push(&mut self, row: StorageRow) {
         if row.kind == "history"
-            && used > 0
-            && used < HISTORY_PAGE
-            && let Some(page) = out.last_mut()
+            && (1..HISTORY_PAGE).contains(&self.history_in_page)
+            && let Some(page) = self.rows.last_mut()
         {
             page.id = row.id;
             page.data.push(b'\n');
             page.data.extend_from_slice(&row.data);
-            used += 1;
+            self.history_in_page += 1;
         } else {
-            used = usize::from(row.kind == "history");
-            out.push(row);
+            self.history_in_page = usize::from(row.kind == "history");
+            self.rows.push(row);
         }
     }
-    out
 }
 
 fn unpack_history(rows: Vec<StorageRow>) -> Result<Vec<StorageRow>> {
@@ -885,14 +887,21 @@ impl Engine {
     }
 
     pub fn batch(&mut self, initial: bool) -> Result<Batch> {
-        let mut rows = match &mut self.0 {
-            View::Selected(s) if !initial => std::mem::take(&mut s.delta),
-            _ if initial => self.complete()?.snapshot().map_err(code)?,
-            _ => self.complete()?.delta().map_err(code)?,
+        let mut rows = if initial {
+            let mut snapshot = PackedSnapshot::default();
+            self.complete()?
+                .visit_snapshot(|row| {
+                    snapshot.push(row);
+                    Ok::<_, formola_core::Error>(())
+                })
+                .map_err(code)?;
+            snapshot.rows
+        } else {
+            match &mut self.0 {
+                View::Selected(s) => std::mem::take(&mut s.delta),
+                _ => self.complete()?.delta().map_err(code)?,
+            }
         };
-        if initial {
-            rows = pack_history(rows);
-        }
         pack_operations(&mut rows);
         let mut bytes = 0usize;
         for row in &rows {
@@ -1160,7 +1169,14 @@ mod tests {
             id: format!("{n:020}"),
             data: format!(r#"{{"value":"line\n{n}"}}"#).into_bytes(),
         };
-        let mut pages = pack_history((0..130).map(item).collect());
+        let pack_history = |len| {
+            let mut snapshot = PackedSnapshot::default();
+            for index in 0..len {
+                snapshot.push(item(index));
+            }
+            snapshot.rows
+        };
+        let mut pages = pack_history(130);
         assert_eq!(pages.len(), 3);
         let last = &pages[2];
         let digest = checksum("ws", "history", &last.id, &last.data);
@@ -1178,10 +1194,10 @@ mod tests {
         }
         assert!(unpack_history(vec![item(1)]).is_err());
         assert!(unpack_history(vec![item(MAX_ROWS)]).is_err());
-        let mut missing = pack_history((0..130).map(item).collect());
+        let mut missing = pack_history(130);
         missing.remove(1);
         assert!(unpack_history(missing).is_err());
-        let mut damaged = pack_history((0..20).map(item).collect());
+        let mut damaged = pack_history(20);
         damaged[0].data = vec![b'\n'; 19];
         assert!(unpack_history(damaged).is_err());
     }
