@@ -109,7 +109,11 @@ impl State {
                 }
             }
             result.text.push_str("\n## Recent changes\n");
-            let history = self.history.iter().rev().filter(|h| h["issue"] == r.id);
+            let history = self
+                .history
+                .iter()
+                .rev()
+                .filter(|h| h.issue.as_ref() == Some(&r.id));
             for (index, event) in history.enumerate() {
                 if index == usize::from(history_limit) {
                     result.history_truncated = true;
@@ -117,11 +121,10 @@ impl State {
                     break;
                 }
                 result.text.push_str("- ");
-                result.text.push_str(text(event, "sequence")?);
+                result.text.push_str(&event.sequence);
                 result.text.push('.');
-                result.text.push_str(text(event, "ordinal")?);
-                for field in event["changed"].as_array().ok_or(INVALID)? {
-                    let name = field.as_str().ok_or(INVALID)?;
+                result.text.push_str(&event.ordinal);
+                for name in &event.changed {
                     result.text.push(' ');
                     result.text.push_str(if name.starts_with("plusOne:") {
                         "reaction"

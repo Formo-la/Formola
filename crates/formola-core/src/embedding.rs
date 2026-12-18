@@ -140,17 +140,47 @@ impl Decision {
         &self.0
     }
 }
-impl State {
-    /// Read the current projection after checking the supplied local binding.
-    pub fn read(&self, ctx: &Context, q: &Query) -> Result<Issue> {
-        let v = self.query(ctx, q.method(), &q.parameters())?;
+impl Query {
+    fn project(&self, v: Value) -> Result<Issue> {
         Ok(Issue {
-            id: q.0.clone(),
+            id: self.0.clone(),
             revision: Revision::parse(text(&v, "revision")?)?,
             status: Status::parse(text(&v, "status")?)?,
             title: text(&v, "title")?.to_owned(),
             key: text(&v, "key")?.to_owned(),
         })
+    }
+}
+
+impl Segment {
+    /// Typed lookup against the trusted host's checked dependency set.
+    /// Use the same snapshot and complete plan closure as for issue.get.
+    pub fn read_issue(&self, ctx: &Context, q: &Query) -> Result<Issue> {
+        // issue.get has no history cursor.
+        q.project(self.query(ctx, q.method(), &q.parameters(), 0)?)
+    }
+
+    /// Consume one transaction's complete local dependency set. The host
+    /// must include identity, reservations, observed values, operation and
+    /// receipt dependencies, and check the row set against the authoritative
+    /// generation. Commit the whole delta and derived indexes together before
+    /// reporting success. Use State::decide for an unsegmented in-memory host.
+    pub fn decide(
+        mut self,
+        ctx: &Context,
+        command: &Command,
+        history_len: usize,
+    ) -> Result<(Decision, Vec<StorageRow>)> {
+        let (value, rows) =
+            self.local_edit(ctx, command.method(), command.parameters(), history_len)?;
+        Ok((Decision(value), rows))
+    }
+}
+
+impl State {
+    /// Read the current projection after checking the supplied local binding.
+    pub fn read(&self, ctx: &Context, q: &Query) -> Result<Issue> {
+        q.project(self.query(ctx, q.method(), &q.parameters())?)
     }
     /// Apply atomically to this in-memory state. Errors leave it unchanged.
     pub fn decide(&mut self, ctx: &Context, command: &Command) -> Result<Decision> {

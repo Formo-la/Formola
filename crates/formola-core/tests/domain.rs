@@ -1338,3 +1338,174 @@ fn compact_verification_matches_full_issue_checks() {
         assert_eq!(stream().is_ok(), fault == "valid", "{fault}");
     }
 }
+
+#[test]
+fn compact_state_preserves_published_bytes_and_rejects_partial_streams() {
+    use sha2::{Digest, Sha256};
+    let mut s = fresh();
+    create(&mut s, 10);
+    update(&mut s, 10, 300, json!({"status":"done","body":"صنف"})).unwrap();
+    let mut digest = Sha256::new();
+    digest.update(serde_json::to_vec(&s).unwrap());
+    s.visit_rows(|row| {
+        digest.update(row.kind);
+        digest.update(row.id);
+        digest.update(row.data);
+        Ok(())
+    })
+    .unwrap();
+    digest.update(s.export_jsonl().unwrap());
+    // Obtained against the pre-change 22c7b4d implementation with snapshot().
+    assert_eq!(
+        hex::encode(digest.finalize()),
+        "afd3b36bda30b0bb82c3b34ea5a7650c5544968b4730e3579f86f05a6b304caa"
+    );
+
+    let copy = State::hydrate_rows(s.snapshot().unwrap().into_iter().map(Ok)).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&copy).unwrap(),
+        serde_json::to_vec(&s).unwrap()
+    );
+    let mut emitted = 0;
+    let stop = s.visit_rows(|_| {
+        emitted += 1;
+        if emitted == 3 {
+            Err(Error::storage_error())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(emitted, 3);
+    assert_eq!(stop, Err(Error::storage_error()));
+    let stream = s
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .map(Ok)
+        .chain([Err(Error::storage_error())]);
+    assert_eq!(
+        State::hydrate_rows(stream).err(),
+        Some(Error::storage_error())
+    );
+    for (key, value) in [
+        ("status", Value::Null),
+        ("sequence", json!("01")),
+        ("unknown", json!("done")),
+        ("changed", json!([null])),
+    ] {
+        let mut bad = serde_json::to_value(&s).unwrap();
+        bad["history"][0][key] = value;
+        assert!(serde_json::from_value::<State>(bad).is_err());
+    }
+}
+
+#[test]
+fn typed_segment_matches_full_reducer_and_preserves_history_offsets() {
+    use formola_core::{Command, Incarnation, IssueId, OperationId, Query, Segment, Status};
+    let mut s = fresh();
+    for i in 10..30 {
+        create(&mut s, i);
+    }
+    // This fixture has no plans or concurrent assignments. Metadata, the
+    // actor, target and its create event contain all dependencies. The new
+    // op is absent from both the event and the receipt tables.
+    let mut dependencies = vec![];
+    let mut history = 0;
+    s.visit_rows(|row| {
+        if row.kind == "history" {
+            history += 1;
+        } else if matches!(row.kind.as_str(), "local" | "person")
+            || row.kind == "issue" && row.id == id(16)
+            || row.kind == "event" && row.id == id(116)
+        {
+            dependencies.push(row);
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(dependencies.len(), 4);
+    let seg = Segment::read(dependencies).unwrap();
+    let q = Query::issue(IssueId::parse(&id(16)).unwrap());
+    let before = seg.read_issue(&ctx(0), &q).unwrap();
+    assert_eq!(before.key(), "COR-7");
+    let change = Command::set_status(
+        &Incarnation::parse(s.incarnation()).unwrap(),
+        &OperationId::parse(&id(601)).unwrap(),
+        &before,
+        Status::Done,
+    );
+    let (actual, rows) = seg.decide(&ctx(601), &change, history).unwrap();
+    let expected = s.decide(&ctx(601), &change).unwrap();
+    assert_eq!(actual.result(), expected.result());
+    let expected_rows = s.delta().unwrap();
+    assert_eq!(rows.len(), expected_rows.len());
+    for (a, b) in rows.into_iter().zip(expected_rows) {
+        assert_eq!((a.kind, a.id, a.data), (b.kind, b.id, b.data));
+    }
+}
+
+#[test]
+fn ordered_windows_recheck_filters_authority_continuations_and_writes() {
+    let mut s = fresh();
+    for i in 10..132 {
+        create(&mut s, i);
+    }
+    update(
+        &mut s,
+        122,
+        500,
+        json!({"priority":"urgent","status":"review","labels":["urgent"]}),
+    )
+    .unwrap();
+    let original = serde_json::to_vec(&s).unwrap();
+    for mut filter in [
+        json!({"groupBy":"none","sortBy":"key"}),
+        json!({"assignee":null,"cycle":null}),
+        json!({"label":"urgent"}),
+        json!({"status":"review"}),
+        json!({"priority":"urgent"}),
+        json!({"view":"trash"}),
+        json!({"assignee":"me"}),
+        json!({}),
+    ] {
+        let page = query(&s, "issue.list", filter.clone());
+        assert_eq!(query(&s, "issue.list", filter.clone()), page);
+        filter["text"] = json!("issue 12");
+        filter["limit"] = json!(3);
+        loop {
+            let warm = query(&s, "issue.list", filter.clone());
+            let cold = query(&s.clone(), "issue.list", filter.clone());
+            assert_eq!(warm, cold);
+            if warm["next"].is_null() {
+                break;
+            }
+            filter["cursor"] = warm["next"].clone();
+        }
+    }
+    assert_eq!(serde_json::to_vec(&s).unwrap(), original);
+    let mut p = json!({"limit":1});
+    let page = query(&s, "issue.list", p.clone());
+    assert_eq!(
+        s.query(&Context::delegated("", 0), "issue.list", &p)
+            .err()
+            .unwrap()
+            .code(),
+        "denied"
+    );
+    p["cursor"] = page["next"].clone();
+    let mut changed = p.clone();
+    changed["text"] = json!("injected");
+    assert_eq!(
+        s.query(&ctx(0), "issue.list", &changed)
+            .err()
+            .unwrap()
+            .code(),
+        "cursor_reset"
+    );
+    update(&mut s, 122, 501, json!({"status":"done"})).unwrap();
+    assert_eq!(
+        s.query(&ctx(0), "issue.list", &p).err().unwrap().code(),
+        "cursor_reset"
+    );
+    assert_eq!(query(&s, "issue.list", json!({}))["counts"]["total"], 121);
+}

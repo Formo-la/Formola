@@ -160,7 +160,7 @@ impl State {
         for (op, r) in &self.receipts {
             check(
                 valid_id(op)
-                    && r.value["op"] == *op
+                    && r.value.get("op").is_some_and(|value| value == op)
                     && self.people.contains_key(&r.actor)
                     && r.fingerprint.len() == 64,
             )?;
@@ -196,57 +196,54 @@ impl State {
         audited: Option<&BTreeMap<String, String>>,
     ) -> Result<()> {
         for h in &self.history {
-            closed(
-                h,
-                "sequence ordinal op target kind changed actor source revision issue status",
-            )?;
-            let sequence = text(h, "sequence")?.parse::<u64>().map_err(|_| INVALID)?;
-            let ordinal = text(h, "ordinal")?.parse::<u64>().map_err(|_| INVALID)?;
+            let sequence = h.sequence.parse::<u64>().map_err(|_| INVALID)?;
+            let ordinal = h.ordinal.parse::<u64>().map_err(|_| INVALID)?;
             check(
                 sequence > 0
                     && sequence <= self.head
                     && ordinal < 64
-                    && sequence.to_string() == text(h, "sequence")?
-                    && ordinal.to_string() == text(h, "ordinal")?
+                    && sequence.to_string() == h.sequence
+                    && ordinal.to_string() == h.ordinal
                     && previous.is_none_or(|last| last < (sequence, ordinal)),
             )?;
             *previous = Some((sequence, ordinal));
-            id(h, "op")?;
-            id(h, "revision")?;
+            check(valid_id(&h.op) && valid_id(&h.revision) && valid_id(&h.target))?;
             check(
-                self.people.contains_key(id(h, "actor")?)
-                    && matches!(
-                        text(h, "source")?,
-                        "person" | "github" | "command" | "agent"
-                    ),
+                valid_id(&h.actor)
+                    && self.people.contains_key(&h.actor)
+                    && matches!(h.source.as_str(), "person" | "github" | "command" | "agent"),
             )?;
-            let kind = text(h, "kind")?;
-            if let Some(status) = h.get("status") {
+            let kind = h.kind.as_str();
+            if let Some(status) = &h.status {
                 check(
                     kind == "issue"
-                        && h["changed"] == json!(["status"])
+                        && h.changed == ["status"]
                         && (status == "todo" || status == "done"),
                 )?;
             }
-            let target = id(h, "target")?;
+            let target = h.target.as_str();
             let fields = match kind {
                 "workspace" => {
-                    check(h["issue"].is_null())?;
+                    check(h.issue.is_none())?;
                     "name cycles palette membersMayPublish publishing checkpoint"
                 }
                 "person" => {
-                    check(self.people.contains_key(target) && h["issue"].is_null())?;
+                    check(self.people.contains_key(target) && h.issue.is_none())?;
                     "name avatar"
                 }
                 "issue" => {
                     check(
-                        h["issue"] == target
+                        h.issue.as_deref() == Some(target)
                             && (self.has_issue(target, audited) || self.retired_issue(target)),
                     )?;
                     "title body priority status due cycle labels assignee placement life github"
                 }
                 "comment" => {
-                    let parent = id(h, "issue")?;
+                    let parent = h
+                        .issue
+                        .as_deref()
+                        .filter(|id| valid_id(id))
+                        .ok_or(INVALID)?;
                     check(
                         (self.has_issue(parent, audited) || self.retired_issue(parent))
                             && (self.comments.get(target).is_some_and(|r| r.issue == parent)
@@ -259,10 +256,9 @@ impl State {
                 }
                 _ => return Err(INVALID),
             };
-            let changed = h["changed"].as_array().ok_or(INVALID)?;
+            let changed = &h.changed;
             check(!changed.is_empty() && changed.len() <= 16)?;
-            for k in changed {
-                let name = k.as_str().ok_or(INVALID)?;
+            for name in changed {
                 check(
                     fields.split_ascii_whitespace().any(|f| f == name)
                         || kind == "comment"
@@ -484,12 +480,15 @@ impl State {
                     known.insert(op) && rows.contains_key(issue) && out.people.contains_key(actor),
                 )?;
                 out.head = out.head.checked_add(1).ok_or(LIMIT)?;
-                out.history.push(json!({
-                    "sequence":out.head.to_string(),"ordinal":"0","op":op,
-                    "actor":actor,"source":"person","target":issue,"issue":issue,
-                    "revision":derive_id(incarnation,op),"kind":"issue",
-                    "changed":["status"],"status":legacy_status(&event["status"])?
-                }));
+                out.history.push(
+                    serde_json::from_value(json!({
+                        "sequence":out.head.to_string(),"ordinal":"0","op":op,
+                        "actor":actor,"source":"person","target":issue,"issue":issue,
+                        "revision":derive_id(incarnation,op),"kind":"issue",
+                        "changed":["status"],"status":legacy_status(&event["status"])?
+                    }))
+                    .map_err(|_| INVALID)?,
+                );
             }
         }
         for (issue, r) in rows {
@@ -525,7 +524,7 @@ impl State {
                 for (field, values) in raw.as_object().ok_or(INVALID)? {
                     let entries = values.as_object().ok_or(INVALID)?;
                     check((1..=512).contains(&entries.len()))?;
-                    let mut candidates = BTreeMap::new();
+                    let mut candidates = Flat::with_capacity(entries.len());
                     for (tag, candidate) in entries {
                         check(valid_id(tag))?;
                         let value = if field == "status" {

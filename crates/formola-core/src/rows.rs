@@ -120,11 +120,23 @@ impl State {
 
     /// Capture a consistent state. Keep rows with their original metadata.
     pub fn snapshot(&self) -> Result<Vec<StorageRow>> {
-        let mut rows = vec![self.metadata()?];
+        let mut rows = vec![];
+        self.visit_rows(|row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    /// Stream a single consistent local snapshot without retaining a second
+    /// encoded copy. Rows carry private identity and are not an export. Write
+    /// into a new generation and discard the entire staging area on failure.
+    pub fn visit_rows(&self, mut sink: impl FnMut(StorageRow) -> Result<()>) -> Result<()> {
+        sink(self.metadata()?)?;
         macro_rules! add {
             ($kind:literal,$table:ident) => {
                 for (id, value) in &self.$table {
-                    rows.push(StorageRow::encoded($kind, id, Some(value))?);
+                    sink(StorageRow::encoded($kind, id, Some(value))?)?;
                 }
             };
         }
@@ -135,13 +147,13 @@ impl State {
         add!("receipt", receipts);
         add!("event", events);
         for (index, value) in self.history.iter().enumerate() {
-            rows.push(StorageRow::encoded(
+            sink(StorageRow::encoded(
                 "history",
                 &format!("{index:020}"),
                 Some(value),
-            )?);
+            )?)?;
         }
-        Ok(rows)
+        Ok(())
     }
 
     /// Install only immediately after one successful local mutation.
@@ -170,11 +182,21 @@ impl State {
     /// Load internal rows from a single, verified local storage generation.
     /// Supply history in index order. Reject ambiguous or unknown data.
     pub fn hydrate(rows: Vec<StorageRow>) -> Result<Self> {
-        let state = Self::decode_rows(rows)?;
+        Self::hydrate_rows(rows.into_iter().map(Ok))
+    }
+
+    /// Like [Self::hydrate], accepting a fallible stream from one verified
+    /// generation. Report missing or unreadable source rows as errors. The
+    /// host must check completeness before exposing the resulting state.
+    pub fn hydrate_rows(rows: impl IntoIterator<Item = Result<StorageRow>>) -> Result<Self> {
+        let state = Self::collect_rows(&mut rows.into_iter())?;
         state.validate()?;
         Ok(state)
     }
     pub(super) fn decode_rows(rows: Vec<StorageRow>) -> Result<Self> {
+        Self::collect_rows(&mut rows.into_iter().map(Ok))
+    }
+    fn collect_rows(rows: &mut dyn Iterator<Item = Result<StorageRow>>) -> Result<Self> {
         let mut local = None;
         let mut people = BTreeMap::new();
         let mut issues = BTreeMap::new();
@@ -184,6 +206,7 @@ impl State {
         let mut events = BTreeMap::new();
         let mut history = Vec::new();
         for row in rows {
+            let row = row?;
             macro_rules! put {
                 ($m:ident,$t:ty) => {{
                     let v: $t = row.decode()?;
@@ -249,6 +272,7 @@ impl State {
             dirty: BTreeSet::new(),
             plans: Default::default(),
             count_memo: Default::default(),
+            list_memo: Default::default(),
         };
         Ok(state)
     }
@@ -405,8 +429,7 @@ impl State {
         let history_start = self
             .history
             .first()
-            .map(|h| h["sequence"].as_str().ok_or(INVALID))
-            .transpose()?
+            .map(|h| h.sequence.as_str())
             .unwrap_or("0");
         put(
             json!({"format":"formola","schema":2,"workspace":self.workspace,"head":self.head.to_string(),"historyStart":history_start}),
@@ -446,7 +469,7 @@ impl State {
             row("retired", id, json!(k))?;
         }
         for (n, h) in self.history.iter().enumerate() {
-            row("history", &format!("{n:020}"), h.clone())?;
+            row("history", &format!("{n:020}"), json!(h))?;
         }
         let trailer = canonical(json!({"counts":counts,"sha256":hex::encode(hash.finalize())}))?;
         if size + trailer.len() > MAX_TRANSFER {
@@ -520,7 +543,7 @@ impl State {
                 if state
                     .history
                     .first()
-                    .and_then(|h| h["sequence"].as_str())
+                    .map(|h| h.sequence.as_str())
                     .unwrap_or("0")
                     != header.history_start
                 {
@@ -586,7 +609,9 @@ impl State {
                     if id != format!("{:020}", state.history.len()) {
                         return Err(INVALID);
                     }
-                    state.history.push(value);
+                    state
+                        .history
+                        .push(serde_json::from_value(value).map_err(|_| INVALID)?);
                 }
             }
         }
@@ -856,8 +881,8 @@ impl Maintenance {
         }
         Ok(())
     }
-    fn change(&mut self, row: &Value) {
-        if let Some(n) = row["sequence"].as_str().and_then(|s| s.parse::<u64>().ok()) {
+    fn change(&mut self, row: &History) {
+        if let Ok(n) = row.sequence.parse::<u64>() {
             self.gap |= n > self.last.saturating_add(1);
             self.last = n;
         }

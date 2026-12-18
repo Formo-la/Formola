@@ -10,8 +10,8 @@ impl Change {
             key: r.key.clone(),
             issue: r.issue.clone(),
             reply_to: r.reply_to.clone(),
-            values: BTreeMap::new(),
-            observed: BTreeMap::new(),
+            values: Flat::default(),
+            observed: Flat::default(),
         }
     }
     fn replace(&mut self, r: &Record, k: &str, v: Value) {
@@ -21,7 +21,7 @@ impl Change {
                 .get(k)
                 .into_iter()
                 .flatten()
-                .filter(|(_, old)| k != "life" || *old == "live" || v == "deleted" || !r.live())
+                .filter(|(_, old)| k != "life" || old == "live" || v == "deleted" || !r.live())
                 .map(|(op, _)| op.clone())
                 .collect(),
         );
@@ -56,7 +56,7 @@ impl State {
                 return Err(Error("op_reused"));
             }
             self.dirty.clear();
-            return Ok(prev.value.clone());
+            return Ok(prev.response());
         }
         if self.events.contains_key(op) {
             return Err(Error("op_reused"));
@@ -140,7 +140,7 @@ impl State {
                 actor: self.person.clone(),
                 source: ctx.source.clone(),
                 fingerprint: fp,
-                value: receipt.clone(),
+                value: Flat::from_object(receipt.as_object().ok_or(INVALID)?),
             },
         );
         self.dirty.insert(("receipt".into(), op.into()));
@@ -192,6 +192,7 @@ impl State {
         };
         let mut c = Change::existing("issue", &Record::new(issue, "", 0));
         c.key = format!("{}-{n}", self.prefix);
+        c.values = Flat::with_capacity(10);
         let defaults = json!({"title":null,"body":"","labels":[],"priority":"none","status":"todo","assignee":null,"due":null,"cycle":null});
         for k in [
             "title", "body", "labels", "priority", "status", "assignee", "due", "cycle",

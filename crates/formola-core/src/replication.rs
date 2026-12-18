@@ -289,7 +289,19 @@ impl State {
                 "comment" => Some(&c.issue),
                 _ => None,
             };
-            self.history.push(json!({"sequence":sequence.to_string(),"ordinal":ordinal.to_string(),"op":e.op,"target":c.id,"kind":c.kind,"changed":changed(c),"actor":e.actor,"source":e.source,"revision":r.revision,"issue":issue}));
+            self.history.push(History {
+                actor: e.actor.clone(),
+                changed: changed(c),
+                issue: issue.cloned(),
+                kind: c.kind.clone(),
+                op: e.op.clone(),
+                ordinal: ordinal.to_string(),
+                revision: r.revision.clone(),
+                sequence: sequence.to_string(),
+                source: e.source.clone(),
+                status: None,
+                target: c.id.clone(),
+            });
             match c.kind.as_str() {
                 "issue" => {
                     if c.values.contains_key("placement")
@@ -623,7 +635,7 @@ impl State {
         let known = self
             .history
             .iter()
-            .filter_map(|h| h["op"].as_str())
+            .map(|h| h.op.as_str())
             .collect::<BTreeSet<_>>();
         if known.contains(marker.as_str()) {
             return Err(STALE);
@@ -648,13 +660,13 @@ impl State {
         let mut next = self.head.max(incoming.head);
         let mut history = self.history.clone();
         for mut h in std::mem::take(&mut incoming.history) {
-            if known.contains(text(&h, "op")?) {
+            if known.contains(h.op.as_str()) {
                 continue;
             }
-            if h["ordinal"] == "0" {
+            if h.ordinal == "0" {
                 next = next.checked_add(1).ok_or(LIMIT)?;
             }
-            h["sequence"] = json!(next.to_string());
+            h.sequence = next.to_string();
             history.push(h);
         }
         next = next
@@ -671,12 +683,19 @@ impl State {
             record.revision = derive_id(fresh_revision_seed, &record.id);
         }
         incoming.settings.sequence = next;
-        history.push(json!({
-            "sequence":next.to_string(),"ordinal":"0","op":marker,
-            "actor":self.person,"source":"person","target":self.workspace,
-            "issue":null,"revision":incoming.settings.revision,
-            "kind":"workspace","changed":["checkpoint"]
-        }));
+        history.push(History {
+            actor: self.person.clone(),
+            changed: vec!["checkpoint".into()],
+            issue: None,
+            kind: "workspace".into(),
+            op: marker,
+            ordinal: "0".into(),
+            revision: incoming.settings.revision.clone(),
+            sequence: next.to_string(),
+            source: "person".into(),
+            status: None,
+            target: self.workspace.clone(),
+        });
         incoming.head = next;
         incoming.history = history;
         incoming.dirty.clear();

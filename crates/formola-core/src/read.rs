@@ -276,7 +276,9 @@ impl State {
         }
         let end = start + items.len();
         let next = (end < total).then(|| self.token(method, p, end));
-        Ok(json!({"items":items,"next":next,"viewSequence":self.head.to_string()}))
+        let mut page = json!({"next":next,"viewSequence":self.head.to_string()});
+        page["items"] = Value::Array(items);
+        Ok(page)
     }
     fn selection(&self, method: &str, p: &Value) -> Result<Selection> {
         closed(
@@ -348,6 +350,23 @@ impl State {
     }
     fn list(&self, method: &str, p: &Value) -> Result<Value> {
         let q = self.selection(method, p)?;
+        // A view may have many consecutive windows. Reuse only the filtered
+        // order and status totals. Authorization and token checks precede
+        // every lookup, then hit(), projection and byte limits run as usual.
+        let scope = (method == "issue.list" && self.issues.len() <= 100_000).then(|| {
+            let mut scope = p.clone();
+            if let Some(fields) = scope.as_object_mut() {
+                for key in ["text", "cursor", "limit"] {
+                    fields.remove(key);
+                }
+            }
+            scope
+        });
+        if let Some(key) = &scope
+            && let Some((page, window)) = self.cached_page(&q, key)?
+        {
+            return self.render(method, p, &q, page.into_iter().enumerate(), &window);
+        }
         let Selection {
             trash,
             group,
@@ -412,24 +431,8 @@ impl State {
         if scanning && q.start > scanned {
             return Err(RESET);
         }
-        // A page needs only its ordered subrange. Counting needs neither a
-        // materialized vector nor a sort. The issue UUID breaks every tie.
         let total = candidates.len();
-        let scan = q.bounded(method, total);
-        let known = q.search.is_empty() || method == "issue.count";
-        let (start, end) = if method == "issue.count" {
-            (0, 0)
-        } else if known || scan {
-            (
-                q.start,
-                total.min(q.start.saturating_add(if scan { 100 } else { q.limit })),
-            )
-        } else {
-            (0, total)
-        };
-        if start > end {
-            return Err(RESET);
-        }
+        let std::ops::Range { start, end } = q.range(method, total)?;
         let order = |(a, g): &(&Record, usize), (b, h): &(&Record, usize)| {
             g.cmp(h)
                 .then_with(|| {
@@ -441,26 +444,69 @@ impl State {
                 })
                 .then_with(|| a.id.cmp(&b.id))
         };
-        if end < total {
-            candidates.select_nth_unstable_by(end, order);
+        if let Some(scope) = scope {
+            candidates.sort_unstable_by(order);
+            if let Ok(mut memo) = self.list_memo.0.lock() {
+                let ids = candidates
+                    .iter()
+                    .map(|(r, _)| uuid::Uuid::parse_str(&r.id).map_err(|_| INVALID))
+                    .collect::<Result<Vec<_>>>()?;
+                *memo = Some(Ordered {
+                    head: self.head,
+                    scope,
+                    ids,
+                    counts,
+                });
+            }
+        } else {
+            // Keep one-off selection for oversized sets. Count queries
+            // materialize no candidates.
+            if end < total {
+                candidates.select_nth_unstable_by(end, order);
+            }
+            if start > 0 && start < end {
+                candidates[..end].select_nth_unstable_by(start, order);
+            }
+            candidates[start..end].sort_unstable_by(order);
         }
-        if start > 0 && start < end {
-            candidates[..end].select_nth_unstable_by(start, order);
-        }
-        let page = &mut candidates[start..end];
-        page.sort_unstable_by(order);
         self.render(
             method,
             p,
             &q,
-            page.iter().map(|x| x.0).enumerate(),
+            candidates[start..end].iter().map(|x| x.0).enumerate(),
             &Window {
                 total,
                 end,
-                counts: known.then_some(counts),
+                counts: (q.search.is_empty() || method == "issue.count").then_some(counts),
                 ids: vec![],
             },
         )
+    }
+    fn cached_page(&self, q: &Selection, key: &Value) -> Result<Option<(Vec<&Record>, Window)>> {
+        let Ok(memo) = self.list_memo.0.lock() else {
+            return Ok(None);
+        };
+        let Some(view) = memo
+            .as_ref()
+            .filter(|view| view.head == self.head && view.scope == *key)
+        else {
+            return Ok(None);
+        };
+        let total = view.ids.len();
+        let range = q.range("issue.list", total)?;
+        let window = Window {
+            total,
+            end: range.end,
+            counts: q.search.is_empty().then_some(view.counts),
+            ids: vec![],
+        };
+        let mut rows = Vec::with_capacity(range.len());
+        for id in &view.ids[range] {
+            let mut buf = [0u8; 36];
+            let key: &str = id.as_hyphenated().encode_lower(&mut buf);
+            rows.push(self.issues.get(key).ok_or(INVALID)?);
+        }
+        Ok(Some((rows, window)))
     }
     fn render<'a>(
         &'a self,
@@ -552,7 +598,7 @@ impl State {
                 {
                     return Err(DENIED);
                 }
-                receipt.value.clone()
+                receipt.response()
             }
             "issue.get" => {
                 closed(p, "issue key")?;
@@ -587,8 +633,7 @@ impl State {
             }
             "changes.list" => {
                 closed(p, "limit cursor")?;
-                let mut v =
-                    self.page(method, p, self.history.len(), |i| self.history[i].clone())?;
+                let mut v = self.page(method, p, self.history.len(), |i| json!(self.history[i]))?;
                 v["cursor"] = v["next"]
                     .as_str()
                     .map(|n| json!(n))
@@ -602,10 +647,10 @@ impl State {
                     .history
                     .iter()
                     .rev()
-                    .filter(|h| h["issue"] == r.id)
+                    .filter(|h| h.issue.as_ref() == Some(&r.id))
                     .take(100)
                     .collect::<Vec<_>>();
-                self.page(method, p, changes.len(), |i| changes[i].clone())?
+                self.page(method, p, changes.len(), |i| json!(changes[i]))?
             }
             "comment.list" => self.discussion(p)?,
             "issue.deletePreview" => self.preview(p)?,
@@ -712,6 +757,27 @@ impl State {
     }
 }
 
+// At most one non-text filter, six totals and 100,000 packed UUIDs per
+// in-memory state. Never serialized or carried to another state by clone.
+struct Ordered {
+    head: u64,
+    scope: Value,
+    ids: Vec<uuid::Uuid>,
+    counts: [usize; 6],
+}
+#[derive(Default)]
+pub(super) struct ListMemo(std::sync::Mutex<Option<Ordered>>);
+impl Clone for ListMemo {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+impl PartialEq for ListMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
 // A count token is an address, never a caller-supplied subtotal. Each host
 // may keep one prefix per handle. Rebuild the prefix if evicted or reopened.
 struct Prefix {
@@ -762,6 +828,24 @@ pub struct Selection {
     pub limit: usize,
 }
 impl Selection {
+    fn range(&self, method: &str, total: usize) -> Result<std::ops::Range<usize>> {
+        if method == "issue.count" {
+            return Ok(0..0);
+        }
+        let scan = self.bounded(method, total);
+        if !self.search.is_empty() && !scan {
+            // A small text query paginates the exact matches in render().
+            return Ok(0..total);
+        }
+        let end = total.min(
+            self.start
+                .saturating_add(if scan { 100 } else { self.limit }),
+        );
+        if self.start > end {
+            return Err(RESET);
+        }
+        Ok(self.start..end)
+    }
     pub fn count_end(&self) -> Result<usize> {
         self.start.checked_add(256).ok_or(RESET)
     }
@@ -907,7 +991,7 @@ impl Segment {
                 self.0
                     .history
                     .get(i - start)
-                    .cloned()
+                    .map(|h| json!(h))
                     .unwrap_or(Value::Null)
             })?;
             if v["items"]

@@ -52,9 +52,10 @@ state_fields! {
  retired:BTreeMap<String,Retirement>,
  receipts:BTreeMap<String,Receipt>,
  events:BTreeMap<String,DomainEvent>,
- history:Vec<Value>,
+ history:Vec<History>,
  #[serde(skip)] dirty:BTreeSet<(String,String)>,
  #[serde(skip)] count_memo:read::CountMemo,
+ #[serde(skip)] list_memo:read::ListMemo,
  #[serde(skip)] plans:std::sync::OnceLock<read::PlanIndex>,
 }
 // A legacy reservation carries no invented observations. New cuts preserve
@@ -122,7 +123,7 @@ struct Record {
     source: String,
     reply_to: Option<String>,
     // field -> op -> value
-    fields: BTreeMap<String, BTreeMap<String, Value>>,
+    fields: BTreeMap<String, Flat<Value>>,
     deleted_at: Option<u64>,
     group: Option<String>,
 }
@@ -132,7 +133,41 @@ struct Receipt {
     actor: String,
     source: String,
     fingerprint: String,
-    value: Value,
+    value: Flat<Value>,
+}
+impl Receipt {
+    fn response(&self) -> Value {
+        Value::Object(self.value.iter().cloned().collect())
+    }
+}
+
+// Keep the alphabetical order formerly provided by serde_json's object map.
+// Project only requested rows to JSON. Legacy imports may record a status,
+// but a present null is invalid, just like any other non-string value.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct History {
+    actor: String,
+    changed: Vec<String>,
+    issue: Option<String>,
+    kind: String,
+    op: String,
+    ordinal: String,
+    revision: String,
+    sequence: String,
+    source: String,
+    #[serde(
+        default,
+        deserialize_with = "present_status",
+        skip_serializing_if = "Option::is_none"
+    )]
+    status: Option<String>,
+    target: String,
+}
+fn present_status<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,8 +190,8 @@ struct Change {
     key: String,
     issue: String,
     reply_to: Option<String>,
-    values: BTreeMap<String, Value>,
-    observed: BTreeMap<String, Vec<String>>,
+    values: Flat<Value>,
+    observed: Flat<Vec<String>>,
 }
 
 pub mod draft;
@@ -167,6 +202,8 @@ pub use embedding::{
     Status,
 };
 mod edit;
+mod flat;
+use flat::Flat;
 mod maintenance;
 mod read;
 pub use read::{CountMemo, Segment, Selection, Window};
@@ -301,7 +338,7 @@ impl Record {
     }
     fn set(&mut self, field: &str, op: &str, value: Value) {
         self.fields
-            .insert(field.into(), BTreeMap::from([(op.into(), value)]));
+            .insert(field.into(), Flat::single(op.into(), value));
     }
     fn live(&self) -> bool {
         self.fields
@@ -318,13 +355,13 @@ impl Record {
             .get("life")?
             .iter()
             .rev()
-            .find(|(_, value)| *value == "deleted")
+            .find(|(_, value)| value == "deleted")
             .map(|(op, _)| op)
     }
     fn disputed(&self, f: &str) -> bool {
         self.fields
             .get(f)
-            .is_some_and(|m| m.values().any(|v| v != self.value(f)))
+            .is_some_and(|m| m.windows(2).any(|pair| pair[0].1 != pair[1].1))
     }
     fn digest(&self, field: &str) -> String {
         let mut d = Sha256::new();
@@ -417,6 +454,7 @@ impl State {
             dirty: BTreeSet::new(),
             plans: Default::default(),
             count_memo: Default::default(),
+            list_memo: Default::default(),
         })
     }
     fn profile(person: &str, name: &str, seed: &str) -> Record {
