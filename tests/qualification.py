@@ -1,4 +1,4 @@
-"""Independent W1–3 checks. Run with the same profile as tests/headless.py."""
+"""Independent W1 to W3 checks. Run with the same profile as tests/headless.py."""
 
 import hashlib
 import json

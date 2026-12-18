@@ -243,3 +243,69 @@ fn a_late_provisional_match_survives_empty_and_short_pages() {
     );
     assert_eq!(draft.text(Title), "Choice needed");
 }
+
+#[test]
+fn backup_rebuilds_data_and_leaves_identity_receipts_and_authority_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.sqlite");
+    let backup = dir.path().join("backup");
+    let mut db = Workspace::create(&path, "Core").unwrap();
+    let mut other = Workspace::open(&path, db.workspace()).unwrap();
+    let settings = other
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    let change = json!({"op":id(),"incarnation":other.incarnation(),"expected":settings["revision"],
+                        "patch":{"name":"Renamed", "publishing":true,"membersMayPublish":true}});
+    other
+        .execute("workspace.update", &change, &|| false)
+        .unwrap();
+    let fields = json!({"title":"Retained", "assignee":db.person()});
+    let created = create(&mut db, fields);
+    assert_eq!(db.name(), "Renamed");
+    let issue = created["issue"].as_str().unwrap();
+    let note = json!({"issue":issue,"comment":id(),"expected":created["revision"],
+                      "op":id(),"incarnation":db.incarnation(),"body":"Discussion"});
+    db.execute("comment.create", &note, &|| false).unwrap();
+    let before = get(&mut db, issue);
+    db.backup(&backup).unwrap();
+    let mut recovered = Workspace::restore(&dir.path().join("restored.sqlite"), &backup).unwrap();
+    recovered.verify().unwrap();
+    assert_ne!(recovered.workspace(), db.workspace());
+    assert_ne!(recovered.incarnation(), db.incarnation());
+    assert_ne!(recovered.person(), db.person());
+    assert_eq!(recovered.name(), "Renamed");
+    assert_eq!(recovered.prefix().len(), 15);
+    assert!(recovered.prefix().starts_with("COR"));
+    let row = get(&mut recovered, issue);
+    assert_ne!(row["revision"], before["revision"]);
+    for field in ["title", "assignee", "key", "observed"] {
+        assert_eq!(row[field], before[field]);
+    }
+    let settings = recovered
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    assert_eq!(settings["publishing"], false);
+    assert_eq!(settings["membersMayPublish"], false);
+    let notes = recovered
+        .query("comment.list", &json!({"issue":issue}), &|| false)
+        .unwrap();
+    assert_eq!(notes["items"][0]["author"], db.person());
+    assert_eq!(notes["items"][0]["body"], "Discussion");
+    assert_eq!(
+        recovered
+            .receipt(note["op"].as_str().unwrap())
+            .unwrap_err()
+            .code(),
+        "absent"
+    );
+    assert_eq!(
+        recovered
+            .execute("comment.create", &note, &|| false)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    let next = create(&mut recovered, json!({"title":"Next"}));
+    assert_eq!(next["key"], format!("{}-1", recovered.prefix()));
+    assert_eq!(get(&mut db, issue), before);
+}

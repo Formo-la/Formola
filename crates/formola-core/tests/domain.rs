@@ -1142,6 +1142,11 @@ fn owner_retirement_scrubs_payloads_and_a_late_restore_cannot_revive_a_placehold
     let before = serde_json::to_string(&a).unwrap();
     assert!(!before.contains("private-note-sentinel"));
     assert!(deliver(&mut a, &remote_event(&late, 323), 324).is_err());
+    let old = State::join(&late.checkpoint(), &id(3), &id(327)).unwrap();
+    assert_eq!(a.adopt(old, &id(328)).unwrap_err().code(), "stale");
+    let mut peer = a.clone();
+    let current = State::join(&a.checkpoint(), &id(3), &id(329)).unwrap();
+    peer.adopt(current, &id(330)).unwrap();
     assert_eq!(serde_json::to_string(&a).unwrap(), before);
     assert_eq!(query(&a, "operation.get", json!({"op":id(321)})), receipt);
     let notes = query(&a, "comment.list", json!({"issue":id(10)}));
@@ -1151,9 +1156,55 @@ fn owner_retirement_scrubs_payloads_and_a_late_restore_cannot_revive_a_placehold
     let trash = scope(&a, 10, "delete");
     apply(&mut a, "issue.delete", 326, trash).unwrap();
     assert_eq!(a.purge_checkpoint(&[id(326)]).unwrap(), 1);
+    let cascade = State::join(&a.checkpoint(), &id(3), &id(331)).unwrap();
+    peer.adopt(cascade, &id(332)).unwrap();
+    assert_eq!(peer.checkpoint()["retired"], a.checkpoint()["retired"]);
     let bytes = String::from_utf8(a.export_jsonl().unwrap()).unwrap();
     for residue in [bytes, serde_json::to_string(&a).unwrap()] {
         assert!(!residue.contains("private-note-sentinel"));
         assert!(!residue.contains("private-title-sentinel"));
     }
+}
+
+#[test]
+fn recovery_refuses_unchecked_prefixes() {
+    use formola_core::rows::Recovery;
+    for prefix in ["COR", "", "AB", "AB界", "aBC"] {
+        let mut local = fresh()
+            .snapshot()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.kind == "local")
+            .unwrap();
+        let mut header: Value = serde_json::from_slice(&local.data).unwrap();
+        header["prefix"] = json!(prefix);
+        local.data = serde_json::to_vec(&header).unwrap();
+        let destination = State::new(&id(40), "Restored", &id(41), &id(42), &id(43)).unwrap();
+        let outcome = Recovery::start(local, destination, "000011112222", 0);
+        if prefix == "COR" {
+            assert_eq!(outcome.unwrap().1.prefix(), "COR000011112222");
+        } else {
+            assert_eq!(outcome.err().unwrap().code(), "invalid");
+        }
+    }
+}
+
+#[test]
+fn comment_replay_cannot_inject_an_issue_key() {
+    let (mut owner, mut peer) = pair();
+    let note = json!({"issue":id(10),"expected":issue(&owner,10)["revision"],
+                      "comment":id(20),"body":"Note"});
+    apply(&mut owner, "comment.create", 710, note).unwrap();
+    let valid = remote_event(&owner, 710);
+    let mut malformed = serde_json::to_value(&valid).unwrap();
+    malformed["changes"][1]["key"] = json!("COR-1");
+    let malformed: DomainEvent = serde_json::from_value(malformed).unwrap();
+    let before = serde_json::to_value(&peer).unwrap();
+    assert_eq!(
+        deliver(&mut peer, &malformed, 711).unwrap_err().code(),
+        "invalid"
+    );
+    assert_eq!(before, serde_json::to_value(&peer).unwrap());
+    deliver(&mut peer, &valid, 712).unwrap();
+    peer.validate().unwrap();
 }

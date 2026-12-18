@@ -435,6 +435,7 @@ impl State {
                 "comment" => {
                     check(
                         i == 1
+                            && c.key.is_empty()
                             && first.kind == "issue"
                             && first.id == c.issue
                             && e.changes.len() == 2
@@ -595,6 +596,28 @@ impl State {
             .any(|(id, r)| incoming.retired.get(id) != Some(r))
         {
             return Err(STALE);
+        }
+        // An independently expired comment remains a reply target until
+        // its parent expires. Neither transition can bring back its body.
+        for (id, old) in &self.comments {
+            if old.fields.contains_key("content") {
+                continue;
+            }
+            let preserved = incoming.comments.get(id).is_some_and(|r| {
+                old.fields == r.fields
+                    && old.issue == r.issue
+                    && old.author == r.author
+                    && old.source == r.source
+                    && old.reply_to == r.reply_to
+            });
+            let retired = incoming.retired.get(&old.issue).is_some_and(|marker| {
+                self.issues
+                    .get(&old.issue)
+                    .is_some_and(|parent| marker.key() == &parent.key)
+            }) && incoming.retired.get(id).is_some_and(|r| r.key().is_empty());
+            if !preserved && !retired {
+                return Err(STALE);
+            }
         }
         let marker = derive_id(fresh_revision_seed, "checkpoint adoption");
         let known = self
