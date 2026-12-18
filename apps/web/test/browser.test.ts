@@ -427,7 +427,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             ({ workspace, op }) =>
               new Promise<boolean>((resolve) => {
-                const open = indexedDB.open("formola-local", 1);
+                const open = indexedDB.open("formola-local", 2);
                 open.onerror = () => resolve(false);
                 open.onsuccess = () => {
                   const db = open.result;
@@ -537,7 +537,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           second.evaluate(
             () =>
               new Promise<boolean>((resolve) => {
-                const upgrade = indexedDB.open("formola-local", 2);
+                const upgrade = indexedDB.open("formola-local", 3);
                 upgrade.onblocked = upgrade.onerror = () => resolve(false);
                 upgrade.onsuccess = () => {
                   upgrade.result.close();
@@ -558,6 +558,165 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
   );
 
   it.effect(
+    "one cancellation cannot interrupt a second client during Wasm fetch",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page } = yield* launch;
+        yield* Effect.promise(() => page.goto(`${origin}/open`));
+        const observed = yield* Effect.promise(() =>
+          page.evaluate(async () => {
+            const original = window.fetch;
+            const started = Promise.withResolvers<void>();
+            const proceed = Promise.withResolvers<void>();
+            let calls = 0;
+            window.fetch = async (...args) => {
+              calls++;
+              started.resolve();
+              await proceed.promise;
+              return original(...args);
+            };
+            try {
+              const cancel = new AbortController();
+              const first = window.adapter.openClient(cancel.signal);
+              await started.promise;
+              const second = window.adapter.openClient();
+              cancel.abort();
+              const stopped = await first;
+              proceed.resolve();
+              const remaining = await second;
+              if (remaining.ok) remaining.value.close();
+              return { stopped, remaining: remaining.ok, calls };
+            } finally {
+              window.fetch = original;
+            }
+          }),
+        );
+        expect(observed).toMatchObject({
+          stopped: { ok: false, error: { code: "cancelled" } },
+          remaining: true,
+          calls: 1,
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
+    "v1 upgrade preserves aborted edits and v2 checksums detect equal-length corruption",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Core" }))),
+        );
+        const create = createPayload(incarnation);
+        const { issue } = create.params;
+        const results = yield* Effect.promise(() =>
+          page.evaluate(
+            async ({ workspace, issue, create }) => {
+              const name = "formola-local";
+              const request = <T>(pending: IDBRequest<T>) =>
+                new Promise<T>((resolve, reject) => {
+                  pending.onsuccess = () => resolve(pending.result);
+                  pending.onerror = () => reject(new Error("IDB setup"));
+                });
+              const complete = (tx: IDBTransaction) =>
+                new Promise<void>((resolve, reject) => {
+                  tx.oncomplete = () => resolve();
+                  tx.onabort = () => reject(new Error("IDB transaction"));
+                });
+              const send = (packet: unknown) =>
+                window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
+              // Reproduce the previous physical store with real Rust records.
+              const db = await request(indexedDB.open(name));
+              const input = db.transaction(["records", "workspaces"]);
+              const all = request(input.objectStore("records").getAll());
+              const header = await request(input.objectStore("workspaces").get(workspace));
+              const rows = await all;
+              db.close();
+              await request(indexedDB.deleteDatabase(name));
+              const legacy = indexedDB.open(name, 1);
+              legacy.onupgradeneeded = () => {
+                legacy.result.createObjectStore("workspaces", { keyPath: "workspace" });
+                legacy.result.createObjectStore("records", {
+                  keyPath: ["workspace", "kind", "id"],
+                });
+              };
+              const old = await request(legacy);
+              const write = old.transaction(["records", "workspaces"], "readwrite");
+              write.objectStore("workspaces").add({ ...header, format: 1 });
+              for (const { workspace, kind, id, data } of rows)
+                write.objectStore("records").add({ workspace, kind, id, data });
+              await complete(write);
+              const blocked = await window.client.list();
+              old.close();
+              const initial = await window.client.list();
+              const add = IDBObjectStore.prototype.add;
+              IDBObjectStore.prototype.add = function (data: unknown) {
+                const result = add.call(this, data);
+                IDBObjectStore.prototype.add = add;
+                result.addEventListener("success", () => this.transaction.abort());
+                return result;
+              };
+              const aborted = await send(create);
+              IDBObjectStore.prototype.add = add;
+              const unchanged = await window.client.list();
+              const ack = await send(create);
+              const downgrade = await request(indexedDB.open(name, 1)).then(
+                () => true,
+                () => false,
+              );
+              const upgraded = await request(indexedDB.open(name));
+              const tx = upgraded.transaction(["records", "workspaces"], "readwrite");
+              const checked = request(tx.objectStore("workspaces").get(workspace));
+              const store = tx.objectStore("records");
+              const key = [workspace, "issue", issue];
+              const record = store.get(key);
+              let edited = false;
+              record.onsuccess = () => {
+                const item = record.result;
+                const text = new TextDecoder().decode(item.data);
+                const replacement = text.replace("Synthetic", "Different");
+                edited = replacement !== text && replacement.length === text.length;
+                store.put({ ...item, data: new TextEncoder().encode(replacement) });
+              };
+              await complete(tx);
+              upgraded.close();
+              const exported = await window.client.exportWorkspace(workspace);
+              const read = await send({ v: 2, id: "x", method: "issue.get", params: { issue } });
+              return {
+                blocked,
+                initial,
+                aborted,
+                unchanged,
+                ack,
+                downgrade,
+                format: (await checked).format,
+                edited,
+                exported,
+                read,
+              };
+            },
+            { workspace, issue, create },
+          ),
+        );
+        expect(results).toMatchObject({
+          blocked: { ok: false, error: { code: "busy" } },
+          initial: { ok: true, value: { items: [{ head: "0" }] } },
+          aborted: { ok: false, error: { code: "storage", outcome: "unchanged" } },
+          unchanged: { ok: true, value: { items: [{ head: "0" }] } },
+          ack: { ok: true, value: { result: { key: "COR-1", durability: "local" } } },
+          downgrade: false,
+          format: 2,
+          edited: true,
+          exported: { ok: false, error: { code: "storage" } },
+          read: { ok: false, error: { code: "storage" } },
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
     "one-shot hints, stalled writer deadline, paged storage hydration and clean teardown",
     () =>
       Effect.gen(function* () {
@@ -570,7 +729,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open("formola-local", 1);
+                const request = indexedDB.open("formola-local", 2);
                 request.onerror = () => reject(new Error("open"));
                 request.onsuccess = () => resolve(request.result);
               });
@@ -635,6 +794,11 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           yield* send(page, workspace, { v: 2, id: "s", method: "workspace.status", params: {} }),
         );
         expect(status.result.head).toBe("40");
+        // Force full hydration after the cold read-only issue projection.
+        const changes = unwrap(
+          yield* send(page, workspace, { v: 2, id: "c", method: "changes.list", params: {} }),
+        );
+        expect(changes.result.items).toHaveLength(40);
         const closed = yield* Effect.promise(() =>
           page.evaluate(async () => {
             const active = window.client.nextChange(new AbortController().signal);

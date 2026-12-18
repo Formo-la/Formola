@@ -25,7 +25,8 @@ npm run build
 
 `npm run bindings` resolves the actual locked Cargo output from its artifact
 stream, invokes the version-matched generator and binds the protocol and Wasm
-hashes. `npm run types` alone checks existing bindings. The full check adds
+hashes. The generator selects size optimization for the three first-party
+browser crates, leaving native and dependency profiles untouched. `npm run types` alone checks existing bindings. The full check adds
 Biome, independent stock and Effect diagnostics, and two deliberately failing
 controls. `npm test` packages a synthetic document, starts only a loopback server
 and uses disposable Chromium profiles. It consumes the same vectors as the Rust
@@ -101,7 +102,7 @@ if (opened.ok) {
   remains pending on that uncertainty. When storage is blocked, `preview(bytes, packet)`
   allows one read-only query and a new export without making a durable claim.
   This adapter buffers a bounded transfer. It rejects files over 64 MiB,
-  workspaces over 100,000 internal records or 64 MiB of encoded row data,
+  workspaces over 100,000 physical records or 64 MiB of encoded row data,
   and packets over 256 KiB. It cannot assure enough memory near those limits.
 - `parsePrivateLink(text)` accepts only the canonical opaque HTTPS link from
   UX-04. The shell must capture and clear the fragment immediately, before
@@ -112,28 +113,42 @@ if (opened.ok) {
 ## Transaction boundary
 
 The Effect program validates bounded envelopes and supplies the platform
-through a Layer. One command-scoped runner observes the full Exit. The
-IndexedDB adapter acquires one connection and closes it on exit or version
-change. Writes, receipt checks, generation checks, allocator updates and
-ordered records use overlapping strict readwrite transactions. Only the
-IDB callback turn runs synchronous Rust and queues writes. Never insert
+through a Layer. One command-scoped runner observes the full Exit. Each
+client reuses one connection until close, version change or failure. Reads
+use readonly transactions. The Rust command table identifies writes, which
+use strict readwrite transactions over the same two object stores. Only the
+IndexedDB callback turn runs synchronous Rust and queues writes. Never insert
 unrelated awaited work there. Individual request success is provisional.
 Completion alone returns a candidate result. An abort drops the speculative
 Wasm projection. A newer format is refused, with no destructive fallback.
 
-The metadata generation is a cache token local to one successful commit.
-Cold reads hydrate ordered opaque Rust records in 128-row pages. Warm reads
-recheck the generation and physical row count in the same transaction.
-The browser trusts the private origin and the IndexedDB implementation to
-store individual values faithfully. It does not authenticate rows against
-a malicious same-origin script. A valid replacement of the same length can
-evade corruption checks. On suspect data stop writes and restore from a
-known-good export into a fresh workspace. One mutation persists the
-core's dirty rows and metadata together. Wasm executes synchronously in the
-calling JavaScript realm. Timers cannot preempt a running Wasm call. The
-adapter checks the deadline around the callback turn and treats a missing
-acknowledgment conservatively. Use a dedicated module worker for expensive
-work when integrating the visual host and verify actual responsiveness there.
+The database opens at version 2. A v1 workspace remains readable until the
+first change. That change verifies the old snapshot in Rust and replaces
+its rows in the same transaction. There is no earlier digest against which
+to check v1 bytes. Close older tabs first. Once the database version changes,
+an older build cannot reopen it. Export before upgrade and restore into a
+fresh workspace where needed. Never downgrade by deleting local data.
+
+Format 2 stores SHA-256 over each physical record including its workspace,
+kind and key. A committed operation can share a physical record with its
+receipt. The payload limit counts both logical rows and their separator.
+Digest and IndexedDB overhead still consume additional quota. A cold browse
+loads issues, people and local state in pages of 128 and counts history.
+The shared Rust projection supplies the same query semantics. Comments,
+history, mutations and full transfers require a complete projection.
+Exports always reload and verify the stored snapshot. Warm reads check the
+commit generation and physical record count. Mutations verify replaced
+records and commit changes and metadata together.
+
+These checks catch accidental changes on the rows read. Cached or partial
+queries cannot attest to unseen rows. The checks cannot prevent rollback
+or malicious rewrites by a same-origin script. On suspect data stop writes
+and restore from a known-good export into a fresh workspace. Wasm executes
+synchronously in the calling JavaScript realm. Timers cannot preempt a
+running Wasm call. The adapter checks the deadline around the callback turn
+and treats a missing acknowledgment conservatively. Use a dedicated module
+worker for expensive work when integrating the visual host. Verify actual
+responsiveness with the visual host on each target device.
 
 ## Offline lifecycle
 
@@ -168,6 +183,9 @@ than once and can miss transient peaks. `npm test` runs the integrated
 build separately and prints decoded and gzip sizes for each public file.
 Only the pinned test kit's instability notice is a suggestion in test files.
 Retain all four diagnostic errors in both compiler configurations.
+
+See [host qualification](../../docs/qualification/hosts.md) for the subsequent
+changes, adverse probes, reproducibility limits and updated measurements.
 
 Directional observations on 2026-12-18 used Linux x86_64, four shared vCPUs,
 16 GiB cgroup memory, Chromium 156.0.8078.79 and a disposable profile.

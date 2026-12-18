@@ -6,7 +6,11 @@ waits for a transaction outcome. A Wasm decision, including any prospective
 durability field in a reply, must never escape before transaction completion.
 
 The generated JavaScript transfers ownership. `Batch.hydrate` consumes the
-entire batch and checks the workspace, incarnation and sequence. `Row.take`
+entire batch and checks the workspace, incarnation and sequence. `Batch.browse`
+creates a partial view for the query methods selected by `can_browse`. This
+view refuses writes and exports. `Batch.push_verified` checks format 2 records
+before unpacking any receipt and event pair. The legacy `push` path is for
+full hydration before a v1 workspace changes format. `Row.take`
 consumes a record. Free every remaining handle once. The adapter never exposes
 an API for arbitrary untrusted row injection. The only public data transfer
 format is the canonical JSON Lines codec shared with the installed engine.

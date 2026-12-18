@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import init, { Engine, fault } from "../gen/formola_web.js";
+import init, { can_browse, Engine, fault, requires_write } from "../gen/formola_web.js";
 import { faultCodes, integrity } from "../gen/version";
 import {
   classify,
@@ -130,7 +130,11 @@ const storage = Effect.gen(function* () {
     try: () => storage.estimate(),
     catch: () => failure("unavailable"),
   });
-  return { persistent, ...estimate };
+  return {
+    persistent,
+    ...(estimate.usage === undefined ? {} : { usage: estimate.usage }),
+    ...(estimate.quota === undefined ? {} : { quota: estimate.quota }),
+  };
 });
 const requestPersistence = Effect.gen(function* () {
   const { storage } = yield* Platform;
@@ -202,14 +206,14 @@ const client = (): Client => {
       invoke(
         Effect.gen(function* () {
           if (after !== undefined) yield* strict(uuid, after);
-          return yield* list(performance.now() + 5000, after);
+          return yield* list(cache, performance.now() + 5000, after);
         }),
         signal,
       ),
     create: (value, signal) => install(strict(setup, value), signal),
     sample: (signal) => install(Effect.succeed({ sample: true }), signal),
     importWorkspace: (source, signal) =>
-      install(copy(source).pipe(Effect.map((input) => ({ input }))), signal),
+      install(Effect.suspend(() => copy(source)).pipe(Effect.map((input) => ({ input }))), signal),
     preview: (source, input, signal) => invoke(preview(source, input), signal),
     request: (workspace, source, signal) =>
       invoke(
@@ -219,13 +223,16 @@ const client = (): Client => {
           const { bytes, envelope } = yield* decode(source);
           const ms = envelope.timeoutMs ?? 5000;
           const { crypto } = yield* Platform;
+          const mutation = requires_write(envelope.method);
           const raw = yield* deadline(
             execute({
               workspace,
-              token: crypto.randomUUID(),
+              token: mutation ? crypto.randomUUID() : undefined,
+              browse: can_browse(envelope.method),
               until: start + ms,
               cache,
-              decide: (engine) => engine.execute(bytes, crypto.randomUUID(), clock()),
+              decide: (engine) =>
+                engine.execute(bytes, mutation ? crypto.randomUUID() : "", clock()),
             }),
             ms,
           );
@@ -237,12 +244,12 @@ const client = (): Client => {
       invoke(
         Effect.gen(function* () {
           yield* strict(uuid, workspace);
-          const { crypto } = yield* Platform;
           return yield* execute({
             workspace,
-            token: crypto.randomUUID(),
+            token: undefined,
             until: performance.now() + 30_000,
             cache,
+            verify: true,
             decide: (engine) => engine.export_jsonl(),
           });
         }),
@@ -266,35 +273,60 @@ const client = (): Client => {
   };
 };
 
-// Serialize initialization across clients in the same JavaScript realm. A
-// failed attempt never leaves a rejected promise cached for subsequent calls.
-let loading: Promise<unknown> | undefined;
-function initialize(signal: AbortSignal) {
-  loading ??= fetch(new URL("./formola_web_bg.wasm", import.meta.url), {
-    integrity,
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "error",
-    signal,
-  })
-    .then((response) => {
-      if (!response.ok) throw failure("unavailable");
-      return init({ module_or_path: response });
+// One Wasm module per JavaScript realm. A waiting client's signal owns
+// its subscription only. Cancel the shared fetch when the last caller
+// leaves, but never start two module instantiations over the same bindings.
+type Loading = { pending: Promise<boolean>; fetch: AbortController | undefined; users: number };
+let loading: Loading | undefined;
+function start(): Loading {
+  const controller = new AbortController();
+  const task: Loading = {
+    users: 0,
+    fetch: controller,
+    pending: fetch(new URL("./formola_web_bg.wasm", import.meta.url), {
+      integrity,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      signal: controller.signal,
     })
-    .catch((reason) => {
-      loading = undefined;
-      throw reason;
-    });
-  return loading;
+      .then((response) => {
+        if (!response.ok || controller.signal.aborted) throw failure("unavailable");
+        task.fetch = undefined;
+        return init({ module_or_path: response });
+      })
+      .then(
+        () => true,
+        () => {
+          if (loading === task) loading = undefined;
+          return false;
+        },
+      ),
+  };
+  return task;
 }
+const initialize = Effect.scoped(
+  Effect.gen(function* () {
+    const task = yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        loading ??= start();
+        loading.users++;
+        return loading;
+      }),
+      (task) =>
+        Effect.sync(() => {
+          if (--task.users === 0 && task.fetch) {
+            task.fetch.abort();
+            if (loading === task) loading = undefined;
+          }
+        }),
+    );
+    if (!(yield* Effect.promise(() => task.pending))) return yield* failure("unavailable");
+  }),
+);
+
 export function openClient(signal?: AbortSignal): Promise<Result<Client>> {
-  return run(
-    Effect.tryPromise({
-      try: initialize,
-      catch: () => failure("unavailable"),
-    }).pipe(Effect.map(client)),
-    signal,
-  );
+  return run(initialize.pipe(Effect.map(client)), signal);
 }
 
 // Pure syntax only. Never start a command, network lookup or grant here.

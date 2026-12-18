@@ -1,11 +1,12 @@
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Batch, type Engine } from "../gen/formola_web.js";
+import { Batch, type Engine, verified } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
 
 const databaseName = "formola-local";
-const version = 1;
+const version = 2;
 const registry = "workspaces";
 const records = "records";
 
@@ -17,7 +18,7 @@ const headerShape = Schema.Struct({
   head: Schema.String,
   sample: Schema.Boolean,
   generation: uuid,
-  format: Schema.Literal(version),
+  format: Schema.Literals([1, version]),
   bytes: Schema.Int,
   count: Schema.Int,
 });
@@ -61,10 +62,14 @@ function storageFailure(reason: unknown): HostError {
   return failure("storage");
 }
 
-function open(factory: IDBFactory | undefined) {
+function open(factory: IDBFactory | undefined, cache: Projection) {
   return Effect.callback<IDBDatabase, HostError>((resume, signal) => {
     if (!factory) {
       resume(Effect.fail(failure("unavailable")));
+      return;
+    }
+    if (cache.connection) {
+      resume(Effect.succeed(cache.connection));
       return;
     }
     let request: IDBOpenDBRequest;
@@ -80,10 +85,13 @@ function open(factory: IDBFactory | undefined) {
       resume(Effect.fail(failure("busy")));
     };
     request.onupgradeneeded = (event) => {
-      if (event.oldVersion !== 0 || abandoned || signal.aborted) {
+      if (abandoned || signal.aborted) {
         request.transaction?.abort();
         return;
       }
+      // The key paths are unchanged. Refuse v1 writers after this point,
+      // but convert each legacy workspace only during its next real edit.
+      if (event.oldVersion === 1) return;
       request.result.createObjectStore(registry, { keyPath: "workspace" });
       request.result.createObjectStore(records, { keyPath: ["workspace", "kind", "id"] });
     };
@@ -94,7 +102,8 @@ function open(factory: IDBFactory | undefined) {
         db.close();
         return;
       }
-      db.onversionchange = () => db.close();
+      cache.connection = db;
+      db.onversionchange = db.onclose = () => cache.disconnect(db);
       resume(Effect.succeed(db));
     };
     // IDBOpenDBRequest cannot be canceled. Close any late handle above.
@@ -113,11 +122,18 @@ type Driver<A> = {
   guard: <E>(fn: (arg: E) => void) => (arg: E) => void;
   dispose: (fn: (committed: boolean) => void) => void;
 };
-function transaction<A>(db: IDBDatabase, until: number, start: (driver: Driver<A>) => void) {
+function transaction<A>(
+  db: IDBDatabase,
+  until: number,
+  write: boolean,
+  start: (driver: Driver<A>) => void,
+) {
   return Effect.callback<A, HostError>((resume, signal) => {
     let tx: IDBTransaction;
     try {
-      tx = db.transaction([registry, records], "readwrite", { durability: "strict" });
+      tx = write
+        ? db.transaction([registry, records], "readwrite", { durability: "strict" })
+        : db.transaction([registry, records], "readonly");
     } catch (reason) {
       resume(Effect.fail(storageFailure(reason)));
       return;
@@ -179,34 +195,46 @@ function transaction<A>(db: IDBDatabase, until: number, start: (driver: Driver<A
   });
 }
 
-function use<A>(until: number, start: (driver: Driver<A>) => void) {
+function use<A>(
+  cache: Projection,
+  until: number,
+  write: boolean,
+  start: (driver: Driver<A>) => void,
+) {
   return Effect.scoped(
     Effect.gen(function* () {
       const host = yield* Platform;
       const resource = yield* Effect.acquireRelease(
-        open(host.database),
-        (db) => Effect.sync(() => db.close()),
+        open(host.database, cache),
+        (db, exit) =>
+          Effect.sync(() => {
+            if (Exit.isFailure(exit)) cache.disconnect(db);
+          }),
         { interruptible: true },
       );
-      return yield* transaction(resource, until, start);
+      return yield* transaction(resource, until, write, start);
     }),
   );
 }
 
-export function list(until: number, cursor?: string) {
-  return use<{ items: Workspace[]; next: string | null }>(until, ({ tx, guard, queue }) => {
-    const read = tx
-      .objectStore(registry)
-      .getAll(cursor ? IDBKeyRange.lowerBound(cursor, true) : undefined, 51);
-    read.onsuccess = guard(() => {
-      const items = read.result.slice(0, 50).map((value) => info(header(value)));
-      queue({ items, next: read.result.length > 50 ? (items.at(-1)?.workspace ?? null) : null });
-    });
-  });
+export function list(cache: Projection, until: number, cursor?: string) {
+  return use<{ items: Workspace[]; next: string | null }>(
+    cache,
+    until,
+    false,
+    ({ tx, guard, queue }) => {
+      const read = tx
+        .objectStore(registry)
+        .getAll(cursor ? IDBKeyRange.lowerBound(cursor, true) : undefined, 51);
+      read.onsuccess = guard(() => {
+        const items = read.result.slice(0, 50).map((value) => info(header(value)));
+        queue({ items, next: read.result.length > 50 ? (items.at(-1)?.workspace ?? null) : null });
+      });
+    },
+  );
 }
 
-type Stored = { workspace: string; kind: string; id: string; data: Uint8Array };
-function row(value: unknown, workspace: string): Stored {
+function row(value: unknown, workspace: string, format: Header["format"]) {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -220,10 +248,23 @@ function row(value: unknown, workspace: string): Stored {
     value.kind.length > 32 ||
     !("data" in value) ||
     !(value.data instanceof Uint8Array) ||
-    !value.data.length
+    !value.data.length ||
+    value.data.byteLength > workspaceLimit
   )
     throw failure("storage");
-  return { workspace, id: value.id, kind: value.kind, data: value.data };
+  const digest = "digest" in value ? value.digest : undefined;
+  if (
+    format === 1
+      ? digest !== undefined
+      : !(digest instanceof Uint8Array) || digest.byteLength !== 32
+  )
+    throw failure("storage");
+  return {
+    id: value.id,
+    kind: value.kind,
+    data: value.data,
+    digest: digest instanceof Uint8Array ? digest : undefined,
+  };
 }
 
 // At most one successful generation is retained per explicit client. The
@@ -231,6 +272,11 @@ function row(value: unknown, workspace: string): Stored {
 export class Projection {
   private current?: { token: string; engine: Engine } | undefined;
   private disposed = false;
+  connection?: IDBDatabase | undefined;
+  disconnect(db: IDBDatabase) {
+    db.close();
+    if (this.connection === db) this.connection = undefined;
+  }
   take(token: string) {
     const hit = this.current;
     this.current = undefined;
@@ -246,65 +292,77 @@ export class Projection {
   }
   close() {
     this.disposed = true;
+    if (this.connection) this.disconnect(this.connection);
     this.current?.engine.free();
     this.current = undefined;
   }
 }
 
+// Bound pending IndexedDB requests even for a large import. The next page
+// is enqueued inside the final success callback, while the transaction lives.
 function applyDelta<A>(
   d: Driver<A>,
   initial: Header | undefined,
   meta: Workspace,
-  engine: Engine,
+  batch: Batch,
   token: string,
 ) {
   const store = d.tx.objectStore(records);
-  let count = initial?.count ?? 0;
-  let bytes = initial?.bytes ?? 0;
-  const save = () => {
-    if (bytes < 1 || count < 1) throw failure("storage");
-    if (bytes > workspaceLimit || count > maxRows) throw failure("limit");
-    d.tx.objectStore(registry).put({ ...meta, generation: token, format: version, bytes, count });
-  };
-  const batch = engine.batch(!initial);
-  try {
-    let pending = 0;
-    for (let record = batch.pop(); record; record = batch.pop()) {
+  const snapshot = initial?.format !== version;
+  if (initial && snapshot) store.delete(IDBKeyRange.bound([meta.workspace], [meta.workspace, []]));
+  let count = snapshot ? 0 : initial.count;
+  let bytes = snapshot ? 0 : initial.bytes;
+  let pending = 0;
+  const completed = d.guard(() => {
+    if (--pending === 0) page();
+  });
+  const page = () => {
+    for (let i = 0; i < 128; i++) {
+      const record = batch.pop();
+      if (!record) break;
       const kind = record.kind();
       const id = record.key();
+      const digest = record.digest(meta.workspace);
       const data = record.take();
-      if (!initial) {
-        store.add({ workspace: meta.workspace, kind, id, data });
+      const next = { workspace: meta.workspace, kind, id, data, digest };
+      pending++;
+      if (snapshot) {
+        store.add(next).onsuccess = completed;
         count++;
         bytes += data.byteLength;
         continue;
       }
       const key = [meta.workspace, kind, id];
       const before = store.get(key);
-      pending++;
       before.onsuccess = d.guard(() => {
         if (before.result !== undefined) {
+          const old = row(before.result, meta.workspace, version);
+          if (!old.digest || !verified(meta.workspace, kind, id, old.data, old.digest))
+            throw failure("storage");
           count--;
-          bytes -= row(before.result, meta.workspace).data.byteLength;
+          bytes -= old.data.byteLength;
         }
-        if (data.byteLength === 0) store.delete(key);
+        if (data.byteLength === 0) store.delete(key).onsuccess = completed;
         else {
-          store.put({ workspace: meta.workspace, kind, id, data });
+          store.put(next).onsuccess = completed;
           count++;
           bytes += data.byteLength;
         }
-        if (--pending === 0) save();
       });
     }
-    if (!pending) save();
-  } finally {
-    batch.free();
-  }
+    if (pending) return;
+    if (bytes < 1 || count < 1) throw failure("storage");
+    if (bytes > workspaceLimit || count > maxRows) throw failure("limit");
+    d.tx.objectStore(registry).put({ ...meta, generation: token, format: version, bytes, count });
+  };
+  page();
 }
 
 export type Job<A> = {
   workspace: string;
-  token: string;
+  token: string | undefined;
+  verify?: boolean;
+  browse?: boolean;
   until: number;
   cache: Projection;
   create?: { incarnation: string; make: () => Engine };
@@ -315,7 +373,7 @@ export type Job<A> = {
 // (including traps) remain defects and abort the entire transaction.
 export function execute<A>(job: Job<A>) {
   const { workspace, cache, create } = job;
-  return use<A>(job.until, (d) => {
+  return use<A>(cache, job.until, job.token !== undefined, (d) => {
     let engine: Engine | undefined;
     let batch: Batch | undefined;
     let token: string | undefined;
@@ -368,15 +426,15 @@ export function execute<A>(job: Job<A>) {
         throw failure("storage");
       const result = wasm(() => job.decide(handle, meta));
       if (!prior || handle.head() !== before) {
+        if (!job.token) throw failure("internal");
         token = job.token;
-        wasm(() =>
-          applyDelta(
-            d,
-            prior,
-            { ...meta, head: handle.head(), name: handle.name(), sample: handle.is_sample() },
-            handle,
-            job.token,
-          ),
+        batch = wasm(() => handle.batch(prior?.format !== version));
+        applyDelta(
+          d,
+          prior,
+          { ...meta, head: handle.head(), name: handle.name(), sample: handle.is_sample() },
+          batch,
+          job.token,
         );
       } else token = prior.generation;
       d.queue(result);
@@ -391,44 +449,61 @@ export function execute<A>(job: Job<A>) {
       if (read.result === undefined) throw failure("absent");
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
+      const store = d.tx.objectStore(records);
+      const browse = job.browse && h.format === version;
       const hit = cache.take(h.generation);
-      if (hit) {
-        // A missing row with a surviving header cannot be treated as a
-        // complete generation, even if this client still has the projection.
-        engine = hit;
-        const range = IDBKeyRange.bound([workspace], [workspace, []]);
-        const stored = d.tx.objectStore(records).count(range);
+      if (hit && (job.verify || h.format === 1 || (!browse && hit.partial()))) hit.free();
+      else if (hit) engine = hit;
+      // Recheck physical existence in the same transaction even when this
+      // client has the generation or needs only a subset of its records.
+      if (engine || browse) {
+        const stored = store.count(IDBKeyRange.bound([workspace], [workspace, []]));
         stored.onsuccess = d.guard(() => {
           if (stored.result !== h.count) throw failure("storage");
-          ready(hit, h);
+          if (engine) ready(engine, h);
         });
-        return;
+        if (engine) return;
       }
+      // Only the issue, local and person keys lie in this lexical range.
+      // The shared Rust projection owns filtering, plans, counts and cursors.
+      const from = browse ? [workspace, "issue"] : [workspace];
+      const to = browse ? [workspace, "person", []] : [workspace, []];
+      const history = browse
+        ? store.count(IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]))
+        : undefined;
       batch = new Batch();
       let count = 0;
       let bytes = 0;
       const page = (after?: string[]) => {
-        const range = IDBKeyRange.bound(after ?? [workspace], [workspace, []], !!after);
-        const get = d.tx.objectStore(records).getAll(range, 128);
+        const range = IDBKeyRange.bound(after ?? from, to, !!after);
+        const get = store.getAll(range, 128);
         get.onsuccess = d.guard(() => {
           let last: string[] | undefined;
           const loading = batch;
           if (!loading) throw failure("storage");
           for (const entry of get.result) {
-            const item = row(entry, workspace);
+            const item = row(entry, workspace, h.format);
             bytes += item.data.byteLength;
             if (++count > h.count || bytes > h.bytes) throw failure("storage");
-            wasm(() => loading.push(item.kind, item.id, item.data));
+            wasm(() =>
+              item.digest
+                ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
+                : loading.push(item.kind, item.id, item.data),
+            );
             last = [workspace, item.kind, item.id];
           }
           if (get.result.length === 128) {
             page(last);
             return;
           }
-          if (count !== h.count || bytes !== h.bytes) throw failure("storage");
+          if (!history && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
           batch = undefined;
           ready(
-            wasm(() => loading.hydrate(workspace, h.incarnation, h.head)),
+            wasm(() =>
+              history
+                ? loading.browse(workspace, h.incarnation, h.head, history.result)
+                : loading.hydrate(workspace, h.incarnation, h.head),
+            ),
             h,
           );
         });

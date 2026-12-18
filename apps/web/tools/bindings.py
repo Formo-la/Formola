@@ -18,6 +18,10 @@ command = [
     "cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown",
     "--manifest-path", str(ROOT / "crates" / "formola-web" / "Cargo.toml"),
     "--message-format=json-render-diagnostics",
+    # Size tuning is isolated to this browser build. Leave host builds and
+    # generator dependencies on the normal workspace profiles.
+    *[flag for crate in ("formola-core", "formola-protocol", "formola-web")
+      for flag in ("--config", f'profile.release.package.{crate}.opt-level="s"')],
 ]
 # Panic locations in releases otherwise contain machine-specific absolute
 # paths. Preserve any caller-supplied encoded or ordinary compiler flags.

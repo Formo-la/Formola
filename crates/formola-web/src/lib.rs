@@ -6,9 +6,10 @@
 //! `hydrate` with arbitrary records. Use `import_jsonl` instead.
 #![forbid(unsafe_code)]
 
-use formola_core::{Context, METHODS, State, StorageRow, is_write};
+use formola_core::{Context, METHODS, Segment, State, StorageRow, is_write};
 use formola_protocol as protocol;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 
 const MAX_ROWS: usize = 100_000;
@@ -19,10 +20,54 @@ fn code(error: formola_core::Error) -> String {
     error.code().into()
 }
 
+/// Select the IndexedDB transaction mode from the Rust method table.
+/// The engine still validates the original packet before any effect.
+#[wasm_bindgen]
+pub fn requires_write(method: &str) -> bool {
+    is_write(method)
+}
+
+/// These queries need every issue (including ancestors) and person, but no
+/// event, receipt, comment or history payload. The host counts history keys.
+#[wasm_bindgen]
+pub fn can_browse(method: &str) -> bool {
+    matches!(
+        method,
+        "hello"
+            | "workspace.settings"
+            | "workspace.status"
+            | "people.list"
+            | "person.alternatives"
+            | "issue.get"
+            | "issue.list"
+            | "issue.count"
+            | "issue.alternatives"
+            | "plan.list"
+    )
+}
+
 /// Keep the common protocol's recovery and retry policy, even on a browser.
 #[wasm_bindgen]
 pub fn fault(code: &str, unknown: bool) -> String {
     protocol::failure(Value::Null, code, unknown)["error"].to_string()
+}
+
+// Checksums detect accidental damage and substitutions across keys. They do
+// not authenticate a restored database or a hostile script in this origin.
+fn checksum(workspace: &str, kind: &str, id: &str, data: &[u8]) -> [u8; 32] {
+    let mut hash = Sha256::new();
+    hash.update(b"formola-indexeddb-v2");
+    for field in [workspace.as_bytes(), kind.as_bytes(), id.as_bytes(), data] {
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field);
+    }
+    hash.finalize().into()
+}
+
+/// Check the preimage of a changed record, including on warm writes.
+#[wasm_bindgen]
+pub fn verified(workspace: &str, kind: &str, id: &str, data: &[u8], digest: &[u8]) -> bool {
+    checksum(workspace, kind, id, data) == digest
 }
 
 /// Opaque durable records, loaded only from the selected origin store.
@@ -32,6 +77,7 @@ pub fn fault(code: &str, unknown: bool) -> String {
 pub struct Batch {
     rows: Vec<StorageRow>,
     bytes: usize,
+    packed: bool,
 }
 
 #[wasm_bindgen]
@@ -55,11 +101,44 @@ impl Batch {
         Ok(())
     }
 
+    /// Verify and transfer the same buffer, avoiding a second Wasm copy.
+    pub fn push_verified(
+        &mut self,
+        workspace: &str,
+        kind: String,
+        id: String,
+        data: Vec<u8>,
+        digest: &[u8],
+    ) -> Result<()> {
+        if !verified(workspace, &kind, &id, &data, digest) {
+            return Err("storage".into());
+        }
+        self.packed = true;
+        self.push(kind, id, data)
+    }
+
     pub fn pop(&mut self) -> Option<Row> {
         self.rows.pop().map(Row)
     }
 
-    pub fn hydrate(self, workspace: &str, incarnation: &str, head: &str) -> Result<Engine> {
+    pub fn hydrate(mut self, workspace: &str, incarnation: &str, head: &str) -> Result<Engine> {
+        if self.packed {
+            for index in 0..self.rows.len() {
+                let row = &mut self.rows[index];
+                if row.kind == "receipt"
+                    && let Some(at) = row.data.iter().position(|b| *b == b'\n')
+                {
+                    let data = row.data.split_off(at + 1);
+                    row.data.truncate(at);
+                    let id = row.id.clone();
+                    self.rows.push(StorageRow {
+                        kind: "event".into(),
+                        id,
+                        data,
+                    });
+                }
+            }
+        }
         let state = State::hydrate(self.rows).map_err(|_| "storage")?;
         if state.workspace() != workspace
             || state.incarnation() != incarnation
@@ -67,7 +146,30 @@ impl Batch {
         {
             return Err("storage".into());
         }
-        Ok(Engine(state))
+        Ok(Engine(View::Complete(state)))
+    }
+
+    /// Only for a previously validated local store with checked rows.
+    /// This projection can never be the source of a write or export.
+    pub fn browse(
+        self,
+        workspace: &str,
+        incarnation: &str,
+        head: &str,
+        history: usize,
+    ) -> Result<Engine> {
+        let segment = Segment::read(self.rows).map_err(|_| "storage")?;
+        if !segment.matches(
+            workspace,
+            incarnation,
+            segment.person(),
+            segment.device(),
+            segment.head(),
+        ) || segment.head().to_string() != head
+        {
+            return Err("storage".into());
+        }
+        Ok(Engine(View::Browse(segment, history)))
     }
 }
 
@@ -82,13 +184,50 @@ impl Row {
     pub fn key(&self) -> String {
         self.0.id.clone()
     }
+    pub fn digest(&self, workspace: &str) -> Vec<u8> {
+        checksum(workspace, &self.0.kind, &self.0.id, &self.0.data).to_vec()
+    }
+
     pub fn take(self) -> Vec<u8> {
         self.0.data
     }
 }
 
+// One local operation appends an event and its retry receipt. Keep them in
+// one physical record. Both are compact JSON with literal newlines escaped.
+// Standalone events, legacy receipts and tombstones remain independent.
+fn pack_operations(rows: &mut Vec<StorageRow>) {
+    let mut events = std::collections::BTreeMap::new();
+    rows.retain_mut(|row| {
+        if row.kind != "event" || row.data.is_empty() {
+            return true;
+        }
+        events.insert(std::mem::take(&mut row.id), std::mem::take(&mut row.data));
+        false
+    });
+    for row in rows.iter_mut() {
+        if row.kind == "receipt"
+            && !row.data.is_empty()
+            && let Some(event) = events.remove(&row.id)
+        {
+            row.data.push(b'\n');
+            row.data.extend_from_slice(&event);
+        }
+    }
+    rows.extend(events.into_iter().map(|(id, data)| StorageRow {
+        kind: "event".into(),
+        id,
+        data,
+    }));
+}
+
+enum View {
+    Complete(State),
+    Browse(Segment, usize),
+}
+
 #[wasm_bindgen]
-pub struct Engine(State);
+pub struct Engine(View);
 
 #[wasm_bindgen]
 impl Engine {
@@ -100,7 +239,7 @@ impl Engine {
         incarnation: &str,
     ) -> Result<Engine> {
         State::new(workspace, name, person, device, incarnation)
-            .map(Self)
+            .map(|state| Self(View::Complete(state)))
             .map_err(code)
     }
 
@@ -111,7 +250,7 @@ impl Engine {
         incarnation: &str,
     ) -> Result<Engine> {
         State::sample(workspace, person, device, incarnation)
-            .map(Self)
+            .map(|state| Self(View::Complete(state)))
             .map_err(code)
     }
 
@@ -130,12 +269,12 @@ impl Engine {
         let mut state = State::import_jsonl(bytes, workspace, person, device, incarnation, suffix)
             .map_err(code)?;
         state.start_import_grace(now_secs).map_err(code)?;
-        Ok(Self(state))
+        Ok(Self(View::Complete(state)))
     }
 
     pub fn export_jsonl(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        self.0
+        self.complete()?
             .write_jsonl(|row| {
                 if bytes.len() <= MAX_BYTES {
                     bytes.extend_from_slice(row);
@@ -159,7 +298,10 @@ impl Engine {
             return Err("read_only".into());
         }
         let ctx = Context::local("", now_secs).read_only();
-        let result = self.0.query(&ctx, &req.method, &req.params).map_err(code)?;
+        let result = self
+            .complete()?
+            .query(&ctx, &req.method, &req.params)
+            .map_err(code)?;
         let frame = protocol::success(&req.id, result).to_string();
         if frame.len() >= protocol::MAX_FRAME {
             return Err("limit".into());
@@ -167,32 +309,54 @@ impl Engine {
         Ok(frame)
     }
 
+    pub fn partial(&self) -> bool {
+        matches!(self.0, View::Browse(..))
+    }
+
     pub fn current(&self, workspace: &str, incarnation: &str, head: &str) -> bool {
-        self.0.workspace() == workspace
-            && self.0.incarnation() == incarnation
-            && self.head() == head
+        let (ws, inc) = match &self.0 {
+            View::Complete(s) => (s.workspace(), s.incarnation()),
+            View::Browse(s, _) => (s.workspace(), s.incarnation()),
+        };
+        ws == workspace && inc == incarnation && self.head() == head
     }
 
     pub fn name(&self) -> String {
-        self.0.name().to_owned()
+        match &self.0 {
+            View::Complete(s) => s.name(),
+            View::Browse(s, _) => s.name(),
+        }
+        .to_owned()
     }
     pub fn prefix(&self) -> String {
-        self.0.prefix().to_owned()
+        match &self.0 {
+            View::Complete(s) => s.prefix(),
+            View::Browse(s, _) => s.prefix(),
+        }
+        .to_owned()
     }
     pub fn head(&self) -> String {
-        self.0.head().to_string()
+        match &self.0 {
+            View::Complete(s) => s.head(),
+            View::Browse(s, _) => s.head(),
+        }
+        .to_string()
     }
     pub fn is_sample(&self) -> bool {
-        self.0.is_sample()
+        match &self.0 {
+            View::Complete(s) => s.is_sample(),
+            View::Browse(s, _) => s.is_sample(),
+        }
     }
 
     pub fn batch(&self, initial: bool) -> Result<Batch> {
-        let rows = if initial {
-            self.0.snapshot()
+        let mut rows = if initial {
+            self.complete()?.snapshot()
         } else {
-            self.0.delta()
+            self.complete()?.delta()
         }
         .map_err(code)?;
+        pack_operations(&mut rows);
         let mut bytes = 0usize;
         for row in &rows {
             bytes = bytes.checked_add(row.data.len()).ok_or("limit")?;
@@ -200,7 +364,11 @@ impl Engine {
         if rows.len() > MAX_ROWS || bytes > MAX_BYTES {
             return Err("limit".into());
         }
-        Ok(Batch { rows, bytes })
+        Ok(Batch {
+            rows,
+            bytes,
+            packed: true,
+        })
     }
 
     /// A transaction-local candidate only. Do not return to a caller until
@@ -214,10 +382,18 @@ impl Engine {
             protocol::hello(self.base(), &req.params).map_err(|e| e.code())?
         } else if !METHODS.contains(&req.method.as_str()) {
             return Err("unsupported".into());
-        } else if is_write(&req.method) {
-            self.0.apply(&ctx, &req.method, &req.params).map_err(code)?
         } else {
-            self.0.query(&ctx, &req.method, &req.params).map_err(code)?
+            let method = &req.method;
+            let params = &req.params;
+            match &mut self.0 {
+                View::Complete(s) if is_write(method) => s.apply(&ctx, method, params),
+                View::Complete(s) => s.query(&ctx, method, params),
+                View::Browse(s, history) if can_browse(method) => {
+                    s.query(&ctx, method, params, *history)
+                }
+                View::Browse(..) => return Err("read_only".into()),
+            }
+            .map_err(code)?
         };
         // Mark the candidate response only. The adapter discards it unless
         // IndexedDB's transaction complete event confirms the whole batch.
@@ -233,21 +409,116 @@ impl Engine {
 }
 
 impl Engine {
+    fn complete(&self) -> Result<&State> {
+        match &self.0 {
+            View::Complete(s) => Ok(s),
+            View::Browse(..) => Err("read_only".into()),
+        }
+    }
+
     fn base(&self) -> Value {
-        let s = &self.0;
-        let rights = if s.is_owner() {
+        let (workspace, incarnation, person, device, change_cursor, owner) = match &self.0 {
+            View::Complete(s) => (
+                s.workspace(),
+                s.incarnation(),
+                s.person(),
+                s.device(),
+                s.cursor(),
+                s.is_owner(),
+            ),
+            View::Browse(s, history) => (
+                s.workspace(),
+                s.incarnation(),
+                s.person(),
+                s.device(),
+                s.cursor(*history),
+                s.owner(),
+            ),
+        };
+        let rights = if owner {
             json!(["read", "write", "owner"])
         } else {
             json!(["read", "write"])
         };
-        json!({"workspace":s.workspace(),"incarnation":s.incarnation(),"person":s.person(),"device":s.device(),
-           "changeCursor":s.cursor(),"operations":METHODS,"rights":rights})
+        json!({"workspace":workspace,"incarnation":incarnation,"person":person,"device":device,
+           "changeCursor":change_cursor,"operations":METHODS,"rights":rights})
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_checksum_binds_location_and_content() {
+        let row = Row(StorageRow {
+            kind: "issue".into(),
+            id: "ab".into(),
+            data: b"cd".to_vec(),
+        });
+        let digest = row.digest("one");
+        assert!(verified("one", "issue", "ab", b"cd", &digest));
+        assert!(!verified("two", "issue", "ab", b"cd", &digest));
+        assert!(!verified("one", "issue", "a", b"bcd", &digest));
+        assert!(!verified("one", "issue", "ab", b"ce", &digest));
+        let mut batch = Batch::new();
+        assert!(
+            batch
+                .push_verified("one", row.kind(), row.key(), row.take(), &[])
+                .is_err()
+        );
+        assert!(batch.pop().is_none());
+    }
+
+    #[test]
+    fn browsing_preserves_views_and_cannot_write_or_export() {
+        let ws = "00000000-0000-4000-8000-000000000001";
+        let incarnation = "00000000-0000-4000-8000-000000000002";
+        let mut full = Engine::sample(
+            ws,
+            "00000000-0000-4000-8000-000000000011",
+            "00000000-0000-4000-8000-000000000012",
+            incarnation,
+        )
+        .unwrap();
+        let mut records = full.batch(true).unwrap();
+        let history = records.rows.iter().filter(|r| r.kind == "history").count();
+        records
+            .rows
+            .retain(|r| matches!(r.kind.as_str(), "local" | "person" | "issue"));
+        let mut scope = records
+            .browse(ws, incarnation, &full.head(), history)
+            .unwrap();
+        for (method, params) in [
+            (
+                "hello",
+                json!({"workspace":ws,"maxMinor":0,"require":["issue.get"]}),
+            ),
+            ("workspace.status", json!({})),
+            ("issue.list", json!({"limit":2})),
+            ("issue.get", json!({"key":"COR-128"})),
+            ("issue.count", json!({"priority":"urgent"})),
+            ("plan.list", json!({"key":"COR-128"})),
+            ("people.list", json!({})),
+        ] {
+            let call = json!({"v":2,"id":"r","method":method,"params":params}).to_string();
+            assert_eq!(
+                scope.execute(call.as_bytes(), "", 3).unwrap(),
+                full.execute(call.as_bytes(), "", 3).unwrap()
+            );
+        }
+        assert_eq!(scope.export_jsonl().unwrap_err(), "read_only");
+        assert!(scope.batch(false).is_err());
+        let write = json!({"v":2,"id":"x","method":"issue.create","params":{
+            "op":"00000000-0000-4000-8000-000000000033","incarnation":incarnation,
+            "issue":"00000000-0000-4000-8000-000000000034","fields":{"title":"Denied"}
+        }})
+        .to_string();
+        assert_eq!(
+            scope.execute(write.as_bytes(), "", 3).unwrap_err(),
+            "read_only"
+        );
+    }
+
     #[test]
     fn same_authority_across_restart() {
         let fixture: Value =
@@ -270,11 +541,24 @@ mod tests {
         engine
             .execute(valid[1].to_string().as_bytes(), rev, 10)
             .unwrap();
-        let mut reopened = engine
-            .batch(true)
-            .unwrap()
-            .hydrate(ws, incarnation, &engine.head())
-            .unwrap();
+        let packed = engine.batch(true).unwrap();
+        assert!(!packed.rows.iter().any(|r| r.kind == "event"));
+        assert!(
+            packed
+                .rows
+                .iter()
+                .any(|r| r.kind == "receipt" && r.data.contains(&b'\n'))
+        );
+        let mut reopened = packed.hydrate(ws, incarnation, &engine.head()).unwrap();
+        assert_eq!(
+            engine.export_jsonl().unwrap(),
+            reopened.export_jsonl().unwrap()
+        );
+        let lookup = json!({"v":2,"id":"check","method":"operation.get","params":{"op":valid[1]["params"]["op"]}}).to_string();
+        assert_eq!(
+            engine.execute(lookup.as_bytes(), "", 11).unwrap(),
+            reopened.execute(lookup.as_bytes(), "", 11).unwrap()
+        );
         let list = reopened
             .execute(valid[2].to_string().as_bytes(), rev, 11)
             .unwrap();

@@ -884,3 +884,22 @@ fn check_size(v: Value) -> Result<Value> {
     }
     Ok(v)
 }
+
+/// Identity of the checked local rows for read-only browser projections.
+impl Segment {
+    pub fn workspace(&self) -> &str {
+        self.0.workspace()
+    }
+    pub fn incarnation(&self) -> &str {
+        self.0.incarnation()
+    }
+    pub fn person(&self) -> &str {
+        self.0.person()
+    }
+    pub fn device(&self) -> &str {
+        self.0.device()
+    }
+    pub fn is_sample(&self) -> bool {
+        self.0.is_sample()
+    }
+}

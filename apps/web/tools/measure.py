@@ -26,9 +26,9 @@ def bundle(path, label):
            "--target=es2022", "--outdir=out", "--log-level=error")
 
 
-def replace(target, before, after):
+def replace(target, before, after, expected=1):
     content = target.read_text()
-    if content.count(before) != 1:
+    if content.count(before) != expected:
         raise SystemExit("Update the measurement fixture to match the implementation.")
     target.write_text(content.replace(before, after))
 
@@ -56,6 +56,6 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copyfile(ROOT / "src" / "client.ts", client)
     replace(client, "export function openClient(", "export function openClientProbe(")
     consumer = work / "test" / "browser.test.ts"
-    replace(consumer, "window.adapter.openClient()", "window.adapter.openClientProbe()")
+    replace(consumer, "window.adapter.openClient(", "window.adapter.openClientProbe(", expected=3)
     record(work, "public-edit-strict", *check)
     bundle(work, "public-edit")

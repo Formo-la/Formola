@@ -27,7 +27,11 @@ const request = Schema.Struct({
   ),
 });
 export type Request = typeof request.Type;
-export const setup = Schema.Struct({ name: Schema.String });
+// A 240-scalar title uses at most 480 UTF-16 code units. Reject malformed
+// surrogate pairs before the Wasm encoder can replace them with U+FFFD.
+export const setup = Schema.Struct({
+  name: Schema.String.check(Schema.isMaxLength(480), Schema.isPattern(/^[^\ud800-\udfff]*$/u)),
+});
 export const reply = Schema.Struct({ v: Schema.Literal(2), id, result: Schema.JsonObject });
 export type Reply = typeof reply.Type;
 export type Fault = {
@@ -109,7 +113,13 @@ export const platform = Layer.effect(
         }
       },
       crypto: globalThis.crypto,
-      storage: globalThis.navigator.storage,
+      get storage() {
+        try {
+          return globalThis.navigator.storage;
+        } catch {
+          return undefined;
+        }
+      },
     }),
     catch: () => failure("unavailable"),
   }),
