@@ -1,5 +1,7 @@
 # Systems verification and release decision
 
+> Historical systems record. Use the [current qualification](../qualification/README.md) and [client handoff](../qualification/handoff.md) for the revised implementation.
+
 See the [final measurements and exact source revisions](results.md). Use the [handoff](README.md) for build commands and ownership boundaries. The starting revision is [Genesis 3.0.0](https://github.com/Formo-la/Formola/tree/ccc1cdff0b18b646c34067ac0b4d8fe0bdc16a40). The local contract was committed in [ca66f3e](https://github.com/Formo-la/Formola/commit/ca66f3e8bdb874ec591b4b29ece48845162bf13a). The [pin](../../governance/bible.lock) and snapshot remain unchanged. This record covers private engineering work with disposable synthetic data. It gives no permission for live integrations, user enrollment, public posting or deployment.
 
 ## Scope of the decision

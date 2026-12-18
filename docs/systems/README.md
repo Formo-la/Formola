@@ -1,5 +1,7 @@
 # Build on the systems revision
 
+> Historical systems record. Use the [current qualification](../qualification/README.md) and [client handoff](../qualification/handoff.md) for the revised implementation.
+
 Use the [verified source revisions, measurements and integration builds](results.md) with this guide. The [approved design](../genesis/design.md), [parity register](../genesis/parity.md), [work assignments](../genesis/work.md), [release claims](../genesis/claims.md) and [governance lock](../../governance/bible.lock) still govern. The [evidence record](evidence.md) separates implemented local behavior from the remaining product gates. These systems are for integration with synthetic workspaces. No distribution or enrollment decision follows from merging the code.
 
 ## Start a surface

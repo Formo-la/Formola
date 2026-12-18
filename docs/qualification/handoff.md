@@ -1,0 +1,54 @@
+# Contract for the next client
+
+**Hold production interface implementation.** The supported integration target here is a disposable, offline local workspace at one checkout. [Qualification](README.md) and the [trace register](trace.md) delimit what has actually worked. Keep any unsupported action unavailable. Assign missing adapter support to its systems owner. A shell must never derive its own permissions, loss rules, query semantics or replica decisions.
+
+## Build a matching set
+
+Start at the published implementation commit or its documentation-only successor. Use [AGENTS.md](../../AGENTS.md) and [the toolchain](../../rust-toolchain.toml). On Linux install a C toolchain, Python 3.12 with the versions below and the pinned Rust toolchain with rustfmt and Clippy. The Cargo workspace builds selected local targets without installing a server, JS engine, MLS, agent or network client. A first locked build can fetch dependencies. Prepare caches before going offline.
+
+```sh
+python3 -m venv .local/validation
+. .local/validation/bin/activate
+python3 -m pip install jsonschema==4.26.0 psutil==7.2.2
+python3 tools/check.py --graph
+cargo build --locked -p formola-cli -p formola-store --bin formola --example independent
+cargo test --locked -p formola-core -p formola-store -p formola-protocol -p formola-cli
+cargo run --locked -p formola-core --example embedded
+python3 tests/headless.py
+python3 tests/qualification.py
+```
+
+* [CLI guide](../../apps/cli/README.md) has an executable create, select, edit and reopen example. Build `cargo build --release --locked -p formola-cli` for that path. Always set `FORMOLA_HOME` to a fresh private canonical local directory. Use `target/release/formola workspace sample --synthetic --json` there for [Core](../genesis/fixtures.md). Select the returned workspace UUID explicitly. Keep simulated observations separate. For import use the [Core file](../../crates/formola-store/fixtures/core-v2.jsonl). For scale use [the seed and commands](storage.md). Never seed into a user's workspace.
+* Rust hosts can run the pure [embedded example](../../crates/formola-core/examples/embedded.rs) or own one [Workspace](../../crates/formola-store/src/lib.rs) per blocking thread. The second path supplies durability, installation continuity and checked paging. The first needs a trusted host for authority, secure UUIDs, clock and persistence. A synthetic context never proves permission. Use only public validated methods. Keep SQLite, records, bindings, keys, rows and partial segments private.
+* The [macOS package](../../apps/mac/README.md) owns the child and typed framing. Run `swift test --package-path apps/mac` and `python3 tests/native.py` after building the CLI. Keep one shared serial session per workspace off the interaction thread. Require the designated signed helper at its fixed bundle location on macOS. Stop and close on last release. Linux Swift process tests cannot certify bundle validation or filesystem notifications on Apple hardware.
+* The [browser build](../../apps/web/README.md) requires Node 24.22.3, npm 11.19.1, the Rust Wasm target, wasm-bindgen-cli 0.2.130 and a local Chromium for tests. Run the following from the root. The check regenerates private bindings. Keep the protocol manifest, digest, generated JS, Wasm and notices together.
+
+```sh
+cargo test --locked -p formola-web
+cd apps/web
+npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm test
+npm run build
+```
+
+Use [openClient](../../apps/web/src/client.ts) in one isolated secure origin. The [real browser test](../../apps/web/test/browser.test.ts) exercises setup and requests. Consume the Effect-backed adapter through its public result types and dispose it on shutdown. An abort signal can stop outstanding work. Treat interruption around transaction completion as uncertain. Never fall back to in-memory persistence on quota denial. A browser workspace and a native workspace remain distinct. A portable transfer creates a fork. Broadcasts and focus events are invalidations, never authority.
+
+## Session invariants
+
+1. Use the [versioned packet corpus](../../contracts/local/v2/README.md) with the [contract](../genesis/contract.md). A one-shot setup is separate from `formola serve --stdio`. Send one UTF-8 JSON object per LF with a unique request ID, v2, method and params. Enforce 256 KiB including LF, maximum depth 16 and no duplicate members. Keep diagnostics off stdout. Start each child with `hello` carrying workspace UUID, `maxMinor: 0` and required methods. Check version, identity, incarnation, features and schema digest. The schema lists reserved operations. Only use a negotiated method under its current authority. Reject unknown required fields or unsupported semantics.
+2. Anchor selection by issue UUID. Keep key, draft, base revision, actor, pending op and intent distinct. See [the Rust helpers](domain.md) for draft ordering, grouping and controlled copy. Preserve drafts before requesting closure. They lack a universal durable cross-host bridge. Never clear later input on an earlier acknowledgment. Ask the domain for alternatives and a current revision before a resolution. Use previews for grouped deletion and restore. Do not reconstruct a plan by merging visible pages.
+3. Request `issue.list` with the original query, including explicit nulls, and follow `next` through short and empty pages. For a separate `issue.count` start without an item cursor. Follow its own token until `counts` is present. Never sum pages. Render unknown totals as pending. On `cursor_reset` discard that traversal, preserve pending input and restart. Show `matchedAlternative` only for a provisional match. A retained Trash row can expose `recovery` with local Unix seconds as decimal strings for `deletedAt` and `eligibleAfter`, either nullable, `retentionPending` and `state` of `restorable` or `conflict`. Eligibility is the earliest possible purge, never a promise of wall-clock erasure. Pending means an eligibility bound is unavailable. Even when present it requires separately trusted elapsed time. A transfer can restart local grace. Check the current deletion scope on restore.
+4. Observe from the hello change cursor before populating the initial projection. Apply `changes.list` in order. Advance the stored cursor only with its associated projection. Follow every `next`. On invalidation, a receipt, focus, resume or refresh, catch up again. A reset or checkpoint requires a fresh snapshot. Keep a watcher or a pending change wait scoped to the client. Never use delivery of a notification as proof of commit.
+5. Persist the exact submitted intent, incarnation and op together before sending a mutation. A matching local receipt means local durability only. Verify grouped child receipts. Use one cancellation control naming the original request ID on supported pipes. A lost result, crash, EOF or ambiguous commit requires `operation.get` on the same installation after a compatible reopen. Absence can race a writer. Reconcile before retrying the identical request. Never create a second op to resolve an uncertain first one.
+
+| Observation | Required handling |
+| --- | --- |
+| Invalid, absent, stale or conflict | Preserve draft, validate input, reload current record or present the domain alternatives. Require a fresh decision for changed intent. |
+| Denied, incompatible, unknown required status | Disable that action. Recheck scope and paired revisions. Never silently downgrade. |
+| Busy, read-only, timeout, limit, cancellation | Keep work pending if outcome is uncertain. Use the negotiated limits, bounded retries only after reconciliation and explicit capacity recovery. |
+| Storage damage, rollback or failed upgrade | Stop writes. Preserve database and sidecars. Use [verified repair, backup and fork](storage.md). Never reattach a restored backup as an enrolled member. |
+
+## Disabled boundaries
+
+Do not use a helper pipe as a public listener or give a model the private registry. Local OS ownership and a mediated grant differ. The [optional access contract](../../integrations/powers/README.md) and [GitHub adapter](../../integrations/github/README.md) require their own controls. No live provider sign-in, durable token broker, general agent host, unconditional OpenCode discovery, remote account recovery, production key custody, public write or enrollment is approved. Keep the [sync implementation](../../crates/formola-sync/README.md) and [service probes](services.md) isolated. No billing, signed distribution, TUI, resident app, creative design or platform approval is implied. Use the [design](../genesis/design.md), [handoff](../genesis/handoff.md), [language](../genesis/language.md) and [parity rules](../genesis/parity.md) only within the later authorized scope.

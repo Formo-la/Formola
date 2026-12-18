@@ -1,5 +1,7 @@
 # Integration handoff and measured results
 
+> Historical systems record. Use the [current qualification](../qualification/README.md) and [client handoff](../qualification/handoff.md) for the revised implementation.
+
 The [integration guide](README.md) gives commands and contracts. The [release record](evidence.md) defines the holds. Headless integration is open on synthetic workspaces. Distribution, enrollment and claims of platform support remain closed. This report covers the private source as of 18 December 2026. Every endpoint used for product tests was disposable, loopback or in memory. No user data, OAuth registration, external post, real account enrollment, model invocation or deployment was required.
 
 ## Source chain
