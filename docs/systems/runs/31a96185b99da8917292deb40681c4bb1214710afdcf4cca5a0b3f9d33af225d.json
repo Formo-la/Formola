@@ -1,0 +1,597 @@
+{
+  "cache": "partial",
+  "commands": [
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "tools/check.py",
+        "--graph"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 26406912,
+      "seconds": 0.629
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "fmt",
+        "-p",
+        "formola-self-host",
+        "--",
+        "--check"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 8622080,
+      "seconds": 0.104
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "formola-self-host",
+        "--all-targets",
+        "--no-deps",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 10,
+      "sampled_link_rss": 105279488,
+      "sampled_tree_rss": 1463054336,
+      "seconds": 25.781
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "formola-self-host"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 7,
+      "sampled_link_rss": 191594496,
+      "sampled_tree_rss": 1328590848,
+      "seconds": 19.257
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "formola-self-host"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 5668864,
+      "seconds": 0.104
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "tools/package.py",
+        "self-host"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 6,
+      "sampled_link_rss": 108318720,
+      "sampled_tree_rss": 1354518528,
+      "seconds": 87.493
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "services/self-host/probe.py",
+        "./target/debug/formola-self-host"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 31154176,
+      "seconds": 0.309
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "services/capacity.py"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 8110080,
+      "seconds": 0.107
+    },
+    {
+      "actual": 0,
+      "command": [
+        "bash",
+        "services/build-policy.sh"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 5,
+      "sampled_link_rss": 143392768,
+      "sampled_tree_rss": 1219919872,
+      "seconds": 26.701
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 1074409472,
+      "seconds": 7.14
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "types"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 546430976,
+      "seconds": 3.757
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 257069056,
+      "seconds": 1.472
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "test"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 385609728,
+      "seconds": 1.049
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 485953536,
+      "seconds": 1.453
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "dry"
+      ],
+      "cwd": "services/accounts",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 207343616,
+      "seconds": 0.622
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "-c",
+        "import verify; verify.audit('accounts')"
+      ],
+      "cwd": "services",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 129421312,
+      "seconds": 0.628
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 1075781632,
+      "seconds": 8.051
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "types"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 555487232,
+      "seconds": 5.107
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 250744832,
+      "seconds": 1.572
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "test"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 375840768,
+      "seconds": 1.05
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 497012736,
+      "seconds": 1.362
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "dry"
+      ],
+      "cwd": "services/publication",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 209805312,
+      "seconds": 0.629
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "-c",
+        "import verify; verify.audit('publication')"
+      ],
+      "cwd": "services",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 130985984,
+      "seconds": 0.725
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 1077702656,
+      "seconds": 6.536
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "types"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 549269504,
+      "seconds": 3.138
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 232452096,
+      "seconds": 1.471
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "test"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 380399616,
+      "seconds": 1.071
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 497565696,
+      "seconds": 1.358
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "dry"
+      ],
+      "cwd": "services/relay",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 204623872,
+      "seconds": 0.626
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "-c",
+        "import verify; verify.audit('relay')"
+      ],
+      "cwd": "services",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 150978560,
+      "seconds": 0.731
+    },
+    {
+      "actual": 0,
+      "command": [
+        "services/relay/node_modules/.bin/biome",
+        "ci",
+        "--config-path=services/relay/biome.json",
+        "services/boundary.ts",
+        "services/host-schema.ts"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 3432448,
+      "seconds": 0.104
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "formola-sync",
+        "-p",
+        "formola-publication",
+        "--features",
+        "formola-publication/https",
+        "--example",
+        "account_fixture",
+        "--example",
+        "hosted_fixture"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 37,
+      "sampled_link_rss": 545026048,
+      "sampled_tree_rss": 1500839936,
+      "seconds": 108.43
+    },
+    {
+      "actual": 0,
+      "command": [
+        "node",
+        "services/relay/integration.mjs",
+        "--account-fixture",
+        "./target/debug/examples/account_fixture"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 409481216,
+      "seconds": 7.818
+    },
+    {
+      "actual": 0,
+      "command": [
+        "node",
+        "services/relay/integration.mjs",
+        "--publication-fixture"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 378396672,
+      "seconds": 2.58
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "fmt",
+        "-p",
+        "formola-sync",
+        "--",
+        "--check"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 113717248,
+      "seconds": 0.208
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "formola-sync",
+        "--all-targets",
+        "--no-deps",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 7,
+      "sampled_link_rss": 141561856,
+      "sampled_tree_rss": 1208373248,
+      "seconds": 66.723
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "formola-sync",
+        "--",
+        "--include-ignored"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 13,
+      "sampled_link_rss": 545091584,
+      "sampled_tree_rss": 1355001856,
+      "seconds": 16.226
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "run",
+        "--locked",
+        "-p",
+        "formola-sync",
+        "--example",
+        "age_vectors",
+        "--",
+        "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/age-0.13.0/tests/testdata/testkit"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 58126336,
+      "seconds": 0.309
+    }
+  ],
+  "commit": "d56cb028f810d19a5271f54a7172cff79f7857f6",
+  "completed": true,
+  "group": "services",
+  "image": "20261129.29.1",
+  "inputs": {
+    "Cargo.lock": "99684bec26fa9a5472f52e29cdd0eb2a78a0a2a0598dd0dd88e9b7962e382093",
+    "contracts/local/v2/manifest.json": "daa6b9ad95896c360001fb33bbd0810481ef0bb1096ff848c503246f8d300a5c",
+    "governance/bible.lock": "58fb4010bfe173714f68eb42f13bb93dfbef1b52e43f92fe5c037410b56f47af"
+  },
+  "lanes": [
+    "accounts",
+    "publication",
+    "relay",
+    "sync"
+  ]
+}

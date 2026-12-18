@@ -1,0 +1,66 @@
+{
+  "archives": [
+    {
+      "digest": "sha256:d5e57527f59663c299e77b6c19dc11b096c6617477adf08b094dc2c79d2d19a9",
+      "entries": {
+        "1ccd9865c8171196d85c752b7c72dd2fb225d00d67ea8403cca97f3dde657e0f.json": "1ccd9865c8171196d85c752b7c72dd2fb225d00d67ea8403cca97f3dde657e0f",
+        "aa70bba1c3e00e07c092ef0a5e0d54531eed767548277e76e96bde2fb9759bf6.json": "aa70bba1c3e00e07c092ef0a5e0d54531eed767548277e76e96bde2fb9759bf6",
+        "ce54213213eec7c9a9508ed6c63ee597808fc7c85fe11a126670dde5cb6e6b54.json": "ce54213213eec7c9a9508ed6c63ee597808fc7c85fe11a126670dde5cb6e6b54",
+        "d918779a17ab02986b57903127d55903a8566aa582db40752f3633a420ed97bd.json": "d918779a17ab02986b57903127d55903a8566aa582db40752f3633a420ed97bd"
+      },
+      "id": 17262690049,
+      "name": "evidence-rust-1",
+      "size_in_bytes": 6762
+    },
+    {
+      "digest": "sha256:26cb5c0090d30b358d426f27e1a6a6c1bb183a87ae146b43d99434afc0144c65",
+      "entries": {
+        "11591956a616b9bda41f76363e0214a37df90ba407df8e8d94d5d993cc600469.json": "11591956a616b9bda41f76363e0214a37df90ba407df8e8d94d5d993cc600469",
+        "45a61ee81bf9d2ac9273e5392734deae15207f6e762f0bd44664d8ef152bec87.json": "45a61ee81bf9d2ac9273e5392734deae15207f6e762f0bd44664d8ef152bec87",
+        "daf44a49cc7ee739c91828dadfee95a243e578d2faa102972eacffba49853f5f.json": "daf44a49cc7ee739c91828dadfee95a243e578d2faa102972eacffba49853f5f"
+      },
+      "id": 17262170327,
+      "name": "evidence-web-1",
+      "size_in_bytes": 2240
+    },
+    {
+      "digest": "sha256:9a00601ff5c2e59b5aa3b479fadada79ace4745af3143866273f288a1c3d14c9",
+      "entries": {
+        "formola-x86_64-unknown-linux-gnu.tar.gz": "535e930d38a81cc90ffff38085d47ccd82eaf889a845a796c34aa431dfbb9334"
+      },
+      "id": 17262070817,
+      "name": "unsigned-linux-rust-1",
+      "size_in_bytes": 2020076
+    },
+    {
+      "digest": "sha256:9cc88e89f27c7dc52ce31ebd4632d2e3e554a1efaeb63227e196d09cc6fcb58d",
+      "entries": {
+        "formola-self-host-x86_64-unknown-linux-gnu.tar.gz": "5266484272e1afbdaa38e330279b7158ff1cc4b8a9fc78a434ee59d95c196ade"
+      },
+      "id": 17261997231,
+      "name": "unsigned-linux-services-1",
+      "size_in_bytes": 1798776
+    },
+    {
+      "digest": "sha256:5a7839170cebd3ed8c36c61f11c644fb6a80b5f2f3a88ff4ffffb8fc6173f97f",
+      "entries": {
+        "b61c648e725de2796afe6e022592bddec8598fe5d05e5902e2b364b905049628.json": "b61c648e725de2796afe6e022592bddec8598fe5d05e5902e2b364b905049628"
+      },
+      "id": 17261756447,
+      "name": "evidence-mac-1",
+      "size_in_bytes": 793
+    },
+    {
+      "digest": "sha256:483e7b1dd37199612eca75877a9d38e354e9a8fe2697f41aac405c02295b5ee0",
+      "entries": {
+        "31a96185b99da8917292deb40681c4bb1214710afdcf4cca5a0b3f9d33af225d.json": "31a96185b99da8917292deb40681c4bb1214710afdcf4cca5a0b3f9d33af225d",
+        "fa3690a1387a86f8ebe7b0c8b8f2b7bf07da63ac88b28ce4e3534e5c28d0ff34.json": "fa3690a1387a86f8ebe7b0c8b8f2b7bf07da63ac88b28ce4e3534e5c28d0ff34"
+      },
+      "id": 17261737858,
+      "name": "evidence-services-1",
+      "size_in_bytes": 2493
+    }
+  ],
+  "id": 50374165229,
+  "source": "d56cb028f810d19a5271f54a7172cff79f7857f6"
+}

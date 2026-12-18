@@ -1,0 +1,25 @@
+{
+  "conclusion": "success",
+  "created_at": "2026-12-18T19:00:15Z",
+  "head_sha": "ca66f3e8bdb874ec591b4b29ece48845162bf13a",
+  "id": 50366540297,
+  "status": "completed",
+  "updated_at": "2026-12-18T19:00:27Z",
+  "jobs": [
+    {
+      "completed_at": "2026-12-18T19:00:26Z",
+      "conclusion": "success",
+      "id": 155382061216,
+      "name": "contracts",
+      "started_at": "2026-12-18T19:00:18Z",
+      "status": "completed",
+      "seconds": 8,
+      "image": "ubuntu-24.04 20261129.29.1"
+    }
+  ],
+  "initial_queue_seconds": 3,
+  "first_job_seconds": 8,
+  "wall_seconds": 8,
+  "end_to_end_seconds": 12,
+  "allocations_seconds": 8
+}

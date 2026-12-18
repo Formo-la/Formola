@@ -1,0 +1,1285 @@
+{
+  "conclusion": "success",
+  "created_at": "2026-12-18T19:35:38Z",
+  "head_sha": "988368dfb5be8265e6f4c3ec8f14ec408da060c2",
+  "id": 50372979904,
+  "status": "completed",
+  "updated_at": "2026-12-18T19:44:07Z",
+  "jobs": [
+    {
+      "completed_at": "2026-12-18T19:36:02Z",
+      "conclusion": "success",
+      "id": 155404441320,
+      "name": "contracts",
+      "started_at": "2026-12-18T19:35:41Z",
+      "status": "completed",
+      "seconds": 21,
+      "image": "ubuntu-24.04 20261129.29.1"
+    },
+    {
+      "completed_at": "2026-12-18T19:41:29Z",
+      "conclusion": "success",
+      "id": 155404692985,
+      "name": "checks (rust, ubuntu-24.04)",
+      "started_at": "2026-12-18T19:36:05Z",
+      "status": "completed",
+      "seconds": 324,
+      "image": "ubuntu-24.04 20261129.29.1",
+      "cache": "partial",
+      "commands": [
+        {
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.629,
+          "sampled_tree_rss": 26574848,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "tools/audit.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 3.289,
+          "sampled_tree_rss": 153702400,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.31,
+          "sampled_tree_rss": 112160768,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 35.791,
+          "sampled_tree_rss": 1327693824,
+          "sampled_link_rss": 283279360,
+          "link_samples": 8
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 19.988,
+          "sampled_tree_rss": 1422868480,
+          "sampled_link_rss": 394457088,
+          "link_samples": 15
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli",
+            "-p",
+            "formola-store",
+            "--bin",
+            "formola",
+            "--example",
+            "independent"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.948,
+          "sampled_tree_rss": 464248832,
+          "sampled_link_rss": 233390080,
+          "link_samples": 2
+        },
+        {
+          "command": [
+            "python3",
+            "tests/headless.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 7.97,
+          "sampled_tree_rss": 30834688,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "tests/stress.py",
+            "--debug"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 5.545,
+          "sampled_tree_rss": 96116736,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "tools/package.py",
+            "cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 94.56,
+          "sampled_tree_rss": 1238773760,
+          "sampled_link_rss": 157470720,
+          "link_samples": 11
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-powers",
+            "-p",
+            "formola-github",
+            "-p",
+            "formola-cli",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.207,
+          "sampled_tree_rss": 112611328,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "-p",
+            "formola-github",
+            "-p",
+            "formola-cli",
+            "--features",
+            "formola-powers/remote,formola-cli/powers,formola-github/https",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 39.354,
+          "sampled_tree_rss": 1212166144,
+          "sampled_link_rss": 111185920,
+          "link_samples": 3
+        },
+        {
+          "command": [
+            "python3",
+            "contracts/machine/v1/check.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.207,
+          "sampled_tree_rss": 20131840,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-github",
+            "--features",
+            "https"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 47.261,
+          "sampled_tree_rss": 1204113408,
+          "sampled_link_rss": 349437952,
+          "link_samples": 6
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli",
+            "--features",
+            "powers"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 6.391,
+          "sampled_tree_rss": 1006112768,
+          "sampled_link_rss": 192348160,
+          "link_samples": 1
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "--example",
+            "discovery"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.225,
+          "sampled_tree_rss": 603463680,
+          "sampled_link_rss": 177799168,
+          "link_samples": 1
+        },
+        {
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "contracts/extensions/probes",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1.03,
+          "sampled_tree_rss": 129200128,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "contracts/extensions/check_mcp.py",
+            "./target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.516,
+          "sampled_tree_rss": 53370880,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "contracts/extensions/check_mcp.py",
+            "./target/debug/formola",
+            "--broken"
+          ],
+          "cwd": ".",
+          "expected": 42,
+          "actual": 42,
+          "seconds": 0.516,
+          "sampled_tree_rss": 54976512,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "node",
+            "contracts/extensions/probes/check_mcp.mjs",
+            "./target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.208,
+          "sampled_tree_rss": 69779456,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "contracts/extensions/probes/controller.py",
+            "./target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.924,
+          "sampled_tree_rss": 40144896,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "--features",
+            "remote",
+            "--",
+            "--include-ignored"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 9.866,
+          "sampled_tree_rss": 888033280,
+          "sampled_link_rss": 272556032,
+          "link_samples": 5
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-publication",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.103,
+          "sampled_tree_rss": 2060288,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-publication",
+            "--features",
+            "https",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 5.701,
+          "sampled_tree_rss": 899338240,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-publication",
+            "--features",
+            "https"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 5.175,
+          "sampled_tree_rss": 1294356480,
+          "sampled_link_rss": 629383168,
+          "link_samples": 8
+        }
+      ],
+      "peak_sampled_tree_rss": 1422868480,
+      "peak_sampled_link_rss": 629383168,
+      "archive": {
+        "binary": 4169744,
+        "build_dependencies": 51,
+        "download": 2031520,
+        "executable": "40d1ca9b5f4ae27cfcd4a6fca68da6b6f79dd143a1e6fbac8b4d7a52345b3db6",
+        "installed": 6320493,
+        "lock": "99684bec26fa9a5472f52e29cdd0eb2a78a0a2a0598dd0dd88e9b7962e382093",
+        "program": "formola",
+        "sha256": "535e930d38a81cc90ffff38085d47ccd82eaf889a845a796c34aa431dfbb9334"
+      }
+    },
+    {
+      "completed_at": "2026-12-18T19:43:58Z",
+      "conclusion": "success",
+      "id": 155404693004,
+      "name": "checks (services, ubuntu-24.04)",
+      "started_at": "2026-12-18T19:36:05Z",
+      "status": "completed",
+      "seconds": 473,
+      "image": "ubuntu-24.04 20261129.29.1",
+      "cache": "partial",
+      "commands": [
+        {
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.755,
+          "sampled_tree_rss": 39227392,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-self-host",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.106,
+          "sampled_tree_rss": 6856704,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-self-host",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 28.856,
+          "sampled_tree_rss": 1470275584,
+          "sampled_link_rss": 117891072,
+          "link_samples": 7
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 20.409,
+          "sampled_tree_rss": 1278480384,
+          "sampled_link_rss": 214536192,
+          "link_samples": 6
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.209,
+          "sampled_tree_rss": 11259904,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "tools/package.py",
+            "self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 88.358,
+          "sampled_tree_rss": 1335717888,
+          "sampled_link_rss": 119083008,
+          "link_samples": 5
+        },
+        {
+          "command": [
+            "python3",
+            "services/self-host/probe.py",
+            "./target/debug/formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.315,
+          "sampled_tree_rss": 30969856,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "services/capacity.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.107,
+          "sampled_tree_rss": 6381568,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "bash",
+            "services/build-policy.sh"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 27.804,
+          "sampled_tree_rss": 1296613376,
+          "sampled_link_rss": 121368576,
+          "link_samples": 6
+        },
+        {
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 8.361,
+          "sampled_tree_rss": 1075859456,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.81,
+          "sampled_tree_rss": 548519936,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.664,
+          "sampled_tree_rss": 253808640,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1.471,
+          "sampled_tree_rss": 389222400,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.115,
+          "sampled_tree_rss": 486731776,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1,
+          "sampled_tree_rss": 209825792,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('accounts')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.755,
+          "sampled_tree_rss": 134123520,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 7.509,
+          "sampled_tree_rss": 1085022208,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.843,
+          "sampled_tree_rss": 551903232,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.878,
+          "sampled_tree_rss": 258723840,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1.546,
+          "sampled_tree_rss": 381169664,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.214,
+          "sampled_tree_rss": 489697280,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.866,
+          "sampled_tree_rss": 208580608,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('publication')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.745,
+          "sampled_tree_rss": 130199552,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 7.586,
+          "sampled_tree_rss": 1068257280,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 3.276,
+          "sampled_tree_rss": 545071104,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.553,
+          "sampled_tree_rss": 246042624,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1.795,
+          "sampled_tree_rss": 387887104,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.107,
+          "sampled_tree_rss": 510103552,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.738,
+          "sampled_tree_rss": 202956800,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('relay')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.744,
+          "sampled_tree_rss": 131493888,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "services/relay/node_modules/.bin/biome",
+            "ci",
+            "--config-path=services/relay/biome.json",
+            "services/boundary.ts",
+            "services/host-schema.ts"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.105,
+          "sampled_tree_rss": 10600448,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "-p",
+            "formola-publication",
+            "--features",
+            "formola-publication/https",
+            "--example",
+            "account_fixture",
+            "--example",
+            "hosted_fixture"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 116.316,
+          "sampled_tree_rss": 1539694592,
+          "sampled_link_rss": 550965248,
+          "link_samples": 31
+        },
+        {
+          "command": [
+            "node",
+            "services/relay/integration.mjs",
+            "--account-fixture",
+            "./target/debug/examples/account_fixture"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 5.757,
+          "sampled_tree_rss": 402067456,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "node",
+            "services/relay/integration.mjs",
+            "--publication-fixture"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 2.638,
+          "sampled_tree_rss": 379686912,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-sync",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.211,
+          "sampled_tree_rss": 113500160,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 72.467,
+          "sampled_tree_rss": 1290813440,
+          "sampled_link_rss": 162996224,
+          "link_samples": 9
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--",
+            "--include-ignored"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 17.304,
+          "sampled_tree_rss": 1438289920,
+          "sampled_link_rss": 559992832,
+          "link_samples": 16
+        },
+        {
+          "command": [
+            "cargo",
+            "run",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--example",
+            "age_vectors",
+            "--",
+            "~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/age-0.13.0/tests/testdata/testkit"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.315,
+          "sampled_tree_rss": 54382592,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        }
+      ],
+      "peak_sampled_tree_rss": 1539694592,
+      "peak_sampled_link_rss": 559992832,
+      "archive": {
+        "binary": 3591264,
+        "build_dependencies": 65,
+        "download": 1810288,
+        "executable": "f34735f83005b66f9e182e1a315324e476e57e104ff6c12771d73a6d481e0818",
+        "installed": 5644178,
+        "lock": "99684bec26fa9a5472f52e29cdd0eb2a78a0a2a0598dd0dd88e9b7962e382093",
+        "program": "formola-self-host",
+        "sha256": "5266484272e1afbdaa38e330279b7158ff1cc4b8a9fc78a434ee59d95c196ade"
+      }
+    },
+    {
+      "completed_at": "2026-12-18T19:38:06Z",
+      "conclusion": "success",
+      "id": 155404693005,
+      "name": "checks (web, ubuntu-24.04)",
+      "started_at": "2026-12-18T19:36:05Z",
+      "status": "completed",
+      "seconds": 121,
+      "image": "ubuntu-24.04 20261129.29.1",
+      "cache": "partial",
+      "commands": [
+        {
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.536,
+          "sampled_tree_rss": 39186432,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-web",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.105,
+          "sampled_tree_rss": 10977280,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-web",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 16.326,
+          "sampled_tree_rss": 1434337280,
+          "sampled_link_rss": 177795072,
+          "link_samples": 6
+        },
+        {
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-web"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 15.048,
+          "sampled_tree_rss": 1232879616,
+          "sampled_link_rss": 164921344,
+          "link_samples": 5
+        },
+        {
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 5.44,
+          "sampled_tree_rss": 856723456,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 30.814,
+          "sampled_tree_rss": 1462808576,
+          "sampled_link_rss": 109936640,
+          "link_samples": 3
+        },
+        {
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 18.621,
+          "sampled_tree_rss": 1575485440,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "node",
+            "apps/web/test/raster.mjs"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 1.207,
+          "sampled_tree_rss": 1188519936,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        }
+      ],
+      "peak_sampled_tree_rss": 1575485440,
+      "peak_sampled_link_rss": 177795072
+    },
+    {
+      "completed_at": "2026-12-18T19:36:54Z",
+      "conclusion": "success",
+      "id": 155404693042,
+      "name": "checks (mac, macos-15)",
+      "started_at": "2026-12-18T19:36:05Z",
+      "status": "completed",
+      "seconds": 49,
+      "image": "macos-15-arm64 20261215.0602.1",
+      "cache": "partial",
+      "commands": [
+        {
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 0.498,
+          "sampled_tree_rss": 30687232,
+          "sampled_link_rss": 0,
+          "link_samples": 0
+        },
+        {
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 10.131,
+          "sampled_tree_rss": 957612032,
+          "sampled_link_rss": 90161152,
+          "link_samples": 3
+        },
+        {
+          "command": [
+            "python3",
+            "tests/native.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "actual": 0,
+          "seconds": 17.574,
+          "sampled_tree_rss": 632946688,
+          "sampled_link_rss": 12124160,
+          "link_samples": 1
+        }
+      ],
+      "peak_sampled_tree_rss": 957612032,
+      "peak_sampled_link_rss": 90161152
+    },
+    {
+      "completed_at": "2026-12-18T19:44:07Z",
+      "conclusion": "success",
+      "id": 155409555601,
+      "name": "required",
+      "started_at": "2026-12-18T19:44:00Z",
+      "status": "completed",
+      "seconds": 7,
+      "image": "ubuntu-24.04 20261129.29.1"
+    }
+  ],
+  "initial_queue_seconds": 3,
+  "first_job_seconds": 21,
+  "wall_seconds": 506,
+  "end_to_end_seconds": 509,
+  "allocations_seconds": 995
+}

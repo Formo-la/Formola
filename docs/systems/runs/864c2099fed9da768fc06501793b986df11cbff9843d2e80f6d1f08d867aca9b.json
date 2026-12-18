@@ -1,0 +1,140 @@
+{
+  "commit": "deec904c2cf6c52f6f10b694d02d145e31bbc1a9",
+  "iteration": 0,
+  "results": [
+    {
+      "actual": 0,
+      "case": "clean",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 17,
+      "sampled_link_rss": 209178624,
+      "sampled_tree_rss": 1089257472,
+      "seconds": 53.355
+    },
+    {
+      "actual": 0,
+      "case": "identical",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 44843008,
+      "seconds": 0.32
+    },
+    {
+      "actual": 0,
+      "case": "private implementation",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 6,
+      "sampled_link_rss": 208945152,
+      "sampled_tree_rss": 375631872,
+      "seconds": 1.733
+    },
+    {
+      "actual": 0,
+      "case": "public protocol API and client",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 3,
+      "sampled_link_rss": 212660224,
+      "sampled_tree_rss": 382926848,
+      "seconds": 1.404
+    },
+    {
+      "actual": 0,
+      "case": "check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 2,
+      "sampled_link_rss": 60985344,
+      "sampled_tree_rss": 779051008,
+      "seconds": 18.674
+    },
+    {
+      "actual": 0,
+      "case": "identical check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 45395968,
+      "seconds": 0.215
+    },
+    {
+      "actual": 0,
+      "case": "release",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings",
+        "--release"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 12,
+      "sampled_link_rss": 72638464,
+      "sampled_tree_rss": 989155328,
+      "seconds": 175.405
+    }
+  ]
+}

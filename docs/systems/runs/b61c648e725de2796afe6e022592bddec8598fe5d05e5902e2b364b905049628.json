@@ -1,0 +1,60 @@
+{
+  "cache": "hit",
+  "commands": [
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "tools/check.py",
+        "--graph"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 29474816,
+      "seconds": 0.424
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "-p",
+        "formola-cli"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 5,
+      "sampled_link_rss": 94814208,
+      "sampled_tree_rss": 977551360,
+      "seconds": 9.268
+    },
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "tests/native.py"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 1,
+      "sampled_link_rss": 31801344,
+      "sampled_tree_rss": 656097280,
+      "seconds": 17.6
+    }
+  ],
+  "commit": "d56cb028f810d19a5271f54a7172cff79f7857f6",
+  "completed": true,
+  "group": "mac",
+  "image": "20261215.0602.1",
+  "inputs": {
+    "Cargo.lock": "99684bec26fa9a5472f52e29cdd0eb2a78a0a2a0598dd0dd88e9b7962e382093",
+    "contracts/local/v2/manifest.json": "daa6b9ad95896c360001fb33bbd0810481ef0bb1096ff848c503246f8d300a5c",
+    "governance/bible.lock": "58fb4010bfe173714f68eb42f13bb93dfbef1b52e43f92fe5c037410b56f47af"
+  },
+  "lanes": [
+    "mac"
+  ]
+}

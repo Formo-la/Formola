@@ -1,6 +1,6 @@
 # Build on the systems revision
 
-The [approved design](../genesis/design.md), [parity register](../genesis/parity.md), [work assignments](../genesis/work.md), [release claims](../genesis/claims.md) and [governance lock](../../governance/bible.lock) still govern. The [evidence record](evidence.md) separates implemented local behavior from the remaining product gates. These systems are for integration with synthetic workspaces. No distribution or enrollment decision follows from merging the code.
+Use the [verified source revisions, measurements and integration builds](results.md) with this guide. The [approved design](../genesis/design.md), [parity register](../genesis/parity.md), [work assignments](../genesis/work.md), [release claims](../genesis/claims.md) and [governance lock](../../governance/bible.lock) still govern. The [evidence record](evidence.md) separates implemented local behavior from the remaining product gates. These systems are for integration with synthetic workspaces. No distribution or enrollment decision follows from merging the code.
 
 ## Start a surface
 
@@ -24,7 +24,7 @@ python3 tools/audit.py --graph
 python3 tools/package.py cli
 ```
 
-The last command builds an unsigned Linux archive in `.local/artifacts`. It records hashes and measured sizes in `.local/evidence`. Check `SHA256SUMS` after unpacking into a private directory. Copy only a verified executable into a signed application bundle. A separate `python3 tools/package.py self-host` builds the relay distribution. The CLI contains no service runtime. Package commands require the compiler's standard library copyright file and GNU binutils.
+The last command builds an unsigned Linux archive in `.local/artifacts`. It records hashes and measured sizes in `.local/evidence`. Check `SHA256SUMS` after unpacking into a private directory. On macOS build the helper for the target Mac, verify and sign that native binary, then sign the enclosing bundle. The Linux archive cannot supply a Mac executable. A separate `python3 tools/package.py self-host` builds the relay distribution. The CLI contains no service runtime. Package commands require the compiler's standard library copyright file and GNU binutils.
 
 ## Choose the integration boundary
 
@@ -36,7 +36,7 @@ The last command builds an unsigned Linux archive in `.local/artifacts`. It reco
 | Encrypted replicas, W8 | [Pairing, checkpoints and recovery](../../crates/formola-sync/README.md), [wire examples](../../contracts/sync/README.md), [process proof](../../crates/formola-sync/src/e2e.rs) | Drive triggers and the trusted session outside UI executors. Only loopback transports and synthetic secrets are qualified. Require verified external key custody before real enrollment. |
 | Relay and account, W9 and W12 | [Service builds and tests](../../services/README.md), [hosted messages](../../contracts/hosted/README.md), [self-host operator](../../services/self-host/README.md) | Keep directory authentication, membership and issue access separate. A slot, account or relay credential alone cannot decrypt the workspace. Production admission is closed. |
 | Powers and machine access, W10 | [GitHub](../../integrations/github/README.md), [broker](../../integrations/powers/README.md), [machine v1](../../contracts/machine/v1/README.md), [test clients](../../integrations/powers/CHECKS.md) | Start off. Distinguish exact proposal, disclosure and effect grants. Preserve Stop, independent review and receipt reconciliation. Do not expose the registry or the unrestricted CLI to a delegated client. |
-| Chosen public copies, W13 | [Local client](../../integrations/publication/src/lib.rs), [server allowlist](../../services/publication/src/contract.ts) and [synthetic consumer](../../integrations/publication/tests/workflow.rs) | Present the exact projection, recipient, sharing implications and expiry separately from encrypted sync. Publishing, count badges, withdrawal and editing the local issue are distinct actions. Use the local-only path for private image export. |
+| Chosen public copies, W13 | [Local client](../../integrations/publication/src/lib.rs), [server allowlist](../../services/publication/src/contract.ts) and [synthetic consumer](../../integrations/publication/tests/workflow.rs) | Present the exact projection, recipient, sharing implications and expiry separately from encrypted sync. Publishing, count badges, withdrawal and editing the local issue are distinct actions. The interface owner must render private images locally from reviewed fields with no upload. The PNG probe is synthetic. No production renderer ships here. |
 
 ## Maintain one state model
 
@@ -54,4 +54,4 @@ Use `changes.list` as a resumable pull stream. Bridge notifications to a refetch
 - `python3 tools/lane.py mac` builds the helper separately and runs the Swift process tests. macOS qualification additionally requires a real supported Mac, signed application, selected SDK and human review.
 - `bash tools/dependencies.sh` verifies cargo-deny 0.22.3 on Linux and enforces [the dependency policy](../../deny.toml). `python3 tools/audit.py` checks all tracked inputs for accidental credentials, local paths, unreviewed registries and generated products. Review results manually. A pattern check cannot prove that no secret exists.
 
-The [workflow](../../.github/workflows/check.yml) selects affected groups, runs a scheduled comprehensive check and requires successful selected results. A missing result is a failure. Avoid disabling a check to resolve a slow or unsupported platform. Additional measurement and release review are in [the evidence record](evidence.md).
+The [workflow](../../.github/workflows/check.yml) selects affected groups, runs a scheduled comprehensive check and requires successful selected results. When relay and sync are selected together, CI runs sync on the service runner to reuse the native relay and provider build. Standalone local groups retain the commands above. A missing result is a failure. Avoid disabling a check to resolve a slow or unsupported platform. Additional measurement and release review are in [the evidence record](evidence.md).
