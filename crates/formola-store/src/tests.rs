@@ -474,7 +474,28 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     );
     assert_eq!(w.sync_outbox().unwrap().len(), 2);
     assert_eq!(w.sync_record().unwrap(), (1, b"initial".to_vec()));
-    assert_eq!(other.sync_apply(1, b"next", &[op], |_| Ok(())).unwrap(), 2);
+    let before = w.state().unwrap();
+    let skipped = queue[1].op().to_owned();
+    assert_eq!(
+        w.sync_ack(1, b"bad", &[skipped]).unwrap_err().code(),
+        "stale"
+    );
+    assert_eq!(
+        w.sync_ack(1, b"bad", &[op.clone(), random()])
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    assert_eq!(
+        w.sync_ack(1, b"bad", &vec![op.clone(); 65])
+            .unwrap_err()
+            .code(),
+        "limit"
+    );
+    assert_eq!(w.sync_pending().unwrap(), 2);
+    assert_eq!(other.sync_ack(1, b"next", &[op]).unwrap(), 2);
+    assert!(before == w.state().unwrap());
+
     assert_eq!(w.sync_cas(1, b"stale").unwrap_err().code(), "stale");
     assert_eq!(w.sync_outbox().unwrap()[0].op(), two["op"]);
     assert_eq!(w.sync_record().unwrap(), (2, b"next".to_vec()));

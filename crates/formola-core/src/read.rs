@@ -938,7 +938,7 @@ impl Segment {
         p: &Value,
         history_len: usize,
     ) -> Result<(Value, Vec<StorageRow>)> {
-        check(c.source == "person" && !self.0.shared && is_write(method))?;
+        check(c.source == "person" && is_write(method))?;
         let value = self.0.apply(c, method, p)?;
         let mut rows = self.0.delta()?;
         for row in &mut rows {

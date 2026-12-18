@@ -12,18 +12,15 @@ fn check_sealed(blob: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn enqueue(tx: &Connection, s: &State, p: &Value) -> Result<()> {
+// Only after saving a new domain event in this same transaction. Copy the
+// canonical bytes, never a second serialization of the input command.
+pub(super) fn enqueue(tx: &Connection, p: &Value) -> Result<()> {
     if tx.prepare_cached("SELECT 1 FROM sync_record")?.exists([])? {
         let op = p["op"].as_str().ok_or_else(Error::invalid)?;
-        let event = s.event(op).ok_or_else(Error::storage)?;
-        let data = serde_json::to_vec(&event).map_err(|_| Error::storage())?;
-        if data.len() > 524288 {
-            return Err(Error::limit());
+        if tx.execute("INSERT INTO outbox(op,event) SELECT id,payload FROM records WHERE kind='event' AND id=? AND length(payload)<=524288",[op])?!=1 {
+            return Err(Error::storage());
         }
-        tx.execute(
-            "INSERT INTO outbox(op,event) VALUES(?,?)",
-            params![op, data],
-        )?;
+        sql::clean(tx)?;
     }
     Ok(())
 }
@@ -59,6 +56,19 @@ pub(super) fn checked_outbox(
             return Err(Error::storage());
         }
         emit(event);
+    }
+    Ok(())
+}
+
+fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
+    for op in acked {
+        if db.execute(
+            "DELETE FROM outbox WHERE op=? AND position=(SELECT min(position) FROM outbox)",
+            [op],
+        )? != 1
+        {
+            return Err(Error::stale());
+        }
     }
     Ok(())
 }
@@ -139,6 +149,20 @@ impl Workspace {
         if expected == 0 {
             return self.sync_apply(expected, sealed, &[], |_| Ok(()));
         }
+        self.sync_ack(expected, sealed, &[])
+    }
+
+    /// Publish an authenticated sender acknowledgment with no incoming
+    /// decisions. Concurrent local writers can append but cannot alter this
+    /// prefix. Version, order, removal, sealed state and generation commit
+    /// together. Enrollment and inbound changes still require sync_apply.
+    pub fn sync_ack(&mut self, expected: u64, sealed: &[u8], acked: &[String]) -> Result<u64> {
+        if expected == 0 {
+            return Err(Error::stale());
+        }
+        if acked.len() > 64 {
+            return Err(Error::limit());
+        }
         check_sealed(sealed)?;
         self.check_file()?;
         let next = expected
@@ -157,6 +181,7 @@ impl Workspace {
         {
             return Err(Error::stale());
         }
+        remove_prefix(&tx, acked)?;
         tx.execute("UPDATE metadata SET generation=generation+1 WHERE id=1", [])?;
         sql::clean(&tx)?;
         sql::commit(tx)?;
@@ -209,15 +234,7 @@ impl Workspace {
             return Err(Error::stale());
         }
         sql::consistent(&tx)?;
-        for op in acked {
-            if tx.execute(
-                "DELETE FROM outbox WHERE op=? AND position=(SELECT min(position) FROM outbox)",
-                [op],
-            )? != 1
-            {
-                return Err(Error::stale());
-            }
-        }
+        remove_prefix(&tx, acked)?;
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
         sql::clean(&tx)?;

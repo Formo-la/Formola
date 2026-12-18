@@ -87,9 +87,6 @@ pub(super) fn edit(
     method: &str,
     p: &Value,
 ) -> Result<Option<(Value, bool, String)>> {
-    if db.prepare_cached("SELECT 1 FROM sync_record")?.exists([])? {
-        return Ok(None);
-    }
     let mut rows = base(db)?;
     people(db, &mut rows)?;
     if let Some(op) = p["op"].as_str() {
@@ -159,7 +156,7 @@ pub(super) fn edit(
         }
     }
     let mut segment = decode(rows)?;
-    if segment.shared() {
+    if segment.shared() && !db.prepare_cached("SELECT 1 FROM sync_record")?.exists([])? {
         return Ok(None);
     }
     let before = segment.head();
@@ -173,6 +170,7 @@ pub(super) fn edit(
             |id| Ok(segment.indexed_issue(id)?),
             true,
         )?;
+        sync::enqueue(db, p)?;
     }
     Ok(Some((receipt, changed, segment.name().to_owned())))
 }

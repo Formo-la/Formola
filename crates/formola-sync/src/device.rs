@@ -325,6 +325,11 @@ impl Device {
         events: &[DomainEvent],
         now: u64,
     ) -> Result<()> {
+        if events.is_empty() && !acked.is_empty() {
+            return self.write(w, r, |w, version, sealed| {
+                w.sync_ack(version, sealed, acked)
+            });
+        }
         self.commit(w, r, acked, |s| {
             for event in events {
                 s.replay(

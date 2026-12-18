@@ -476,7 +476,7 @@ impl Workspace {
         let mut receipt = s.apply(&ctx, method, command)?;
         let generation = if s.head() != head {
             sql::write(&tx, &s, false)?;
-            sync::enqueue(&tx, &s, command)?;
+            sync::enqueue(&tx, command)?;
             generation.checked_add(1).ok_or_else(Error::limit)?
         } else {
             generation
@@ -484,8 +484,8 @@ impl Workspace {
         receipt["durability"] = json!("local");
         if let Source::Grant(g) = source {
             g.record(&tx, &s, method, p, &mut receipt)?;
+            sql::clean(&tx)?;
         }
-        sql::clean(&tx)?;
         check_cancel(cancel)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation)?;
