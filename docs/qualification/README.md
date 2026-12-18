@@ -1,6 +1,6 @@
 # Systems qualification
 
-**Hold the systems layer for production interface implementation.** A local, synthetic client can use the [integration contract](handoff.md). The initial resource failure has a demonstrated structural fix and the first long trace completed. Remaining engineering work includes the high browser memory and latency, enrolled replication and key lifecycle, incomplete client bridges, cold OpenCode discovery, cross-host compatibility and release measurements. Do not ask an interface owner to implement those semantics. No public service, provider connection, real enrollment, distribution or deployment is approved.
+**Hold the systems layer for production interface implementation.** A local, synthetic client can use the [integration contract](handoff.md). The initial resource failure has a demonstrated structural fix and two long traces completed. Remaining engineering work includes the high browser memory and latency, enrolled replication and key lifecycle, incomplete client bridges, cold OpenCode discovery, cross-host compatibility and release measurements. Do not ask an interface owner to implement those semantics. No public service, provider connection, real enrollment, distribution or deployment is approved.
 
 ## Evidence map
 
@@ -13,7 +13,7 @@ The starting private revision was [fd4e1fc](https://github.com/Formo-la/Formola/
 | Can independent clients reach consistent decisions? | [Domain review and Rust examples](domain.md), [independent process oracle](../../tests/qualification.py), [local storage](storage.md) |
 | What happened at 100, 10,000 and 100,000 issues? | [Performance record](performance.md), [workload](../../tests/capacity.py), [concurrency](../../tests/stress.py) |
 | What crosses a host boundary? | [Swift, browser, Effect and generated bindings](hosts.md), [host observations](host-runs.json) |
-| What is actually encrypted and replay-safe? | [Replica contract](../../crates/formola-sync/README.md), [device trials](../../crates/formola-sync/src/e2e.rs) |
+| What is actually encrypted and replay-safe? | [Measured transfers and negative controls](sync.md), [replica contract](../../crates/formola-sync/README.md), [device trials](../../crates/formola-sync/src/e2e.rs) |
 | Which external effects are possible? | [Grant, provider and OpenCode review](machines.md), [client samples](machine-samples.json), [relay, account and publication review](services.md) |
 | Can expensive or unsafe regressions pass a green summary? | [Build and CI review](ci.md), [aggregate verifier](../../tools/required.py), [negative controls](../../tools/ci_test.py) |
 

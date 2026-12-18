@@ -1,0 +1,25 @@
+{
+  "assets": {
+    "NOTICE.txt": {
+      "bytes": 45869,
+      "gzip": 4545,
+      "sha256": "2c5aca69263d50f399957394fb43cd3dada4c91e40ebfd44ed907054b7690166"
+    },
+    "client.js": {
+      "bytes": 127147,
+      "gzip": 42568,
+      "sha256": "3ca1262e10154ca2db66a89a6d83fceda3e5f592733bd31f60afac7fc9971ca9"
+    },
+    "formola_web_bg.wasm": {
+      "bytes": 769525,
+      "gzip": 247897,
+      "sha256": "9e541194c015f2fc7ce8e736059c36932b581c2104c5a39fd25363a9d09773ec"
+    },
+    "worker.js": {
+      "bytes": 58619,
+      "gzip": 20805,
+      "sha256": "d0ca84e8f925e97ff7d2eeaeb4307881828f4d1b9d9d8ebd79b9e8a14c8a77be"
+    }
+  },
+  "generation": "041f072794bf6f1570c05c8c0ae796fd97c60f255f79bd00ce24d673c05bc1c6"
+}

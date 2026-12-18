@@ -1,0 +1,19 @@
+{
+  "binary": 3614048,
+  "build_dependencies": 64,
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "download": 1819311,
+  "executable": "7f85d429c14aeb318ae5724e56eeda900b3cd710334f89326781222b71d2fd62",
+  "installed": 5666186,
+  "linked": [
+    "libgcc_s.so.1",
+    "libm.so.6",
+    "libc.so.6",
+    "ld-linux-x86-64.so.2"
+  ],
+  "lock": "b7925b714db719718e0fd23eef8eb4f32de09861d17ce0997513e8ca1b6901bd",
+  "program": "formola-self-host",
+  "proposed_size_check": null,
+  "sha256": "f138d577f05607d7fbbd9a578ff7f4055340d5856feae83052b9639b9bce2b8c",
+  "target": "x86_64-unknown-linux-gnu"
+}

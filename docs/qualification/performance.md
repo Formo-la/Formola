@@ -6,7 +6,7 @@ Use [the native test](../../tests/capacity.py), [generator](../../crates/formola
 
 ## Reproduce and challenge the first result
 
-These are actual [original observations](../systems/results.md) and the first joined paged candidate. The S and L probes used a RAM-backed test directory where indicated by the recorded harness. M used a local overlay in this series. Do not pair the timings as a controlled hardware comparison. Compare M helper memory to 40 MiB. M warm process launch and search target 50 and 100 ms. The first M baseline had only five launches.
+These are actual [original observations](../systems/results.md) and the first joined paged candidate. S and M used the default temporary directory on the local overlay. L used a RAM-backed directory in this series. Do not pair the timings as a controlled hardware comparison. Compare M helper memory to 40 MiB. M warm process launch and search target 50 and 100 ms. The first M baseline had only five launches.
 
 | Measurement | Original M | S paged | M paged | L paged |
 | --- | ---: | ---: | ---: | ---: |
@@ -33,3 +33,53 @@ L verified in 111.009 s and the generator plus command maximum reached 80,560 Ki
 * The first mixed trace previously stopped on memory before operating. The paged candidate at `4d77719` ran eight helper clients for 900.196 s, at most 50 frames per rolling second. All 5,153 accepted operations matched the durable receipt set after reopen and the head advanced exactly 5,153. There were 10,304 stale rejections, one cancellation and one discarded response later reconciled. Peak individual high water was 6,136 KiB and peak sum of RSS was 48,828 KiB, including shared pages. This was an intermediate release binary with independent hashes. Treat it separately from later runs.
 
 See the [browser](hosts.md), [optional clients](machines.md), [server](services.md) and [compilation evidence](ci.md) for complete boundary costs, external prerequisites and unqualified profiles.
+
+## Joined verification
+
+| Stage | Scope | Observed result |
+| --- | --- | --- |
+| `a83558773fd31213e5ab1e7f25771b1d7232370b` | Clean tracked checkout, offline Rust tests, Clippy, independent CLI and Rust writer. Release M helpers, eight in parallel. | 900.044 s mixed load. All 5,201 committed receipts matched after reopen. Head delta 5,201, 10,393 stale, 8 busy, 1 stale after busy, 1 cancelled and 1 lost acknowledgment reconciled. No more than 50 reserved frames in any sliding second. Peak 6,124 KiB per process, 48,240 KiB summed RSS. |
+| `87adccd` | Fresh checkout after count, fault and outbox changes, reused compiler outputs. | 33 domain tests, 23 store tests, 4 SQLite workflows, 4 Rust browser tests, protocol, CLI, doctests, Clippy and both independent Python callers passed. Initial native invocation lacked Swift on PATH. The separate native run used Swift 6.2.3. |
+| `a44d723` through `4535b07` | Protected-table controls, sender prefix checks and checked-domain tests. | 33 domain tests, 24 store tests including queue deletion and reordering, 4 SQLite workflows and store example passed. A separate Swift package run passed four tests with real child processes and wrong-peer fixtures. |
+| `dd41374af4a4547afc2d018af2d23a7a52490b82` | Label plan and stable backup snapshot. | All 24 store tests, 4 workflows, doctest, Clippy and independent headless and qualification callers passed. |
+
+The full attempt logs for the two pressure trials hash to `21aa0ede241e7098c8bc66a672438151eeef80b2be46896ca9c63816a771ea4a` and `f026ea8f52be60022204525474f69ff673f92f1e3fd4b2e96f97699a86fc2ec6` respectively. The first CLI SHA-256 was `eb0fa8fd13655099ddad6d1d15706012f0924905373d56c5c54db7601c44ba4c`. Use the second run's source, lock, schema and executable digests to distinguish the later path. Both predate the final protected-table triggers and enrollment changes. Neither trace tests the simultaneous behavior of a launched visual shell and a replica.
+
+### Exact build and direct embedding
+
+For the implementation at `dd41374`, a locked release build produced a 5,210,528-byte CLI, 4,485,640 stripped and 2,088,262 gzip after stripping. Its local unstripped SHA-256 was `0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8`. The [embedded operations](../../crates/formola-core/examples/embedded.rs) linked into a 1,017,000-byte stripped executable compared with 332,416 bytes for an empty release Rust host, a difference of 684,584 bytes. Both executables ran. This measures a consumer that uses a particular subset, excluding SQLite. Neither binary alone measures delivery, dependencies installed on a fresh machine or fonts.
+
+The [pure corpus](../../crates/formola-core/examples/corpus.rs) builds its own state using three decisions per issue. The M input digest was `17c4d676b8cd59c22915534e9e001bdc66ede17af1fb22fe1628a8227c029a3f`. The native store and browser generators have distinct inputs and hashes. Setup took 0.213 s on S and 11.427 s on M. At M, process high water reached 291,104 KiB using wait4, including setup. Over 20 decisions each, p95 get, filter, history and rare query were 0.070, 129.315, 116.797 and 434.085 ms. These rare calls measure a candidate window, not a complete distant hit. A small binary can still retain a large caller-owned state. For long histories use the native store. Full snapshots remain costly in direct memory, the browser and replication.
+
+### Browser on the revised contract
+
+Current first-party client and worker compressed to 42,568 and 20,805 bytes in the headless build, with Wasm 247,897 bytes. Stock TypeScript, Effect diagnostics, Biome, the intentional failures, 10 Vitest checks and the isolated PNG projection passed. On Chromium 156.0.8078.79 a new 26,876,786-byte [M import and reload trial](hosts.md) took 27.793 s for 10,472 writes and one committed entry. It used the real public client and fresh profile. The three offline reloads each showed 8,000 open, two pages of 50, all 100 rare hits from 40 separate count calls, a read, a durable priority change and its checked reread. No unserved route was reported. The next two reloads observed the previous change.
+
+| End-to-end ms | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| First view | 6,881.3 | 6,234.4 | 7,882.2 |
+| Next page | 130.2 | 81.0 | 168.4 |
+| Get | 60.0 | 23.8 | 43.8 |
+| Complete count | 1,769.6 | 779.7 | 1,557.3 |
+| Edit to receipt | 8,246.3 | 13,669.7 | 15,400.2 |
+| Check read | 404.0 | 198.6 | 91.8 |
+
+The harness explicitly used the 30-second request bound. A shorter deadline can fail. Browsing still decodes the issue projection and the first edit upgrades to a complete handle. The earlier 266 MiB prepared-workspace process-tree delta and real import timeouts remain material. Do not treat a successful M trial as browser scale acceptance.
+
+## Repeat on the joined store
+
+The [native, recovery, embedding and browser sample record](runs/cd4e312c27ae399bbcfd7b96fee041f4bff94465dd7e3f5478b013886ba4b180.json) includes early failures, successful repeats, full 100-launch vectors and binary digests. The generator reports summary statistics for operations. Raw operation-level timings were not retained. Do not use these as three matched reference sessions.
+
+The quarantined L file from the failed backup was 968,445,952 bytes. Restoring it as an independent installation took 286.482 s. Verification succeeded. A new 452,141,056-byte backup of that fork took 116.428 s and a second restore took 133.261 s. Both forks had 80,000 open issues, matching COR-100 and different identities and revisions. Removed local-only rows explain why the fork backup shrank. This shows salvage from the explicitly retained file. It does not authenticate the original.
+
+At `dd41374` a fresh L online backup of 968,445,952 bytes completed in 49.518 s including full checks around the separately bounded copy. Restore took 57.008 s and the new installation verified in 14.446 s. M backup, restore and verify took 9.604, 12.114 and 1.341 s. All three sizes recovered. Each used a fresh RAM-backed directory.
+
+| Joined release | S | M | L |
+| --- | ---: | ---: | ---: |
+| Warm 50 plus exit median / p95 ms | 23.320 / 49.280 | 18.712 / 42.520 | 9.384 / 19.078 |
+| Helper KiB | 6,180 | 6,244 | 6,208 |
+| Filtered p95 ms | 3.744 | 31.361 | 30.263 |
+| First distant hit / complete count ms | 0.343 / 0.152 | 131.534 / 66.173 | 475.989 / 213.406 |
+| Maximum child KiB through recovery | 19,272 | 19,460 | 80,516 |
+
+In a separate M diagnostic, 100 interleaved invocations of system true, CLI help and the page returned and exited in median 3.010, 3.667 and 11.758 ms and p95 5.219, 8.389 and 22.194 ms. Median child CPU was 1.840, 3.056 and 10.426 ms. This clocks the stdout and exit boundary before Python decoding. All 100 pages were also decoded and checked. The quicker L launches and the variation in M results reflect changing contention. Warm startup has improved substantially. A single fit against a target gives no repeatability assurance.

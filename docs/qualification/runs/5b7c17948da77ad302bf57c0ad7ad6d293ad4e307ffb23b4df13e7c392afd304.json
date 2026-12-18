@@ -1,0 +1,1624 @@
+{
+  "archives": [
+    {
+      "digest": "sha256:5f232eae2e77add6c8f983ad9a1f5a81a1891ec22778b78bd24d5b9f2b4c928a",
+      "entries": {
+        "44e97ca0105f225d51317fc9ff7f944743b0b40a496ebc5d985b8eb4ed6b1e26.json": "44e97ca0105f225d51317fc9ff7f944743b0b40a496ebc5d985b8eb4ed6b1e26",
+        "688e1b0f722b76d6b6cb4d3f9d781fbe18c1fd370014384b2dd159906c081669.json": "688e1b0f722b76d6b6cb4d3f9d781fbe18c1fd370014384b2dd159906c081669",
+        "895736cff85e31d2016b6597f7d600022eec70bbd8551e8a03fce36df67d1868.json": "895736cff85e31d2016b6597f7d600022eec70bbd8551e8a03fce36df67d1868",
+        "d918779a17ab02986b57903127d55903a8566aa582db40752f3633a420ed97bd.json": "d918779a17ab02986b57903127d55903a8566aa582db40752f3633a420ed97bd",
+        "ed53a4f02119b521cde967c58306a5e871f385a27a78ca98dc7d6e10af8cf541.json": "ed53a4f02119b521cde967c58306a5e871f385a27a78ca98dc7d6e10af8cf541"
+      },
+      "id": 17271941935,
+      "name": "evidence-rust-1",
+      "size_in_bytes": 9799
+    },
+    {
+      "digest": "sha256:a6bba3450d8db279d6b3bcdbc9c1a78fe3af62e7bf1921685d2e1f4aa123341e",
+      "entries": {
+        "formola-self-host-x86_64-unknown-linux-gnu.tar.gz": "f138d577f05607d7fbbd9a578ff7f4055340d5856feae83052b9639b9bce2b8c",
+        "formola-x86_64-unknown-linux-gnu.tar.gz": "dfc759eb1df2314f5bafaca7591771511aa69570109ff06b1a749c091f0a3696"
+      },
+      "files": {
+        "formola-self-host-x86_64-unknown-linux-gnu.tar.gz": {
+          "README.md": "bb1a2bcbc9de9fa34d3421f8b8376523b61e1794cbe2ec497e7e2984ec6c1036",
+          "formola-self-host": "7f85d429c14aeb318ae5724e56eeda900b3cd710334f89326781222b71d2fd62",
+          "notices/atomic-waker-1.1.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/atomic-waker-1.1.2/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/atomic-waker-1.1.2/LICENSE-THIRD-PARTY": "6226d0632e2e1a80c23597e964da9812ae193c535fe058154afb034e94167aa5",
+          "notices/axum-0.8.9/LICENSE": "6a13bc24a100a6812f053879ec51b126b103af7cda6dbf48c4188722da44da9f",
+          "notices/axum-core-0.5.6/LICENSE": "008c87afcd2e626eaf564093250bed06dd7efb5732113264bba3dda8f1c556a1",
+          "notices/bitflags-2.13.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/bitflags-2.13.2/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
+          "notices/block-buffer-0.12.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/block-buffer-0.12.3/LICENSE-MIT": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01",
+          "notices/bytes-1.12.2/LICENSE": "45f522cacecb1023856e46df79ca625dfc550c94910078bd8aec6e02880b3d42",
+          "notices/cc-1.15.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/cc-1.15.0/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/cfg-if-1.0.5/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/cpufeatures-0.3.2/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/cpufeatures-0.3.2/LICENSE-MIT": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa",
+          "notices/crypto-common-0.2.2/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/crypto-common-0.2.2/LICENSE-MIT": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963",
+          "notices/digest-0.11.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/digest-0.11.3/LICENSE-MIT": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad",
+          "notices/fallible-iterator-0.3.0/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/fallible-iterator-0.3.0/LICENSE-MIT": "0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb",
+          "notices/fallible-streaming-iterator-0.1.9/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/fallible-streaming-iterator-0.1.9/LICENSE-MIT": "8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0",
+          "notices/find-msvc-tools-0.1.18/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/find-msvc-tools-0.1.18/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/foldhash-0.2.0/LICENSE": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744",
+          "notices/futures-core-0.3.34/LICENSE-APACHE": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427",
+          "notices/futures-core-0.3.34/LICENSE-MIT": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd",
+          "notices/futures-task-0.3.34/LICENSE-APACHE": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427",
+          "notices/futures-task-0.3.34/LICENSE-MIT": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd",
+          "notices/futures-util-0.3.34/LICENSE-APACHE": "275c491d6d1160553c32fd6127061d7f9606c3ea25abfad6ca3f6ed088785427",
+          "notices/futures-util-0.3.34/LICENSE-MIT": "6652c868f35dfe5e8ef636810a4e576b9d663f3a17fb0f5613ad73583e1b88fd",
+          "notices/getrandom-0.4.4/LICENSE-APACHE": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf",
+          "notices/getrandom-0.4.4/LICENSE-MIT": "523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b",
+          "notices/hashbrown-0.17.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/hashbrown-0.17.2/LICENSE-MIT": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
+          "notices/hashlink-0.12.3/LICENSE-APACHE": "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b",
+          "notices/hashlink-0.12.3/LICENSE-MIT": "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c",
+          "notices/hex-0.4.3/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/hex-0.4.3/LICENSE-MIT": "f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9",
+          "notices/http-1.6.0/LICENSE-APACHE": "8bb1b50b0e5c9399ae33bd35fab2769010fa6c14e8860c729a52295d84896b7a",
+          "notices/http-1.6.0/LICENSE-MIT": "dc91f8200e4b2a1f9261035d4c18c33c246911a6c0f7b543d75347e61b249cff",
+          "notices/http-body-1.1.0/LICENSE": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab",
+          "notices/http-body-util-0.1.5/LICENSE": "248378d0a3383c173fb925f17141b88e71580b3ba17ddc6ac3d2a344683232ab",
+          "notices/httparse-1.10.1/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/httparse-1.10.1/LICENSE-MIT": "391a5396cec6230bfabd4ef4eb2350eb895bc5efce377a2218f5702ed020d3e3",
+          "notices/httpdate-1.0.4/LICENSE-APACHE": "4d10fe5f3aa176b05b229a248866bad70b834c173f1252a814ff4748d8a13837",
+          "notices/httpdate-1.0.4/LICENSE-MIT": "934887691e05d69d7c86ad3f2c360980fa30c15b035e351f3c9865e99da4debc",
+          "notices/hybrid-array-0.4.16/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/hybrid-array-0.4.16/LICENSE-MIT": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9",
+          "notices/hyper-1.13.1/LICENSE": "2d01890414494742ba4a509fcec8efa40f6d8be22cbd72be7cff08d6fda4ec89",
+          "notices/hyper-util-0.1.22/LICENSE": "9e0a97848ea543aef745c98e84fde696a9a3e0735538f6daefdd3cb1942effc1",
+          "notices/inventory.json": "289046fa9801f16dfd027fb4b33cdfa3026498e7a2c566c58498a3a32258a3cc",
+          "notices/itoa-1.0.19/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/itoa-1.0.19/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/libc-0.2.191/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/libc-0.2.191/LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
+          "notices/libsqlite3-sys-0.41.0/LICENSE": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f",
+          "notices/matchit-0.8.4/LICENSE": "de701d0618d694feb1af90f02181a1763d9b0bdeb70a3a592781e529077dba65",
+          "notices/matchit-0.8.4/LICENSE.httprouter": "162ce11ad71338d0a0c6ebaf5c48af72c6ae237b468859d3656fe2d9ed3f3a85",
+          "notices/memchr-2.8.4/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "notices/memchr-2.8.4/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "notices/mime-0.3.18/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/mime-0.3.18/LICENSE-MIT": "df9cfd06d8a44d9a671eadd39ffd97f166481da015a30f45dfd27886209c5922",
+          "notices/mio-1.2.6/LICENSE": "07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b",
+          "notices/percent-encoding-2.3.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/percent-encoding-2.3.2/LICENSE-MIT": "b38f11f6096706e6de553dabe2a7ed142d59b6fa8c97e290c67496154745cdd5",
+          "notices/pin-project-lite-0.2.19/LICENSE-APACHE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "notices/pin-project-lite-0.2.19/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/pkg-config-0.3.34/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/pkg-config-0.3.34/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/proc-macro2-1.0.107/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/proc-macro2-1.0.107/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/quote-1.0.47/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/quote-1.0.47/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/rusqlite-0.44.0/LICENSE": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f",
+          "notices/rust-library.html": "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799",
+          "notices/serde-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_core-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_core-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_derive-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_derive-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_json-1.0.157/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_json-1.0.157/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/sha2-0.11.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/sha2-0.11.3/LICENSE-MIT": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25",
+          "notices/shlex-2.0.1/LICENSE-APACHE": "553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583",
+          "notices/shlex-2.0.1/LICENSE-MIT": "4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1",
+          "notices/slab-0.4.12/LICENSE": "8ce0830173fdac609dfb4ea603fdc002c2f4af0dc9b1a005653f5da9cf534b18",
+          "notices/smallvec-1.16.6/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/smallvec-1.16.6/LICENSE-MIT": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9",
+          "notices/socket2-0.6.7/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/socket2-0.6.7/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/sqlite.txt": "2b8230e2b6a510f75fd42341bf12a99909c704915362710954337e56d6ce942e",
+          "notices/subtle-2.6.1/LICENSE": "d1fc1bc0d155df60b2e7705b6b2ae02a05c96f948e1cec6e2fb86360b09f346b",
+          "notices/syn-3.0.10/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/syn-3.0.10/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/sync_wrapper-1.0.3/LICENSE": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "notices/tokio-1.54.2/LICENSE": "253cd04c6714889df2d32f3f64d669179a1c95c76ac43c40882c52eb06bc3552",
+          "notices/tokio-macros-2.7.2/LICENSE": "0b83dc40cba89b9922bb84b0a9c7d2768ce37c1d7e138b7424fd4549915778c9",
+          "notices/tower-0.5.3/LICENSE": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482",
+          "notices/tower-layer-0.3.3/LICENSE": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482",
+          "notices/tower-service-0.3.3/LICENSE": "4249c8e6c5ebb85f97c77e6457c6fafc1066406eb8f1ef61e796fbdc5ff18482",
+          "notices/typenum-1.20.1/LICENSE": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a",
+          "notices/typenum-1.20.1/LICENSE-APACHE": "516b24e051bf5630880ebbd55c40a25ce9552ebaf8970a53e8976eb70e522406",
+          "notices/typenum-1.20.1/LICENSE-MIT": "a825bd853ab71619a4923d7b4311221427848070ff44d990da39b0b274c1683f",
+          "notices/unicode-ident-1.0.27/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/unicode-ident-1.0.27/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/unicode-ident-1.0.27/LICENSE-UNICODE": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",
+          "notices/vcpkg-0.2.15/LICENSE-APACHE": "60c93a31f490375aadf64098b75f10715010379541021e00261045d7800611d3",
+          "notices/vcpkg-0.2.15/LICENSE-MIT": "016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc",
+          "notices/zmij-1.0.23/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        },
+        "formola-x86_64-unknown-linux-gnu.tar.gz": {
+          "README.md": "58f54a203754fa2c1ea396f79c17ccf8f39de78868db82713a467f5c415c9abf",
+          "contracts/manifest.json": "daa6b9ad95896c360001fb33bbd0810481ef0bb1096ff848c503246f8d300a5c",
+          "contracts/schema.json": "b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee",
+          "contracts/vectors.json": "bb98702089f5ae198280b6dd3e9b1ed78cbebf964636cb45ecdca7e7d4fe618a",
+          "formola": "e664e9f88a377d4ac22e54a763ec9a87dd203366f821eb7d0f13fbc99da4aac5",
+          "notices/base64-0.22.1/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/base64-0.22.1/LICENSE-MIT": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7",
+          "notices/bitflags-2.13.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/bitflags-2.13.2/LICENSE-MIT": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
+          "notices/block-buffer-0.12.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/block-buffer-0.12.3/LICENSE-MIT": "98181e7249d0c01737645ec982499ce99a0f07eb8f7d625b8840d799d10dbc01",
+          "notices/cc-1.15.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/cc-1.15.0/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/cfg-if-1.0.5/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/cfg-if-1.0.5/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/cpufeatures-0.3.2/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/cpufeatures-0.3.2/LICENSE-MIT": "73b9dc2e79c7308998dd30296e073aefaefb944a68fb89aa412c23c0edcabcaa",
+          "notices/crypto-common-0.2.2/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/crypto-common-0.2.2/LICENSE-MIT": "d2e7ec5355c96eeade56b09187ceb48a6a30299da3ce7531a66d3d11405ab963",
+          "notices/deranged-0.5.9/LICENSE-Apache": "edd65bdd88957a205c47d53fa499eed8865a70320f0f03f6391668cb304ea376",
+          "notices/deranged-0.5.9/LICENSE-MIT": "231c837c45eb53f108fb48929e488965bc4fcc14e9ea21d35f50e6b99d98685b",
+          "notices/digest-0.11.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/digest-0.11.3/LICENSE-MIT": "af59cea35d7f5e2777a713b8d155d65efa2c339eb43f3c14e868c6ac8506edad",
+          "notices/errno-0.3.15/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/errno-0.3.15/LICENSE-MIT": "8764a597675778ddfd4e25f81b08a05dbcf089ac05662df7613fe67f150e3aa2",
+          "notices/fallible-iterator-0.3.0/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/fallible-iterator-0.3.0/LICENSE-MIT": "0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb",
+          "notices/fallible-streaming-iterator-0.1.9/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/fallible-streaming-iterator-0.1.9/LICENSE-MIT": "8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0",
+          "notices/fastrand-2.5.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/fastrand-2.5.0/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/find-msvc-tools-0.1.18/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/find-msvc-tools-0.1.18/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/foldhash-0.2.0/LICENSE": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744",
+          "notices/getrandom-0.4.4/LICENSE-APACHE": "aaff376532ea30a0cd5330b9502ad4a4c8bf769c539c87ffe78819d188a18ebf",
+          "notices/getrandom-0.4.4/LICENSE-MIT": "523a42c25d245dde9c015f882cec7f4555aad883382a6cf19b4b7d9b2cd5419b",
+          "notices/hashbrown-0.17.2/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/hashbrown-0.17.2/LICENSE-MIT": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
+          "notices/hashlink-0.12.3/LICENSE-APACHE": "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b",
+          "notices/hashlink-0.12.3/LICENSE-MIT": "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c",
+          "notices/hex-0.4.3/LICENSE-APACHE": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "notices/hex-0.4.3/LICENSE-MIT": "f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9",
+          "notices/hybrid-array-0.4.16/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/hybrid-array-0.4.16/LICENSE-MIT": "70c9d40f1f9545c3f133b8a67206e89da850f6468eed072281bb3701514114a9",
+          "notices/inventory.json": "03a9b4cf7cf3308f961edc02f16c2c795e745cb1f3eae45e9c8feda9fde92d84",
+          "notices/itoa-1.0.19/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/itoa-1.0.19/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/libc-0.2.191/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/libc-0.2.191/LICENSE-MIT": "123a331b5dbf04c30097fa43b8f858bc85df671fe776de498d01f3d6b7c1f69e",
+          "notices/libsqlite3-sys-0.41.0/LICENSE": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f",
+          "notices/linux-raw-sys-0.12.1/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/linux-raw-sys-0.12.1/LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+          "notices/linux-raw-sys-0.12.1/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/memchr-2.8.4/COPYING": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "notices/memchr-2.8.4/LICENSE-MIT": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "notices/num-conv-0.2.2/LICENSE-Apache": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "notices/num-conv-0.2.2/LICENSE-MIT": "e2e245f2b566d0bfafb0f6a04c16b82d710c4e6e7d799e39bb4ef6e541b85b98",
+          "notices/once_cell-1.21.4/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/once_cell-1.21.4/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/pkg-config-0.3.34/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/pkg-config-0.3.34/LICENSE-MIT": "378f5840b258e2779c39418f3f2d7b2ba96f1c7917dd6be0713f88305dbda397",
+          "notices/powerfmt-0.2.1/LICENSE-Apache": "155420c6403d4e0fca34105e3c03fdd6939b64c393c7ec6f95f5b72c5474eab0",
+          "notices/powerfmt-0.2.1/LICENSE-MIT": "070dbc7dda03a29296f2d58bdb9b7331af90f2abc9f31df22875d1eabaf29852",
+          "notices/proc-macro2-1.0.107/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/proc-macro2-1.0.107/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/quote-1.0.47/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/quote-1.0.47/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/rusqlite-0.44.0/LICENSE": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f",
+          "notices/rust-library.html": "626556344c12679d7cab2c1aa2ce80de01937b62c2c88c62f0650a469be18799",
+          "notices/rustix-1.1.6/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/rustix-1.1.6/LICENSE-Apache-2.0_WITH_LLVM-exception": "268872b9816f90fd8e85db5a28d33f8150ebb8dd016653fb39ef1f94f2686bc5",
+          "notices/rustix-1.1.6/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_core-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_core-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_derive-1.0.230/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_derive-1.0.230/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/serde_json-1.0.157/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/serde_json-1.0.157/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/sha2-0.11.3/LICENSE-APACHE": "a9040321c3712d8fd0b09cf52b17445de04a23a10165049ae187cd39e5c86be5",
+          "notices/sha2-0.11.3/LICENSE-MIT": "831e0f43ad0bf014c1c4fec5767aae470434c1d66d6e671be2d823e729063e25",
+          "notices/shlex-2.0.1/LICENSE-APACHE": "553fffcd9b1cb158bc3e9edc35da85ca5c3b3d7d2e61c883ebcfa8a65814b583",
+          "notices/shlex-2.0.1/LICENSE-MIT": "4455bf75a91154108304cb283e0fea9948c14f13e20d60887cf2552449dea3b1",
+          "notices/signal-hook-0.3.18/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/signal-hook-0.3.18/LICENSE-MIT": "503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c",
+          "notices/signal-hook-registry-1.4.9/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/signal-hook-registry-1.4.9/LICENSE-MIT": "503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c",
+          "notices/smallvec-1.16.6/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/smallvec-1.16.6/LICENSE-MIT": "0b28172679e0009b655da42797c03fd163a3379d5cfa67ba1f1655e974a2a1a9",
+          "notices/sqlite.txt": "2b8230e2b6a510f75fd42341bf12a99909c704915362710954337e56d6ce942e",
+          "notices/syn-3.0.10/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/syn-3.0.10/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/tempfile-3.27.0/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/tempfile-3.27.0/LICENSE-MIT": "8b427f5bc501764575e52ba4f9d95673cf8f6d80a86d0d06599852e1a9a20a36",
+          "notices/time-0.3.55/LICENSE-Apache": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "notices/time-0.3.55/LICENSE-MIT": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc",
+          "notices/time-core-0.1.9/LICENSE-Apache": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "notices/time-core-0.1.9/LICENSE-MIT": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc",
+          "notices/typenum-1.20.1/LICENSE": "db11fec9946737df39ca3898d9cd8c10ec6f6c3a884a6802b0ad0b81b4e8f23a",
+          "notices/typenum-1.20.1/LICENSE-APACHE": "516b24e051bf5630880ebbd55c40a25ce9552ebaf8970a53e8976eb70e522406",
+          "notices/typenum-1.20.1/LICENSE-MIT": "a825bd853ab71619a4923d7b4311221427848070ff44d990da39b0b274c1683f",
+          "notices/unicode-ident-1.0.27/LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "notices/unicode-ident-1.0.27/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "notices/unicode-ident-1.0.27/LICENSE-UNICODE": "f7db81051789b729fea528a63ec4c938fdcb93d9d61d97dc8cc2e9df6d47f2a1",
+          "notices/uuid-1.29.3/LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "notices/uuid-1.29.3/LICENSE-MIT": "436bc5a105d8e57dcd8778730f3754f7bf39c14d2f530e4cde4bd2d17a83ec3d",
+          "notices/vcpkg-0.2.15/LICENSE-APACHE": "60c93a31f490375aadf64098b75f10715010379541021e00261045d7800611d3",
+          "notices/vcpkg-0.2.15/LICENSE-MIT": "016d20f335060a70e79d9fcf8dfaa6201114d65d592211f4bdfb8ae9ca2bc1dc",
+          "notices/zmij-1.0.23/LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      },
+      "id": 17271216667,
+      "name": "unsigned-linux-rust-1",
+      "size_in_bytes": 3937386
+    },
+    {
+      "digest": "sha256:232ca585acb7eaf04bed8735816eb7d887532ccd8bc6472d0fbcf10e5a7b5b36",
+      "entries": {
+        "4ca084c00acc52113625ffcb136af2371bf345c8783ee3fec750eaf5ce04eeeb.json": "4ca084c00acc52113625ffcb136af2371bf345c8783ee3fec750eaf5ce04eeeb",
+        "6b3d1f89636df1506cd9d69d94082a32f47376f198cb31bc25316ee065c7b832.json": "6b3d1f89636df1506cd9d69d94082a32f47376f198cb31bc25316ee065c7b832",
+        "de256e9d2d591d38b90e42bd030a5a8a7189c3d6c1624eca709d3b7feb09d8ed.json": "de256e9d2d591d38b90e42bd030a5a8a7189c3d6c1624eca709d3b7feb09d8ed"
+      },
+      "id": 17271186220,
+      "name": "evidence-web-1",
+      "size_in_bytes": 4615
+    },
+    {
+      "digest": "sha256:8bd33fe94d5b722402aeb0814eb468b4564e3cbbd5d4d7c8ae1ced31b0b3b0d2",
+      "entries": {
+        "ba0beeb0d38b6dd0b8fc7b7058aad163af431b400391ae9e131b8c8c4d9c95bc.json": "ba0beeb0d38b6dd0b8fc7b7058aad163af431b400391ae9e131b8c8c4d9c95bc"
+      },
+      "id": 17270694582,
+      "name": "evidence-services-1",
+      "size_in_bytes": 4222
+    },
+    {
+      "digest": "sha256:2777458e7825cfc1156ac4d3b6fae531dfcc93887c6ca1f3b841b9f7b1c1bd66",
+      "entries": {
+        "a960dd5297eda16ffad281998960aa8a550db1130fa9dbe7fd6e6fdbb23ca7af.json": "a960dd5297eda16ffad281998960aa8a550db1130fa9dbe7fd6e6fdbb23ca7af"
+      },
+      "id": 17270262348,
+      "name": "evidence-mac-1",
+      "size_in_bytes": 3057
+    }
+  ],
+  "base": "fd4e1fcf1cb9074270fff9e1212dea0a56473bf3",
+  "commit": "a16856cfd7b321a6666f3f07382a163b0b0ad2df",
+  "conclusion": "success",
+  "id": 50396689575,
+  "jobs": [
+    {
+      "completed_at": "2026-12-18T21:57:15Z",
+      "conclusion": "success",
+      "id": 155488396349,
+      "name": "contracts",
+      "seconds": 26.0,
+      "started_at": "2026-12-18T21:56:49Z"
+    },
+    {
+      "cache": "miss",
+      "commands": [
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 26484736,
+          "seconds": 0.667
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-web",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 13430784,
+          "seconds": 0.07
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-web",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 7,
+          "sampled_link_rss": 331128832,
+          "sampled_tree_rss": 1493561344,
+          "seconds": 19.354
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-web"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 3,
+          "sampled_link_rss": 332398592,
+          "sampled_tree_rss": 1179340800,
+          "seconds": 19.446
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "extra": {},
+          "installed_bytes": 624081033,
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 439300096,
+          "seconds": 7.864
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 4,
+          "sampled_link_rss": 109846528,
+          "sampled_tree_rss": 1521516544,
+          "seconds": 34.869
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "apps/web",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 1586307072,
+          "seconds": 18.301
+        },
+        {
+          "actual": 0,
+          "command": [
+            "node",
+            "apps/web/test/raster.mjs"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 1163550720,
+          "seconds": 1.411
+        }
+      ],
+      "completed_at": "2026-12-18T21:59:31Z",
+      "conclusion": "success",
+      "id": 155488648808,
+      "name": "checks (web, ubuntu-24.04, web)",
+      "seconds": 134.0,
+      "started_at": "2026-12-18T21:57:17Z"
+    },
+    {
+      "cache": "miss",
+      "commands": [
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 26742784,
+          "seconds": 0.453
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/audit.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 154636288,
+          "seconds": 1.195
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 113180672,
+          "seconds": 0.205
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 7,
+          "sampled_link_rss": 336199680,
+          "sampled_tree_rss": 1203101696,
+          "seconds": 27.076
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-core",
+            "-p",
+            "formola-protocol",
+            "-p",
+            "formola-store",
+            "-p",
+            "formola-cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 16,
+          "sampled_link_rss": 388960256,
+          "sampled_tree_rss": 1369276416,
+          "seconds": 18.441
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli",
+            "-p",
+            "formola-store",
+            "--bin",
+            "formola",
+            "--example",
+            "independent"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 1,
+          "sampled_link_rss": 224657408,
+          "sampled_tree_rss": 452968448,
+          "seconds": 0.696
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tests/headless.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 37867520,
+          "seconds": 7.237
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tests/qualification.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 31932416,
+          "seconds": 0.271
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tests/stress.py",
+            "--debug"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 97394688,
+          "seconds": 5.216
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/package.py",
+            "cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 5,
+          "sampled_link_rss": 87670784,
+          "sampled_tree_rss": 1278488576,
+          "seconds": 69.932
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/package.py",
+            "self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 4,
+          "sampled_link_rss": 104058880,
+          "sampled_tree_rss": 1411555328,
+          "seconds": 58.151
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-powers",
+            "-p",
+            "formola-github",
+            "-p",
+            "formola-cli",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 113008640,
+          "seconds": 0.137
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "-p",
+            "formola-github",
+            "-p",
+            "formola-cli",
+            "--features",
+            "formola-powers/remote,formola-cli/powers,formola-github/https",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 4,
+          "sampled_link_rss": 109891584,
+          "sampled_tree_rss": 1195188224,
+          "seconds": 26.238
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "contracts/machine/v1/check.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 20226048,
+          "seconds": 0.123
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-github",
+            "--features",
+            "https"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 5,
+          "sampled_link_rss": 335425536,
+          "sampled_tree_rss": 1187467264,
+          "seconds": 32.282
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli",
+            "--features",
+            "powers"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 1,
+          "sampled_link_rss": 204689408,
+          "sampled_tree_rss": 1009033216,
+          "seconds": 4.998
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "--example",
+            "discovery"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 1,
+          "sampled_link_rss": 246444032,
+          "sampled_tree_rss": 616226816,
+          "seconds": 1.925
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "contracts/extensions/probes",
+          "expected": 0,
+          "extra": {},
+          "installed_bytes": 15780119,
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 130371584,
+          "seconds": 1.757
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "contracts/extensions/check_mcp.py",
+            "@target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 52527104,
+          "seconds": 0.411
+        },
+        {
+          "actual": 42,
+          "command": [
+            "python3",
+            "contracts/extensions/check_mcp.py",
+            "@target/debug/formola",
+            "--broken"
+          ],
+          "cwd": ".",
+          "expected": 42,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 55128064,
+          "seconds": 0.374
+        },
+        {
+          "actual": 0,
+          "command": [
+            "node",
+            "contracts/extensions/probes/check_mcp.mjs",
+            "@target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 78295040,
+          "seconds": 0.137
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "contracts/extensions/probes/controller.py",
+            "@target/debug/formola"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 40603648,
+          "seconds": 0.613
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-powers",
+            "--features",
+            "remote",
+            "--",
+            "--include-ignored"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {
+            "FORMOLA_TEST_BRIDGE": "@target/debug/examples/discovery"
+          },
+          "link_samples": 4,
+          "sampled_link_rss": 296497152,
+          "sampled_tree_rss": 883007488,
+          "seconds": 7.654
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-publication",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 1462272,
+          "seconds": 0.066
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-publication",
+            "--features",
+            "https",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 925163520,
+          "seconds": 4.279
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-publication",
+            "--features",
+            "https"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 6,
+          "sampled_link_rss": 589348864,
+          "sampled_tree_rss": 1169633280,
+          "seconds": 2.558
+        }
+      ],
+      "completed_at": "2026-12-18T22:02:24Z",
+      "conclusion": "success",
+      "id": 155488648831,
+      "name": "checks (rust, ubuntu-24.04, native-powers-publication-client-self-host)",
+      "seconds": 307.0,
+      "started_at": "2026-12-18T21:57:17Z"
+    },
+    {
+      "cache": "miss",
+      "commands": [
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 31637504,
+          "seconds": 0.403
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-cli"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 3,
+          "sampled_link_rss": 136298496,
+          "sampled_tree_rss": 984104960,
+          "seconds": 10.414
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tests/native.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 1,
+          "sampled_link_rss": 130416640,
+          "sampled_tree_rss": 658571264,
+          "seconds": 17.147
+        }
+      ],
+      "completed_at": "2026-12-18T21:58:07Z",
+      "conclusion": "success",
+      "id": 155488648881,
+      "name": "checks (mac, macos-15, mac)",
+      "seconds": 50.0,
+      "started_at": "2026-12-18T21:57:17Z"
+    },
+    {
+      "cache": "miss",
+      "commands": [
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "tools/check.py",
+            "--graph"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 45977600,
+          "seconds": 0.816
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-self-host",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 11485184,
+          "seconds": 0.106
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-self-host",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 8,
+          "sampled_link_rss": 105082880,
+          "sampled_tree_rss": 1435074560,
+          "seconds": 32.01
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 3,
+          "sampled_link_rss": 202727424,
+          "sampled_tree_rss": 1306669056,
+          "seconds": 20.826
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 6569984,
+          "seconds": 0.108
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "services/self-host/probe.py",
+            "@target/debug/formola-self-host"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 31416320,
+          "seconds": 0.216
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "services/capacity.py"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 5976064,
+          "seconds": 0.021
+        },
+        {
+          "actual": 0,
+          "command": [
+            "bash",
+            "services/build-policy.sh"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 9,
+          "sampled_link_rss": 109727744,
+          "sampled_tree_rss": 1240383488,
+          "seconds": 27.887
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "installed_bytes": 834141240,
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 527065088,
+          "seconds": 13.32
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 551817216,
+          "seconds": 2.533
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 243920896,
+          "seconds": 1.734
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 388018176,
+          "seconds": 1.07
+        },
+        {
+          "actual": 0,
+          "bundle_gzip": 104063,
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 501870592,
+          "seconds": 1.393
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/accounts",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 208404480,
+          "seconds": 0.644
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('accounts')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 131518464,
+          "seconds": 0.678
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "installed_bytes": 834141243,
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 1089294336,
+          "seconds": 7.667
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 554577920,
+          "seconds": 2.533
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 249507840,
+          "seconds": 1.693
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 383807488,
+          "seconds": 1.089
+        },
+        {
+          "actual": 0,
+          "bundle_gzip": 99917,
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 483856384,
+          "seconds": 1.427
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/publication",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 205582336,
+          "seconds": 0.649
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('publication')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 131190784,
+          "seconds": 0.686
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "ci",
+            "--ignore-scripts"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "installed_bytes": 834141237,
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 1081802752,
+          "seconds": 7.601
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "types"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 570347520,
+          "seconds": 2.619
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "check"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 231968768,
+          "seconds": 1.618
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "test"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 385929216,
+          "seconds": 1.069
+        },
+        {
+          "actual": 0,
+          "bundle_gzip": 218706,
+          "command": [
+            "npm",
+            "run",
+            "build"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 460181504,
+          "seconds": 1.494
+        },
+        {
+          "actual": 0,
+          "command": [
+            "npm",
+            "run",
+            "dry"
+          ],
+          "cwd": "services/relay",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 213258240,
+          "seconds": 0.706
+        },
+        {
+          "actual": 0,
+          "command": [
+            "python3",
+            "-c",
+            "import verify; verify.audit('relay')"
+          ],
+          "cwd": "services",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 131698688,
+          "seconds": 0.655
+        },
+        {
+          "actual": 0,
+          "command": [
+            "services/relay/node_modules/.bin/biome",
+            "ci",
+            "--config-path=services/relay/biome.json",
+            "services/boundary.ts",
+            "services/host-schema.ts"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 18100224,
+          "seconds": 0.069
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "build",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "-p",
+            "formola-publication",
+            "--features",
+            "formola-publication/https",
+            "--example",
+            "account_fixture",
+            "--example",
+            "hosted_fixture"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 37,
+          "sampled_link_rss": 595615744,
+          "sampled_tree_rss": 1565409280,
+          "seconds": 113.178
+        },
+        {
+          "actual": 0,
+          "command": [
+            "node",
+            "services/relay/integration.mjs",
+            "--account-fixture",
+            "@target/debug/examples/account_fixture",
+            "--account-pairing"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 413003776,
+          "seconds": 8.655
+        },
+        {
+          "actual": 0,
+          "command": [
+            "node",
+            "services/relay/integration.mjs",
+            "--publication-fixture"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 374161408,
+          "seconds": 2.559
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "fmt",
+            "-p",
+            "formola-sync",
+            "--",
+            "--check"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 114356224,
+          "seconds": 0.142
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "clippy",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--all-targets",
+            "--no-deps",
+            "--",
+            "-D",
+            "warnings"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 7,
+          "sampled_link_rss": 146186240,
+          "sampled_tree_rss": 1246826496,
+          "seconds": 71.412
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "test",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--",
+            "--include-ignored"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {
+            "FORMOLA_SELF_HOST": "@target/debug/formola-self-host"
+          },
+          "link_samples": 15,
+          "sampled_link_rss": 599572480,
+          "sampled_tree_rss": 1425768448,
+          "seconds": 20.274
+        },
+        {
+          "actual": 0,
+          "command": [
+            "cargo",
+            "run",
+            "--locked",
+            "-p",
+            "formola-sync",
+            "--example",
+            "age_vectors",
+            "--",
+            "@age-testkit"
+          ],
+          "cwd": ".",
+          "expected": 0,
+          "extra": {},
+          "link_samples": 0,
+          "sampled_link_rss": 0,
+          "sampled_tree_rss": 55054336,
+          "seconds": 0.278
+        }
+      ],
+      "completed_at": "2026-12-18T22:03:44Z",
+      "conclusion": "success",
+      "id": 155488648955,
+      "name": "checks (services, ubuntu-24.04, accounts-publication-relay-sync)",
+      "seconds": 387.0,
+      "started_at": "2026-12-18T21:57:17Z"
+    },
+    {
+      "completed_at": "2026-12-18T22:03:54Z",
+      "conclusion": "success",
+      "id": 155492284181,
+      "name": "required",
+      "seconds": 7.0,
+      "started_at": "2026-12-18T22:03:47Z"
+    }
+  ]
+}
