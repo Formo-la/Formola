@@ -10,6 +10,13 @@ Start with the behavior at risk and the fastest way to disprove the claim. Keep 
 | QA-04 D, CI owner | Make clean runs reproducible. Cache only replaceable inputs so a hit cannot certify correctness. | M matched key, tool versions, restore cost and clean rerun evidence. H inspect isolation and invalidation. |
 | QA-05 B, interface owner | Check published behavior in both directions before changing a contract. A compatible shape can still change meaning. | M prior and current fixtures, consumer and migration tests. H contract diff and transition or rollback plan. |
 | QA-06 B, performance owner | Price the whole user journey and ordinary development. Compare equivalent runs and separate proposals from measurements to avoid fictitious improvements. | M raw samples and environment manifest against active budgets. H review tradeoffs, regression diagnosis and changes to thresholds. |
+| QA-07 B, boundary owners | Before adopting a host or automation boundary, prove conformance through independent consumers and a deliberately failing case. Graph checks alone cannot detect copied behavior. | M demonstrate the intended failure on an invalid edge and a divergent outcome, then rerun the valid cases. H trace both implementations to the semantic authority and compare equivalent user journeys. |
+
+## Prove a boundary
+
+Use data fixtures with stable version, initial state, principal, intent, expected decision, observable effects and forbidden effects. Cover the supported compatibility window, competing updates, expiry, denial, cancellation and missing receipts. Include one consumer outside the primary shell. Require an invalid example to fail for the intended reason. Verify the failure reaches the aggregate result. Inspect resolved build and runtime closures separately, including conditional and generated edges. A clean dependency graph cannot prove a second policy is absent inside a permitted module. Review the implementation of each decision and the provenance of each result.
+
+For a new presentation foundation, compare the same task, build mode, workload, host and measurement endpoints. Record tooling, samples and failures. A simulated renderer cannot prove platform input behavior or assistive access. Require direct host checks before support claims. Keep an unavailable target pending rather than ranking unlike evidence.
 
 ## Route feedback
 

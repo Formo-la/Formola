@@ -17,6 +17,8 @@ Use Git worktrees and the existing review queue. Build outputs and mutable test 
 
 On interruption mark ownership paused. Inventory tracked changes, staged changes and untracked paths. Preserve them in place and record a safe checkpoint with the owner. Never reset, prune, clean or force an occupied tree. Use a fresh checkout to reconstruct from the last confirmed commit. Recover remaining work by reviewed patch after ownership transfers. Check for duplicate external effects. Release reservations after review.
 
+For a shared contract, assign a single schema and fixture owner, separate production and independent consumer responsibilities, and name the integration owner for migrations and pins. A failing consumer reports the exact input version, expected and observed decisions, permitted side effects and receipt status. Preserve denied and uncertain outcomes. Route contradictory expectations to the rule owner before combining changes.
+
 A handoff contains purpose, revision, paths, contract changes, commands and observations, remaining uncertainty, pending effects and next owner. A reviewer should be able to reproduce a failure without the previous chat.
 
 ## Pin a snapshot

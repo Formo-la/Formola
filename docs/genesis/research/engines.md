@@ -2,6 +2,8 @@
 
 ## ENG-01 (D) · Formola engine and adapters
 
+The updated [authority map](../architecture.md) and [consumer tests](../fixtures.md) make ownership binding under ARC-01 and ARC-06. ENG-01 covers the reuse decision. No renderer selection changes this boundary.
+
 Use a small Rust domain over the local transactional store. Reuse storage and protocol components directly. Keep tracker implementations out of the dependency graph. Both leading candidates expose real Rust APIs. Their existing semantics conflict with the conditional edit contract. Their current packaging also fails the minimal build requirement.
 
 | Option | Valuable work already done | Cost to meet the contract | Recommendation |

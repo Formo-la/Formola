@@ -15,7 +15,7 @@ Use issue language across the Mac, web, terminal, docs and commands. Preserve th
 | People | Assignee, Unassigned, Assign to me. Mine uses the person linked to this device. A display name or initials cannot verify who holds a device. Owner and Member describe devices. |
 | Time | Due opens the date picker. Show Tomorrow or 2 days late. Offer the full calendar date. Move to cycle. Show Cycle 1 with dates only after enabling Cycles. |
 | Document | Plan contains ordered sub-issues. "1 of 3 planned done" counts completed lines. Discussion contains comments, replies, reactions and recorded changes. A mention alone promises no notification. |
-| Selection | Status, Priority, Start work, Agent, Share. Use Set status as the command. Keep GitHub, Agents, Plugins and Public API under Powers. The Public API runs locally. |
+| Selection | Status, Priority, Start work, Agent, Share. Use Set status as the command. Keep GitHub, Agents, Plugins and Public API under Powers. The Public API starts locally. Name an active Online session explicitly. |
 | Transfer | Copy link for a workspace member. Publish a read-only copy for anyone with its link. Use "encrypted" for a verified sync path. Do not attach it to a local issue, clipboard or export. |
 
 M compare the six values, filters, menu and operation labels across clients. H follow [Core](design.md) from capture to a merged pull request. Check that one can distinguish a status change from an assertion that work passed review.
@@ -178,8 +178,8 @@ On the grant show the configured executable and arguments, device, folder, separ
 
 | State | Required presentation |
 | --- | --- |
-| Proposed | "Run on COR-128?" Show the exact choices. "Read this issue and its plan", "Post progress to Discussion", "Open a draft pull request in formola/desktop", "Set status to In review". Preview the allowed GitHub fields and audience before granting. |
-| Authorized | Show selected operations only, exact expiry and "You can stop the session. Its grant ends within 30 minutes." A preauthorized request needs no duplicate prompt. Ask separately for changes to Title, Description or Plan, a merge or a different target. Deny unsupported actions. |
+| Proposed | "Run on COR-128?" Show the exact choices. "Read this issue and its plan", "Post up to 3 progress comments to Discussion", "Open a draft pull request in formola/desktop", "Set status to In review". Preview the allowed GitHub fields and audience before granting. |
+| Authorized | Show selected operations only, their limits, exact expiry and "You can stop the session. Its grant ends within 30 minutes." A preauthorized request needs no duplicate prompt. Ask separately for changes to Title, Description or Plan, a merge or a different target. Deny unsupported actions. |
 | Accepted / running | "Queued for COR-128." Then "Working on COR-128" only on observed start. Show Stop and the live activity log. Distinguish the command's report from confirmed effects. |
 | Correction before dispatch | "Use the selected line only." Show the narrower preview, invalidate the incompatible grant and keep the change local to this request. |
 | Change confirmed | "Posted 1 progress comment to Discussion." Show its actor and affected issue. Only a fresh read warrants "Checked the comment on COR-128." |
@@ -190,3 +190,18 @@ On the grant show the configured executable and arguments, device, folder, separ
 In Share, Connect an assistant shows the local command `formola assistant --stdio`. "Allow this assistant to read COR-128 and suggest changes? Review each edit before applying it." Identify the calling tool and its possible onward access. An assistant gets no implicit write grant. Plugins start with "No plugins installed." Review each local installation and grant separately.
 
 M exercise refusal with zero dispatch, changed commands, expiry while queued, partial progress, process escape assumptions, lost receipts and a concurrent edit. H identify what left the device, which tool could send it onward, what Stop preserved and what was actually checked without reading logs.
+
+### Authorize machine access
+
+Use [MA-02](access.md) for the terminal controller and any matching shell controls. In both previews show the bound workspace, key, issue UUID and current revision from [the Core transcript](contract.md). Keep service, issue and recipient names visible before approval. Substitute only verified values. Show minutes left and an absolute local time with zone. Keep Stop reachable by keyboard. Show payload text as quoted data. Identify a proposed instruction as a proposal.
+
+| Evidence | Example for a synthetic session |
+| --- | --- |
+| Read-only preview | “Allow Test device to read the title of COR-128 for 15 minutes? It can keep a copy.” Show the actual title. Offer Allow read and Cancel. |
+| Additional permission selected | “Test device will also see In progress. It can move this issue to In review once and add up to 3 comments. Members can see these changes after sync. Public updates and GitHub posts from these changes require separate review.” Offer Allow these actions and Cancel. |
+| Peer cannot reach the device | “Device unavailable. Nothing queued.” Never infer the result of an earlier request. |
+| Lost reply | “The status change may have been saved. Check the receipt before trying again.” Offer Check status locally. |
+| Verified commit followed by Stop | “Access stopped. COR-128 moved to In review on this device.” Show sync state separately. |
+| Grant closed with an unresolved effect | “Access ended. The last change is unconfirmed.” Keep the operation reference available locally. |
+
+For appearance use [UX-09](design.md) wording. With forced contrast or larger text, explain any constrained choice where it is set. Preserve warning text and the safe action. Never represent a local preference change as an issue save.

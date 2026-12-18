@@ -1,10 +1,14 @@
 # Genesis record
 
-The original research was completed on 13 December 2026 under the Bible 1.0.0. The historical baseline is preserved at the original tag `bible-v1.0.0`. On 14 December, publication of the documentation and the repository split were authorized separately. Formola now owns this profile. The [adoption record](../../governance/README.md) now pins the shared Bible 3.0.0. This supersedes the original profile location in section 21.
+The original research was completed on 13 December 2026 under the Bible 1.0.0. The historical baseline is preserved at the original tag `bible-v1.0.0`. On 14 December, publication of the documentation and the repository split were authorized separately. Formola now owns this profile. The [adoption record](../../governance/README.md) now pins the shared Bible 4.0.0. This supersedes the original profile location in section 21.
 
 The initial requirement map separated doctrine, product constraints, evidence questions and later implementation. Both repositories were empty when research started. The first edition was a local documentation commit in the Bible repository. The source brief remains outside both repositories.
 
 Research covered source and license inspection, isolated feasibility checks, design comparisons, decisions and work specifications. The publication step covers documentation only. Product implementation, production dependency installation, account or domain acquisition, paid provisioning and deployment remain outside this scope. A snippet labeled as research or a future command supplies no implementation evidence.
+
+## Apply the foundation amendment
+
+Genesis 3.0.0, 18 December 2026, continues from `genesis-v2.0.0` at `82a08dc82ec638b838dddecf5dd498f97d22e4a7` and `bible-v3.0.0` at `1ff63415cb400028ac2e430320c35fd1f935be5d`. The private upstream heads matched those tags at intake. The [foundation record](foundation.md) governs the new review, decisions and delivery. The previous edition's trace, design findings and experiment limits below remain dated evidence. Current rule links use the adopted snapshot. Consult the original tags for earlier bytes.
 
 ## Follow the approved experience
 
@@ -46,7 +50,7 @@ B denotes a binding input. D is a decision made here. P marks a preference, tria
 | 4 | B · local, all clients, separate native processes, direct library, Effect and agent neutrality. D · Rust for systems work and Cloudflare for hosted delivery | [Authority and boundaries](architecture.md), [decision records](decisions.md) and F gates W0 to W13 |
 | 5 | B · approved experience and native behavior | [UX-01 to UX-07](design.md), [brand](brand.md), [Core](fixtures.md). Compare selection, windows and status marks on real targets. |
 | 6a | B · editing, exclusions, translation, short communication, docs and change reports | [WR-01 to WR-06](../../governance/snapshot/chapters/language.md), [COPY-01 to COPY-04](language.md), source dispositions |
-| 6b | B · human controls, visual constraints, agent proposals, recovery, truthful delivery | [UI-01 to UI-07 and AI-01 to AI-03](../../governance/snapshot/chapters/interaction.md). F scenario, lint and assistive checks |
+| 6b | B · human controls, visual constraints, agent proposals, recovery, truthful delivery | [UI-01 to UI-10 and AI-01 to AI-03](../../governance/snapshot/chapters/interaction.md). F scenario, lint and assistive checks |
 | 7 | B · distinct library, CLI, TUI, native, web, third-party and hosted roles | [Process map and priorities](architecture.md), local contract and surface matrix |
 | 8 | B · inspect mandatory and competing foundations before custom work | Matrices in responsibility table, [SE-06](../../governance/snapshot/chapters/engineering.md). F license verification on locked graph |
 | 9 | B · primary evidence, dates, experiments and uncertainty | Distributed register above, limits below and [release gates](decisions.md) |
@@ -59,11 +63,11 @@ B denotes a binding input. D is a decision made here. P marks a preference, tria
 | 16 | B · optional Powers and GitHub writes | [EXT-01 to EXT-03](extensions.md). Compare denied, delayed and duplicate device observations. No core dependency. |
 | 17 | B · no analytics or diagnostic send | [OBS-01](extensions.md) and [privacy](../../governance/snapshot/chapters/privacy.md). Verify absence and distinguish necessary operations. |
 | 18 | B · small total cost. P · numerical targets | [PERF-01 to PERF-06](budgets.md), RS-04 and RS-05. F baselines |
-| 19 | B · short trustworthy CI with meaningful tests | [QA-01 to QA-06](../../governance/snapshot/chapters/validation.md), budget lanes and enforcement below |
+| 19 | B · short trustworthy CI with meaningful tests | [QA-01 to QA-07](../../governance/snapshot/chapters/validation.md), budget lanes and enforcement below |
 | 20 | B · collaborative control and recovery | [AG-01 to AG-04](../../governance/snapshot/chapters/agents.md), ownership above, future W0 |
 | 21 | B · independent reusable repository, authority, adoption and rule identity | [Entry](../../governance/snapshot/README.md), [Bible agent path](../../governance/snapshot/AGENTS.md), GOV-01 and GOV-02, PIN-01 and PIN-02, [Formola onboarding](../../AGENTS.md) |
 | 22 | D · alternatives, risks and reversal | [27 decisions](decisions.md), including amended records. Recheck evidence per gate. |
-| 23 | F · independent delivery | [W0 to W13](work.md), gate C first. Validate assignments and shared fixtures. |
+| 23 | F · independent delivery | [W0 to W13](work.md), A and B before the first joined proof at C. Require R before shell work. Validate assignments and shared fixtures. |
 | 24 | B · extraction, inspection, parallel research, synthesis, challenge, correction and handoff | Scope, ownership and reviews here. Original research, repository split and design reconciliation |
 | 25 | B · complete versionable package, no product | Reading map, coverage, package audit and handoff. F product acceptance remains open |
 

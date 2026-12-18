@@ -4,6 +4,8 @@ Use this register with the [Genesis record](genesis.md), [decision log](decision
 
 Each row records a specification decision applied or retained in this edition. The corresponding source row establishes intent. The linked rule and its evidence establish the selected mechanism and limits. BIB rows target the upstream Bible at the adopted revision, linked through its exact offline copy. Other rows target Formola. The last column assigns future acceptance to a package. No entry implies that a product test passed. Canvas changes are pending throughout, including where a binding rule already covers the case.
 
+The [foundation amendment](foundation.md) extends these dispositions. Keep all original IDs and review the linked decisions under the current profile.
+
 ## Read the evidence
 
 - Model decisions use [allocation and data research](research/model.md), [storage, URL and platform evidence](research/platform.md) and [Core vectors](fixtures.md). Reuse and positioning use [ENG-01 and ENG-02](research/engines.md).
@@ -85,9 +87,9 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | G-01 | [EXT-02](extensions.md) | Launch a configured local tool on an issue or selection, using a separate branch. | W10 · Observe log, Stop and 30-minute ceiling. Reconcile effects after interruption. |
 | G-02 | [EXT-02](extensions.md) | Disclose command, execution location, ambient rights and unknown onward use. | W10 · Replace executable or arguments and reject the old grant. |
 | G-03 | [API-05](contract.md) | One explicit grant lists mediated operations. Further effects need new authority. | W10 · Allow the approved draft once, deny expanded scope and verify actual head and result. |
-| G-04 | [EXT-01](extensions.md) | Local assistant bridge replaces the hosted reading URL. | W10 · Reject wider reads. Review proposed edits individually. No public listener. |
+| G-04 | [EXT-01](extensions.md) | Local assistant bridge replaces the hosted reading URL. | W10 · Reject wider reads. Review proposed edits individually. No public listener. MA-03 is a separate private route. |
 | G-05 | [EXT-01](extensions.md) | Plugins start absent and require explicit install and grant. | W10 · Disable and remove plugin. Check that existing issues still open. |
-| G-06 | [API-05](contract.md) | Public API uses the local v2 contract under API-01 and API-04 with separate opt-in exposure. | W3 · Compare embedded and pipe consumers. Refuse unsupported sessions and credentials. |
+| G-06 | [API-05](contract.md) | Public API uses the local v2 contract under API-01 and API-04 with separate opt-in exposure. | W3 · Compare embedded and pipe consumers. W10 · Verify [MA-01 to MA-04](access.md) without forwarding a privileged client. |
 | G-07 | [DATA-04](storage.md) | Define Markdown and AI clipboard projections as explicit exports. | W3 · Compare included fields and verify secrets, private URLs and unchosen records stay out. |
 
 ## H · Accounts and sync
@@ -146,7 +148,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 
 | Audit | Rule | Decision and evidence | Acceptance owner and check |
 | --- | --- | --- | --- |
-| M-01 | [UX-02](design.md) | Dark reference, black floor and flat raised levels. | W5 · Compare surfaces in default and increased contrast with no blur or texture. |
+| M-01 | [UX-02](design.md) | Dark reference, black floor and flat raised levels. Apply UX-08 and UX-09 for platform mapping, accessibility and reset. | W5 · Compare surfaces in default and increased contrast with no blur or texture. |
 | M-02 | [SUR-04](research/interfaces.md) | Ship Inter, Geist Mono and Instrument Serif subject to font rights. | W11 · Audit actual glyph coverage, fallback, notices and compressed totals. |
 | M-03 | [UX-02](design.md) | Separate a selected ring from focus. | W5 · Verify keyboard focus remains visible on a selected row in forced colors. |
 | M-04 | [UX-02](design.md) | Adopt rounded panels under UI-05 for grouping. | W5 · Check each radius against the token list and identify duplicate nested containers. |
@@ -190,7 +192,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | --- | --- | --- | --- |
 | Q-01 | [UX-06](design.md) | Use Core with COR-128 and simulated #482. Keep Community hall for regression. | W0 · Recount open, Mine, Urgent, plan and Done after the manual override. |
 | Q-02 | [UX-06](design.md) | Offer a labeled, removable sample only by request. | W5 · Rename alone cannot enable sync or publish. Verify removal and no startup injection. |
-| Q-03 | [UX-06](design.md) | Retain the wider verification matrix beyond the boards. | W11 · Capture all widths, zoom, assistive output, mixed direction and contrast modes. |
+| Q-03 | [UX-06](design.md) | Retain the wider verification matrix beyond the boards and [gate R](research/comparison.md) on each host. | W11 · Capture all widths, zoom, assistive output, mixed direction and contrast modes. |
 | Q-04 | [F-01](README.md) | Record experience authority, edition and decision amendments. | W0 · Verify immutable tag, profile links, pin, coverage and outstanding canvas list. |
 
 ## T · Technical implications
@@ -212,7 +214,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | T-13 | [ARC-04](architecture.md) | Hold a registered shortcut in the resident app, no idle helper. PL1. | W5 · Test sleep, collision, disable and last-window resource use under PERF-03. |
 | T-14 | [UX-04](design.md) | Fixed path plus opaque client fragment under PL2. | W7 · Inspect logs and redirect attempts. Never turn a private reference into a bearer credential. |
 | T-15 | [HOST-02](hosting.md) | Same provider-neutral contract across self-host and Cloudflare. See H11. | W9 · Run restore, removal, quota and unsupported-version fixtures without provider bindings. |
-| T-16 | [EXT-01](extensions.md) | Local stdio MCP with narrow, revocable proposal access. EXT3 and Power research. | W10 · Change issue scope under an open session. Deny stale writes and verify no hosted token URL. |
+| T-16 | [EXT-01](extensions.md) | Local stdio MCP with narrow, revocable proposal access. EXT3 and Power research. | W10 · Test [OpenCode and a second client](research/opencode.md). Change issue scope under an open session. Deny stale writes and verify no hosted token URL. |
 | T-17 | [API-06](contract.md) | Transactional status totals plus bounded authorized filtered scans. SDB1. | W3 · Compare a full recomputation on deletion, permission change, stale cursor and restore. |
 | T-18 | [DATA-08](storage.md) | Independent person UUID and device leaves. SY-06 governs trusted binding. | W8 · Match two identical display names, revoke one device and preserve attribution. |
 | T-19 | [DATA-08](storage.md) | Distinguish owner policy and encrypted workspace records from device-local choices under PRIV-01. | W2 · Reject member policy writes, reconcile owner revisions and scan exports for grants. |
@@ -240,19 +242,19 @@ Part II section 7 is a dependency order for integration. Research and drafts pro
 | 03 · [Replication](replication.md) | SY-01 to SY-08, observed fields, control and recovery | H and I rows. W8 verify restore and removal. |
 | 04 · [Hosting](hosting.md) | HOST-01 to HOST-09, account, relay, publisher and cost | H and J rows. W9, W12 and W13 verify authority and metering. |
 | 05 · [Extensions](extensions.md) | EXT-01 to EXT-03 and OBS-01 | F, G and P rows. W10 verify denied and interrupted effects. |
-| 06 · [Design](design.md) | UX-01 to UX-07, surfaces, keys and tokens | C to E and K to N rows. W4, W5 and W7 test input and recovery. |
+| 06 · [Design](design.md) | UX-01 to UX-09, surfaces, keys and tokens | C to E and K to N rows. W4, W5 and W7 test input and recovery. |
 | 07 · [Words](language.md) | COPY-01 to COPY-04, disclosures and failure states | I and P rows. W11 compare receipts with words. |
 | 08 · [Profile](README.md) | F-01 to F-06 and defaults | A rows. W0 verify scope and pin. |
-| 09 · [Architecture](architecture.md) | ARC-01 to ARC-05 and trust map | T rows. W5 and W9 inspect processes and service boundaries. |
+| 09 · [Architecture](architecture.md) | ARC-01 to ARC-06 and trust map | T rows. W5 and W9 inspect processes and service boundaries. |
 | 10 · [Budgets](budgets.md) | PERF-01 to PERF-06 | N and O rows. W11 measure each distribution. |
-| 11 · [Decisions](decisions.md) | 01 to 12 reviewed, 13 to 27 added | Q-04. W0 use amended records. |
+| 11 · [Decisions](decisions.md) | 01 to 27 retained, 28 to 33 added | Q-04. W0 use amended records. |
 | 12 · [Briefs](work.md) | W0 to W13, staged dependencies | Q-04. Integration owner checks gate C can run offline. |
 | 13 · [Genesis](genesis.md) | Experience authority and original trace | Q-04. W11 compare approved canvas revision. |
 | 14 · [Research](research/interfaces.md) | SUR, ENG, PL, MD, RP and Power evidence | T rows. W11 recheck mutable upstream assumptions. |
 | 15 · [Brand](brand.md) | BR-01 to BR-03 | M and O rows. W5 and W11 verify placements and audience. |
 | 16 · [Claims](claims.md) | CLM-01 and sentence gates | O-02. W11 hold unlisted claims until actual site inventory. |
 | 17 · [Study](study.html) | Historical only | C-01 and Q-01. W5 excludes it as current direction. |
-| 18 · [Root](../../README.md), [instructions](../../AGENTS.md), [pin](../../governance/README.md) | PIN-02 and Genesis 2.0.0 | BIB rows. W0 rerun offline digest and origin comparison. |
+| 18 · [Root](../../README.md), [instructions](../../AGENTS.md), [pin](../../governance/README.md) | PIN-02 and Genesis 3.0.0 | BIB rows. W0 rerun offline digest and origin comparison. |
 
 ## Finish the canvas
 

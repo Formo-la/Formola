@@ -8,6 +8,10 @@
 | PRIV-04 B | Declare trusted endpoints and what each protection covers. Use established protocols and maintained implementations. Specify enrollment, key custody, recovery and revocation limits before claiming confidentiality. | H independent design and implementation review. M runs applicable vectors, denial, state loss and recovery tests. Keep unsupported claims out of releases. |
 | PRIV-05 D | Reference secrets through protected stores. Keep them out of commands, inherited environments, source examples, routine diagnostics, build artifacts and public fixtures. Plan removal and rotation. | M checks sanitized fixtures and output. H verifies who can retrieve a reference and how revoked access fails. |
 
+## Trace machine access
+
+Apply PRIV-01 and PRIV-04 separately to the transport, endpoint process, acting principal, authority and onward recipient. Connection credentials can authenticate a peer. Access to data or permission to use a tool requires a scoped decision. Record the effective capability ceiling at each hop. Keep content, secrets and replayable credentials out of routine evidence. Invalidate pending work on revocation and disclose any committed or uncertain effect through a separately authorized read. Verify offline, expired, misdirected and interrupted requests against [SE-09](engineering.md).
+
 ## Review a consent surface
 
 Show the proposed action, destination and fields before the grant. Name any persistence, cost and irreversible disclosure. Offer a reduced scope where practical. For example, "Send the error code and app version to support? The report excludes your document. Preview report." Use that copy only if the serialized report proves it. Check the failure path too.

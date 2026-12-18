@@ -27,6 +27,8 @@ The hosted default uses separate Effect Workers for the account directory, relay
 | Persistent socket or separate blob store | H6. Hibernation can reduce socket charges, but adds connection state. Chunked checkpoints fit the same object. A second store would require cross-store publication, orphan cleanup and billing. | Defer both until latency or payload evidence warrants either. |
 | cf with Vite plugin v2 | H1, H2, HX1. Typed bindings and explicit Build Output, meaningful developer-tool cost. Keep out of client packages. | Adopt upstream tools. Report binding or generation bugs upstream before patching. |
 
+Admission, encrypted transfer and publication have no agent gateway, plaintext query service, delegated listener, keepalive or agent polling budget. The [optional direct route](access.md) consumes device resources. Its accepted edits still count towards ordinary sync limits. Apply [delegated provenance checks](extensions.md) to every new public copy, refresh and count update. Hold automated changes derived from delegated writes for separate human review. Do not rely on new provider capacity or cost exemptions.
+
 ## Handle one exchange
 
 1. An enrolled client sends a bounded HTTPS request to a fixed versioned route. Keep opaque identifiers out of URLs. Disable caching and body logging. Allow only intended web origins, never treating origin checks as authorization. Check method, framing, lengths and header shape before buffering. Count streamed bytes even without Content-Length. Reject compressed requests. Allow for browser preflights in traffic tests.

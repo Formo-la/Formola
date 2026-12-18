@@ -14,6 +14,16 @@
 | Quick experiments, universal stack, unlimited logging or skipping CI | Excluded as doctrine | Bound a research exception to a question. Never convert it into production permission. |
 | Project-specific architecture, infrastructure and distribution constraints | Scoped | The adopting repository's profile records these choices and their costs. |
 
+## Host and contract evidence
+
+Reviewed 2026-12-18. P records describe specific mechanisms. D records explain the independent policy choices. No implementation or license grant is implied.
+
+| Evidence | Observation and limit | Decision |
+| --- | --- | --- |
+| P · W3C [Media Queries](https://raw.githubusercontent.com/w3c/csswg-drafts/f6280105e7683b824b89303dc03b44469fead301/mediaqueries-5/Overview.bs), user preferences, and [Color Adjustment](https://raw.githubusercontent.com/w3c/csswg-drafts/f6280105e7683b824b89303dc03b44469fead301/css-color-adjust-1/Overview.bs), forced colors | These drafts distinguish requested scheme, contrast, movement and forced rendering. Neither a query nor an author palette establishes the rendered result. | D · UI-08 through UI-10 keep host adaptation separate from semantic invariants. Verify actual input, accessible output and state under change. |
+| P · [RPC status definitions](https://raw.githubusercontent.com/grpc/grpc/master/doc/statuscodes.md), SHA-256 prefix `98d827f87849`, deadline and abort rows. [Cancellation timing](https://raw.githubusercontent.com/modelcontextprotocol/modelcontextprotocol/22b2c1a040990fbc07743a758002a72a278d3c33/docs/specification/2025-11-25/basic/utilities/cancellation.mdx) | A deadline can expire after a change succeeds. A cancellation message may cross a result in flight. | D · SE-09 and QA-07 require scoped receipts, reconciliation and independent failure examples. No particular transport is required. |
+| P · [Build metadata](https://raw.githubusercontent.com/rust-lang/cargo/0.101.0/doc/book/src/commands/cargo-metadata.md), versioned output and resolved nodes | A manifest, resolved features and selected platform are different evidence. An import graph says little about the decisions inside an adapter. | D · SE-08 and QA-07 require both negative graph controls and human inspection. |
+
 ## Interaction decisions
 
 Reviewed 2026-12-18 against edition 2 and the evidence below. D · Selection reduces competing actions but can hide them. Test discoverability with the same task and an alternate route. A style preference cannot establish contrast or focus visibility. A reversible local action can have an irreversible audience. Keep authority checks independent of prompt frequency. Sample removal must handle real edits and any prior sharing under the normal retention policy.

@@ -2,6 +2,8 @@
 
 Evidence for [EXT-01 through EXT-03](../extensions.md), accessed 18 December 2026. P identifies upstream behavior or interface declarations. I marks the consequence for Formola. D identifies a selection. U and F identify open evidence and future tests. No live repository grants, consent screens, external writes, agent commands or product tests were exercised.
 
+The later [MCP and OpenCode investigation](opencode.md) tests synthetic discovery and independent clients. It refines OS4 for EXT-01. [Device channel evidence](channel.md) applies only to MA-03. Keep EXT-02 for the separate supervised command.
+
 ## Map GitHub operations
 
 P · GH1. GitHub.com [OpenAPI 1.1.4](https://raw.githubusercontent.com/github/rest-api-description/d06585d69e4dc88fe93c08e62de58c594a2194d4/descriptions/api.github.com/api.github.com.2026-03-10.json), REST version `2026-03-10`, commit `d06585d69e4d`. Compared operation descriptions, parameters, response schema and status codes with GitHub Docs `39be701b04a1`, the [permission index](https://raw.githubusercontent.com/github/docs/39be701b04a1ad5054fcecf0a2e81b229f135997/src/github-apps/data/fpt-2026-03-10/server-to-server-permissions.json) and each operation's `progAccess` alternatives in the generated endpoint references linked below. Access means GitHub App repository permissions. Write includes read. Paths below omit `/repos/{owner}/{repo}`. Use the exact version header on REST requests.

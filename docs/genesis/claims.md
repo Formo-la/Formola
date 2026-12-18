@@ -35,6 +35,15 @@ All entries are on hold. Proposed language after a gate applies only to the veri
 | CL23 · "Desktop cold start under 400 ms" as a sample title | Use a nonnumeric task title in the sample. Any separate speed claim names build, machine, data, statistic and observed range. | W5, W11. PERF-02. Retain raw cold trials from launch through usable input. A ceiling claim requires every measured run below it. A budget or warm run cannot substantiate this line. | "Measure desktop cold start". |
 | CL24 · Share images and walkthrough | Label the illustrated surface and version. Keep a still equivalent. | W11. UX-02, UX-06. Review both images and all frames against this register, permitted assets, privacy, active grants, current controls and reduced motion. | Use a labeled static design study with synthetic data. |
 
+### Hold new foundation claims
+
+| Proposed claim | Permitted wording after evidence | Required proof | Fallback |
+| --- | --- | --- | --- |
+| CL25 · Native or accessible everywhere | Name only the tested target, versions, input and assistive paths. | W4, W5, W7, W11. UX-08 and UX-09, [R](research/comparison.md) and real keyboard, zoom, composition, contrast, device and screen reader tasks on the shipped build. | Name a design target. No universal claim, untested light scheme or platform badge. |
+| CL26 · Agents work without a GUI | Specify trusted local scripting, delegated local access or supervised remote reachability separately. State when the controller, peer and device must be online. | W3 and W10. [MA-01 to MA-03](access.md), offline local proof, M, verified scope, failures, expiry and receipts. | List only verified methods. No always-online, sandbox or remote-access promise. |
+| CL27 · Works with OpenCode | Name the exact installed versions, configurations and supported operations. | W10, W11. MA-04. Real isolated discovery, calls, proposals, malformed and denied input, cancellation and independent result verification. | Omit endorsement and compatibility badges. Describe the integration objective in engineering materials only. |
+| CL28 · Lightweight on modest hardware | State the metric, tested workload, host, distribution and observed range. | W11. PERF-01 to PERF-06 on the actual target including dependencies and concurrent helpers. | Omit resource and speed language. Research probes cannot support it. |
+
 ### Close the inventory
 
 Before a launch review, W11 and the writing owner capture the exact site revision, text, targets, locale, screenshots, accessible names and social previews. Include all three price placements. Map every sentence, command and implied claim to one row or add a new row. A missing entry, unsupported translation or inaccessible board stays on hold. Record the approved wording, release revision, dated evidence, audience, accountable reviewer and conditions for withdrawal per row.

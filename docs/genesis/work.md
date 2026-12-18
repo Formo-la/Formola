@@ -1,6 +1,6 @@
 # Build the first local flow
 
-These assignments begin after Genesis, under separate implementation authority. All use the [pinned Bible 3.0.0](../../governance/README.md) and this profile at the approved Formola revision. Read [the entry point](../../governance/snapshot/BIBLE.md), this profile's [purpose](README.md) and only the task-specific sections below. The integration owner assigns one writer per package and a different reviewer for consequential boundaries. Apply CORE-01 to CORE-05, AG-01 to AG-04 and PIN-01 to PIN-02 throughout. Apply TS-01 to TS-10 to every first-party TypeScript path, including tools. Keep pure schema fixtures language-neutral.
+These assignments begin after Genesis, under separate implementation authority. All use the [pinned Bible 4.0.0](../../governance/README.md) and this profile at the approved Formola revision. Read [the entry point](../../governance/snapshot/BIBLE.md), this profile's [purpose](README.md) and only the task-specific sections below. The integration owner assigns one writer per package and a different reviewer for consequential boundaries. Apply CORE-01 to CORE-05, AG-01 to AG-04 and PIN-01 to PIN-02 throughout. Apply TS-01 to TS-10 to every first-party TypeScript path, including tools. Keep pure schema fixtures language-neutral.
 
 ## Use the existing pin
 
@@ -8,16 +8,28 @@ Start with the repository's [agent instructions](../../AGENTS.md). The approved 
 
 ## Integrate in order
 
+Genesis 3 fixes scope, authority, recovery, initial contract meanings, host obligations and gate owners. W0 is ready for separate assignment after the integration owner checks the actual base, pin, open work and task boundaries. No renderer choice, live account or canvas edit is needed for W0. No product gate is recorded as passed here.
+
 | Gate | Inputs and concurrency | Exit |
 | --- | --- | --- |
-| A | W0 contracts and validation. Design owner prepares W4 tasks with the same data. | One reviewed fixture set and one source for command meanings. |
-| B | W1 first. Then W2 and W3 can meet via a typed fake. W4 and W5 use fixtures independently. | One real write through CLI, direct read and stale external update test before expanding the shells. |
-| C | Join W2, W3 and W4. Run W11 against this local slice. | **First proof.** A durable offline issue, independent client and interactive terminal. Stop for review before broadening. |
-| D | Finish W5. W6 enables W7 and later W9. Expand W11 for each target. | Native app with separate helper and browser with local storage, tested independently. |
-| E | W8 uses the verified local model. W9 may trial cf tooling after W6. Review their byte fixtures together before either implements transport. W10 may start after C on fakes. Coordinate one repo grant fixture with W12 while keeping credentials separate. W12 and W13 can model failures after W6 and reviewed service schemas. Hosted admission joins W8, W9 and W12. Publication joins that verified roster and W13. | Paired synthetic clients against a local relay, security review, optional adapters behind separate grants. |
+| A | W0 contracts and validation. Design owner prepares W4 tasks with the same data. | Before W1, W2 or W3 freeze the versioned command and error shapes, identity and causal semantics, effective-rights inputs, transaction and recovery invariants and independent positive and negative vectors. Resolve contradictions at this source first. |
+| B | W1 first. Then W2 and W3 can meet via a typed fake. Only disposable renderer trials can proceed independently before B and R. | One real write through CLI, independent read, successful conditional change, stale rejection and restart proof without a shell. |
+| R | Per host after A. Shell and design owners run the [common comparison](research/comparison.md) with independent accessibility and integration review. | Before any product shell, record a choice, exact builds and rights, UX-08 mappings and exceptions, UX-09 defaults and reset, contract trace and measured costs. Hold that target if missing. R never blocks B. |
+| C | After B and terminal R, join W2, W3 and W4. Run W11 against this local slice. | **First proof.** A durable offline issue, independent client and interactive terminal. Stop for review before broadening. |
+| D | After B and the applicable R, W5 and W7 may develop against fixtures independently. Join after C. W6 applies to the first TypeScript in any package, including tools. Expand W11 for each target. | Native app with separate helper and browser with local storage, tested independently. |
+| M | Before W10 implementation review API-05, EXT, [MA-01 to MA-04](access.md), SY-07 and HOST-08 with the security owner. Freeze W10 schemas, denial cases, recipients, key custody, supervision and deployment exclusions. | Before enabling each path pass its synthetic, isolated checks below. Any real peer, account, private data, external write or service operation requires separate authorization. |
+| E | W8 uses the verified local model. W9 may trial cf tooling after W6. Review their byte fixtures together before either implements transport. W10 may start after C and the design review in M on fakes. Coordinate one repo grant fixture with W12 while keeping credentials separate. W12 and W13 can model failures after W6 and reviewed service schemas. Hosted admission joins W8, W9 and W12. Publication joins that verified roster and W13. | Paired synthetic clients against a local relay, security review, optional adapters behind separate grants. |
 | F | W11 release review repeats for each proposed distribution. | Explicit go or hold for each surface and hosted enrollment. Deployment remains a separate action. |
 
 Each brief inherits the required [evidence format and checks](../../governance/snapshot/chapters/validation.md) and [measurement plan](budgets.md). Deliver a scoped diff, revision, affected contracts, exact commands and outcomes, unresolved failures, sanitized evidence and rollback route. Keep ownership in the issue. The integration owner stages edits to shared manifests and locks, assigns migration numbers and merges against current fixtures. A changed contract reopens every dependent gate. Do not implement a planned dependency twice for parallel convenience.
+
+### Divide the work
+
+Each writer may read the approved base, pin, relevant research, named inputs and published fixtures. Record any further read permissions. Write only the assigned paths on a private working branch and isolated build or store. Scope reviewers to read and reproduce, with a separate evidence location. No live credentials or product data for fixtures or routine CI. Post the contract digest, proposed change, downstream readers, adverse case and rollback to the integration owner before changing a shared interface.
+
+The W0 contract owner alone edits the common schema and expected outcomes, including later negotiated additions. W1 owns domain behavior. W2 authors native migrations. W7 owns browser upgrades. Each service owner authors only its own migrations. W10 owns delegated schemas, proposals and client transcripts. The integration owner serializes their numbers, shared fixtures, generated bindings, release metadata and lockfiles, including governance. Never resolve a semantic disagreement by selecting the newest file. Pause competing writes, preserve both bases and reproduce the difference. Get a decision and version from the responsible owner, rebase isolated work without rewriting published history, then regenerate and rerun the dependent closure on the combined revision.
+
+On failure give the first differing fact, affected target, expected and observed outcome, reproduction, denied effects, last safe revision and owner. Keep unsuccessful runs alongside fixed results. Preserve immutable sanitized artifacts per [PERF-06](budgets.md). Revert the narrow code change or disable the affected adapter first. Refuse an old writer after a format change. Use verified restore or a forward repair under DATA-04 when rollback would lose history, keys or revocations.
 
 ### Protect the early milestone
 
@@ -25,9 +37,9 @@ For gate C require only the Local vector in [fixtures](fixtures.md), selection, 
 
 ## W0 · Freeze a local example
 
-- Owner and inputs. Contract owner owns `contracts/local/v2`, onboarding and the pin. Validation owner independently owns local checks, CI selection and a fixture consumer. Use [API-01 to API-06](contract.md), [ARC-01 to ARC-05](architecture.md), QA-01 to QA-06 and PERF-05 to PERF-06.
+- Owner and inputs. Contract owner owns `contracts/local/v2`, onboarding and pin-check examples. The integration owner alone adopts pins. Validation owner independently owns local checks, CI selection and a fixture consumer. Use [API-01 to API-06](contract.md), [ARC-01 to ARC-06](architecture.md), QA-01 to QA-07 and PERF-05 to PERF-06.
 - Outcome. A new contributor can identify the governing revision offline and two clients can agree on an issue update before internal APIs settle. Reuse Git, JSON Schema 2020-12, published validators with dialect tests, stock build tooling and the [Core vectors](fixtures.md).
-- Acceptance. Capture setup, hello, CLI capabilities, creation, open list, continuations after empty scan pages, update, stale revision, concurrent alternatives, cancellation, denial and receipt fixtures. Include status migration, Mine and Urgent counts, duplicate keys, disabled Power errors and stale field resolutions. Add capped frames and compatibility cases. Demonstrate pin mismatch rejection, changed-schema fan-out and a deliberately failing contract check. Record baseline check time. Resolve draft schema ambiguity with the integration owner.
+- Acceptance. Capture setup, hello, CLI capabilities, creation, open list, continuations after empty scan pages, update, stale revision, concurrent alternatives, cancellation, denial and receipt fixtures. Include status migration, Mine and Urgent counts, duplicate keys, disabled Power errors and stale field resolutions. Add capped frames and compatibility cases. Demonstrate pin mismatch rejection, changed-schema fan-out and a deliberately failing contract check. Require the [V1 to V5](fixtures.md) manifest and the [negative controls](budgets.md) for existing boundaries. Prove the selector fails on a forbidden example even before there is production code. Record baseline check time. Resolve draft schema ambiguity with the integration owner.
 - Stop at contract and executable checks for the first slice. Avoid empty packages for later interfaces.
 
 ## W1 · Author one issue
@@ -53,14 +65,14 @@ For gate C require only the Local vector in [fixtures](fixtures.md), selection, 
 
 ## W4 · Review from a terminal
 
-- Experience owner reserves design fixtures and reviews [Core](fixtures.md) using UX-01, UX-02, UX-06, UX-07 and WR-01 to WR-05. Terminal owner works in `apps/tui` only. Apply SUR-02, UX-05, COPY-01 to COPY-04 and UI-01 to UI-07. Use Ratatui TestBackend, Crossterm, W1 decisions and W2 workspace.
+- Experience owner reserves design fixtures and reviews [Core](fixtures.md) using UX-01, UX-02, UX-06, UX-07 and WR-01 to WR-05. After B and R for each terminal target, the terminal owner works in `apps/tui` only. Apply SUR-02, UX-05, COPY-01 to COPY-04 and UI-01 to UI-10. Apply UX-08 and UX-09. Start the R comparison with Ratatui TestBackend and Crossterm. Use the selected adapter with W1 decisions and W2 workspace.
 - Outcome. Find, change and complete an issue by keyboard. Preserve draft and selection when another client updates it. Use Core and the separate Community hall regression.
 - Acceptance. Deliver task observations, terminal captures, pseudo-terminal transcript, actual emulator checks, input-to-paint timings and idle measurements. Test resize during paste, input composition where available, repeated keys, narrow width, monochrome, terminal restoration, no match with continuation and stale reply. Verify final status externally through W3.
 - At C stop at the local proof. Then deliver every [terminal journey and key](design.md), including Start work, Sync, command search, Publish, Share, agent, conflict and device settings. Compare glyphs with the ASCII fallback. Require W8 to W13 where applicable before real effects. Report emulator limitations.
 
 ## W5 · Test native behavior
 
-- Desktop owner. Start against W0 child fixtures, integrate W3 early. Own `apps/mac` and packaging inputs. Apply SUR-01, SUR-04, ARC-03, ARC-04, UX-03, UX-06, COPY-02 and PERF-01 to PERF-03. Reuse system windows, menus, editing and accessibility APIs.
+- Desktop owner. After B and Mac R under UX-08 and UX-09, start against W0 child fixtures, integrate W3 early. Own `apps/mac` and packaging inputs. Apply SUR-01, SUR-04, ARC-03, ARC-04, UX-03, UX-06, COPY-02 and PERF-01 to PERF-03. Reuse system windows, menus, editing and accessibility APIs.
 - Outcome. A person opens separate compact list and issue windows, chooses tabs or windows and keeps an unsaved draft through helper failure.
 - Acceptance. Demonstrate separate builds and independent fake peers. Exercise the same actions on the real pair. Test custom title areas, the five selection tools, setup routes, in-place saves, Trash, hotkey collisions, residency with no child, Keep on top and the shortcut inventory. Verify signed helper selection, wrong version, focus and composition, keyboard menus, VoiceOver, clipboard, restored selection, minimized CPU and aggregate memory. Save captures at [specified sizes](design.md) and compare observed receipts.
 - Stop at validated macOS scope. SDK availability and actual behavior decide support. Avoid widening OS commitments based on mockups.
@@ -74,7 +86,7 @@ For gate C require only the Local vector in [fixtures](fixtures.md), selection, 
 
 ## W7 · Work in a browser
 
-- Browser owner. After W1, W6 and the export contract, own `formola-web` and `apps/web`. Use ARC-05, DATA-05, SUR-03, UX-04, UX-06, PERF-01 to PERF-03 and PRIV-01. Reuse wasm-bindgen, IndexedDB and semantic controls.
+- Browser owner. After B, browser R under UX-08 and UX-09, W6 and the export contract, own `formola-web` and `apps/web`. Use ARC-05, DATA-05, SUR-03, UX-04, UX-06, PERF-01 to PERF-03 and PRIV-01. Reuse wasm-bindgen, IndexedDB and semantic controls.
 - Outcome. Return offline after first load and edit locally. See browser storage limits and export without enrollment.
 - Acceptance. Compare identical domain fixtures with Rust. Verify cold cache failure, cached reload, version changes with active tabs, conflicting saves, transaction abort, quota, cleared origin, blocked persistence and import. Inspect keyboard and assistive tech at small and wide layouts. Measure full initial and lazy route costs.
 - First deliver local split view, phone tools, opaque private links and scrolling counts. After W8, W9 and W12 verify paired enrollment, origin update, eviction, key protection, logout and four authentication states. Keep delivered enrollment disabled until SY-07 and SY-08 pass independently. Exercise publication isolation after W13.
@@ -95,16 +107,17 @@ For gate C require only the Local vector in [fixtures](fixtures.md), selection, 
 
 ## W10 · Integrate Powers
 
-- Adapter owner after C. Own `integrations/`. Coordinate persistence with W2 and public commands with W3. Apply [extensions](extensions.md), [evidence](research/powers.md), API-05, COPY-04, AI-01 to AI-03 and PRIV-01 to PRIV-05. Stage independently reviewed GitHub, session, assistant and plugin changes.
+- Adapter owner after C and M design review. Own `integrations/`. Coordinate persistence with W2 and public commands with W3. Apply [extensions](extensions.md), [evidence](research/powers.md), API-05, COPY-04, AI-01 to AI-03 and PRIV-01 to PRIV-05. Stage independently reviewed GitHub, session, assistant and plugin changes.
 - Outcome. Set up one repository, create a branch on request, observe pull requests and exercise separately authorized posts. Run a supplied command against one issue using a scoped broker. Verify actual results independently. Restore local-only operation with Powers off.
 - Acceptance. Exercise lost branch responses, denied installation, rotated credentials, rate limits, concurrent observers, repeated and reordered events, manual override, edited head, close and reopen, last merge and badge withdrawal. Check log redaction, cancellation at each effect, descendant survival, grant expiry or substitution, proposal replay and no Power traffic with Powers off. Test a broker denial separately from ambient OS access.
+- Gate M checks. Use an offline trusted controller, isolated synthetic peer, disposable certificates, failed authentication, stopped and expired sessions, unknown outcomes and [V6](fixtures.md). Verify no excess fields or credentials in wire and logs. Independently inspect receipts and the local issue after each attempt. Repeat with the pinned [OpenCode profile and unrelated clients](research/opencode.md), deliberately fail a consumer and require the checker to fail. Inspect actual process tree, ambient credentials, listener lifetime and network destinations. Exclude an unproven vendor or remote path without disabling local work.
 - Stop at synthetic repositories and supervised local stubs until external access is separately authorized. Defer inbound import and commit association. Reopen under this owner only with demand, mapping and rollback tests. W13 owns public badges.
 
 ## W11 · Decide readiness
 
-- Independent release reviewer and integration owner. At each joined milestone own `tests/` cross-client evidence and release notes. Use QA-01 to QA-06, PERF-01 to PERF-06, SUR-04 and WR-05. Reuse W0 gates and the reference datasets.
+- Independent release reviewer and integration owner. At each joined milestone own `tests/` cross-client evidence and release notes. Use QA-01 to QA-07, PERF-01 to PERF-06, SUR-04 and WR-05. Reuse W0 gates and the reference datasets.
 - Outcome. A release statement describes exactly which paths and targets work. Run the same issue from an empty offline workspace through restart, export and independent verification. Check planned failure cases against current contracts.
-- Acceptance. Use [claim fallbacks](claims.md) on failed evidence. Verify signing, notarization, Gatekeeper, update rollback, Mac download, Homebrew install and removal, terminal package, web offline return, self-host source rebuild and font licenses. Record selector closure, clean and warm CI, artifact sizes, tool versions, notices, behavior and accessibility review, resource deltas, open risks and rollback. Exercise a failed gate to ensure the aggregate cannot skip it. Hold claims that lack evidence.
+- Acceptance. Use [claim fallbacks](claims.md) on failed evidence. Verify signing, notarization, Gatekeeper, update rollback, Mac download, Homebrew install and removal, terminal package, web offline return, self-host source rebuild and font licenses. Record selector closure, clean and warm CI, artifact sizes, tool versions, notices, behavior and accessibility review, resource deltas, open risks and rollback. Exercise a failed gate to ensure the aggregate cannot skip it. Hold claims that lack evidence. For every target require the independent W11 owner to sign off on portability, failure isolation, recovery, dependency and license review, accessibility on the actual host, runtime budgets and security. Hosted enrollment additionally requires W8, W9 and W12, SY-08, verified capacity and separately authorized staging. Require W7 origin review for browser enrollment. W13 never enables enrollment.
 - Stop with a scoped go or hold record. No publication by implication.
 
 ## W12 · Admit a workspace
@@ -124,5 +137,5 @@ For gate C require only the Local vector in [fixtures](fixtures.md), selection, 
 ## Reuse these assignments
 
 1. "Apply the pinned Bible and profile. Take W2 for the assigned paths. State the governing revision, IDs and contract digest. Reproduce the lost-reply case before changing the store. Deliver restart evidence and any unresolved data-loss risk."
-2. "Apply the pinned Bible and profile. Use W5 with the reviewed W0 fixtures. Prove focus and draft recovery first against the fake child, then against W3. Route contract changes to the owner. Return the interaction trace and target measurements."
+2. "Apply the pinned Bible and profile. Check B and Mac R before W5. Use the reviewed W0 fixtures. Prove focus and draft recovery first against the fake child, then against W3. Route contract changes to the owner. Return the interaction trace and target measurements."
 3. "Independently review the assigned gate under W11. Check the pin, changed contract and affected consumers. Exercise a failure the author may have missed. Report the observed behavior, severity, evidence and smallest correction. Preserve the original acceptance criteria."

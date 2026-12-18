@@ -1,5 +1,9 @@
 # Storage, protocols and optional adapters
 
+## Current scope
+
+Keep SDB1 to SDB4 for [DATA-03](../storage.md). The [new browser experiment](web.md) exercises abort timing and Wasm call placement. Retain IndexedDB. Private stdio remains the desktop and trusted client boundary. Only a separately granted [optional remote adapter](channel.md) can receive machine calls. The [OpenCode trial](opencode.md) refines EXT3. Neither introduces a daemon into the local path.
+
 ## Decision matrix
 
 Apply [SE-06](../../../governance/snapshot/chapters/engineering.md). The following D recommendations depend on the P evidence below. Package costs are source observations and hypotheses. Native build, linked bytes, migration, diagnostics and integration behavior require [measurement](../budgets.md). No production graph was resolved.

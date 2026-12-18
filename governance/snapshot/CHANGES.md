@@ -1,5 +1,13 @@
 # Revision history
 
+## 4.0.0 · 2026-12-18
+
+Major under PIN-02. UI-08 and UI-09 make host behavior and safe preference handling explicit release conditions. UI-10 is a default. SE-08 and SE-09 bind semantic ownership and supported machine interfaces. QA-07 requires independent consumers and negative controls. Earlier adopters could maintain parallel implementations or omit independent consumer and negative-control evidence. Existing IDs, core obligations, the TypeScript mandate and pin format 2 are preserved.
+
+Before adoption map the [affected boundaries](chapters/engineering.md), compare host conventions and defaults under [interaction](chapters/interaction.md), specify grant and receipt behavior, and assign [conformance evidence](chapters/validation.md). Preserve stricter controls and record outstanding gates before switching the snapshot. Review the [evidence](chapters/sources.md) and migrate lock, copy, profile and instructions together under [PIN-02](chapters/agents.md). Product tests remain the adopter's responsibility.
+
+Independent interface review on 2026-12-18 checked rule scope and migration. It preserved the existing prohibition on using static pictures as behavioral proof and limited override checks to supported controls. The integration editor reviewed rule ownership, profile isolation and source links. No product conformance is certified by this release.
+
 ## 3.0.0 · 2026-12-18
 
 Major under PIN-02. Edition 2 placed categorical visual exclusions in the binding composition guidance for UI-01 with no separate default status. Treating them as optional changes what a conforming profile can allow. UI-05 now sets defaults. UI-06 and UI-07 add defaults for action discovery, choices and feedback. UI-02 and UI-03 strengthen motion and interruption checks. UI-04 distinguishes deliberately created samples from fixtures. AI-01 and PRIV-01 clarify grants and independent tool access. Existing IDs, core invariants, language mandates and lock format 2 remain in force.
