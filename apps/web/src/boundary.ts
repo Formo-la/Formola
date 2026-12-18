@@ -48,11 +48,11 @@ export function failure(code: string, unknown = false): HostError {
   return new HostError({
     code,
     outcome: unknown ? "unknown" : "unchanged",
-    retryable: !unknown && (code === "busy" || code === "timeout"),
+    retryable: !unknown && code === "busy",
     recovery: unknown
       ? "reconcile"
       : code === "busy"
-        ? "retry"
+        ? "backoff"
         : code === "absent"
           ? "restore"
           : code === "incompatible"

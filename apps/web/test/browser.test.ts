@@ -405,7 +405,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const real = IDBObjectStore.prototype.put;
-              const controller = new AbortController();
+              let controller = new AbortController();
               IDBObjectStore.prototype.put = function (data: unknown, key?: IDBValidKey) {
                 if (this.name === "workspaces") {
                   const tx = this.transaction;
@@ -418,11 +418,14 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 return real.call(this, data, key);
               };
               try {
-                return await window.client.request(
+                const result = await window.client.request(
                   workspace,
                   new TextEncoder().encode(JSON.stringify(packet)),
                   controller.signal,
                 );
+                controller = new AbortController();
+                const setup = await window.client.create({ name: "Lost" }, controller.signal);
+                return { result, setup };
               } finally {
                 IDBObjectStore.prototype.put = real;
               }
@@ -430,7 +433,18 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             { workspace, packet: create },
           ),
         );
-        expect(lost).toMatchObject({ ok: false, error: { code: "cancelled", outcome: "unknown" } });
+        expect(lost.result).toMatchObject({
+          ok: false,
+          error: { code: "cancelled", outcome: "unknown", recovery: "check_receipt" },
+        });
+        expect(lost.setup).toMatchObject({
+          ok: false,
+          error: { code: "cancelled", outcome: "unknown", recovery: "check_registry" },
+        });
+        const catalog = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.list())),
+        );
+        expect(catalog.items.filter((item) => item.name === "Lost")).toHaveLength(1);
         const recovered = unwrap(yield* send(page, workspace, receipt));
         expect(recovered.result).toMatchObject({ key: "COR-1", durability: "local" });
         expect(unwrap(yield* send(page, workspace, create)).result).toEqual(recovered.result);

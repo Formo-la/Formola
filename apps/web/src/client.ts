@@ -184,8 +184,11 @@ const client = (): Client => {
       busy = false;
     }
   };
-  const install = (spec: Effect.Effect<NewWorkspace, HostError>, signal?: AbortSignal) =>
-    invoke(
+  const install = async (
+    spec: Effect.Effect<NewWorkspace, HostError>,
+    signal?: AbortSignal,
+  ): Promise<Result<Workspace>> => {
+    const installed = await invoke(
       Effect.gen(function* () {
         const source = yield* spec;
         const { crypto } = yield* Platform;
@@ -201,6 +204,11 @@ const client = (): Client => {
       }),
       signal,
     );
+    // Setup has no operation ID. A lost reply requires catalog inspection.
+    if (!installed.ok && installed.error.outcome === "unknown")
+      return { ok: false, error: { ...installed.error, recovery: "check_registry" } };
+    return installed;
+  };
   return {
     list: (after, signal) =>
       invoke(

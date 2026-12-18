@@ -72,7 +72,9 @@ if (opened.ok) {
 ```
 
 - `list(after?)` pages the registry in opaque workspace order. `create({ name })`
-  and `sample()` create isolated local workspaces. Use `hello` with that
+  and `sample()` create isolated local workspaces. When setup or import
+  returns `check_registry`, inspect all catalog pages before retrying.
+  Setup has no operation ID for a receipt lookup. Use `hello` with that
   workspace, `maxMinor: 0` and the required method names before proceeding.
   The embedding client owns negotiation. Direct calls still validate every
   request and grant no additional rights. Compare the returned schema digest with `schemaDigest`. Only negotiated
