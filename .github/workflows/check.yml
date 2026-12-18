@@ -1,0 +1,24 @@
+name: Systems
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '11 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --user jsonschema==4.26.0
+      - run: python3 tools/check.py
+      - name: Prove a broken contract fails
+        run: |
+          if python3 tools/check.py --break-contract 2>failure; then exit 1; fi
+          grep -F 'ValueError: valid case 0 rejected' failure

@@ -1,0 +1,15 @@
+target/
+node_modules/
+dist/
+.wrangler/
+.dev.vars*
+.env*
+*.sqlite*
+*.db
+*.key
+*.pem
+__pycache__/
+*.py[cod]
+*.profraw
+.local/
+.DS_Store
