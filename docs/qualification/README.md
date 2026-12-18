@@ -1,5 +1,7 @@
 # Systems qualification
 
+The [remediation record](remediation.md) follows this published baseline and gives the current branch decision.
+
 **Hold the systems layer for production interface implementation.** A local, synthetic client can use the [integration contract](handoff.md). The initial resource failure has a demonstrated structural fix and two long traces completed. Remaining engineering work includes the high browser memory and latency, enrolled replication and key lifecycle, incomplete client bridges, cold OpenCode discovery, cross-host compatibility and release measurements. Do not ask an interface owner to implement those semantics. No public service, provider connection, real enrollment, distribution or deployment is approved.
 
 ## Evidence map

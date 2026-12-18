@@ -71,3 +71,14 @@ A subsequent debug run with the rowid payload table and generation floor reprodu
 | Search | 200 | 10,227 | 48,841 | 87,373 |
 
 The isolated Linux normal-dependency graph had 44 distinct package/version entries including this crate. The graph contained one SQLite binding and no networking or TLS stack. Check `cargo tree --locked -p formola-store -e normal` again in the integrated workspace. A separate required test starts eight native handles, races 24 successful writes and checks every receipt and final count. That bounded functional trace does not measure sustained 15-minute stress.
+
+## Retain an editor draft
+
+The trusted host opens a [DraftJournal](src/draft.rs) at an approved private
+path for its editor, issue and incarnation. Save the `Draft` after changes
+and before sending a prepared operation. Reopen the same journal on restart.
+It restores the original pending operation and base revision, restarts the
+pause clock and leaves input-method composition pending. Look up the same
+operation receipt and keep a stale draft for review. The journal never
+submits an operation. Keep the journal path separate from the database,
+exports and backups. Explicit discard requires a readable scoped checkpoint.

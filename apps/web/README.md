@@ -259,3 +259,23 @@ still require the production document, visual assets and responsive host.
 Retain the separate [budget and reference methodology](../../docs/genesis/budgets.md)
 for idle and active browser deltas, cold profiles, warm launches, interaction
 latency, supported devices and release approval.
+
+## Retain an editor draft
+
+Use `readDraft([workspace, incarnation, issue, editor])` to get an opaque
+checkpoint and its journal revision. Generate a separate editor UUID for
+each editor session. Retain the key to reopen that session after a reload.
+`writeDraft(key, expected, bytes)` accepts `null` as the initial expected
+revision, then returns a new revision after IndexedDB commits. Pass
+`bytes = null` with the latest revision to discard that checkpoint. On
+`stale` or an unknown result, read the journal before doing anything else.
+
+Store the original operation ID and exact pending intent before dispatch.
+Use the existing local receipt lookup to reconcile it after an interruption.
+A saved journal confirms the checkpoint only. The browser keeps up to eight
+journals of 4 MiB each in the separate `formola-editor` IndexedDB database.
+Journal bytes stay outside workspace exports, sync and refresh notices.
+Origins may lose the editor database under the same eviction and site-data
+rules as the workspace. The caller owns the private checkpoint codec and
+retains unsaved input on errors. Rust callers use the
+[core Draft checkpoint](../../crates/formola-core/src/draft.rs).
