@@ -1064,3 +1064,28 @@ impl Segment {
         self.0.is_sample()
     }
 }
+
+/// Rebuildable dependency edges for hosts with opaque physical records.
+/// History positions here are relative to the supplied snapshot or segment.
+impl State {
+    pub fn history_issue(&self, index: usize) -> Option<&str> {
+        self.history.get(index)?.issue.as_deref()
+    }
+    pub fn comment_issue(&self, id: &str) -> Option<&str> {
+        self.comments.get(id).map(|r| r.issue.as_str())
+    }
+    pub fn deletion_group(&self, id: &str) -> Option<&str> {
+        self.issues.get(id)?.group.as_deref()
+    }
+}
+impl Segment {
+    pub fn history_issue(&self, index: usize) -> Option<&str> {
+        self.0.history_issue(index)
+    }
+    pub fn comment_issue(&self, id: &str) -> Option<&str> {
+        self.0.comment_issue(id)
+    }
+    pub fn deletion_group(&self, id: &str) -> Option<&str> {
+        self.0.deletion_group(id)
+    }
+}

@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use wasm_bindgen::prelude::*;
 
+mod directory;
+pub use directory::Directory;
 const MAX_ROWS: usize = 100_000;
 const HISTORY_PAGE: usize = 64;
 const MAX_BYTES: usize = 64 << 20;
@@ -125,21 +127,7 @@ impl Batch {
     pub fn hydrate(mut self, workspace: &str, incarnation: &str, head: &str) -> Result<Engine> {
         if self.packed {
             self.rows = unpack_history(self.rows)?;
-            for index in 0..self.rows.len() {
-                let row = &mut self.rows[index];
-                if row.kind == "receipt"
-                    && let Some(at) = row.data.iter().position(|b| *b == b'\n')
-                {
-                    let data = row.data.split_off(at + 1);
-                    row.data.truncate(at);
-                    let id = row.id.clone();
-                    self.rows.push(StorageRow {
-                        kind: "event".into(),
-                        id,
-                        data,
-                    });
-                }
-            }
+            self.unpack_operations();
         }
         let state = State::hydrate(self.rows).map_err(|_| "storage")?;
         if state.workspace() != workspace
@@ -171,12 +159,31 @@ impl Batch {
         {
             return Err("storage".into());
         }
-        Ok(Engine(View::Browse(segment, history)))
+        Ok(Engine(View::Browse(segment, history, None)))
     }
 }
 
 #[wasm_bindgen]
 pub struct Row(StorageRow);
+impl Batch {
+    fn unpack_operations(&mut self) {
+        for index in 0..self.rows.len() {
+            let row = &mut self.rows[index];
+            if row.kind == "receipt"
+                && let Some(at) = row.data.iter().position(|b| *b == b'\n')
+            {
+                let data = row.data.split_off(at + 1);
+                row.data.truncate(at);
+                let id = row.id.clone();
+                self.rows.push(StorageRow {
+                    kind: "event".into(),
+                    id,
+                    data,
+                });
+            }
+        }
+    }
+}
 
 #[wasm_bindgen]
 impl Row {
@@ -303,7 +310,7 @@ fn pack_operations(rows: &mut Vec<StorageRow>) {
 
 enum View {
     Complete(State),
-    Browse(Segment, usize),
+    Browse(Segment, usize, Option<Box<directory::Plan>>),
 }
 
 #[wasm_bindgen]
@@ -396,7 +403,7 @@ impl Engine {
     pub fn current(&self, workspace: &str, incarnation: &str, head: &str) -> bool {
         let (ws, inc) = match &self.0 {
             View::Complete(s) => (s.workspace(), s.incarnation()),
-            View::Browse(s, _) => (s.workspace(), s.incarnation()),
+            View::Browse(s, ..) => (s.workspace(), s.incarnation()),
         };
         ws == workspace && inc == incarnation && self.head() == head
     }
@@ -404,38 +411,45 @@ impl Engine {
     pub fn name(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.name(),
-            View::Browse(s, _) => s.name(),
+            View::Browse(s, ..) => s.name(),
         }
         .to_owned()
     }
     pub fn prefix(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.prefix(),
-            View::Browse(s, _) => s.prefix(),
+            View::Browse(s, ..) => s.prefix(),
         }
         .to_owned()
     }
     pub fn head(&self) -> String {
         match &self.0 {
             View::Complete(s) => s.head(),
-            View::Browse(s, _) => s.head(),
+            View::Browse(s, ..) => s.head(),
         }
         .to_string()
     }
     pub fn is_sample(&self) -> bool {
         match &self.0 {
             View::Complete(s) => s.is_sample(),
-            View::Browse(s, _) => s.is_sample(),
+            View::Browse(s, ..) => s.is_sample(),
         }
     }
 
-    pub fn batch(&self, initial: bool) -> Result<Batch> {
-        let mut rows = if initial {
-            self.complete()?.snapshot()
+    pub fn batch(&mut self, initial: bool) -> Result<Batch> {
+        let mut rows = if let View::Browse(_, _, Some(plan)) = &mut self.0 {
+            if initial {
+                return Err("read_only".into());
+            }
+            plan.delta.take().ok_or("read_only")?
         } else {
-            self.complete()?.delta()
-        }
-        .map_err(code)?;
+            if initial {
+                self.complete()?.snapshot()
+            } else {
+                self.complete()?.delta()
+            }
+            .map_err(code)?
+        };
         if initial {
             rows = pack_history(rows);
         }
@@ -466,8 +480,16 @@ impl Engine {
             .and_then(protocol::request)
             .map_err(|e| e.code())?;
         let ctx = Context::local(revision, now_secs);
+        if let View::Browse(_, _, Some(plan)) = &mut self.0 {
+            if plan.request != request {
+                return Err("read_only".into());
+            }
+            plan.request.clear();
+        }
         let mut result = if req.method == "hello" {
             protocol::hello(self.base(), &req.params).map_err(|e| e.code())?
+        } else if let View::Browse(s, history, Some(plan)) = &mut self.0 {
+            plan.execute(s, *history, &ctx, &req.method, &req.params)?
         } else if !METHODS.contains(&req.method.as_str()) {
             return Err("unsupported".into());
         } else {
@@ -476,7 +498,7 @@ impl Engine {
             match &mut self.0 {
                 View::Complete(s) if is_write(method) => s.apply(&ctx, method, params),
                 View::Complete(s) => s.query(&ctx, method, params),
-                View::Browse(s, history) if can_browse(method) => {
+                View::Browse(s, history, ..) if can_browse(method) => {
                     s.query(&ctx, method, params, *history)
                 }
                 View::Browse(..) => return Err("read_only".into()),
@@ -514,7 +536,7 @@ impl Engine {
                 s.cursor(),
                 s.is_owner(),
             ),
-            View::Browse(s, history) => (
+            View::Browse(s, history, ..) => (
                 s.workspace(),
                 s.incarnation(),
                 s.person(),

@@ -855,6 +855,7 @@ version = "0.1.0"
 dependencies = [
  "formola-core",
  "formola-protocol",
+ "serde",
  "serde_json",
  "sha2",
  "wasm-bindgen",

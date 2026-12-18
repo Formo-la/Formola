@@ -1,12 +1,17 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Batch, type Engine, history_length, verified } from "../gen/formola_web.js";
+import { Batch, Directory, type Engine, history_length, verified } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
 
 const databaseName = "formola-local";
 const version = 2;
+const databaseVersion = 3;
+const indexStore = "directory";
+function hex(bytes: Uint8Array) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
 const registry = "workspaces";
 const records = "records";
 
@@ -21,13 +26,15 @@ const headerShape = Schema.Struct({
   format: Schema.Literals([1, version]),
   bytes: Schema.Int,
   count: Schema.Int,
+  seal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
 type Header = typeof headerShape.Type;
-export type Workspace = Omit<Header, "generation" | "format" | "bytes" | "count">;
+export type Workspace = Omit<Header, "generation" | "format" | "bytes" | "count" | "seal">;
 
 function header(value: unknown): Header {
   if (
     !Schema.is(headerShape)(value) ||
+    (value.format === 1 && value.seal !== undefined) ||
     value.count < 1 ||
     value.count > maxRows ||
     value.bytes < 1 ||
@@ -62,7 +69,7 @@ function storageFailure(reason: unknown): HostError {
   return failure("storage");
 }
 
-function open(factory: IDBFactory | undefined, cache: Projection) {
+export function open(factory: IDBFactory | undefined, cache: Projection) {
   return Effect.callback<IDBDatabase, HostError>((resume, signal) => {
     if (!factory) {
       resume(Effect.fail(failure("unavailable")));
@@ -74,7 +81,7 @@ function open(factory: IDBFactory | undefined, cache: Projection) {
     }
     let request: IDBOpenDBRequest;
     try {
-      request = factory.open(databaseName, version);
+      request = factory.open(databaseName, databaseVersion);
     } catch (e) {
       resume(Effect.fail(storageFailure(e)));
       return;
@@ -91,7 +98,10 @@ function open(factory: IDBFactory | undefined, cache: Projection) {
       }
       // The key paths are unchanged. Refuse v1 writers after this point,
       // but convert each legacy workspace only during its next real edit.
-      if (event.oldVersion === 1) return;
+      request.result.createObjectStore(indexStore);
+      request.result.createObjectStore("drafts");
+      request.result.createObjectStore("preferences");
+      if (event.oldVersion !== 0) return;
       request.result.createObjectStore(registry, { keyPath: "workspace" });
       request.result.createObjectStore(records, { keyPath: ["workspace", "kind", "id"] });
     };
@@ -122,18 +132,19 @@ type Driver<A> = {
   guard: <E>(fn: (arg: E) => void) => (arg: E) => void;
   dispose: (fn: (committed: boolean) => void) => void;
 };
-function transaction<A>(
+export function transaction<A>(
   db: IDBDatabase,
   until: number,
   write: boolean,
   start: (driver: Driver<A>) => void,
+  stores = [registry, records, indexStore],
 ) {
   return Effect.callback<A, HostError>((resume, signal) => {
     let tx: IDBTransaction;
     try {
       tx = write
-        ? db.transaction([registry, records], "readwrite", { durability: "strict" })
-        : db.transaction([registry, records], "readonly");
+        ? db.transaction(stores, "readwrite", { durability: "strict" })
+        : db.transaction(stores, "readonly");
     } catch (reason) {
       resume(Effect.fail(storageFailure(reason)));
       return;
@@ -270,7 +281,7 @@ function row(value: unknown, workspace: string, format: Header["format"]) {
 // At most one successful generation is retained per explicit client. The
 // generation read inside each transaction is the only permission to reuse it.
 export class Projection {
-  private current?: { token: string; engine: Engine } | undefined;
+  private current?: { token: string; engine: Directory } | undefined;
   private disposed = false;
   connection?: IDBDatabase | undefined;
   disconnect(db: IDBDatabase) {
@@ -285,7 +296,7 @@ export class Projection {
     hit.engine.free();
     return undefined;
   }
-  retain(token: string, engine: Engine) {
+  retain(token: string, engine: Directory) {
     this.current?.engine.free();
     if (this.disposed) engine.free();
     else this.current = { token, engine };
@@ -306,9 +317,10 @@ function applyDelta<A>(
   meta: Workspace,
   batch: Batch,
   token: string,
+  seal: string,
 ) {
   const store = d.tx.objectStore(records);
-  const snapshot = initial?.format !== version;
+  const snapshot = !initial?.seal;
   if (initial && snapshot) store.delete(IDBKeyRange.bound([meta.workspace], [meta.workspace, []]));
   let count = snapshot ? 0 : initial.count;
   let bytes = snapshot ? 0 : initial.bytes;
@@ -353,7 +365,9 @@ function applyDelta<A>(
     if (pending) return;
     if (bytes < 1 || count < 1) throw failure("storage");
     if (bytes > workspaceLimit || count > maxRows) throw failure("limit");
-    d.tx.objectStore(registry).put({ ...meta, generation: token, format: version, bytes, count });
+    d.tx
+      .objectStore(registry)
+      .put({ ...meta, generation: token, format: version, bytes, count, seal });
   };
   page();
 }
@@ -363,6 +377,7 @@ export type Job<A> = {
   token: string | undefined;
   verify?: boolean;
   browse?: boolean;
+  packet?: Uint8Array;
   until: number;
   cache: Projection;
   create?: { incarnation: string; make: () => Engine };
@@ -376,24 +391,16 @@ export function execute<A>(job: Job<A>) {
   return use<A>(cache, job.until, job.token !== undefined, (d) => {
     let engine: Engine | undefined;
     let batch: Batch | undefined;
+    let directory: Directory | undefined;
     let token: string | undefined;
     d.dispose((committed) => {
       batch?.free();
-      if (engine && committed && token) {
-        cache.retain(token, engine);
-        if (token === job.token) {
-          try {
-            const channel = new BroadcastChannel("formola:refresh");
-            try {
-              channel.postMessage(null);
-            } finally {
-              channel.close();
-            }
-          } catch {
-            /* Other clients must re-read on foreground anyway. */
-          }
-        }
-      } else engine?.free();
+      engine?.free();
+      if (committed && token && directory) cache.retain(token, directory);
+      else directory?.free();
+      if (committed && token && token === job.token) {
+        notify();
+      }
     });
     const wasm = <T>(run: () => T): T => {
       try {
@@ -403,6 +410,9 @@ export function execute<A>(job: Job<A>) {
         throw error;
       }
     };
+    const store = d.tx.objectStore(records);
+    const range = IDBKeyRange.bound([workspace], [workspace, []]);
+    const pages = d.tx.objectStore(indexStore);
     const ready = (handle: Engine, prior?: Header) => {
       engine = handle;
       const incarnation = create?.incarnation ?? prior?.incarnation;
@@ -426,15 +436,34 @@ export function execute<A>(job: Job<A>) {
         throw failure("storage");
       const result = wasm(() => job.decide(handle, meta));
       if (!prior || handle.head() !== before) {
-        if (!job.token) throw failure("internal");
-        token = job.token;
-        batch = wasm(() => handle.batch(prior?.format !== version));
+        const generation = job.token;
+        if (!generation) throw failure("internal");
+        token = generation;
+        const snapshot = !prior?.seal;
+        const rows = wasm(() => handle.batch(snapshot));
+        batch = rows;
+        const index = directory ?? new Directory();
+        directory = index;
+        if (snapshot) pages.delete(range);
+        wasm(() => index.update(handle, rows));
+        const dirty = wasm(() => index.changes());
+        try {
+          for (let page = dirty.pop(); page; page = dirty.pop()) {
+            const key = page.key();
+            pages.put(page.take(), [workspace, key]);
+          }
+        } finally {
+          dirty.free();
+        }
+        const head = handle.head();
+        const seal = wasm(() => hex(index.root(workspace, generation, head)));
         applyDelta(
           d,
           prior,
-          { ...meta, head: handle.head(), name: handle.name(), sample: handle.is_sample() },
-          batch,
-          job.token,
+          { ...meta, head, name: handle.name(), sample: handle.is_sample() },
+          rows,
+          generation,
+          seal,
         );
       } else token = prior.generation;
       d.queue(result);
@@ -449,82 +478,145 @@ export function execute<A>(job: Job<A>) {
       if (read.result === undefined) throw failure("absent");
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
-      const store = d.tx.objectStore(records);
+      const packet = job.packet;
+      const indexed = h.format === version && h.seal !== undefined && packet !== undefined;
       const browse = job.browse && h.format === version;
-      const hit = cache.take(h.generation);
-      if (hit && (job.verify || h.format === 1 || (!browse && hit.partial()))) hit.free();
-      else if (hit) engine = hit;
-      // Recheck physical existence in the same transaction even when this
-      // client has the generation or needs only a subset of its records.
-      if (engine || browse) {
-        const stored = store.count(IDBKeyRange.bound([workspace], [workspace, []]));
-        stored.onsuccess = d.guard(() => {
-          if (stored.result !== h.count) throw failure("storage");
-          if (engine) ready(engine, h);
-        });
-        if (engine) return;
+      const physical = store.count(range);
+      physical.onsuccess = d.guard(() => {
+        if (physical.result !== h.count) throw failure("storage");
+      });
+      // A full export checks authoritative records independently, even if
+      // the rebuildable directory is unavailable.
+      if (h.seal && !job.verify) {
+        const hit = cache.take(h.generation);
+        const index = hit ?? new Directory();
+        directory = index;
+        if (!hit) {
+          const chunks = pages.getAll(range, 65);
+          chunks.onsuccess = d.guard(() => {
+            for (const data of chunks.result) {
+              if (!(data instanceof Uint8Array) || data.length > workspaceLimit)
+                throw failure("storage");
+              wasm(() => index.load(data));
+            }
+            if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
+              throw failure("storage");
+          });
+        } else if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
+          throw failure("storage");
       }
-      // Only the issue, local and person keys lie in this lexical range.
-      // The shared Rust projection owns filtering, plans, counts and cursors.
-      const from = browse ? [workspace, "issue"] : [workspace];
-      const to = browse ? [workspace, "person", []] : [workspace, []];
-      const history = browse
-        ? store.openCursor(
-            IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]),
-            "prev",
-          )
-        : undefined;
-      batch = new Batch();
-      let count = 0;
-      let bytes = 0;
-      const page = (after?: string[]) => {
-        const range = IDBKeyRange.bound(after ?? from, to, !!after);
-        const get = store.getAll(range, 128);
-        get.onsuccess = d.guard(() => {
-          let last: string[] | undefined;
-          const loading = batch;
-          if (!loading) throw failure("storage");
-          for (const entry of get.result) {
-            const item = row(entry, workspace, h.format);
-            bytes += item.data.byteLength;
-            if (++count > h.count || bytes > h.bytes) throw failure("storage");
-            wasm(() =>
-              item.digest
-                ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
-                : loading.push(item.kind, item.id, item.data),
+      const history =
+        indexed || browse
+          ? store.openCursor(
+              IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]),
+              "prev",
+            )
+          : undefined;
+      const changes = () => {
+        if (!history?.result) return 0;
+        const tail = row(history.result.value, workspace, h.format);
+        const digest = tail.digest;
+        if (tail.kind !== "history" || !digest) throw failure("storage");
+        return wasm(() => history_length(workspace, tail.id, tail.data, digest));
+      };
+      const load = (partial: boolean, plan: boolean) => {
+        const from = partial ? [workspace, plan ? "local" : "issue"] : [workspace];
+        const to = partial ? [workspace, "person", []] : [workspace, []];
+        const loading = new Batch();
+        batch = loading;
+        let count = 0;
+        let bytes = 0;
+        const push = (entry: unknown) => {
+          const item = row(entry, workspace, h.format);
+          bytes += item.data.byteLength;
+          if (++count > h.count || bytes > h.bytes) throw failure("storage");
+          wasm(() =>
+            item.digest
+              ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
+              : loading.push(item.kind, item.id, item.data),
+          );
+          return [workspace, item.kind, item.id];
+        };
+        const complete = () => {
+          const index = directory;
+          if (!plan || !index || !packet) {
+            if (!partial && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
+            const len = partial ? changes() : 0;
+            batch = undefined;
+            ready(
+              wasm(() =>
+                partial
+                  ? loading.browse(workspace, h.incarnation, h.head, len)
+                  : loading.hydrate(workspace, h.incarnation, h.head),
+              ),
+              h,
             );
-            last = [workspace, item.kind, item.id];
-          }
-          if (get.result.length === 128) {
-            page(last);
             return;
           }
-          if (!history && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
-          let changes = 0;
-          // History pages are keyed by their last logical position. Verify
-          // the tail before deriving a cursor, including a single-row delta.
-          if (history?.result) {
-            const tail = row(history.result.value, workspace, h.format);
-            const digest = tail.digest;
-            if (tail.kind !== "history" || !digest) throw failure("storage");
-            changes = wasm(() => history_length(workspace, tail.id, tail.data, digest));
+          const encoded = wasm(() => index.prepare(loading, packet));
+          if (encoded === undefined) {
+            loading.free();
+            batch = undefined;
+            load(!!browse, false);
+            return;
           }
-          batch = undefined;
-          ready(
-            wasm(() =>
-              history
-                ? loading.browse(workspace, h.incarnation, h.head, changes)
-                : loading.hydrate(workspace, h.incarnation, h.head),
-            ),
-            h,
-          );
-        });
+          const keys: [string, string][] = JSON.parse(encoded);
+          const len = changes();
+          const finish = () => {
+            batch = undefined;
+            ready(
+              wasm(() => index.open(loading, len)),
+              h,
+            );
+          };
+          const start = index.history_start();
+          const limit = index.history_limit();
+          if (start !== undefined && limit && start < len) {
+            const pages = store.getAll(
+              IDBKeyRange.bound(
+                [workspace, "history", start.toString().padStart(20, "0")],
+                [workspace, "history", []],
+              ),
+              limit,
+            );
+            pages.onsuccess = d.guard(() => {
+              for (const entry of pages.result) push(entry);
+              finish();
+            });
+            return;
+          }
+          let next = 0;
+          const group = () => {
+            let pending = 0;
+            while (next < keys.length && pending < 64) {
+              const [kind, id] = keys[next++] as [string, string];
+              const get = store.get([workspace, kind, id]);
+              pending++;
+              get.onsuccess = d.guard(() => {
+                if (get.result !== undefined) push(get.result);
+                else if (kind === "issue" && index.required(id)) throw failure("storage");
+                if (--pending === 0) group();
+              });
+            }
+            if (!pending) finish();
+          };
+          group();
+        };
+        const page = (after?: string[]) => {
+          const get = store.getAll(IDBKeyRange.bound(after ?? from, to, !!after), 128);
+          get.onsuccess = d.guard(() => {
+            let last: string[] | undefined;
+            for (const entry of get.result) last = push(entry);
+            if (get.result.length === 128) page(last);
+            else complete();
+          });
+        };
+        page();
       };
-      page();
+      load(!!(indexed || browse), indexed);
     });
   });
 }
-
 // Notifications have no authority and carry no user data. Re-read on every
 // hint and on foreground. There is no loop or polling timer while idle.
 export const waitForChange = Effect.scoped(
@@ -544,3 +636,16 @@ export const waitForChange = Effect.scoped(
     });
   }),
 );
+
+export function notify() {
+  try {
+    const channel = new BroadcastChannel("formola:refresh");
+    try {
+      channel.postMessage(null);
+    } finally {
+      channel.close();
+    }
+  } catch {
+    /* Other clients must re-read on foreground anyway. */
+  }
+}

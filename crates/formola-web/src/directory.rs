@@ -1,0 +1,816 @@
+//! Transaction-local read sets for IndexedDB. The directory is derived solely
+//! from checked engine rows. It supplies keys, never field values or decisions.
+use super::*;
+use formola_core::{CountMemo, Selection, Window};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
+
+const SHARDS: usize = 64;
+type DigestBytes = [u8; 32];
+#[derive(Serialize, Deserialize)]
+struct Item {
+    key: String,
+    sequence: u64,
+    live: bool,
+    deleted: bool,
+    terms: i64,
+    status: String,
+    priority: String,
+    assignee: Option<String>,
+    cycle: Option<i64>,
+    parent: Option<String>,
+    labels: Vec<String>,
+    group: Option<String>,
+    comments: Vec<String>,
+    history: Vec<(usize, u8)>,
+}
+
+impl From<formola_core::rows::IndexedIssue<'_>> for Item {
+    fn from(r: formola_core::rows::IndexedIssue<'_>) -> Self {
+        Self {
+            key: r.key.into(),
+            group: None,
+            comments: Vec::new(),
+            history: Vec::new(),
+            sequence: r.sequence,
+            live: r.live,
+            deleted: r.deleted,
+            terms: r.terms,
+            status: r.status.into(),
+            priority: r.priority.into(),
+            assignee: r.assignee.map(String::from),
+            cycle: r.cycle,
+            parent: r.parent.map(String::from),
+            labels: r.labels.into_iter().map(String::from).collect(),
+        }
+    }
+}
+
+fn shard(id: &str) -> usize {
+    // Spread sequential fixture IDs and random IDs alike.
+    id.bytes()
+        .fold(0usize, |n, b| (n * 31 + usize::from(b)) % SHARDS)
+}
+
+impl Item {
+    fn matches(&self, q: &Selection, p: &Value) -> bool {
+        (if q.trash { self.deleted } else { self.live })
+            && q.statuses.contains(&self.status.as_str())
+            && (q.priority.is_empty() || self.priority == q.priority)
+            && (p.get("assignee").is_none() || self.assignee.as_deref() == q.assignee.as_str())
+            && (p.get("cycle").is_none() || self.cycle == p["cycle"].as_i64())
+            && p["label"]
+                .as_str()
+                .is_none_or(|s| self.labels.iter().any(|l| l == s))
+    }
+    fn number(&self) -> Option<(&str, u64)> {
+        self.key
+            .split_once('-')
+            .map(|(s, n)| (s, n.parse().unwrap_or_default()))
+    }
+}
+
+// A root bound to the exact header generation covers all shards in order.
+// Altering an unrelated shard, dropping one or replaying old pages is detected
+// on hydration. As with record digests, this is integrity, not authentication.
+#[wasm_bindgen]
+pub struct Directory {
+    items: BTreeMap<String, Item>,
+    digests: [DigestBytes; SHARDS],
+    dirty: [bool; SHARDS],
+    bytes: usize,
+    loaded: usize,
+    memo: Rc<CountMemo>,
+    pending: Option<Plan>,
+}
+
+#[wasm_bindgen]
+impl Directory {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
+        self.bytes = self.bytes.checked_add(bytes.len()).ok_or("storage")?;
+        if self.loaded >= SHARDS || self.bytes > MAX_BYTES {
+            return Err("storage".into());
+        }
+        let page: Vec<(String, Item)> = serde_json::from_slice(bytes).map_err(|_| "storage")?;
+        for (id, row) in page {
+            if self.items.len() >= MAX_ROWS
+                || shard(&id) != self.loaded
+                || self.items.insert(id, row).is_some()
+            {
+                return Err("storage".into());
+            }
+        }
+        self.digests[self.loaded] = Sha256::digest(bytes).into();
+        self.dirty[self.loaded] = false;
+        self.loaded += 1;
+        Ok(())
+    }
+
+    pub fn root(&self, workspace: &str, generation: &str, head: &str) -> Result<Vec<u8>> {
+        if self.dirty.contains(&true) {
+            return Err("storage".into());
+        }
+        Ok(checksum(workspace, generation, head, self.digests.as_flattened()).to_vec())
+    }
+
+    pub fn update(&mut self, engine: &Engine, batch: &Batch) -> Result<()> {
+        self.memo = Rc::default();
+        for row in batch.rows.iter().filter(|row| row.kind == "issue") {
+            self.dirty[shard(&row.id)] = true;
+            if row.data.is_empty() {
+                self.items.remove(&row.id);
+            } else {
+                let item = match &engine.0 {
+                    View::Complete(s) => s.indexed_issue(&row.id),
+                    View::Browse(s, ..) => s.indexed_issue(&row.id),
+                }
+                .map_err(code)?;
+                let mut updated: Item = item.into();
+                updated.group = match &engine.0 {
+                    View::Complete(s) => s.deletion_group(&row.id),
+                    View::Browse(s, ..) => s.deletion_group(&row.id),
+                }
+                .map(String::from);
+                if let Some(old) = self.items.remove(&row.id) {
+                    updated.comments = old.comments;
+                    updated.history = old.history;
+                }
+                self.items.insert(row.id.clone(), updated);
+            }
+        }
+        let mut base = None;
+        for row in &batch.rows {
+            if row.kind == "comment" {
+                let owner = match &engine.0 {
+                    View::Complete(s) => s.comment_issue(&row.id),
+                    View::Browse(s, ..) => s.comment_issue(&row.id),
+                }
+                .ok_or("storage")?;
+                let item = self.items.get_mut(owner).ok_or("storage")?;
+                if let Err(pos) = item.comments.binary_search(&row.id) {
+                    item.comments.insert(pos, row.id.clone());
+                    self.dirty[shard(owner)] = true;
+                }
+            } else if row.kind == "history" {
+                let end = history_end(&row.id)?;
+                let len = row.data.split(|b| *b == b'\n').count();
+                let first = end.checked_sub(len).ok_or("storage")?;
+                if len > HISTORY_PAGE {
+                    return Err("storage".into());
+                }
+                let origin = *base.get_or_insert(first);
+                for pos in first..end {
+                    let owner = match &engine.0 {
+                        View::Complete(s) => s.history_issue(pos),
+                        View::Browse(s, ..) => {
+                            s.history_issue(pos.checked_sub(origin).ok_or("storage")?)
+                        }
+                    };
+                    if let Some(id) = owner
+                        && let Some(item) = self.items.get_mut(id)
+                    {
+                        self.dirty[shard(id)] = true;
+                        if item.history.len() == 100 {
+                            item.history.remove(0);
+                        }
+                        item.history.push((end, (pos - first) as u8));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Emit just the changed buckets. Group once on a rebuild.
+    pub fn changes(&mut self) -> Result<Batch> {
+        let mut pages: [Vec<_>; SHARDS] = std::array::from_fn(|_| Vec::new());
+        for (id, item) in &self.items {
+            let key = shard(id);
+            if self.dirty[key] {
+                pages[key].push((id, item))
+            }
+        }
+        let mut changed = Batch::new();
+        for (key, page) in pages.into_iter().enumerate() {
+            if self.dirty[key] {
+                let bytes = serde_json::to_vec(&page).map_err(|_| "storage")?;
+                self.digests[key] = Sha256::digest(&bytes).into();
+                changed.push("directory".into(), format!("{key:02}"), bytes)?;
+                self.dirty[key] = false;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Return a bounded set of primary keys or request the complete codec.
+    /// The host only transports rows. It cannot interpret the command.
+    pub fn prepare(&mut self, local: &Batch, bytes: &[u8]) -> Result<Option<String>> {
+        self.pending = None;
+        let r = protocol::decode(bytes)
+            .and_then(protocol::request)
+            .map_err(|e| e.code())?;
+        let m = r.method.as_str();
+        let p = &r.params;
+        let mut plan = Plan {
+            request: bytes.to_owned(),
+            window: None,
+            count: None,
+            delta: None,
+            history: None,
+            detail: Vec::new(),
+        };
+        let mut keys = BTreeSet::new();
+        let mut issues = Vec::new();
+        let mut offsets = Vec::new();
+        if (is_write(m) || m == "operation.get")
+            && let Some(op) = p["op"].as_str()
+        {
+            keys.insert(("receipt", op));
+            keys.insert(("event", op));
+        }
+        let header = || {
+            let row = local
+                .rows
+                .iter()
+                .find(|row| row.kind == "local")
+                .ok_or("storage")?;
+            Segment::read(vec![StorageRow {
+                kind: row.kind.clone(),
+                id: row.id.clone(),
+                data: row.data.clone(),
+            }])
+            .map_err(|_| "storage")
+        };
+        match m {
+            "issue.list" | "issue.count" => {
+                let q = header()?
+                    .selection(&Context::local("", 0), m, p)
+                    .map_err(code)?;
+                let window = self.window(&q, m, p, &mut plan)?;
+                if plan.count.is_some() {
+                    for (_, id) in &window.ids {
+                        keys.insert(("issue", id.as_str()));
+                    }
+                    // Count only uses checked row bytes. The index owns these IDs.
+                    let encoded = serde_json::to_string(&keys).map_err(|_| "storage")?;
+                    plan.window = Some(window);
+                    self.pending = Some(plan);
+                    return Ok(Some(encoded));
+                }
+                plan.window = Some(window);
+                for (_, id) in &plan.window.as_ref().ok_or("storage")?.ids {
+                    issues.push(id.as_str());
+                }
+            }
+            "issue.get"
+            | "issue.alternatives"
+            | "plan.list"
+            | "issue.history"
+            | "issue.deletePreview"
+            | "issue.delete"
+            | "issue.restore"
+            | "comment.list"
+            | "comment.alternatives" => {
+                let id = p["issue"].as_str().or_else(|| {
+                    let key = p["key"].as_str()?;
+                    self.items
+                        .iter()
+                        .find(|(_, r)| r.key == key)
+                        .map(|(id, _)| id.as_str())
+                });
+                if m == "comment.alternatives"
+                    && let Some(comment) = p["comment"].as_str()
+                {
+                    keys.insert(("comment", comment));
+                    issues.extend(
+                        self.items
+                            .iter()
+                            .filter(|(_, item)| item.comments.iter().any(|id| id == comment))
+                            .map(|(id, _)| id.as_str()),
+                    );
+                }
+                if let Some(id) = id {
+                    issues.push(id);
+                    if m == "issue.history" {
+                        if let Some(item) = self.items.get(id) {
+                            plan.detail = item.history.clone();
+                            offsets.extend(
+                                item.history
+                                    .iter()
+                                    .map(|(end, _)| format!("{:020}", end - 1)),
+                            );
+                            keys.extend(offsets.iter().map(|k| ("history", k.as_str())));
+                        }
+                    } else if matches!(
+                        m,
+                        "comment.list" | "issue.delete" | "issue.restore" | "issue.deletePreview"
+                    ) {
+                        let restore = m == "issue.restore"
+                            || (m == "issue.deletePreview" && p["action"] == "restore");
+                        let mut scope = BTreeSet::from([id]);
+                        if restore {
+                            if let Some(group) = self.items.get(id).and_then(|r| r.group.as_ref()) {
+                                scope.extend(
+                                    self.items
+                                        .iter()
+                                        .filter(|(_, r)| r.group.as_ref() == Some(group))
+                                        .map(|(k, _)| k.as_str()),
+                                );
+                            }
+                        } else if m != "comment.list" {
+                            let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+                            for (child, item) in &self.items {
+                                if let Some(parent) = item.parent.as_deref() {
+                                    children.entry(parent).or_default().push(child)
+                                }
+                            }
+                            let mut queue = vec![id];
+                            while let Some(parent) = queue.pop() {
+                                for child in children.remove(parent).unwrap_or_default() {
+                                    if scope.insert(child) {
+                                        queue.push(child)
+                                    }
+                                }
+                            }
+                        }
+                        for member in scope {
+                            issues.push(member);
+                            if let Some(item) = self.items.get(member) {
+                                keys.extend(item.comments.iter().map(|k| ("comment", k.as_str())));
+                            }
+                        }
+                    } else if matches!(m, "issue.get" | "plan.list") {
+                        issues.extend(
+                            self.items
+                                .iter()
+                                .filter(|(_, r)| r.parent.as_deref() == Some(id))
+                                .map(|(k, _)| k.as_str()),
+                        );
+                    }
+                }
+            }
+            "hello"
+            | "workspace.status"
+            | "workspace.settings"
+            | "operation.get"
+            | "people.list"
+            | "person.alternatives"
+            | "person.update" => {}
+            "changes.list" => {
+                plan.history = Some(header()?.page(m, p).map_err(code)?);
+            }
+            "issue.create" | "issue.update" | "issue.resolve" | "plan.move" | "comment.create"
+            | "comment.update" | "comment.delete" | "comment.restore" | "comment.react" => {
+                issues.extend(p["issue"].as_str());
+                if matches!(m, "issue.create" | "comment.create")
+                    && let Some(id) = p[if m == "issue.create" {
+                        "issue"
+                    } else {
+                        "comment"
+                    }]
+                    .as_str()
+                {
+                    keys.insert(("comment", id));
+                    keys.insert(("retired", id));
+                    issues.push(id);
+                }
+                if m == "issue.create" {
+                    issues.extend(p["source"]["issue"].as_str());
+                    issues.extend(p["fields"]["parent"].as_str());
+                } else if m == "plan.move" {
+                    issues.extend(p["parent"].as_str());
+                    issues.extend(
+                        p["rewrite"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v["issue"].as_str()),
+                    );
+                } else if m.starts_with("comment.")
+                    && let Some(id) = p[if m == "comment.create" {
+                        "replyTo"
+                    } else {
+                        "comment"
+                    }]
+                    .as_str()
+                {
+                    keys.insert(("comment", id));
+                }
+            }
+            _ => return Ok(None),
+        }
+        while let Some(id) = issues.pop() {
+            if keys.insert(("issue", id))
+                && let Some(item) = self.items.get(id)
+            {
+                issues.extend(item.parent.as_deref());
+            }
+        }
+        if keys.len() > 1024 {
+            return Ok(None);
+        }
+        let encoded = serde_json::to_string(&keys).map_err(|_| "storage")?;
+        self.pending = Some(plan);
+        Ok(Some(encoded))
+    }
+
+    pub fn required(&self, id: &str) -> bool {
+        self.items.contains_key(id)
+    }
+
+    pub fn history_start(&self) -> Option<usize> {
+        self.pending.as_ref()?.history.map(|(start, _)| start)
+    }
+    pub fn history_limit(&self) -> Option<usize> {
+        self.pending.as_ref()?.history.map(|(_, limit)| limit)
+    }
+    pub fn open(&mut self, mut batch: Batch, history: usize) -> Result<Engine> {
+        let mut plan = self.pending.take().ok_or("storage")?;
+        if let Some(count) = &plan.count {
+            let w = plan.window.as_mut().ok_or("storage")?;
+            let counts = w.counts.as_mut().ok_or("storage")?;
+            let r = protocol::decode(&plan.request)
+                .and_then(protocol::request)
+                .map_err(|e| e.code())?;
+            let rows = batch.rows.split_off(
+                batch
+                    .rows
+                    .iter()
+                    .position(|r| r.kind == "issue")
+                    .unwrap_or(batch.rows.len()),
+            );
+            let segment = Segment::read(batch.rows).map_err(|_| "storage")?;
+            let q = segment
+                .selection(&Context::local("", 0), &r.method, &r.params)
+                .map_err(code)?;
+            if rows.len() != w.ids.len() || count.last.is_empty() && !rows.is_empty() {
+                return Err("storage".into());
+            }
+            for row in rows {
+                if q.text_match(&row).map_err(code)? {
+                    let item = self.items.get(&row.id).ok_or("storage")?;
+                    counts[Selection::position(&item.status).map_err(code)?] += 1;
+                }
+            }
+            w.ids.clear();
+            return Ok(Engine(View::Browse(segment, history, Some(Box::new(plan)))));
+        }
+        if let Some((start, limit)) = plan.history {
+            let first = batch
+                .rows
+                .iter()
+                .position(|r| r.kind == "history")
+                .unwrap_or(batch.rows.len());
+            let pages = batch.rows.split_off(first);
+            let mut next = start;
+            let stop = history.min(start.saturating_add(limit));
+            for page in pages {
+                let end = history_end(&page.id)?;
+                let lines = page.data.split(|b| *b == b'\n');
+                let n = lines.clone().count();
+                let begin = end.checked_sub(n).ok_or("storage")?;
+                if begin > next || n > HISTORY_PAGE || (begin < next && next != start) {
+                    return Err("storage".into());
+                }
+                for (i, line) in lines.enumerate() {
+                    if i + begin == next && next < stop {
+                        batch.push(
+                            "history".into(),
+                            format!("{:020}", next - start),
+                            line.to_vec(),
+                        )?;
+                        next += 1;
+                    }
+                }
+                if next >= stop {
+                    break;
+                }
+            }
+            if next < stop {
+                return Err("storage".into());
+            }
+        }
+        if !plan.detail.is_empty() {
+            let mut selected = Vec::new();
+            let mut offsets = plan.detail.iter().peekable();
+            for row in batch.rows.iter().filter(|r| r.kind == "history") {
+                let end = history_end(&row.id)?;
+                for (i, data) in row.data.split(|b| *b == b'\n').enumerate() {
+                    if offsets
+                        .peek()
+                        .is_some_and(|&&(key, offset)| key == end && offset as usize == i)
+                    {
+                        selected.push(StorageRow {
+                            kind: "history".into(),
+                            id: format!("{:020}", selected.len()),
+                            data: data.to_vec(),
+                        });
+                        offsets.next();
+                    }
+                }
+            }
+            if offsets.next().is_some() {
+                return Err("storage".into());
+            }
+            batch.rows.retain(|r| r.kind != "history");
+            batch.rows.extend(selected);
+        }
+        batch.unpack_operations();
+        let segment = Segment::read(batch.rows).map_err(|_| "storage")?;
+        Ok(Engine(View::Browse(segment, history, Some(Box::new(plan)))))
+    }
+}
+
+impl Default for Directory {
+    fn default() -> Self {
+        Self {
+            items: BTreeMap::new(),
+            digests: [[0; 32]; SHARDS],
+            dirty: [true; SHARDS],
+            bytes: 0,
+            loaded: 0,
+            memo: Rc::default(),
+            pending: None,
+        }
+    }
+}
+
+impl Directory {
+    fn window(&self, q: &Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
+        let mut counts = [0; 6];
+        let mask = q.mask();
+        if m == "issue.count" && !q.search.is_empty() {
+            let end = q.count_end().map_err(code)?;
+            let (mut last, sums, mut scanned) = self
+                .memo
+                .resume(p)
+                .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
+            let mut ids = Vec::new();
+            let mut more = false;
+            use std::ops::Bound::{Excluded, Unbounded};
+            for (id, r) in self.items.range((Excluded(last.clone()), Unbounded)) {
+                if !r.matches(q, p) {
+                    continue;
+                }
+                if scanned == end {
+                    more = true;
+                    break;
+                }
+                last.clone_from(id);
+                scanned += 1;
+                if r.terms & mask == mask {
+                    ids.push((0, id.clone()));
+                }
+            }
+            if q.start > scanned {
+                return Err("cursor_reset".into());
+            }
+            plan.count = Some(Count {
+                memo: self.memo.clone(),
+                last,
+            });
+            return Ok(Window {
+                total: scanned + usize::from(more),
+                end: scanned,
+                counts: Some(sums),
+                ids,
+            });
+        }
+        let mut candidates = Vec::new();
+        for (id, r) in &self.items {
+            if r.matches(q, p) {
+                let status = Selection::position(&r.status).map_err(code)?;
+                counts[status] += 1;
+                if m != "issue.count" {
+                    candidates.push((if q.group { status } else { 0 }, id, r));
+                }
+            }
+        }
+        let total = counts.iter().sum();
+        let mut w = Window {
+            total,
+            end: total,
+            counts: q.search.is_empty().then_some(counts),
+            ids: Vec::new(),
+        };
+        if m == "issue.count" {
+            return Ok(w);
+        }
+        let (start, n) = if q.search.is_empty() {
+            (q.start, q.limit)
+        } else if q.bounded(m, total) {
+            (q.start, 100)
+        } else {
+            (0, 100)
+        };
+        if start > total {
+            return Err("cursor_reset".into());
+        }
+        w.end = total.min(start.saturating_add(n));
+        let order = |a: &(usize, &String, &Item), b: &(usize, &String, &Item)| {
+            a.0.cmp(&b.0)
+                .then_with(|| {
+                    if q.by_key {
+                        a.2.number().cmp(&b.2.number())
+                    } else {
+                        b.2.sequence.cmp(&a.2.sequence)
+                    }
+                })
+                .then_with(|| a.1.cmp(b.1))
+        };
+        if w.end < total {
+            candidates.select_nth_unstable_by(w.end, order);
+        }
+        if start > 0 && start < w.end {
+            candidates[..w.end].select_nth_unstable_by(start, order);
+        }
+        let page = &mut candidates[start..w.end];
+        page.sort_unstable_by(order);
+        for (offset, (_, id, row)) in page.iter().enumerate() {
+            if row.terms & mask == mask {
+                w.ids.push((offset, (*id).clone()));
+            }
+        }
+        Ok(w)
+    }
+}
+
+struct Count {
+    memo: Rc<CountMemo>,
+    last: String,
+}
+
+pub(super) struct Plan {
+    pub request: Vec<u8>,
+    window: Option<Window>,
+    count: Option<Count>,
+    history: Option<(usize, usize)>,
+    detail: Vec<(usize, u8)>,
+    pub delta: Option<Vec<StorageRow>>,
+}
+impl Plan {
+    pub fn execute(
+        &mut self,
+        s: &mut Segment,
+        history: usize,
+        c: &Context,
+        m: &str,
+        p: &Value,
+    ) -> Result<Value> {
+        if let Some(w) = &self.window {
+            let result = s.list(c, m, p, w).map_err(code)?;
+            if let (Some(next), Some(count), Some(sums)) =
+                (result["next"].as_str(), &self.count, w.counts)
+            {
+                count.memo.remember(next, count.last.clone(), sums);
+            }
+            Ok(result)
+        } else if is_write(m) {
+            let (receipt, delta) = s.local_edit(c, m, p, history).map_err(code)?;
+            self.delta = Some(delta);
+            Ok(receipt)
+        } else {
+            s.query(c, m, p, history).map_err(code)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn id(i: usize) -> String {
+        format!("00000000-0000-4000-8000-{i:012}")
+    }
+    fn packet(m: &str, p: &Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({"v":2,"id":"a","method":m,"params":p})).unwrap()
+    }
+    fn project(d: &mut Directory, rows: &Batch, request: &[u8]) -> Engine {
+        let mut b = Batch::new();
+        let mut history = 0;
+        for row in &rows.rows {
+            if matches!(row.kind.as_str(), "local" | "person") {
+                b.push(row.kind.clone(), row.id.clone(), row.data.clone())
+                    .unwrap()
+            }
+            if row.kind == "history" {
+                history = history_end(&row.id).unwrap()
+            }
+        }
+        let keys: BTreeSet<(String, String)> =
+            serde_json::from_str(&d.prepare(&b, request).unwrap().unwrap()).unwrap();
+        for row in &rows.rows {
+            if keys.contains(&(row.kind.clone(), row.id.clone()))
+                || (row.kind == "history"
+                    && d.history_start()
+                        .is_some_and(|s| s < history_end(&row.id).unwrap()))
+            {
+                b.push(row.kind.clone(), row.id.clone(), row.data.clone())
+                    .unwrap();
+            }
+        }
+        d.open(b, history).unwrap()
+    }
+    #[test]
+    fn checked_directory_preserves_frames_receipts_and_packed_history() {
+        let ws = id(1);
+        let inc = id(2);
+        let mut full = Engine::sample(&ws, &id(3), &id(4), &inc).unwrap();
+        let mut create = Vec::new();
+        for i in 1..=280 {
+            create = packet(
+                "issue.create",
+                &json!({"op":id(i+1000),"incarnation":inc,"issue":id(i+2000),
+                "fields":{"title":format!("Fixture {i}"),"labels":["red"],"priority":if i%2==1{"urgent"}else{"low"}}}),
+            );
+            full.execute(&create, &id(i + 3000), 10).unwrap();
+        }
+        let rows = full.batch(true).unwrap();
+        let mut builder = Directory::new();
+        builder.update(&full, &rows).unwrap();
+        let chunks = builder.changes().unwrap();
+        let mut directory = Directory::new();
+        for row in &chunks.rows {
+            directory.load(&row.data).unwrap();
+        }
+        let root = builder.root(&ws, &id(5), &full.head()).unwrap();
+        assert_eq!(root, directory.root(&ws, &id(5), &full.head()).unwrap());
+        assert_ne!(root, directory.root(&ws, &id(6), &full.head()).unwrap());
+        assert!(directory.load(b"[]").is_err());
+        for (m, mut p) in [
+            (
+                "issue.list",
+                json!({"limit":27,"sortBy":"key","groupBy":"none","showDone":true}),
+            ),
+            (
+                "issue.list",
+                json!({"text":"fixture 1","limit":13,"assignee":null,"cycle":null}),
+            ),
+            ("issue.list", json!({"text":"absent"})),
+            ("issue.count", json!({"text":"Fixture","label":"red"})),
+            ("issue.count", json!({"text":"x","priority":"low"})),
+            ("issue.count", json!({"status":"done"})),
+            ("issue.get", json!({"key":"COR-128"})),
+            ("plan.list", json!({"key":"COR-128"})),
+            ("issue.history", json!({"issue":id(2012)})),
+            (
+                "issue.deletePreview",
+                json!({"key":"COR-128","action":"delete"}),
+            ),
+            ("comment.list", json!({"issue":id(2012)})),
+            ("changes.list", json!({"limit":41})),
+            ("operation.get", json!({"op":id(1280)})),
+        ] {
+            loop {
+                let bytes = packet(m, &p);
+                let mut handle = project(&mut directory, &rows, &bytes);
+                let frame = full.execute(&bytes, "", 10).unwrap();
+                assert_eq!(handle.execute(&bytes, "", 10).unwrap(), frame, "{m} {p}");
+                assert_eq!(
+                    handle.execute(&create, &id(7000), 10).unwrap_err(),
+                    "read_only"
+                );
+                let output: Value = serde_json::from_str(&frame).unwrap();
+                if output["result"]["next"].is_null() {
+                    break;
+                }
+                p["cursor"] = output["result"]["next"].clone();
+            }
+        }
+        let mut retry = project(&mut directory, &rows, &create);
+        assert_eq!(
+            retry.execute(&create, &id(7000), 11),
+            full.execute(&create, &id(7000), 11)
+        );
+        assert_eq!(retry.head(), full.head());
+        let update = packet(
+            "issue.update",
+            &json!({"issue":id(2280),"incarnation":inc,
+            "expected":id(3280),"op":id(5000),"patch":{"priority":"urgent"}}),
+        );
+        let mut handle = project(&mut directory, &rows, &update);
+        assert_eq!(
+            handle.execute(&update, &id(6000), 12).unwrap(),
+            full.execute(&update, &id(6000), 12).unwrap()
+        );
+        let changed = handle.batch(false).unwrap();
+        let encode = |batch: Batch| {
+            batch
+                .rows
+                .into_iter()
+                .map(|r| (r.kind, r.id, r.data))
+                .collect::<BTreeSet<_>>()
+        };
+        directory.update(&handle, &changed).unwrap();
+        assert_eq!(encode(changed), encode(full.batch(false).unwrap()));
+        assert_eq!(directory.changes().unwrap().rows.len(), 1);
+        assert!(handle.batch(false).is_err());
+    }
+}

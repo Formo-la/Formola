@@ -5,7 +5,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { type Browser, chromium, type Page } from "playwright-core";
-import type { Client, Result } from "../src/client";
+import type { DeviceClient as Client, Result } from "../src/client";
 
 declare global {
   interface Window {
@@ -122,6 +122,169 @@ const createPayload = (incarnation: string) => ({
 });
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
+  it.effect(
+    "device choices reject stale and unknown writes and preserve future records",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const first = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.appearance())),
+        );
+        expect(first).toEqual({ state: "current", generation: null, value: { v: 1 } });
+        const saved = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() =>
+              window.client.appearance({ generation: null, value: { v: 1, motion: "reduce" } }),
+            ),
+          ),
+        );
+        yield* visit(page, origin);
+        expect(
+          unwrap(yield* Effect.promise(() => page.evaluate(() => window.client.appearance()))),
+        ).toEqual(saved);
+        const steps = yield* Effect.promise(() =>
+          page.evaluate(async (generation) => {
+            const stale = await window.client.appearance({ generation: null, value: null });
+            const reset = await window.client.appearance({ generation, value: null });
+            const invalid = await window.client.appearance({
+              generation,
+              value: Object.assign({ v: 1 as const }, { other: true }),
+            });
+            const raw = await new Promise<IDBDatabase>((resolve, reject) => {
+              const req = indexedDB.open("formola-local");
+              req.onsuccess = () => resolve(req.result);
+              req.onerror = () => reject(new Error("open"));
+            });
+            try {
+              const replace = (value: object) =>
+                new Promise<void>((resolve, reject) => {
+                  const tx = raw.transaction("preferences", "readwrite");
+                  tx.objectStore("preferences").put({ generation, value }, "appearance");
+                  tx.oncomplete = () => resolve();
+                  tx.onabort = () => reject(new Error("put"));
+                });
+              await replace({ v: 1, motion: "all" });
+              const damaged = await window.client.appearance();
+              const repaired = await window.client.appearance({ generation, value: null });
+              await replace({ v: 2, motion: "all" });
+              const future = await window.client.appearance();
+              const refused = await window.client.appearance({ generation, value: null });
+              const again = await window.client.appearance();
+              const usable = await window.client.sample();
+              return { stale, reset, invalid, damaged, repaired, future, refused, again, usable };
+            } finally {
+              raw.close();
+            }
+          }, saved.generation),
+        );
+        expect(steps).toMatchObject({
+          stale: { ok: false, error: { code: "stale" } },
+          reset: { ok: true, value: { state: "current", value: { v: 1 } } },
+          invalid: { ok: false, error: { code: "invalid" } },
+          damaged: { ok: true, value: { state: "invalid", value: { v: 1 } } },
+          repaired: { ok: true, value: { state: "current" } },
+          future: { ok: true, value: { state: "incompatible", value: { v: 1 } } },
+          refused: { ok: false, error: { code: "incompatible" } },
+          again: { ok: true, value: { state: "incompatible" } },
+          usable: { ok: true },
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
+    "v2 workspace upgrades atomically, refuses a torn directory and retains a portable recovery path",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.sample())),
+        );
+        const first = createPayload(incarnation);
+        const proof = unwrap(yield* send(page, workspace, first));
+        const output = yield* Effect.promise(() =>
+          page.evaluate(
+            async ({ workspace, first, second }) => {
+              const request = <T>(r: IDBRequest<T>) =>
+                new Promise<T>((resolve, reject) => {
+                  r.onsuccess = () => resolve(r.result);
+                  r.onerror = () => reject(new Error("request"));
+                });
+              const complete = (tx: IDBTransaction) =>
+                new Promise<void>((resolve, reject) => {
+                  tx.oncomplete = () => resolve();
+                  tx.onabort = () => reject(new Error("transaction"));
+                });
+              const db = await request(indexedDB.open("formola-local"));
+              const from = db.transaction(["workspaces", "records"]);
+              const rows = request(from.objectStore("records").getAll());
+              const h = await request(from.objectStore("workspaces").get(workspace));
+              delete h.seal;
+              db.close();
+              await request(indexedDB.deleteDatabase("formola-local"));
+              const legacy = indexedDB.open("formola-local", 2);
+              legacy.onupgradeneeded = () => {
+                legacy.result.createObjectStore("workspaces", { keyPath: "workspace" });
+                legacy.result.createObjectStore("records", {
+                  keyPath: ["workspace", "kind", "id"],
+                });
+              };
+              const old = await request(legacy);
+              const write = old.transaction(["workspaces", "records"], "readwrite");
+              write.objectStore("workspaces").add(h);
+              for (const r of await rows) write.objectStore("records").add(r);
+              await complete(write);
+              old.close();
+              const send = (packet: unknown) =>
+                window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
+              const retry = await send(first);
+              const put = IDBObjectStore.prototype.put;
+              IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
+                const result = put.call(this, value, key);
+                if (this.name === "directory") {
+                  IDBObjectStore.prototype.put = put;
+                  result.addEventListener("success", () => this.transaction.abort());
+                }
+                return result;
+              };
+              const abort = await send(second);
+              IDBObjectStore.prototype.put = put;
+              const unchanged = await window.client.list();
+              const commit = await send(second);
+              const upgraded = await request(indexedDB.open("formola-local"));
+              const corrupt = upgraded.transaction("directory", "readwrite");
+              corrupt.objectStore("directory").delete([workspace, "01"]);
+              await complete(corrupt);
+              upgraded.close();
+              const opened = await window.adapter.openClient();
+              if (!opened.ok) throw new Error("open");
+              try {
+                const torn = await opened.value.request(
+                  workspace,
+                  new TextEncoder().encode(JSON.stringify(second)),
+                );
+                const exported = await opened.value.exportWorkspace(workspace);
+                return { retry, abort, unchanged, commit, torn, exported: exported.ok };
+              } finally {
+                opened.value.close();
+              }
+            },
+            { workspace, first, second: createPayload(incarnation) },
+          ),
+        );
+        expect(unwrap(output.retry)).toEqual(proof);
+        expect(output).toMatchObject({
+          abort: { ok: false, error: { code: "storage", outcome: "unchanged" } },
+          unchanged: { ok: true, value: { items: [{ head: proof.result.sequence }] } },
+          commit: { ok: true },
+          torn: { ok: false, error: { code: "storage" } },
+          exported: true,
+        });
+      }),
+    120_000,
+  );
   it.effect(
     "same Rust vectors, two tabs, restart, receipt recovery, export and private-link routing",
     () =>
@@ -454,7 +617,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             ({ workspace, op }) =>
               new Promise<boolean>((resolve) => {
-                const open = indexedDB.open("formola-local", 2);
+                const open = indexedDB.open("formola-local", 3);
                 open.onerror = () => resolve(false);
                 open.onsuccess = () => {
                   const db = open.result;
@@ -564,7 +727,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           second.evaluate(
             () =>
               new Promise<boolean>((resolve) => {
-                const upgrade = indexedDB.open("formola-local", 3);
+                const upgrade = indexedDB.open("formola-local", 4);
                 upgrade.onblocked = upgrade.onerror = () => resolve(false);
                 upgrade.onsuccess = () => {
                   upgrade.result.close();
@@ -671,6 +834,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               };
               const old = await request(legacy);
               const write = old.transaction(["records", "workspaces"], "readwrite");
+              delete header.seal;
               write.objectStore("workspaces").add({ ...header, format: 1 });
               for (const { workspace, kind, id, data } of rows)
                 write.objectStore("records").add({ workspace, kind, id, data });
@@ -756,7 +920,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open("formola-local", 2);
+                const request = indexedDB.open("formola-local", 3);
                 request.onerror = () => reject(new Error("open"));
                 request.onsuccess = () => resolve(request.result);
               });

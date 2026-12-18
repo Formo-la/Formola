@@ -23,9 +23,12 @@ import {
 } from "./boundary";
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
 
+import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
+
 export { schemaDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
 export type { Workspace } from "./database";
+export type { Appearance, AppearanceChange, StoredAppearance } from "./preferences";
 
 const services = Layer.merge(platform, noLogs);
 type Task<A> = Effect.Effect<A, HostError, Platform>;
@@ -57,6 +60,9 @@ export interface Client {
   close(): void;
 }
 
+export interface DeviceClient extends Client {
+  appearance(change?: AppearanceChange, signal?: AbortSignal): Promise<Result<StoredAppearance>>;
+}
 const clock = () => BigInt(Math.floor(Date.now() / 1000));
 
 function allocate(crypto: Crypto): Slot {
@@ -162,7 +168,7 @@ async function run<A>(
   return classify(exit);
 }
 
-const client = (): Client => {
+const client = (): DeviceClient => {
   const cache = new Projection();
   const lifetime = new AbortController();
   let busy = false;
@@ -210,6 +216,7 @@ const client = (): Client => {
     return installed;
   };
   return {
+    appearance: (change, signal) => invoke(appearance(cache, change), signal),
     list: (after, signal) =>
       invoke(
         Effect.gen(function* () {
@@ -237,6 +244,7 @@ const client = (): Client => {
               workspace,
               token: mutation ? crypto.randomUUID() : undefined,
               browse: can_browse(envelope.method),
+              packet: bytes,
               until: start + ms,
               cache,
               decide: (engine) =>
@@ -333,7 +341,7 @@ const initialize = Effect.scoped(
   }),
 );
 
-export function openClient(signal?: AbortSignal): Promise<Result<Client>> {
+export function openClient(signal?: AbortSignal): Promise<Result<DeviceClient>> {
   return run(initialize.pipe(Effect.map(client)), signal);
 }
 
