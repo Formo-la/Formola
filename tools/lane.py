@@ -18,13 +18,13 @@ ENV = {**os.environ, "CF_SEND_TELEMETRY": "false", "NPM_CONFIG_FUND": "false",
        "NPM_CONFIG_AUDIT": "false", "CARGO_TERM_COLOR": "never"}
 
 
-def run(*args, cwd=".", expect=0, extra=None):
+def run(*args, cwd=".", expect=0, extra=None, stdout=None):
     args = list(map(str, args))
     print("+", cwd, *args, flush=True)
     started = time.monotonic()
     # Only aggregate process samples. Never retain arguments from untrusted children.
     import psutil
-    proc = sp.Popen(args, cwd=ROOT / cwd, env={**ENV, **(extra or {})})
+    proc = sp.Popen(args, cwd=ROOT / cwd, env={**ENV, **(extra or {})}, stdout=stdout)
     root = psutil.Process(proc.pid)
     rss = 0
     link = 0
@@ -77,9 +77,25 @@ def placement(lanes):
     return groups
 
 
-def plan(group, selected, *, paired=False, scheduled=False):
+def releases(lanes, *, scheduled=False):
+    # Keep both Linux release graphs on one runner. Powers and plain native
+    # together cost more than the browser checks, which have no Linux release.
+    # The scheduled stress driver must be able to reuse the remapped CLI build.
+    products = {name: [] for name in GROUPS}
+    owner = "services"
+    if "native" in lanes:
+        owner = "web" if not scheduled and {"powers", "web"}.issubset(lanes) else "rust"
+        products[owner].append("cli")
+    if "relay" in lanes:
+        products[owner].append("self-host")
+    return products
+
+
+def plan(group, selected, *, products=None, scheduled=False):
     """Use the same ordered command specifications at execution and aggregation."""
     steps = []
+    if products is None:
+        products = releases(selected, scheduled=scheduled)[group]
 
     def step(*args, cwd=".", expect=0, extra=None):
         steps.append(dict(command=list(args), cwd=cwd, expected=expect, extra=extra or {}))
@@ -103,6 +119,10 @@ def plan(group, selected, *, paired=False, scheduled=False):
         for command in steps:
             step("npm", "run", command, cwd=directory)
 
+    def package():
+        for product in products:
+            step("python3","tools/package.py",product)
+
     def systems(selected, *, relay_built=False):
         if "native" in selected:
             step("python3","tools/audit.py","--graph")
@@ -113,9 +133,7 @@ def plan(group, selected, *, paired=False, scheduled=False):
             step("python3","tests/headless.py")
             step("python3","tests/qualification.py")
             step("python3","tests/stress.py","--debug")
-            step("python3","tools/package.py", "cli")
-            if paired:
-                step("python3","tools/package.py","self-host")
+            package()
         if "powers" in selected:
             lint("powers","github","cli",features="formola-powers/remote,formola-cli/powers,formola-github/https")
             step("python3","contracts/machine/v1/check.py")
@@ -147,8 +165,7 @@ def plan(group, selected, *, paired=False, scheduled=False):
             lint("self-host")
             cargo("test","self-host")
             cargo("build","self-host")
-            if not paired:
-                step("python3","tools/package.py","self-host")
+            package()
             step("python3","services/self-host/probe.py","@target/debug/formola-self-host")
             step("python3","services/capacity.py")
             step("bash","services/build-policy.sh")
@@ -173,6 +190,7 @@ def plan(group, selected, *, paired=False, scheduled=False):
         if "sync" in selected:
             systems({"sync"}, relay_built="relay" in selected)
     elif group == "web":
+        package()
         lint("web")
         cargo("test","web")
         npm("apps/web","check","test")
@@ -217,9 +235,8 @@ def main():
     selected = GROUPS[args.group] if args.lanes is None else placement(args.lanes)[args.group]
     if not selected or not __debug__:
         raise SystemExit("No selected checks or assertions disabled")
-    # The two unsigned Linux packages share release intermediates only on joined runs.
-    paired = {"native", "relay"}.issubset(args.lanes or [])
     scheduled = os.getenv("GITHUB_EVENT_NAME") == "schedule"
+    products = releases(args.lanes or selected, scheduled=scheduled)[args.group]
     manifest = dict(completed=False, image=os.getenv("ImageVersion","unknown"),
                     group=args.group, commit=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),
                     run=os.getenv("GITHUB_RUN_ID"), attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
@@ -227,7 +244,7 @@ def main():
                     cache=os.getenv("CACHE_MATCH","unclassified"), commands=REPORT)
     out = ROOT/".local/evidence"
     try:
-        for step in plan(args.group, selected, paired=paired, scheduled=scheduled):
+        for step in plan(args.group, selected, products=products, scheduled=scheduled):
             extra = {k:resolve(v) for k,v in step["extra"].items()}
             prior = len(REPORT)
             try:

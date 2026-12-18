@@ -5,7 +5,7 @@ import re
 import subprocess
 
 from check import LANES, changed, require
-from lane import placement
+from lane import placement, releases
 
 
 def choose(base):
@@ -35,15 +35,20 @@ def choose(base):
     return selected
 
 
+def matrix(selected, *, scheduled=False):
+    lanes = placement(selected)
+    products = releases(selected, scheduled=scheduled)
+    require(set().union(*lanes.values()) == selected, "uncovered lane")
+    require(sum(map(len, lanes.values())) == len(selected), "duplicate lane")
+    return [{"group":name, "os":"macos-15" if name=="mac" else "ubuntu-24.04",
+             "scope":"-".join([*sorted(members), *products[name]]),
+             "packages":bool(products[name])}
+            for name, members in lanes.items() if members]
+
+
 if __name__ == "__main__":
     selected = set() if os.environ.get("ADVISORY_ONLY") == "true" else choose(os.environ.get("BASE",""))
-    scheduled = placement(selected)
-    groups = [{"group":name,"os":"macos-15" if name=="mac" else "ubuntu-24.04",
-               "scope":"-".join(sorted(members)) +
-                       ("-self-host" if name=="rust" and {"native","relay"} <= selected else "")}
-              for name, members in scheduled.items() if members]
-    require(set().union(*scheduled.values()) == selected, "uncovered lane")
-    require(sum(map(len, scheduled.values())) == len(selected), "duplicate lane")
+    groups = matrix(selected, scheduled=os.getenv("GITHUB_EVENT_NAME") == "schedule")
     print("Selected", sorted(selected), "excluded", sorted(LANES - selected))
     with open(os.environ["GITHUB_OUTPUT"],"a") as out:
         print("selected="+json.dumps(sorted(selected)),file=out)

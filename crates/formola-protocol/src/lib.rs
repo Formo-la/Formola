@@ -11,7 +11,8 @@ pub const MAX_DEPTH: usize = 16;
 pub const MAX_TIMEOUT_MS: u64 = 30_000;
 pub const SCHEMA: &str = include_str!("../../../contracts/local/v2/schema.json");
 type Fields = (&'static [&'static str], &'static [&'static str], bool);
-include!(concat!(env!("OUT_DIR"), "/fields.rs"));
+pub const SCHEMA_DIGEST: &str = env!("FORMOLA_SCHEMA_DIGEST");
+include!("fields.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Error(&'static str);

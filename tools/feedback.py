@@ -1,5 +1,6 @@
 """Time the CLI edit loop in isolated tracked-only copies with verified downloads."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -12,14 +13,38 @@ import tempfile
 from lane import REPORT, ROOT, run
 
 
+def compilation(messages):
+    # Paths in Cargo JSON can disclose a checkout or account. Keep counts and
+    # target names only. A package's build script is separate from its library.
+    variants = Counter()
+    rebuilt = 0
+    for line in messages:
+        record = json.loads(line)
+        if record["reason"] == "compiler-artifact":
+            rebuilt += not record["fresh"]
+            target = record["target"]
+            variants[record["package_id"], target["name"], tuple(target["kind"])] += 1
+    return dict(artifacts=variants.total(), rebuilt=rebuilt,
+                repeated_targets=sorted([name, copies] for (_, name, _), copies in variants.items()
+                                        if copies > 1))
+
+
 def probe(base, target, case, command, jobs, *suffix):
     prior = len(REPORT)
-    try:
-        run("cargo",command,"--locked","--offline","-p","formola-cli","--timings",*suffix,
-            cwd=str(base),extra={"CARGO_TARGET_DIR":str(target), "CARGO_BUILD_JOBS":str(jobs)})
-    finally:
-        if len(REPORT) > prior:
-            REPORT[prior].update(case=case, cwd="disposable")
+    with tempfile.TemporaryFile() as messages:
+        start = os.times()
+        try:
+            run("cargo",command,"--locked","--offline","-p","formola-cli","--timings",
+                "--message-format=json-render-diagnostics",*suffix,stdout=messages,
+                cwd=str(base),extra={"CARGO_TARGET_DIR":str(target), "CARGO_BUILD_JOBS":str(jobs)})
+        finally:
+            if len(REPORT) > prior:
+                end = os.times()
+                REPORT[prior].update(case=case, cwd="disposable",
+                    child_cpu_seconds=round(end.children_user + end.children_system
+                                            - start.children_user - start.children_system, 3))
+        messages.seek(0)
+        REPORT[prior].update(compilation(messages))
 
 
 def edit(file, old, new):

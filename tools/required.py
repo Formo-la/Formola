@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from cost import CLI_LIMITS, compare, partial
-from lane import ROOT, inputs, placement, plan
+from lane import ROOT, inputs, placement, plan, releases
 
 
 def aggregate(expected, observed):
@@ -86,7 +86,7 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
     from check import unique
     groups = {k:v for k,v in placement(expected).items() if v}
     require(set().union(*groups.values()) == set(expected), "uncovered lane")
-    paired = {"native", "relay"}.issubset(expected)
+    products = releases(expected, scheduled=scheduled)
     digests = inputs()
     seen = set()
     reports = []
@@ -123,19 +123,18 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
                 and data["inputs"] == digests, "wrong run or inputs")
         require(data["cache"] in ({"clean"} if scheduled else {"hit","partial","miss"}),
                 "invalid cache classification")
-        steps = plan(group, groups[group], paired=paired, scheduled=scheduled)
+        steps = plan(group, groups[group], products=products[group], scheduled=scheduled)
         commands(data["commands"], steps)
         reports.append(data)
     require(seen == set(groups), "missing group")
     for report in reports:
         lanes = report["lanes"]
-        required = set()
+        programs = {"cli":"formola", "self-host":"formola-self-host"}
+        required = {programs[p] for p in products[report["group"]]}
         if "native" in lanes:
-            required.update(("graph", "stress-one", "formola"))
+            required.update(("graph", "stress-one"))
             if scheduled:
                 required.update(("runtime", "stress-M"))
-        if ("native" if paired else "relay") in lanes:
-            required.add("formola-self-host")
         if "web" in lanes:
             required.update(("web", "web-document"))
         require(required <= artifacts.keys(), "incomplete artifact set")

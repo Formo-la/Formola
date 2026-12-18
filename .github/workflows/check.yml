@@ -118,7 +118,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
-      - if: github.event_name == 'push' && ((matrix.group == 'rust' && contains(env.LANES, 'native')) || (matrix.group == 'services' && contains(env.LANES, 'relay') && !contains(env.LANES, 'native')))
+      - if: github.event_name == 'push' && matrix.packages
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: unsigned-linux-${{ matrix.group }}-${{ github.run_attempt }}

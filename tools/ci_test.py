@@ -9,7 +9,10 @@ import tempfile
 from audit import verify_downloads
 from check import LANES, rejects, require, vectors, load, LOCAL
 from cost import build, compare
-from lane import inputs, placement, plan
+from lane import inputs, placement, plan, releases
+from feedback import compilation
+from selection import matrix
+import protocol
 from required import artifact, commands, verify
 
 
@@ -20,13 +23,35 @@ def plans():
         groups = placement(selected)
         require(set().union(*groups.values()) == selected
                 and sum(map(len, groups.values())) == len(selected), "bad matrix")
-        paired = {"native","relay"} <= selected
-        jobs = [s["command"] for k,v in groups.items() if v
-                for s in plan(k,v,paired=paired,scheduled=True)]
-        require(jobs.count(["python3","tools/package.py","self-host"]) == int("relay" in selected),
-                "wrong number of relay packages")
-        require(jobs.count(["python3","tests/stress.py","--full"]) == int("native" in selected),
-                "missing full stress")
+        for scheduled in (False, True):
+            products = releases(selected, scheduled=scheduled)
+            jobs = matrix(selected, scheduled=scheduled)
+            owners = {}
+            stress = []
+            for job in jobs:
+                group = job["group"]
+                steps = plan(group, groups[group], products=products[group], scheduled=scheduled)
+                commands = [s["command"] for s in steps]
+                packages = [c[-1] for c in commands if c[:2] == ["python3", "tools/package.py"]]
+                if packages:
+                    owners[group] = packages
+                    require(job["os"] == "ubuntu-24.04" and
+                            job["scope"].endswith("-" + "-".join(packages)), "wrong release scope")
+                    require(commands[0] == ["python3", "tools/check.py", "--graph"],
+                            "missing archive preflight")
+                require(job["packages"] == bool(packages), "missing or unexpected upload")
+                stress += [group for c in commands if c == ["python3","tests/stress.py","--full"]]
+            expected = {}
+            if "native" in selected:
+                owner = "web" if {"powers", "web"} <= selected and not scheduled else "rust"
+                expected[owner] = ["cli"]
+                if "relay" in selected:
+                    expected[owner].append("self-host")
+            elif "relay" in selected:
+                expected["services"] = ["self-host"]
+            require(owners == expected, "misplaced, duplicate or missing release builds")
+            require(stress == (["rust"] if scheduled and "native" in selected else []),
+                    "wrong scheduled stress")
     require(["python3","tests/qualification.py"] in
             [s["command"] for s in plan("rust", {"native"})], "missing independent consumer")
 
@@ -63,12 +88,34 @@ def receipts():
         rejects(lambda: replay(bad), error)
 
 
+def bindings():
+    schema = load(LOCAL/"schema.json")
+    digest = load(LOCAL/"manifest.json")["schema.json"]
+    table = protocol.TABLE.read_bytes()
+    protocol.verify(schema, digest, table)
+    # A well-formed, rehashed table generated for a different meaning must fail.
+    changed = deepcopy(schema)
+    changed["$defs"]["params.issue.create"]["required"].append("another")
+    wrong = protocol.generate(changed, digest)
+    rejects(lambda: protocol.verify(schema, digest, wrong), "stale protocol table")
+    rejects(lambda: protocol.verify(schema, "0"*64, table), "stale protocol table")
+
+
 def downloads():
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp)/"registry/cache/index.crates.io-control"
         cache.mkdir(parents=True)
         (cache/"hex-0.4.3.crate").write_bytes(b"modified archive")
         rejects(lambda: verify_downloads(tmp), "cached crate checksum")
+
+
+def compiler_reports():
+    sample = dict(reason="compiler-artifact", package_id="path+file:///private",
+                  target=dict(name="sample",kind=["lib"]),fresh=True)
+    raw = [sample, {**sample, "fresh":False}, {**sample, "target":dict(name="sample",kind=["bin"])},
+           dict(reason="build-finished",success=True)]
+    require(compilation(map(json.dumps,raw)) ==
+            dict(artifacts=3, rebuilt=1, repeated_targets=[["sample",2]]), "wrong build accounting")
 
 
 def budgets():
@@ -103,6 +150,8 @@ def budgets():
 if __name__ == "__main__":
     plans()
     receipts()
+    bindings()
     downloads()
+    compiler_reports()
     budgets()
     print("512 lane sets, rehashed command changes, byte limits and wrong count checked")

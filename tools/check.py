@@ -1,6 +1,7 @@
 """Check the pinned baseline, local contract and affected validation lanes offline."""
 import argparse
 from required import aggregate
+import protocol
 import hashlib
 import json
 import pathlib
@@ -175,6 +176,7 @@ def verify(args):
     require(set(manifest) == {"schema.json", "vectors.json"}, "incomplete contract manifest")
     for path, digest in manifest.items():
         require(sha((LOCAL / path).read_bytes()) == digest, f"unreviewed change to {path}")
+    protocol.verify(schema, manifest["schema.json"], protocol.TABLE.read_bytes())
     vectors(schema, cases)
     if args.graph:
         from audit import verify_downloads
