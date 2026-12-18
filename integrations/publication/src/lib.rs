@@ -287,6 +287,7 @@ pub struct Receipt {
     pub op: String,
     pub edition: u64,
     pub link: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub expires: Option<u64>,
     pub withdrawn: bool,
 }

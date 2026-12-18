@@ -2,7 +2,7 @@ use crate::{Error, Result, mcp::Mcp, wire};
 use formola_store::Workspace;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     sync::{
         Arc,
@@ -218,7 +218,7 @@ impl Preview {
             return Err(Error::Invalid);
         }
         let start = now();
-        let stop = Stop(Arc::new(AtomicBool::new(false)));
+        let stop = Stop::default();
         let wall_start = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_err(|_| Error::Denied)?
@@ -237,7 +237,6 @@ impl Preview {
             expected,
             stop,
             hello: false,
-            used: BTreeSet::new(),
             journal: Vec::new(),
             pending: None,
             receipts: BTreeMap::new(),
@@ -262,14 +261,36 @@ pub(crate) fn now() -> Duration {
 }
 
 /// A control signal available even when input, grant or quota checks fail.
-#[derive(Clone)]
-pub struct Stop(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct Stop(Arc<Signal>);
+#[derive(Default)]
+struct Signal {
+    revoked: AtomicBool,
+    #[cfg(unix)]
+    channel: std::sync::Mutex<Option<std::os::unix::net::UnixStream>>,
+}
 impl Stop {
+    #[cfg(unix)]
+    pub(crate) fn attach(&self, stream: &std::os::unix::net::UnixStream) -> Result<()> {
+        let mut channel = self.0.channel.lock().map_err(|_| Error::Denied)?;
+        if channel.is_some() || self.stopped() {
+            return Err(Error::Denied);
+        }
+        *channel = Some(stream.try_clone()?);
+        Ok(())
+    }
     pub fn revoke(&self) {
-        self.0.store(true, Ordering::Release)
+        self.0.revoked.store(true, Ordering::Release);
+        // Interrupt blocked reads and writes independently of client progress.
+        #[cfg(unix)]
+        if let Ok(mut channel) = self.0.channel.lock()
+            && let Some(socket) = channel.take()
+        {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
     }
     pub fn stopped(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.revoked.load(Ordering::Acquire)
     }
 }
 
@@ -332,7 +353,6 @@ pub struct Broker {
     expected: Value,
     stop: Stop,
     hello: bool,
-    used: BTreeSet<String>,
     journal: Vec<Value>,
     pending: Option<String>,
     receipts: BTreeMap<String, Value>,
@@ -385,6 +405,9 @@ impl Broker {
     pub(crate) fn snapshot(&self) -> &Value {
         &self.preview.snapshot
     }
+    pub(crate) fn discard_proposal(&mut self) {
+        self.proposal = None;
+    }
     pub fn proposal(&self) -> Option<&Proposal> {
         self.proposal.as_ref()
     }
@@ -404,7 +427,11 @@ impl Broker {
         if !self.active() {
             return Err(Error::Denied);
         }
-        check_store(&self.preview.binding, w).inspect_err(|_| self.stop.revoke())
+        check_store(&self.preview.binding, w).inspect_err(|_| self.stop.revoke())?;
+        if !self.active() {
+            return Err(Error::Denied);
+        }
+        Ok(())
     }
     pub(crate) fn unchanged(&self, w: &mut Workspace, cancel: &dyn Fn() -> bool) -> Result<()> {
         self.check(w)?;
@@ -654,14 +681,15 @@ impl Broker {
         let command = self.profile() == Profile::Command;
         let method = wire::request(msg, command)?;
         let p = &msg["params"];
-        if !self.used.insert(wire::id(&msg["id"])?.to_owned()) {
-            return Err(Error::Invalid);
-        }
         if !command && !self.hello && method != "hello" {
             return Err(Error::Denied);
         }
         match method {
-            "hello" => self.hello(p),
+            "hello" => {
+                // The hello reply itself discloses the issue identifiers.
+                self.unchanged(w, cancel)?;
+                self.hello(p)
+            }
             "read" => {
                 self.unchanged(w, cancel)?;
                 Ok(self.preview.snapshot.clone())

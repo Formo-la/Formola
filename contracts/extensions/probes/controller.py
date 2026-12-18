@@ -13,7 +13,7 @@ import select
 import subprocess as sp
 import sys
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 from uuid import uuid4
 
 from jsonschema import Draft202012Validator
@@ -24,10 +24,10 @@ def uid():
 
 
 class Control:
-    def __init__(self, cli, env, *args):
+    def __init__(self, cli, env, *args, inherit=()):
         self.fd, slave = pty.openpty()
         self.process = sp.Popen([cli, *args], env=env, stdin=slave, stderr=slave,
-                                stdout=sp.DEVNULL)
+                                stdout=sp.DEVNULL, pass_fds=inherit)
         os.close(slave)
         self.received = b""
 
@@ -63,7 +63,32 @@ def exchange(peer, message):
     return result
 
 
-def check(cli, root):
+def idle_sample(processes, seconds):
+    """Measure both ends of a quiet grant on Linux. No issue fields or process IDs."""
+    def snapshot(child):
+        assert child.poll() is None
+        path = Path("/proc") / str(child.pid)
+        stat = (path / "stat").read_text().rsplit(")", 1)[1].split()
+        def field(file, name):
+            return int(re.search(rf"^{name}:\s+(\d+)", file.read_text(), re.M).group(1))
+        return {"cpu_ticks": int(stat[11]) + int(stat[12]),
+                "voluntary_switches": sum(field(p / "status", "voluntary_ctxt_switches")
+                                          for p in (path / "task").iterdir()),
+                "rss_peak_kib": field(path / "status", "VmHWM"),
+                "pss_kib": field(path / "smaps_rollup", "Pss")}
+
+    settle = 60 if seconds == 600 else 1
+    sleep(settle)
+    first = [snapshot(child) for child in processes]
+    started = monotonic()
+    sleep(seconds)
+    last = [snapshot(child) for child in processes]
+    print(json.dumps({"settled_s": settle, "measured_s": round(monotonic() - started, 3),
+                      "ticks_s": os.sysconf("SC_CLK_TCK"), "order": ["controller", "peer"],
+                      "initial": first, "final": last}), flush=True)
+
+
+def check(cli, root, idle=0):
     env = {"FORMOLA_HOME": str(root / "data"), "XDG_RUNTIME_DIR": str(root),
            "HOME": str(root), "PATH": "/usr/bin"}
 
@@ -112,15 +137,21 @@ def check(cli, root):
             assert request("review", op)["result"] == move
             assert request("read", {})["error"]["code"] == "stale"
             assert stored()["status"] == "review"
+            if idle:
+                idle_sample([control.process, peer], idle)
+            start = monotonic()
             control.answer(b"STOP")
             assert control.process.wait(timeout=10) == 0
             assert peer.wait(timeout=10) == 0
+            if idle:
+                print(json.dumps({"stop_to_both_exited_ms": round(1000 * (monotonic() - start), 3)}))
         receipts = run("access", "receipts", "--workspace", ws, "--grant", grant)
         assert len(receipts) == 1 and receipts[0]["op"] == op["op"]
     assert stored()["revision"] == move["revision"]
     assert stored()["body"] == "withheld"
     print("temporary foreground grant and independent receipt check passed")
-
+    if idle:
+        return
 
     def write(name, text):
         path = root / name
@@ -141,6 +172,28 @@ print(json.dumps({"v": 1, "method": "plugin.propose", "items": [{"issue": item["
     install = write("installation", json.dumps({"path": path, "sha256": digest,
                     "publisher": "synthetic", "license": "MIT", "version": "1",
                     "major": 1, "operations": ["plugin.propose"]}))
+    if sys.platform == "linux":
+        # A foreign process may have left one inheritable descriptor open.
+        # The plugin must not see it, even under an approved launch.
+        marker = root / "inherited"
+        with (root / "unrelated").open("w") as handle:
+            binary = write("fd-check", f"""#!/usr/bin/python3
+import os
+assert os.path.samestat(os.fstat({handle.fileno()}), os.stat({str(root / 'unrelated')!r}))
+open({str(marker)!r}, "w").close()
+""")
+            Path(binary).chmod(0o700)
+            candidate = json.loads(Path(install).read_bytes())
+            candidate["path"] = binary
+            candidate["sha256"] = hashlib.sha256(Path(binary).read_bytes()).hexdigest()
+            bad = write("fd-check-install", json.dumps(candidate))
+            with contextlib.closing(Control(cli, env, "extension", "run", "--installation-file",
+                                           bad, *target, inherit=(handle.fileno(),))) as control:
+                control.expect(b"ALLOW")
+                control.answer(b"ALLOW")
+                assert control.process.wait(timeout=15) != 0
+                assert not marker.exists(), "plugin inherited an unrelated descriptor"
+
     with contextlib.closing(Control(cli, env, "extension", "run", "--installation-file",
                                     install, *target)) as control:
         control.expect(b"ALLOW")
@@ -187,4 +240,6 @@ assert sys.argv[1] == item["issue"]
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root:
-        check(str(Path(sys.argv[1]).resolve()), Path(root))
+        idle = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+        assert 0 <= idle <= 600
+        check(str(Path(sys.argv[1]).resolve()), Path(root), idle)

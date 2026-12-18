@@ -191,6 +191,13 @@ impl Journal {
         row.map(|(p, r)| Ok((decode(p)?, r.map(decode).transpose()?)))
             .transpose()
     }
+    pub fn has_badge(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM published WHERE json_extract(data,'$.count') IS NOT NULL AND json_extract(data,'$.withdrawn')=0)",
+            [],
+            |row| row.get(0),
+        )?)
+    }
     pub fn budget(&self, now: u64) -> Result<()> {
         let today = now / 86400 * 86400;
         let n: u64 = self.0.query_row(
@@ -342,7 +349,6 @@ impl Journal {
     /// operations and their references for manual reconciliation.
     pub fn prune(&mut self, now: u64) -> Result<usize> {
         let cut = now.saturating_sub(30 * 86400);
-        let copies = self.list()?;
         let tx = self
             .0
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -350,16 +356,18 @@ impl Journal {
             "DELETE FROM attempts WHERE receipt IS NOT NULL AND at<=?",
             [cut],
         )?;
-        let mut removed = 0;
-        for row in copies {
-            if (row.withdrawn && row.updated <= cut) || row.expires.is_some_and(|end| end <= cut) {
-                let n=tx.execute("DELETE FROM published WHERE ref=?1 AND edition=?2 AND NOT EXISTS(SELECT 1 FROM attempts WHERE ref=?1 AND receipt IS NULL)",
-                    params![row.reference,row.edition])?;
-                if n > 0 {
-                    tx.execute("DELETE FROM pauses WHERE ref=?", [&row.reference])?;
-                }
-                removed += n;
-            }
+        let removed = tx.execute(
+            "DELETE FROM published WHERE
+             ((json_extract(data,'$.withdrawn')=1 AND json_extract(data,'$.updated')<=?1)
+              OR json_extract(data,'$.expires')<=?1)
+             AND NOT EXISTS(SELECT 1 FROM attempts WHERE ref=published.ref AND receipt IS NULL)",
+            [cut],
+        )?;
+        if removed != 0 {
+            tx.execute(
+                "DELETE FROM pauses WHERE NOT EXISTS(SELECT 1 FROM published WHERE ref=pauses.ref)",
+                [],
+            )?;
         }
         tx.commit()?;
         Ok(removed)

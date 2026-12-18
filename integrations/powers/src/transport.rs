@@ -68,7 +68,6 @@ mod stream {
     use formola_store::Workspace;
     use std::{
         io::BufReader,
-        net::Shutdown,
         os::unix::net::UnixStream,
         sync::{
             Arc, Mutex,
@@ -92,6 +91,9 @@ mod stream {
             if v["jsonrpc"] != "2.0"
                 || !wire::fields(v, &["jsonrpc", "method", "params"], &[])
                 || !wire::fields(&v["params"], &["requestId"], &["reason"])
+                || v["params"]
+                    .get("reason")
+                    .is_some_and(|r| r.as_str().is_none_or(|s| s.len() > 512))
                 || !crate::mcp::valid_id(&v["params"]["requestId"])
             {
                 return Err(Error::Invalid);
@@ -110,6 +112,60 @@ mod stream {
         Ok(None)
     }
 
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    // A quiet pipe can wait for the next request. Once any bytes arrive
+    // its remaining chunks share one deadline with validation and dispatch.
+    struct Input {
+        stream: UnixStream,
+        since: Option<Duration>,
+    }
+    impl Read for Input {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            let remaining = self
+                .since
+                .map(|start| LIMIT.saturating_sub(now().saturating_sub(start)));
+            if remaining == Some(Duration::ZERO) {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(remaining)?;
+            self.stream.read(bytes)
+        }
+    }
+
+    #[test]
+    fn partial_frame_has_one_clock_and_cancel_has_closed_fields() {
+        let (stream, mut peer) = UnixStream::pair().unwrap();
+        let mut reader = Input {
+            stream,
+            since: Some(now().saturating_sub(LIMIT)),
+        };
+        peer.write_all(b"{}\n").unwrap();
+        assert_eq!(
+            reader.read(&mut [0u8; 3]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        // A quiet grant can still start a new frame.
+        reader.since = None;
+        assert_eq!(reader.read(&mut [0u8; 3]).unwrap(), 3);
+        let mut packet = serde_json::json!({"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":1,"reason":"stop"}});
+        assert_eq!(
+            cancellation(&packet, Profile::Assistant).unwrap(),
+            packet["params"].get("requestId")
+        );
+        for bad in [
+            serde_json::json!({"secret":1}),
+            serde_json::json!("x".repeat(513)),
+        ] {
+            packet["params"]["reason"] = bad;
+            assert_eq!(
+                cancellation(&packet, Profile::Assistant),
+                Err(Error::Invalid)
+            );
+        }
+    }
+
     fn receive(
         stream: UnixStream,
         tx: SyncSender<Request>,
@@ -118,17 +174,24 @@ mod stream {
         stop: &Stop,
         budget: &Mutex<Budget>,
     ) -> Result<()> {
-        let mut reader = BufReader::new(stream);
+        let mut reader = BufReader::new(Input {
+            stream,
+            since: None,
+        });
         let cap = if profile == Profile::Command {
             262144
         } else {
             32768
         };
         let mut ids = std::collections::BTreeSet::new();
-        while let Some((v, n)) = frame(&mut reader, cap)? {
-            if stop.stopped() {
+        loop {
+            reader.get_mut().since = None;
+            if reader.fill_buf()?.is_empty() || stop.stopped() {
                 break;
             }
+            let since = now();
+            reader.get_mut().since = Some(since);
+            let (v, n) = frame(&mut reader, cap)?.ok_or(Error::Invalid)?;
             budget.lock().map_err(|_| Error::Denied)?.debit(n, true)?;
             if profile != Profile::Assistant && !ids.insert(wire::id(&v["id"])?.to_owned()) {
                 return Err(Error::Invalid);
@@ -151,7 +214,7 @@ mod stream {
             }
             tx.try_send(Request {
                 packet: v,
-                since: now(),
+                since,
                 cancelled,
             })
             .map_err(|_| Error::Limit)?;
@@ -179,14 +242,14 @@ mod stream {
         let stop = broker.stop_handle();
         let active = Inflight::new(None);
         let (tx, rx) = sync_channel(2);
-        struct Guard(UnixStream, Stop);
+        struct Guard(Stop);
         impl Drop for Guard {
             fn drop(&mut self) {
-                self.1.revoke();
-                let _ = self.0.shutdown(Shutdown::Both);
+                self.0.revoke();
             }
         }
-        let guard = Guard(stream.try_clone()?, stop.clone());
+        stop.attach(&stream)?;
+        let guard = Guard(stop.clone());
         thread::scope(|scope| {
             let guard = guard;
             let input = scope.spawn(|| {
@@ -200,15 +263,21 @@ mod stream {
                         let answer = broker.approve_proposal(w, &id);
                         controller.decision(&id, answer);
                     }
-                    let req = match rx.recv_timeout(Duration::from_millis(200)) {
-                        Ok(req) => req,
-                        Err(RecvTimeoutError::Timeout) => continue,
-                        Err(RecvTimeoutError::Disconnected) => break,
+                    let idle = if broker.proposal().is_some() {
+                        Duration::from_millis(200)
+                    } else {
+                        Duration::from_secs(1)
                     };
+                    let req =
+                        match rx.recv_timeout(idle.min(broker.deadline().saturating_sub(now()))) {
+                            Ok(req) => req,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        };
                     let cancel = || {
                         stop.stopped()
                             || req.cancelled.load(Ordering::Acquire)
-                            || now().saturating_sub(req.since) >= Duration::from_secs(5)
+                            || now().saturating_sub(req.since) >= LIMIT
                     };
                     if !broker.active() {
                         break;
@@ -220,9 +289,40 @@ mod stream {
                         controller,
                         &cancel,
                     )?;
-                    if let Some(value) = reply {
+                    if let Some(mut value) = reply {
                         broker.check(w)?;
                         let mut slot = active.lock().map_err(|_| Error::Denied)?;
+                        // Cancellation can win while checking the store after
+                        // dispatch. Preserve a committed write's actual receipt.
+                        if cancel() {
+                            let method = req.packet["method"].as_str();
+                            if profile == Profile::Assistant
+                                && method == Some("tools/call")
+                                && value["result"]["isError"] == false
+                            {
+                                if req.packet["params"]["name"] == "issue.propose" {
+                                    broker.discard_proposal();
+                                }
+                                value = crate::mcp::cancelled(&req.packet["id"]);
+                            } else if matches!(
+                                method,
+                                Some(
+                                    "access.read"
+                                        | "access.hello"
+                                        | "session.read"
+                                        | "session.propose"
+                                )
+                            ) && value.get("result").is_some()
+                            {
+                                if method == Some("session.propose") {
+                                    broker.discard_proposal();
+                                }
+                                value = wire::response(&req.packet["id"], Err(Error::Cancelled));
+                            }
+                        }
+                        if !broker.active() {
+                            return Err(Error::Denied);
+                        }
                         send(
                             &mut stream,
                             &value,

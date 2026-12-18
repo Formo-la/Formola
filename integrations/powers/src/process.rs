@@ -52,10 +52,13 @@ fn executable(path: &Path, digest: &str) -> Result<()> {
     if !path.is_absolute() || path.canonicalize()? != path {
         return Err(Error::Denied);
     }
+    if !path.symlink_metadata()?.is_file() {
+        return Err(Error::Denied);
+    }
     let file = File::open(path)?;
     let meta = file.metadata()?;
     if !meta.is_file()
-        || meta.mode() & 0o022 != 0
+        || meta.mode() & 0o6022 != 0
         || meta.mode() & 0o111 == 0
         || meta.len() > 512 * 1024 * 1024
     {
@@ -77,6 +80,40 @@ fn executable(path: &Path, digest: &str) -> Result<()> {
     Ok(())
 }
 
+// The host must open unrelated descriptors atomically with CLOEXEC. Refuse
+// inherited exceptions before launching Git or a reviewed tool. This does
+// not sandbox a same-account process or control races with a hostile host.
+#[cfg(target_os = "linux")]
+fn check_descriptors() -> Result<()> {
+    for entry in std::fs::read_dir("/proc/self/fdinfo")? {
+        let entry = entry?;
+        let n = entry
+            .file_name()
+            .to_str()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or(Error::Denied)?;
+        if n <= 2 {
+            continue;
+        }
+        let info = match File::open(entry.path()) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let mut prefix = String::new();
+        info.take(256).read_to_string(&mut prefix)?;
+        let flags = prefix
+            .lines()
+            .find_map(|line| line.strip_prefix("flags:"))
+            .and_then(|s| u32::from_str_radix(s.trim(), 8).ok())
+            .ok_or(Error::Denied)?;
+        if flags & rustix::fs::OFlags::CLOEXEC.bits() == 0 {
+            return Err(Error::Denied);
+        }
+    }
+    Ok(())
+}
+
 struct Group {
     child: Child,
     pid: Pid,
@@ -89,6 +126,8 @@ impl Group {
         let input = Stdio::from(OwnedFd::from(child.try_clone()?));
         let output = Stdio::from(OwnedFd::from(child));
         let stderr = Stdio::from(OwnedFd::from(child_err));
+        #[cfg(target_os = "linux")]
+        check_descriptors()?;
         let child = Command::new(path)
             .current_dir(dir)
             .env_clear()
@@ -199,6 +238,8 @@ fn run_git(command: Command) -> Result<bool> {
     Ok(run_git_status(command)?.success())
 }
 fn run_git_status(mut command: Command) -> Result<ExitStatus> {
+    #[cfg(target_os = "linux")]
+    check_descriptors()?;
     let child = command.process_group(0).spawn()?;
     let mut group = Group {
         pid: Pid::from_child(&child),
@@ -307,8 +348,10 @@ pub fn command(
     b.bind_worktree(&plan.branch, &plan.base);
     executable(&plan.executable, &plan.digest)?;
     b.unchanged(w, &|| !b.active())?;
+    if !b.active() {
+        return Err(Error::Denied);
+    }
     let (mut group, mut io, err) = Group::launch(&plan.executable, &plan.destination, &args)?;
-    controller.launched();
     let interrupt = io.try_clone()?;
     let stderr = err.try_clone()?;
     let stop = b.stop_handle();
@@ -324,12 +367,14 @@ pub fn command(
             let _ = stderr.shutdown(Shutdown::Both);
             group.end()
         });
+        controller.launched();
         let stdout = AtomicUsize::new(0);
         let channel = if plan.plain {
             (|| {
                 io.set_write_timeout(Some(Duration::from_secs(5)))?;
                 let mut input = serde_json::to_vec(b.snapshot()).map_err(|_| Error::Invalid)?;
                 input.push(b'\n');
+                b.unchanged(w, &|| !b.active())?;
                 if !b.active() {
                     return Err(Error::Denied);
                 }
@@ -404,6 +449,9 @@ pub fn plugin(
     }
     let dir = tempfile::tempdir()?;
     install.check()?;
+    if !grants.iter().all(Broker::active) {
+        return Err(Error::Denied);
+    }
     let (mut group, mut pipe, err) = Group::launch(&install.path, dir.path(), &[])?;
     let until = now() + Duration::from_secs(5);
     let kill_pipe = pipe.try_clone()?;
@@ -438,6 +486,9 @@ pub fn plugin(
             }
             for b in &grants {
                 b.unchanged(w, &|| !b.active())?;
+            }
+            if !grants.iter().all(Broker::active) {
+                return Err(Error::Denied);
             }
             packet(
                 &mut pipe,

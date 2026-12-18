@@ -2,6 +2,7 @@
 //! this feature. The CLI has no network setup, key loader or fallback.
 use crate::{Broker, Channel, Error, Profile, Result, Stop, broker::now, serve, wire};
 use formola_store::Workspace;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustls::{
     ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection,
     client::{Resumption, WebPkiServerVerifier, danger::ServerCertVerifier},
@@ -175,7 +176,7 @@ impl Pairing {
             let mut socket = match listener.accept() {
                 Ok((socket, _)) => socket,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    pause();
+                    wait_ready(&mut [PollFd::new(&listener, PollFlags::IN)], b.deadline())?;
                     continue;
                 }
                 Err(e) => return Err(e.into()),
@@ -304,7 +305,21 @@ impl Pairing {
                 }
             }
             if !progress {
-                pause()
+                let writing = tls.wants_write();
+                let peer = if writing {
+                    PollFlags::OUT
+                } else {
+                    PollFlags::IN
+                };
+                let local = if writing {
+                    PollFlags::empty()
+                } else {
+                    PollFlags::IN
+                };
+                wait_ready(
+                    &mut [PollFd::new(&*socket, peer), PollFd::new(&*pipe, local)],
+                    deadline,
+                )?;
             }
         }
         Ok(())
@@ -339,6 +354,18 @@ impl Pairing {
             hello: false,
         })
     }
+}
+
+// Wake on admission, TLS traffic, broker shutdown or the next time check.
+// Quiet sessions need no ten-millisecond database or certificate polling.
+fn wait_ready(fds: &mut [PollFd<'_>], deadline: Duration) -> Result<()> {
+    let wait = deadline.saturating_sub(now()).min(Duration::from_secs(1));
+    let timeout = Timespec {
+        tv_sec: wait.as_secs() as _,
+        tv_nsec: wait.subsec_nanos() as _,
+    };
+    poll(fds, Some(&timeout)).map_err(|_| Error::Unavailable)?;
+    Ok(())
 }
 
 fn nonblocking<T>(r: io::Result<T>) -> Result<Option<T>> {

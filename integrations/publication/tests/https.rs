@@ -63,7 +63,17 @@ impl Exchange for Inspect {
             }
             _ => panic!("unknown endpoint"),
         }
-        Ok(reply(200, "{}"))
+        let result = match r.uri().path() {
+            "/v1/policy" => json!({"revision":"1".repeat(32)}),
+            "/v1/permit" => json!({"permit":"e".repeat(64),"expires":30}),
+            "/v1/write" => {
+                json!({"op":"a".repeat(32),"edition":1,"link":"d".repeat(64),"expires":null,"withdrawn":false})
+            }
+            "/v1/status" => json!({"receipt":null}),
+            "/v1/remove" => json!({"removed":true}),
+            _ => panic!("unknown endpoint"),
+        };
+        Ok(reply(200, &result.to_string()))
     }
 }
 fn hosted<X: Exchange>(x: X) -> HostedHttp<X> {
@@ -132,9 +142,37 @@ fn redirects_malformed_and_unbounded_replies_cannot_settle_intent() {
         reply(302, "{}"),
         reply(400, stale),
         reply(200, "[]"),
+        reply(200, "[null]"),
+        reply(200, r#"{"receipt":["id",1,"ref",null,false]}"#),
+        reply(200, "{}"),
+        reply(200, r#"{"receipt":null,"receipt":null}"#),
+        reply(
+            200,
+            r#"{"receipt":{"op":"x","edition":1,"edition":2,"link":"a","withdrawn":false,"expires":null}}"#,
+        ),
+        reply(
+            200,
+            r#"{"receipt":{"op":"x","edition":1,"link":"a","withdrawn":false}}"#,
+        ),
         reply(200, &" ".repeat(9000)),
         reply(500, "{}"),
     ] {
         assert_eq!(send(r), Err(Error::Unknown));
+    }
+}
+
+#[test]
+fn ambiguous_or_overspecified_rejections_do_not_release_the_fence() {
+    for text in [
+        r#"[1,"stale",null]"#,
+        r#"{"v":1,"error":"busy","error":"stale"}"#,
+        r#"{"v":1,"error":"stale","receipt":null}"#,
+        r#"{"v":1,"error":"stale","code":42}"#,
+    ] {
+        let mut t = hosted(Reply(Some(reply(409, text))));
+        assert_eq!(
+            t.post(MANAGER, Route::Status, &status()),
+            Err(Error::Unknown)
+        );
     }
 }

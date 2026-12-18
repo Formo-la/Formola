@@ -6,7 +6,7 @@ use formola_store::Workspace;
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, BufRead, BufReader, IsTerminal, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Write},
     net::Shutdown,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt},
@@ -63,7 +63,7 @@ fn connect(profile: Profile) -> Result<()> {
     let result = socket(profile, false).and_then(|p| Ok(UnixStream::connect(p)?));
     let Ok(mut rx) = result else {
         if profile == Profile::Assistant {
-            return discovery(&mut BufReader::new(io::stdin()), &mut io::stdout());
+            return discovery(&mut io::stdin().lock(), &mut io::stdout().lock());
         }
         return Err(Error::Denied);
     };

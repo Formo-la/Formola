@@ -27,6 +27,10 @@ struct Repo {
     calls: usize,
     lost: bool,
     edited: bool,
+    transfer_after_base: bool,
+    transfer_during_scan: bool,
+    transferred: bool,
+    invalid_name: bool,
     comment: Value,
 }
 #[derive(Clone, Default)]
@@ -49,8 +53,13 @@ impl Transport for Mock {
             return Ok(json!({"id":17}));
         }
         if path.contains("/installations/") {
+            let name = if r.invalid_name {
+                json!({"unapproved":"nested"})
+            } else {
+                json!("org/test")
+            };
             return Ok(
-                json!({"total_count":1,"repositories":[{"id":55,"full_name":"org/test","private":true}]}),
+                json!({"total_count":1,"repositories":[{"id":55,"full_name":name,"private":true}]}),
             );
         }
         let path = path.strip_prefix("/repos/org/test").unwrap();
@@ -81,12 +90,13 @@ impl Transport for Mock {
         }
         let card = |n: usize| {
             let status = r.states[n - 1];
-            json!({"id":100+n,"number":n,"draft":true,"title":"Reviewed","state":if matches!(status,"open"|"reopened"){"open"}else{"closed"},"merged":status=="merged",
+            json!({"id":100+n,"number":n,"draft":true,"title":"Reviewed","body":null,"state":if matches!(status,"open"|"reopened"){"open"}else{"closed"},"merged":status=="merged",
  "head":{"ref":"dev/cor-1","repo":{"id":55},"sha":if r.edited{"b".repeat(40)}else{sha()}},"base":{"ref":"main","repo":{"id":55}},"additions":7,"deletions":2})
         };
         Ok(match path {
-            "" => json!({"id":55,"full_name":"org/test","private":true}),
+            "" => json!({"id":55,"full_name":"org/test","private":!r.transferred}),
             "/git/ref/heads/main" | "/git/ref/heads/dev/cor-1" => {
+                r.transferred = r.transfer_after_base;
                 json!({"ref":format!("refs/heads/{}",path.split("heads/").nth(1).unwrap()),"object":{"sha":sha()}})
             }
             "/issues/comments/600" => r.comment.clone(),
@@ -106,6 +116,9 @@ impl Transport for Mock {
                 }
             }
             s if s.contains("/check-runs?") => {
+                if r.transfer_during_scan {
+                    r.transferred = true;
+                }
                 json!({"total_count":1,"check_runs":[{"conclusion":"success","head_sha":s.split('/').nth(2).unwrap()}]})
             }
             _ => panic!("unexpected read {path}"),
@@ -444,4 +457,244 @@ fn bound_session_branch() {
     );
     assert!(checkout("origin", "a;rm").is_err());
     assert!(checkout("-oProxy", "x").is_err());
+}
+
+#[test]
+fn expired_device_flow_cannot_install_a_late_grant() {
+    let mut api = Device(1);
+    let mut vault = Device::default();
+    // Poll was queued in time but controller execution resumed after expiry.
+    let start = Instant::now() - Duration::from_secs(120);
+    let mut flow = DeviceFlow::begin(&mut api, "app", start).unwrap();
+    assert_eq!(
+        flow.poll(&mut api, &mut vault, start + Duration::from_secs(5)),
+        Err(Error::Denied)
+    );
+    assert_eq!(vault.0, 0);
+    assert!(flow.next_poll().is_none());
+}
+
+#[test]
+fn unresolved_device_identity_cannot_change_a_vault() {
+    let mut api = Device::default();
+    for reply in [
+        json!({"error":"denied"}),
+        json!({"refresh_token":"demo"}),
+        json!({"token_type":"basic"}),
+        json!({"scope":"repo,workflow"}),
+    ] {
+        let mut bad = pair();
+        bad.as_object_mut()
+            .unwrap()
+            .extend(reply.as_object().unwrap().clone());
+        let mut vault = Device(17);
+        assert_eq!(
+            rotate(&mut api, &mut vault, 17, || Ok(bad)),
+            Err(Error::Revoked)
+        );
+        assert_eq!(vault.0, 0);
+    }
+}
+
+#[test]
+fn repository_read_cannot_return_success_after_stop() {
+    let l = Lab::new();
+    let mut c = l.client();
+    assert_eq!(
+        c.repositories(&|| l.repo.0.borrow().calls >= 2),
+        Err(Error::Cancelled)
+    );
+}
+
+#[test]
+fn repository_inventory_does_not_forward_untrusted_subtrees() {
+    let l = Lab::new();
+    l.repo.0.borrow_mut().invalid_name = true;
+    assert_eq!(l.client().repositories(&|| false), Err(Error::Incomplete));
+}
+
+#[test]
+fn ledger_rejects_public_files_and_other_databases() {
+    let l = Lab::new();
+    let path = l._dir.path().join("foreign");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE unowned(value TEXT);")
+        .unwrap();
+    assert!(Ledger::open(&path).is_err());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let second = l._dir.path().join("shared");
+        std::fs::File::create(&second).unwrap();
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Ledger::open(&second).is_err());
+        let target = l._dir.path().join("ledger");
+        let alias = l._dir.path().join("alias");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(matches!(Ledger::open(&alias), Err(Error::Denied)));
+        std::fs::hard_link(&target, l._dir.path().join("copy")).unwrap();
+        assert!(matches!(Ledger::open(&target), Err(Error::Denied)));
+    }
+}
+
+#[test]
+fn reviewed_branch_and_base_must_match_before_any_remote_effect() {
+    for branch in [
+        "dev/cor-1-",
+        "dev/cor-1/other",
+        "Other/cor-1",
+        "dev/cor-1-Private",
+    ] {
+        let mut l = Lab::new();
+        let i = l.intent(Action::Start {
+            branch: branch.into(),
+            base_sha: sha(),
+        });
+        assert!(
+            l.client()
+                .start(&mut l.db, &l.ledger, &i, &|| false)
+                .is_err()
+        );
+        assert!(l.repo.0.borrow().writes.is_empty());
+    }
+    let mut l = Lab::new();
+    let rev = l.get()["revision"].clone();
+    l.db.execute("issue.update",&json!({"op":uid(),"incarnation":l.db.incarnation(),"expected":rev,"issue":l.issue,"patch":{"status":"done"}}),&||false).unwrap();
+    let i = l.start();
+    assert!(
+        l.client()
+            .start(&mut l.db, &l.ledger, &i, &|| false)
+            .is_err()
+    );
+    assert!(l.repo.0.borrow().writes.is_empty());
+}
+
+#[test]
+fn first_catch_up_cannot_move_a_manual_choice_without_a_baseline() {
+    let mut l = Lab::new();
+    l.linked();
+    let rev = l.get()["revision"].clone();
+    l.db.execute("issue.update",&json!({"op":uid(),"incarnation":l.db.incarnation(),"expected":rev,"issue":l.issue,"patch":{"status":"backlog"}}),&||false).unwrap();
+    l.run().unwrap();
+    assert_eq!(l.get()["status"], "backlog");
+    assert_eq!(l.get()["github"]["events"], json!(["101:opened"]));
+    l.repo.0.borrow_mut().states[0] = "reopened";
+    l.run().unwrap();
+    assert_eq!(l.get()["status"], "review");
+}
+#[test]
+fn changed_audience_during_refresh_cannot_install_private_metadata() {
+    let mut l = Lab::new();
+    l.linked();
+    let initial = l.get();
+    l.repo.0.borrow_mut().transfer_during_scan = true;
+    assert_eq!(l.run(), Err(Error::Denied));
+    assert_eq!(l.get(), initial);
+}
+
+#[test]
+fn changed_audience_during_preflight_blocks_branch_dispatch() {
+    let mut l = Lab::new();
+    l.repo.0.borrow_mut().transfer_after_base = true;
+    let i = l.start();
+    assert_eq!(
+        l.client().start(&mut l.db, &l.ledger, &i, &|| false),
+        Err(Error::Denied)
+    );
+    assert!(l.repo.0.borrow().writes.is_empty());
+}
+
+#[test]
+fn denial_before_dispatch_does_not_permanently_lock_a_post() {
+    let mut l = Lab::new();
+    l.linked();
+    l.run().unwrap();
+    let issue = l.get();
+    let text = comment(&mut l.db, &issue, &|| false).unwrap();
+    let post = |l: &mut Lab| {
+        let i = l.intent(Action::Comment {
+            number: 1,
+            approved: text.clone(),
+        });
+        l.client()
+            .as_installation(9, false)
+            .unwrap()
+            .publish(&mut l.db, &l.ledger, &i, &|| false)
+    };
+    l.repo.0.borrow_mut().denied = Some(Error::Denied);
+    assert_eq!(post(&mut l), Err(Error::Denied));
+    l.repo.0.borrow_mut().denied = None;
+    assert!(post(&mut l).is_ok());
+    l.repo.0.borrow_mut().lost = true;
+    assert_eq!(post(&mut l), Err(Error::Unknown));
+    l.repo.0.borrow_mut().lost = false;
+    assert_eq!(post(&mut l), Err(Error::Ambiguous));
+    assert_eq!(l.repo.0.borrow().writes.len(), 3);
+}
+
+#[test]
+fn controller_cancellation_after_provider_poll_discards_tokens() {
+    struct Cancel(bool);
+    impl OAuth for Cancel {
+        fn code(&mut self, client: &str) -> Result<Value> {
+            Device::default().code(client)
+        }
+        fn poll(&mut self, _: &str, _: &str) -> Result<Value> {
+            self.0 = true;
+            Ok(pair())
+        }
+        fn subject(&mut self, _: &str) -> Result<u64> {
+            panic!("no second request after cancellation")
+        }
+        fn cancelled(&self) -> bool {
+            self.0
+        }
+    }
+    let mut api = Cancel(false);
+    let mut vault = Device::default();
+    let mut flow = DeviceFlow::begin(&mut api, "app", Instant::now()).unwrap();
+    let now = flow.next_poll().unwrap();
+    assert_eq!(flow.poll(&mut api, &mut vault, now), Err(Error::Cancelled));
+    assert_eq!(vault.0, 0);
+    assert!(flow.next_poll().is_none());
+}
+
+#[test]
+fn reopening_an_unstamped_ledger_preserves_unknown_dispatches() {
+    let mut l = Lab::new();
+    let i = l.start();
+    l.repo.0.borrow_mut().lost = true;
+    assert_eq!(
+        l.client().start(&mut l.db, &l.ledger, &i, &|| false),
+        Err(Error::Unknown)
+    );
+    let path = l._dir.path().join("ledger");
+    drop(l.ledger);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA application_id=0; PRAGMA user_version=0;")
+        .unwrap();
+    drop(db);
+    l.ledger = Ledger::open(&path).unwrap();
+    assert_eq!(l.ledger.receipt(&i.generation, &i.op), Err(Error::Unknown));
+    assert_eq!(
+        l.client().start(&mut l.db, &l.ledger, &i, &|| false),
+        Err(Error::Ambiguous)
+    );
+    assert_eq!(l.repo.0.borrow().writes.len(), 1);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("PRAGMA user_version=2;").unwrap();
+    assert!(Ledger::open(&path).is_err());
+}
+
+#[test]
+fn a_ledger_with_missing_uniqueness_constraints_is_rejected() {
+    let l = Lab::new();
+    let path = l._dir.path().join("ledger");
+    drop(l.ledger);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("DROP TABLE drafts; CREATE TABLE drafts(grant_id TEXT, op TEXT);")
+        .unwrap();
+    drop(db);
+    assert!(matches!(Ledger::open(&path), Err(Error::Denied)));
 }

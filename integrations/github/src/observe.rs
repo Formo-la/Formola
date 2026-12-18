@@ -19,8 +19,14 @@ pub struct SessionEvidence<'a> {
 }
 
 impl<T: Transport> Client<T> {
-    fn pages(&mut self, route: &str, stop: &dyn Fn() -> bool) -> Result<Vec<Value>> {
-        let mut rows = Vec::new();
+    // Provider pages can carry issue text and user metadata. Retain only
+    // the validated keys needed by this observation across page boundaries.
+    fn pages(
+        &mut self,
+        route: &str,
+        stop: &dyn Fn() -> bool,
+        mut inspect: impl FnMut(&Value) -> Result<()>,
+    ) -> Result<()> {
         let separator = if route.contains('?') { '&' } else { '?' };
         for n in 1..=60 {
             let path = self.path(&format!("{route}{separator}per_page=50&page={n}"));
@@ -29,9 +35,11 @@ impl<T: Transport> Client<T> {
                 .as_array()
                 .filter(|a| a.len() <= 50)
                 .ok_or(Error::Incomplete)?;
-            rows.extend(data.iter().cloned());
+            for item in data {
+                inspect(item)?;
+            }
             if data.len() < 50 {
-                return Ok(rows);
+                return Ok(());
             }
         }
         Err(Error::Incomplete)
@@ -66,14 +74,18 @@ impl<T: Transport> Client<T> {
             self.binding.base.replace('/', "%2F")
         );
         let mut listed = BTreeSet::new();
-        for pr in self.pages(&path, stop)? {
+        self.pages(&path, stop, |pr| {
             let number = numeric(&pr["number"])?;
             let id = numeric(&pr["id"])?.to_string();
             if !listed.insert(number) || numbers.insert(number, id.clone()).is_some_and(|v| v != id)
             {
                 return Err(Error::Ambiguous);
             }
-        }
+            if numbers.len() > 64 {
+                return Err(Error::Incomplete);
+            }
+            Ok(())
+        })?;
         let mut s = Snapshot {
             cards: BTreeMap::new(),
             events: BTreeSet::new(),
@@ -101,31 +113,31 @@ impl<T: Transport> Client<T> {
                 _ => return Err(Error::Incomplete),
             };
             let mut last = format!("{id}:opened");
-            s.events.insert(last.clone());
-            for e in self.pages(&format!("/issues/{n}/events"), stop)? {
-                if let Some(action @ ("reopened" | "merged" | "closed")) = e["event"].as_str() {
+            let mut merge = None;
+            if !s.events.insert(last.clone()) || s.events.len() > 512 {
+                return Err(Error::Incomplete);
+            }
+            self.pages(&format!("/issues/{n}/events"), stop, |e| {
+                let event = e["event"].as_str().ok_or(Error::Incomplete)?;
+                if let action @ ("reopened" | "merged" | "closed") = event {
                     last = format!("{id}:{action}:{}", numeric(&e["id"])?);
-                    if !s.events.insert(last.clone()) {
+                    if action == "merged" && merge.replace(last.clone()).is_some() {
+                        return Err(Error::Incomplete);
+                    }
+                    if !s.events.insert(last.clone()) || s.events.len() > 512 {
                         return Err(Error::Incomplete);
                     }
                 }
-            }
-            if (state == "merged"
-                && !s
-                    .events
-                    .iter()
-                    .any(|v| v.starts_with(&format!("{id}:merged:"))))
+                Ok(())
+            })?;
+            if (state == "closed" && !last.contains(":closed:"))
+                || (state == "merged") != merge.is_some()
                 || (state == "open" && (last.contains(":closed:") || last.contains(":merged:")))
             {
                 return Err(Error::Incomplete);
             }
-            if state == "merged" {
-                let record = s
-                    .events
-                    .iter()
-                    .find(|v| v.starts_with(&format!("{id}:merged:")))
-                    .ok_or(Error::Incomplete)?;
-                s.last.insert(record.clone());
+            if let Some(key) = merge {
+                s.last.insert(key);
             } else if state == "open" {
                 s.last.insert(last);
             }
@@ -173,6 +185,9 @@ impl<T: Transport> Client<T> {
         if first != self.scan(&link, stop)? {
             return Err(Error::Incomplete);
         }
+        // Consistent cards alone do not establish that the repository or
+        // its audience stayed in scope during a multi-page observation.
+        self.verify_repository(stop)?;
         let known = link["events"]
             .as_array()
             .ok_or(Error::Invalid)?
@@ -207,6 +222,7 @@ impl<T: Transport> Client<T> {
         link["events"] = json!(first.events);
         link["pullRequests"] = json!(first.cards.into_values().collect::<Vec<_>>());
         if link == issue["github"] {
+            self.verify(ws, i, stop)?;
             return Ok(json!({"unchanged":true}));
         }
         link["checked"] = json!(
@@ -218,8 +234,32 @@ impl<T: Transport> Client<T> {
         let mut patch = json!({"github":link});
         if let Some(new) = status
             && issue["status"] != new
+            && !matches!(issue["status"].as_str(), Some("done" | "canceled"))
         {
-            patch["status"] = new.into()
+            // Before the first observed baseline an intervening manual status
+            // must survive catch-up. Missing history also requires review.
+            let observed = if known.is_empty() {
+                let history = ws.query(
+                    "issue.history",
+                    &json!({"issue":i.issue, "limit":100}),
+                    stop,
+                )?;
+                history["items"]
+                    .as_array()
+                    .and_then(|a| {
+                        a.iter().find(|item| {
+                            item["changed"]
+                                .as_array()
+                                .is_some_and(|fields| fields.iter().any(|f| f == "status"))
+                        })
+                    })
+                    .is_some_and(|last| last["source"] == "github")
+            } else {
+                true
+            };
+            if observed {
+                patch["status"] = new.into()
+            }
         }
         self.apply(ws, i, patch, stop)
     }
@@ -234,7 +274,7 @@ impl<T: Transport> Client<T> {
         let Action::Start { branch, base_sha } = &i.action else {
             return Err(Error::Denied);
         };
-        if !refname(branch) || !sha(base_sha) {
+        if self.bot.is_some() || !refname(branch) || !sha(base_sha) {
             return Err(Error::Invalid);
         }
         self.begin(ws, i, stop)?;
@@ -322,7 +362,9 @@ impl<T: Transport> Client<T> {
                 &self.path(&format!("/git/ref/heads/{}", self.binding.base)),
                 stop,
             )?;
-            if base["object"]["sha"] != e.local_base {
+            if base["ref"] != format!("refs/heads/{}", self.binding.base)
+                || base["object"]["sha"] != e.local_base
+            {
                 return Err(Error::Stale);
             }
         }
@@ -331,11 +373,10 @@ impl<T: Transport> Client<T> {
             self.binding.owner,
             head.replace('/', "%2F")
         );
-        if !self.pages(&route, stop)?.is_empty() {
-            return Err(Error::Ambiguous);
-        }
+        self.pages(&route, stop, |_| Err(Error::Ambiguous))?;
         let ref_info = self.get(&self.path(&format!("/git/ref/heads/{head}")), stop)?;
-        if ref_info["object"]["sha"] != *expected {
+        if ref_info["ref"] != format!("refs/heads/{head}") || ref_info["object"]["sha"] != *expected
+        {
             return Err(Error::Stale);
         }
 
@@ -345,6 +386,10 @@ impl<T: Transport> Client<T> {
             .get(&self.path(&format!("/pulls/{n}")), stop)
             .map_err(|_| Error::Unknown)?;
         if result["draft"] != true
+            || result["number"] != n
+            || result["state"] != "open"
+            || result["merged"] != false
+            || !result.get("body").is_some_and(|v| v.is_null() || v == "")
             || result["head"]["sha"] != *expected
             || result["head"]["ref"] != *head
             || result["head"]["repo"]["id"] != self.binding.repository
@@ -352,7 +397,7 @@ impl<T: Transport> Client<T> {
             || result["base"]["ref"] != self.binding.base
             || result["title"] != *title
             || result["id"] != pr["id"]
-            || !result["id"].is_u64()
+            || numeric(&result["id"]).is_err()
         {
             return Err(Error::Unknown);
         }

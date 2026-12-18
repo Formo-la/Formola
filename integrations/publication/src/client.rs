@@ -10,6 +10,7 @@ pub struct Client {
     journal: Journal,
 }
 struct Snapshot {
+    generation: u64,
     state: State,
     policy: String,
     enabled: bool,
@@ -58,8 +59,9 @@ impl Client {
         {
             return Err(Error::Denied);
         }
-        let (generation, sealed) = ws.sync_record()?;
-        if auth.sync_generation != generation || sealed.is_empty() {
+        let generation = ws.generation()?;
+        let (sync_generation, sealed) = ws.sync_record()?;
+        if auth.sync_generation != sync_generation || sealed.is_empty() {
             return Err(Error::Stale);
         }
         let state = ws.state()?;
@@ -91,7 +93,11 @@ impl Client {
             .to_string(),
         )[..32]
             .to_owned();
+        if ws.generation()? != generation {
+            return Err(Error::Stale);
+        }
         Ok(Snapshot {
+            generation,
             state,
             enabled,
             members,
@@ -234,12 +240,7 @@ impl Client {
                 "{}".to_owned()
             }
             Target::Badge { automatic } => {
-                if prior.is_none()
-                    && self
-                        .copies()?
-                        .iter()
-                        .any(|r| r.count.is_some() && !r.withdrawn)
-                {
+                if prior.is_none() && self.journal.has_badge()? {
                     return Err(Error::Denied);
                 }
                 let count =
@@ -338,7 +339,7 @@ impl Client {
     ) -> Result<Preview> {
         self.prepare(ws, auth, now, Some(reference), Target::Withdraw)
     }
-    fn current(&self, ws: &Workspace, auth: &VerifiedSession, i: &Intent, now: u64) -> Result<()> {
+    fn current(&self, ws: &Workspace, auth: &VerifiedSession, i: &Intent, now: u64) -> Result<u64> {
         if i.scope != self.scope
             || now < i.started
             || now - i.started >= 86400
@@ -357,6 +358,10 @@ impl Client {
         {
             return Err(Error::Stale);
         }
+        self.check_journal(i, now)?;
+        Ok(current.generation)
+    }
+    fn check_journal(&self, i: &Intent, now: u64) -> Result<()> {
         if i.edition != 0 {
             let old = self.journal.find(&i.reference)?;
             if i.automatic && !old.automatic {
@@ -367,6 +372,9 @@ impl Client {
             }
         }
         if i.action == Action::Badge {
+            if i.edition == 0 && self.journal.has_badge()? {
+                return Err(Error::Stale);
+            }
             self.journal.budget(now)?;
         }
         Ok(())
@@ -415,7 +423,7 @@ impl Client {
                 return Ok(r);
             }
         }
-        self.current(ws, auth, i, t.now()?)?;
+        let generation = self.current(ws, auth, i, t.now()?)?;
         let claim = json!({"handle":self.binding.handle,"ref":i.reference,"op":i.op,"action":i.action,
             "edition":i.edition,"projection":i.projection});
         let mut metadata = claim.clone();
@@ -434,7 +442,6 @@ impl Client {
         {
             return Err(Error::Denied);
         }
-        self.current(ws, auth, i, now)?;
         if t.cancelled() {
             return Err(Error::Cancelled);
         }
@@ -447,15 +454,28 @@ impl Client {
         if !retry {
             self.journal.reserve(i)?;
         }
-        if let Err(e) = self.current(ws, auth, i, t.now()?).and_then(|_| {
+        // The permit can overlap a local edit or policy change. The store
+        // generation fences all writes, including sync and membership. The
+        // separate publication journal and clock still require fresh checks.
+        let ready = (|| {
+            self.check_journal(i, t.now()?)?;
+            if ws.generation()? != generation {
+                self.current(ws, auth, i, t.now()?)?;
+                return Err(Error::Stale);
+            }
             if t.cancelled() {
                 return Err(Error::Cancelled);
             }
-            if t.now()? >= deadline {
+            let now = t.now()?;
+            if now >= auth.session_deadline {
+                return Err(Error::Denied);
+            }
+            if now >= deadline || now < i.started || now - i.started >= 86400 {
                 return Err(Error::Stale);
             }
             Ok(())
-        }) {
+        })();
+        if let Err(e) = ready {
             if !retry {
                 self.journal.forget(&i.op)?;
             }
@@ -492,6 +512,9 @@ impl Client {
         }
         if i.scope != self.scope {
             return Err(Error::Denied);
+        }
+        if t.cancelled() {
+            return Err(Error::Cancelled);
         }
         let result = t.post(
             &self.binding.management_origin,

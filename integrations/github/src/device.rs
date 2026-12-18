@@ -1,6 +1,6 @@
 //! GitHub App device flow. Clients must display the destination and code on a
 //! trusted device. Tokens go only to the host's reviewed credential store.
-use super::{Duration, Error, Instant, Result, Value, Zeroizing};
+use super::{Duration, Error, Instant, Result, Value, Zeroize, Zeroizing};
 
 pub trait Vault {
     /// Atomically replace both tokens or invalidate the old pair.
@@ -15,6 +15,10 @@ pub trait Vault {
     fn revoke_local(&mut self);
 }
 pub trait OAuth {
+    /// Linked to the trusted controller, including while provider calls block.
+    fn cancelled(&self) -> bool {
+        false
+    }
     fn code(&mut self, client: &str) -> Result<Value>;
     fn poll(&mut self, client: &str, device_code: &str) -> Result<Value>;
     fn subject(&mut self, access: &str) -> Result<u64>;
@@ -40,7 +44,14 @@ impl DeviceFlow {
         {
             return Err(Error::Invalid);
         }
-        let v = api.code(client)?;
+        if api.cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let mut v = api.code(client)?;
+        let secret = token(&mut v, "device_code")?;
+        if api.cancelled() {
+            return Err(Error::Cancelled);
+        }
         if v["verification_uri"] != VERIFICATION {
             return Err(Error::Denied);
         }
@@ -48,7 +59,15 @@ impl DeviceFlow {
             .as_u64()
             .filter(|v| (1..=3600).contains(v))
             .ok_or(Error::Invalid)?;
-        let interval = Duration::from_secs(v["interval"].as_u64().unwrap_or(5).clamp(5, 3600));
+        let interval = match v.get("interval") {
+            None => 5,
+            Some(n) => n
+                .as_u64()
+                .filter(|n| (1..=3600).contains(n))
+                .ok_or(Error::Invalid)?
+                .max(5),
+        };
+        let interval = Duration::from_secs(interval);
         let user_code = v["user_code"]
             .as_str()
             .filter(|s| {
@@ -60,7 +79,7 @@ impl DeviceFlow {
         Ok(Self {
             client: client.into(),
             user_code: user_code.into(),
-            secret: token(&v["device_code"])?,
+            secret,
             next: now + interval,
             interval,
             expires: now + Duration::from_secs(expires),
@@ -69,7 +88,7 @@ impl DeviceFlow {
     }
     pub fn cancel(&mut self) {
         self.ended = true;
-        self.secret.clear()
+        self.secret.zeroize()
     }
     pub fn next_poll(&self) -> Option<Instant> {
         (!self.ended && self.next < self.expires).then_some(self.next)
@@ -81,6 +100,11 @@ impl DeviceFlow {
         vault: &mut impl Vault,
         now: Instant,
     ) -> Result<Option<u64>> {
+        if api.cancelled() {
+            self.cancel();
+            return Err(Error::Cancelled);
+        }
+        let now = now.max(Instant::now());
         if self.ended || now >= self.expires {
             self.cancel();
             return Err(Error::Denied);
@@ -90,6 +114,18 @@ impl DeviceFlow {
         }
         self.next = now + self.interval;
         let reply = api.poll(&self.client, &self.secret)?;
+        // Successful replies go to install so the tokens are taken from the
+        // response and zeroized even when the grant ended during the call.
+        if reply.get("error").is_some() {
+            if api.cancelled() {
+                self.cancel();
+                return Err(Error::Cancelled);
+            }
+            if Instant::now() >= self.expires {
+                self.cancel();
+                return Err(Error::Denied);
+            }
+        }
         match reply["error"].as_str() {
             Some("authorization_pending") => Ok(None),
             Some("slow_down") => {
@@ -103,39 +139,66 @@ impl DeviceFlow {
             }
             None => {
                 self.cancel();
-                install(api, vault, &reply, None).map(Some)
+                install(api, vault, reply, None, Some(self.expires)).map(Some)
             }
         }
     }
 }
-fn token(v: &Value) -> Result<Zeroizing<String>> {
-    let s = v
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 4096 && s.bytes().all(|b| b.is_ascii_graphic()))
-        .ok_or(Error::Denied)?;
-    Ok(Zeroizing::new(s.to_string()))
+fn token(v: &mut Value, field: &str) -> Result<Zeroizing<String>> {
+    let Some(Value::String(s)) = v.get_mut(field).map(Value::take) else {
+        return Err(Error::Denied);
+    };
+    let value = Zeroizing::new(s);
+    if value.is_empty() || value.len() > 4096 || !value.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::Denied);
+    }
+    Ok(value)
 }
 fn install(
     api: &mut impl OAuth,
     vault: &mut impl Vault,
-    v: &Value,
+    mut v: Value,
     expected: Option<u64>,
+    deadline: Option<Instant>,
 ) -> Result<u64> {
+    let received = Instant::now();
+    let access = token(&mut v, "access_token")?;
+    let refresh = token(&mut v, "refresh_token")?;
     let ttl = |s: &str| {
         v[s].as_u64()
             .filter(|t| (1..=31_536_000).contains(t))
             .map(Duration::from_secs)
+            .and_then(|time| time.checked_sub(received.elapsed()))
+            .filter(|time| !time.is_zero())
             .ok_or(Error::Denied)
     };
-    let access = token(&v["access_token"])?;
+    if api.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if v.get("error").is_some()
+        || v.get("scope").is_some_and(|s| s != "")
+        || v.get("token_type")
+            .is_some_and(|t| t.as_str().is_none_or(|s| !s.eq_ignore_ascii_case("bearer")))
+    {
+        return Err(Error::Denied);
+    }
+    if access == refresh || deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err(Error::Denied);
+    }
     let account = api.subject(&access)?;
-    if account == 0 || expected.is_some_and(|e| e != account) {
+    if api.cancelled() {
+        return Err(Error::Cancelled);
+    }
+    if account == 0
+        || expected.is_some_and(|e| e != account)
+        || deadline.is_some_and(|end| Instant::now() >= end)
+    {
         return Err(Error::Denied);
     }
     vault.replace(
         account,
         access,
-        token(&v["refresh_token"])?,
+        refresh,
         ttl("expires_in")?,
         ttl("refresh_token_expires_in")?,
     )?;
@@ -149,9 +212,10 @@ pub fn rotate(
     expected: u64,
     exchange: impl FnOnce() -> Result<Value>,
 ) -> Result<()> {
-    if exchange()
-        .and_then(|r| install(api, vault, &r, Some(expected)))
-        .is_err()
+    if api.cancelled()
+        || exchange()
+            .and_then(|r| install(api, vault, r, Some(expected), None))
+            .is_err()
     {
         vault.revoke_local();
         return Err(Error::Revoked);

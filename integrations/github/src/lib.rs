@@ -16,7 +16,7 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -76,10 +76,12 @@ fn valid_part(s: &str) -> bool {
         && !s.ends_with(".lock")
 }
 fn refname(s: &str) -> bool {
-    s.len() <= 240 && s.split('/').all(valid_part)
+    s.len() <= 240 && !s.starts_with('-') && s.split('/').all(valid_part)
 }
 fn sha(s: &str) -> bool {
-    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    s.len() == 40
+        && s.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 fn slug(s: &str) -> String {
     s.split(|c: char| !c.is_ascii_alphanumeric())
@@ -182,42 +184,99 @@ pub enum Action {
 /// The private SQLite ledger records intent hashes and remote evidence, never tokens.
 /// An interrupted attempt is not replayed. Its record must be reconciled.
 pub struct Ledger(Connection);
+#[cfg(unix)]
+fn private_ledger(path: &Path) -> Result<Connection> {
+    use rusqlite::OpenFlags;
+    use std::{
+        fs::File,
+        os::unix::fs::{MetadataExt, OpenOptionsExt},
+    };
+    let root = path.parent().ok_or(Error::Invalid)?;
+    let metadata = root.symlink_metadata().map_err(|_| Error::Storage)?;
+    if !path.is_absolute()
+        || !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+        || root.canonicalize().map_err(|_| Error::Storage)? != root
+    {
+        return Err(Error::Denied);
+    }
+    if !path.try_exists().map_err(|_| Error::Storage)? {
+        File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| Error::Storage)?;
+        File::open(root)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| Error::Storage)?;
+    }
+    let file = path.symlink_metadata().map_err(|_| Error::Storage)?;
+    if !file.is_file()
+        || file.mode() & 0o077 != 0
+        || file.nlink() != 1
+        || file.uid() != metadata.uid()
+    {
+        return Err(Error::Denied);
+    }
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?)
+}
+#[cfg(not(unix))]
+fn private_ledger(_: &Path) -> Result<Connection> {
+    Err(Error::Denied)
+}
+
 impl Ledger {
     pub fn open(path: &Path) -> Result<Self> {
-        if !path.is_absolute() || path.is_symlink() {
-            return Err(Error::Invalid);
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = path
-                .parent()
-                .ok_or(Error::Invalid)?
-                .metadata()
-                .map_err(|_| Error::Storage)?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(Error::Denied);
-            }
-        }
-        let db = Connection::open(path)?;
+        let mut db = private_ledger(path)?;
         db.busy_timeout(Duration::from_millis(250))?;
-        db.execute_batch(
-            "PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS intents(
-      op TEXT PRIMARY KEY, binding TEXT NOT NULL, issue TEXT NOT NULL, expected TEXT NOT NULL,
-      grant_id TEXT NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT);
-      CREATE TABLE IF NOT EXISTS drafts(grant_id TEXT PRIMARY KEY, op TEXT UNIQUE);
-      CREATE TABLE IF NOT EXISTS posts(slot TEXT PRIMARY KEY, marker TEXT NOT NULL, remote INTEGER, prior TEXT, pending TEXT);",
-        )?;
+        db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL;")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let app: u32 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
+        let version: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if !matches!((app, version), (0, 0) | (1179076657, 1)) {
+            return Err(Error::Denied);
+        }
+        const TABLES: [&str; 3] = [
+            "CREATE TABLE drafts(grant_id TEXT PRIMARY KEY, op TEXT UNIQUE)",
+            "CREATE TABLE intents(
+              op TEXT PRIMARY KEY, binding TEXT NOT NULL, issue TEXT NOT NULL, expected TEXT NOT NULL,
+              grant_id TEXT NOT NULL, fingerprint TEXT NOT NULL, receipt TEXT)",
+            "CREATE TABLE posts(slot TEXT PRIMARY KEY, marker TEXT NOT NULL, remote INTEGER, prior TEXT, pending TEXT)",
+        ];
+        // Pre-versioned files use these same definitions. Require the
+        // uniqueness constraints which protect the single-use intents too.
+        let tables = tx.prepare("SELECT substr(sql,1,1024) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY name LIMIT 4")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if app == 0 && tables.is_empty() {
+            for statement in TABLES {
+                tx.execute(statement, [])?;
+            }
+        } else if tables.len() != TABLES.len()
+            || !tables
+                .iter()
+                .zip(TABLES)
+                .all(|(actual, expected)| actual.split_whitespace().eq(expected.split_whitespace()))
+        {
+            return Err(Error::Denied);
+        }
+        if app == 0 {
+            tx.execute_batch("PRAGMA application_id=1179076657; PRAGMA user_version=1;")?;
+        }
+        tx.commit()?;
         Ok(Self(db))
     }
     fn reserve(&self, i: &Intent, path: &str, body: &Value) -> Result<()> {
-        let bytes = serde_json::to_vec(&json!([path, body])).map_err(|_| Error::Invalid)?;
-        let hash = Sha256::digest(bytes)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
+        let bytes = serde_json::to_vec(&(path, body)).map_err(|_| Error::Invalid)?;
+        let hash = hex::encode(Sha256::digest(bytes));
         let tx = self.0.unchecked_transaction()?;
         if matches!(i.action, Action::Draft { .. })
             && tx.execute(
@@ -309,7 +368,7 @@ impl<T: Transport> Client<T> {
         Ok(self)
     }
     pub fn disconnect(&mut self) {
-        self.token.clear();
+        self.token.zeroize();
         self.remaining = 0;
         self.credential_expiry = Instant::now()
     }
@@ -328,7 +387,6 @@ impl<T: Transport> Client<T> {
             || !formola_core::valid_id(&i.issue)
             || ws.workspace() != self.binding.workspace
             || ws.device() != self.binding.device
-            || !ws.can_delegate()?
         {
             return Err(Error::Denied);
         }
@@ -341,6 +399,10 @@ impl<T: Transport> Client<T> {
     }
     fn begin(&mut self, ws: &mut Workspace, i: &Intent, stop: &dyn Fn() -> bool) -> Result<Value> {
         let issue = self.validate_intent(ws, i, stop)?;
+        self.verify_repository(stop)?;
+        Ok(issue)
+    }
+    fn verify_repository(&mut self, stop: &dyn Fn() -> bool) -> Result<()> {
         if self.bot.is_none() {
             let user = self.get("/user", stop)?;
             if user["id"].as_u64() != Some(self.binding.account) {
@@ -354,13 +416,13 @@ impl<T: Transport> Client<T> {
         {
             return Err(Error::Denied);
         }
-        Ok(issue)
+        Ok(())
     }
     fn verify(&self, ws: &mut Workspace, i: &Intent, stop: &dyn Fn() -> bool) -> Result<Value> {
         if stop() {
             return Err(Error::Cancelled);
         }
-        if self.token.is_empty() || Instant::now() >= self.deadline {
+        if self.token.is_empty() || Instant::now() >= self.deadline || !ws.can_delegate()? {
             return Err(Error::Denied);
         }
         let row = ws.query("issue.get", &json!({"issue":i.issue}), stop)?;
@@ -386,12 +448,17 @@ impl<T: Transport> Client<T> {
         }
         let mut seen = std::collections::BTreeSet::new();
         let mut rows = Vec::new();
+        let mut total = None;
         for page in 1..=59 {
             let path = format!(
                 "/user/installations/{}/repositories?per_page=50&page={page}",
                 self.binding.installation
             );
             let data = self.get(&path, stop)?;
+            let count = data["total_count"].as_u64().ok_or(Error::Incomplete)?;
+            if count > 59 * 50 || total.replace(count).is_some_and(|prior| prior != count) {
+                return Err(Error::Incomplete);
+            }
             let batch = data["repositories"]
                 .as_array()
                 .filter(|a| a.len() <= 50)
@@ -404,9 +471,26 @@ impl<T: Transport> Client<T> {
                 if !seen.insert(id) {
                     return Err(Error::Ambiguous);
                 }
-                rows.push(json!({"id":id.to_string(),"repository":repo["full_name"],"private":repo["private"],"defaultBranch":repo["default_branch"],"canPush":repo["permissions"]["push"]==true}));
+                // Never retain arbitrary provider subtrees across pages. A
+                // displayed name still needs full binding validation on use.
+                let name = repo["full_name"].as_str().ok_or(Error::Incomplete)?;
+                let base = &repo["default_branch"];
+                if name.len() > 201
+                    || name.chars().any(char::is_control)
+                    || name.split_once('/').is_none_or(|(owner, part)| {
+                        owner.is_empty() || part.is_empty() || part.contains('/')
+                    })
+                    || !repo["private"].is_boolean()
+                    || !base.is_null()
+                        && base
+                            .as_str()
+                            .is_none_or(|s| s.len() > 240 || s.chars().any(char::is_control))
+                {
+                    return Err(Error::Incomplete);
+                }
+                rows.push(json!({"id":id.to_string(),"repository":name,"private":repo["private"],"defaultBranch":base,"canPush":repo["permissions"]["push"]==true}));
             }
-            if rows.len() as u64 == data["total_count"].as_u64().ok_or(Error::Incomplete)? {
+            if rows.len() as u64 == count {
                 return Ok(rows);
             }
             if batch.len() < 50 {
@@ -453,7 +537,14 @@ impl<T: Transport> Client<T> {
         result
     }
     fn get(&mut self, path: &str, stop: &dyn Fn() -> bool) -> Result<Value> {
-        self.send(Method::Get, path, None, stop)
+        let result = self.send(Method::Get, path, None, stop)?;
+        if stop() {
+            return Err(Error::Cancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(Error::Denied);
+        }
+        Ok(result)
     }
     fn post(
         &mut self,
@@ -467,6 +558,8 @@ impl<T: Transport> Client<T> {
         if Instant::now() < self.next_write {
             return Err(Error::Busy);
         }
+        // A binding checked before a paginated scan can have changed.
+        self.verify_repository(stop)?;
         self.verify(ws, i, stop)?;
         if ledger.receipt(&i.generation, &i.op) != Err(Error::Unknown) {
             return Err(Error::Ambiguous);
@@ -485,31 +578,41 @@ impl<T: Transport> Client<T> {
         let Action::Start { branch, base_sha } = &i.action else {
             return Err(Error::Denied);
         };
+        if Instant::now() < self.next_write {
+            return Err(Error::Busy);
+        }
         if self.bot.is_some() || !sha(base_sha) || !refname(branch) || branch.len() > 60 {
             return Err(Error::Denied);
         }
-        self.validate_intent(ws, i, stop)?;
-        let full = format!("refs/heads/{branch}");
-        let path = self.path("/git/refs");
-        let body = json!({"ref":full,"sha":base_sha});
-        ledger.reserve(i, &path, &body)?;
-        let issue = self.begin(ws, i, stop)?;
+        let issue = self.validate_intent(ws, i, stop)?;
         let key = issue["key"]
             .as_str()
             .ok_or(Error::Invalid)?
             .to_ascii_lowercase();
-        let (_, suffix) = branch.split_once('/').ok_or(Error::Invalid)?;
-        if !suffix.starts_with(&key)
-            || !(suffix.len() == key.len() || suffix.as_bytes()[key.len()] == b'-')
+        let (alias, suffix) = branch.split_once('/').ok_or(Error::Invalid)?;
+        if alias.len() > 16
+            || slug(alias) != alias
+            || (suffix != key
+                && !suffix
+                    .strip_prefix(&format!("{key}-"))
+                    .is_some_and(|tail| !tail.is_empty() && slug(tail) == tail))
             || !issue["github"].is_null()
+            || matches!(issue["status"].as_str(), Some("done" | "canceled"))
         {
             return Err(Error::Denied);
         }
+        let full = format!("refs/heads/{branch}");
+        let path = self.path("/git/refs");
+        let body = json!({"ref":full,"sha":base_sha});
+        ledger.reserve(i, &path, &body)?;
+        self.begin(ws, i, stop)?;
         let base = self.get(
             &self.path(&format!("/git/ref/heads/{}", self.binding.base)),
             stop,
         )?;
-        if base["object"]["sha"] != *base_sha {
+        if base["ref"] != format!("refs/heads/{}", self.binding.base)
+            || base["object"]["sha"] != *base_sha
+        {
             return Err(Error::Stale);
         }
         let created = self.post(ws, ledger, i, &path, &body, stop)?;

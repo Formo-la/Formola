@@ -35,6 +35,10 @@ fn failure(id: &Value, code: i64) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"Request refused"}})
 }
 
+pub(crate) fn cancelled(id: &Value) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"result":{"isError":true,"content":[{"type":"text","text":Error::Cancelled.json().to_string()}]}})
+}
+
 impl Mcp {
     pub(crate) fn dispatch(
         &mut self,
@@ -85,8 +89,9 @@ impl Mcp {
             }
             "ping" if self.started && fields(params, &[], &["_meta"]) => json!({}),
             "tools/list" if self.ready && fields(params, &[], &["_meta"]) => {
-                let tools: Value = serde_json::from_slice(TOOLS).map_err(|_| Error::Invalid)?;
-                json!({"tools":tools})
+                let mut list = json!({});
+                list["tools"] = serde_json::from_slice(TOOLS).map_err(|_| Error::Invalid)?;
+                list
             }
             "tools/call" if self.ready => {
                 if !fields(params, &["name"], &["arguments", "_meta"]) {
@@ -107,7 +112,11 @@ impl Mcp {
             }
             _ => return Ok(Some(failure(id, -32601))),
         };
-        Ok(Some(json!({"jsonrpc":"2.0","id":id,"result":result})))
+        // Move the already validated tree. Re-serializing it through the
+        // literal macro duplicates the entire tool catalog and every reply.
+        let mut reply = json!({"jsonrpc":"2.0","id":id});
+        reply["result"] = result;
+        Ok(Some(reply))
     }
 }
 #[cfg(test)]

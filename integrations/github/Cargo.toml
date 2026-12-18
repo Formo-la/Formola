@@ -19,5 +19,8 @@ zeroize="1"
 hex="0.4"
 rusqlite={version="=0.44.0",default-features=false,features=["bundled"]}
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
 [dev-dependencies]
 tempfile={version="3",default-features=false}

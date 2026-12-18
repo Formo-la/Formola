@@ -1,6 +1,7 @@
 //! Opt-in networking. Never follow an API redirect or send a credential to an arbitrary origin.
 use super::{Duration, Error, Method, Result, Transport, Value, device::OAuth};
 use ureq::Agent;
+use zeroize::Zeroizing;
 
 pub struct GitHub;
 fn agent(remaining: Duration) -> Agent {
@@ -77,13 +78,16 @@ impl Transport for GitHub {
             Method::Patch => "PATCH",
         };
         let bytes = body.map(Value::to_string).unwrap_or_default();
+        let bearer = Zeroizing::new(format!("Bearer {token}"));
+        let mut header = ureq::http::HeaderValue::from_str(&bearer).map_err(|_| Error::Invalid)?;
+        header.set_sensitive(true);
         let r = ureq::http::Request::builder()
             .method(verb)
             .uri(format!("https://api.github.com{path}"))
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2026-03-10")
             .header("User-Agent", "formola-device")
-            .header("Authorization", format!("Bearer {token}"))
+            .header("Authorization", header)
             .header("Content-Type", "application/json")
             .body(bytes.as_bytes())
             .map_err(|_| Error::Invalid)?;

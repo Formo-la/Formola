@@ -795,3 +795,183 @@ fn writer_rolls_back_at_the_final_cancellation_checkpoint() {
     assert_eq!(get(&mut w, &i)["status"], "todo");
     w.verify().unwrap();
 }
+
+#[test]
+fn stale_approval_cannot_disclose_target_identifiers_at_hello() {
+    let (_dir, mut w, i) = issue();
+    let mut b = preview(&mut w, &i, Profile::Machine);
+    let old = get(&mut w, &i)["revision"].clone();
+    w.call("issue.update",&json!({"incarnation":w.incarnation(),"op":id(),"issue":i,"expected":old,"patch":{"title":"Changed"}}),&||false).unwrap();
+    assert_eq!(
+        ask(
+            &mut b,
+            &mut w,
+            "access.hello",
+            json!({"maxMinor":0,"required":[]}),
+            &mut Control::default()
+        ),
+        Err(Error::Stale)
+    );
+}
+
+#[test]
+fn canceled_proposal_cannot_be_applied_after_client_disconnect() {
+    let (_dir, mut w, i) = issue();
+    let mut b = preview(&mut w, &i, Profile::Assistant);
+    let old = get(&mut w, &i)["revision"].clone();
+    b.suggest(
+        &mut w,
+        &json!({"expected":old,"patch":{"title":"must not apply"}}),
+        &|| false,
+    )
+    .unwrap();
+    let op = b.proposal().unwrap().review()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    b.stop_handle().revoke();
+    assert_eq!(b.approve_proposal(&mut w, &op), Err(Error::Denied));
+    assert_eq!(get(&mut w, &i)["revision"], old);
+}
+
+#[test]
+fn stop_shuts_the_attached_channel_without_waiting_for_the_reader() {
+    use std::io::Read;
+    let stop = Stop::default();
+    let (mut writer, mut reader) = UnixStream::pair().unwrap();
+    reader
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    stop.attach(&writer).unwrap();
+    stop.revoke();
+    assert!(writer.write_all(b"late").is_err());
+    assert_eq!(reader.read(&mut [0u8; 1]).unwrap(), 0);
+    assert!(stop.attach(&reader).is_err());
+}
+
+#[test]
+fn v6_reconcile_progress_before_review_and_isolate_reused_peer_ids() {
+    let (_dir, mut w, issue) = issue();
+    let original = get(&mut w, &issue);
+    w.execute("issue.update",&json!({"op":id(),"issue":issue,"expected":original["revision"],"incarnation":w.incarnation(),"patch":{"status":"progress"}}),&||false).unwrap();
+    let mut c = Control::default();
+    let hello = json!({"maxMinor":0,"required":["access.read"]});
+    let mut title = Preview::prepare(
+        &mut w,
+        Profile::Machine,
+        "reader",
+        &issue,
+        Disclosure::default(),
+    )
+    .unwrap()
+    .approve(Duration::from_secs(120))
+    .unwrap();
+    let h = ask(&mut title, &mut w, "access.hello", hello.clone(), &mut c).unwrap();
+    let op = id();
+    let comment = id();
+    let mut progress =
+        json!({"op":op,"comment":comment,"body":"Synthetic progress","expected":h["revision"]});
+    for (method, params) in [
+        ("access.progress", progress.clone()),
+        ("access.review", json!({"op":id(),"expected":h["revision"]})),
+    ] {
+        assert_eq!(
+            ask(&mut title, &mut w, method, params, &mut c),
+            Err(Error::Denied)
+        );
+    }
+    let row = ask(&mut title, &mut w, "access.read", json!({}), &mut c).unwrap();
+    assert_eq!(row.as_object().unwrap().len(), 4);
+    assert!(row.get("body").is_none() && row.get("status").is_none());
+    assert_eq!(get(&mut w, &issue)["revision"], h["revision"]);
+    drop(title);
+    let mut broker = preview(&mut w, &issue, Profile::Machine);
+    let old = broker.grant_id().to_owned();
+    ask(&mut broker, &mut w, "access.hello", hello.clone(), &mut c).unwrap();
+    // Deliberately lose the response. Use only a separately retrieved receipt.
+    ask(
+        &mut broker,
+        &mut w,
+        "access.progress",
+        progress.clone(),
+        &mut c,
+    )
+    .unwrap();
+    let receipt = ask(
+        &mut broker,
+        &mut w,
+        "access.receipt",
+        json!({"op":op}),
+        &mut c,
+    )
+    .unwrap();
+    assert_eq!(receipt["revision"], get(&mut w, &issue)["revision"]);
+    assert_eq!(
+        ask(
+            &mut broker,
+            &mut w,
+            "access.progress",
+            progress.clone(),
+            &mut c
+        )
+        .unwrap(),
+        receipt
+    );
+    let review = ask(
+        &mut broker,
+        &mut w,
+        "access.review",
+        json!({"op":id(),"expected":receipt["revision"]}),
+        &mut c,
+    )
+    .unwrap();
+    assert_eq!(get(&mut w, &issue)["status"], "review");
+    let log = w.delegation_log(&old).unwrap();
+    assert_eq!(log.as_array().unwrap().len(), 2);
+    let prior = log
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["op"] == op)
+        .unwrap();
+    drop(broker);
+    let mut next = Preview::prepare(
+        &mut w,
+        Profile::Machine,
+        "another",
+        &issue,
+        Disclosure {
+            progress: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .approve(Duration::from_secs(120))
+    .unwrap();
+    ask(&mut next, &mut w, "access.hello", hello, &mut c).unwrap();
+    assert_eq!(
+        ask(
+            &mut next,
+            &mut w,
+            "access.receipt",
+            json!({"op":op}),
+            &mut c
+        ),
+        Err(Error::Absent)
+    );
+    progress["expected"] = review["revision"].clone();
+    ask(&mut next, &mut w, "access.progress", progress, &mut c).unwrap();
+    let other = w.delegation_log(next.grant_id()).unwrap();
+    assert_ne!(other[0]["internal_op"], prior["internal_op"]);
+    assert_ne!(other[0]["internal_op"], op);
+    let rows = w
+        .call("comment.list", &json!({"issue":issue}), &|| false)
+        .unwrap();
+    let rows = rows["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0]["comment"], rows[1]["comment"]);
+    assert!(
+        rows.iter()
+            .all(|v| v["comment"] != comment && v["source"] == "agent")
+    );
+}

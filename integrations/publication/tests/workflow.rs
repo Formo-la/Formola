@@ -747,3 +747,57 @@ fn permission_is_a_hosted_owner_decision_and_never_includes_member_badges() {
         );
     }
 }
+
+#[test]
+fn competing_initial_badges_cannot_dispatch_a_second_copy() {
+    let mut h = Harness::open(state(true));
+    let a = h.c.badge(&h.ws, &h.auth, h.t.now, None, true).unwrap();
+    let b = h.c.badge(&h.ws, &h.auth, h.t.now, None, true).unwrap();
+    h.accept(&a, Decision::EnableCountRefresh).unwrap();
+    assert!(h.accept(&b, Decision::EnableCountRefresh).is_err());
+    assert_eq!(h.t.posts.len(), 1);
+    assert_eq!(h.c.copies().unwrap().len(), 1);
+}
+
+#[test]
+fn enrollment_change_between_permit_and_send_requires_fresh_review() {
+    struct Raced {
+        inner: Service,
+        other: Workspace,
+        generation: u64,
+    }
+    impl Transport for Raced {
+        fn now(&self) -> Result<u64> {
+            self.inner.now()
+        }
+        fn post(&mut self, origin: &str, route: Route, body: &Value) -> Result<Value> {
+            let result = self.inner.post(origin, route, body)?;
+            if route == Route::Permit {
+                self.other
+                    .sync_cas(self.generation, b"new enrollment proof")
+                    .unwrap();
+            }
+            Ok(result)
+        }
+    }
+    let mut h = Harness::open(state(true));
+    let p = h
+        .preview(&Selection::default(), None, Expiry::OneDay)
+        .unwrap();
+    let mut transport = Raced {
+        inner: h.t,
+        other: Workspace::open(&h.dir.path().join("workspace"), h.ws.workspace()).unwrap(),
+        generation: h.auth.sync_generation,
+    };
+    let result = h.c.confirm(
+        &h.ws,
+        &h.auth,
+        &p,
+        p.confirmation_digest(),
+        Decision::PublishOnce,
+        &mut transport,
+    );
+    assert_eq!(result.err(), Some(Error::Stale));
+    assert!(transport.inner.posts.is_empty());
+    assert!(h.c.unresolved().unwrap().is_empty());
+}

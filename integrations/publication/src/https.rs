@@ -57,6 +57,37 @@ fn secret(value: &str) -> Result<HeaderValue> {
     header.set_sensitive(true);
     Ok(header)
 }
+// Deserialize closed objects before converting to Value. A generic Value
+// would silently keep the last duplicate key, including a false rejection.
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Reply {
+    Policy {
+        revision: String,
+    },
+    Permit {
+        permit: String,
+        expires: u64,
+    },
+    Write(Receipt),
+    Status {
+        #[serde(deserialize_with = "Option::deserialize")]
+        receipt: Option<Receipt>,
+    },
+    Removed {
+        removed: bool,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Refusal {
+    v: u8,
+    error: String,
+    #[serde(rename = "retryAfter")]
+    _retry_after: Option<u64>,
+}
+
 fn send<X: Exchange>(
     x: &mut X,
     url: String,
@@ -86,6 +117,11 @@ fn send<X: Exchange>(
     }
     let response = x.exchange(request.body(bytes).map_err(|_| Error::Invalid)?)?;
     if response.body().len() > MAX_REPLY
+        // Struct deserializers can also accept positional arrays. No reply
+        // permits arrays or arbitrary text, only opaque hex and fixed labels.
+        || response.body().contains(&b'[')
+        || response.headers().get_all("content-type").iter().count() != 1
+        || response.headers().get_all("cache-control").iter().count() != 1
         || response.headers().contains_key("content-encoding")
         || response.headers().contains_key("set-cookie")
         || response
@@ -101,14 +137,14 @@ fn send<X: Exchange>(
     {
         return Err(Error::Unknown);
     }
-    let payload: Value = serde_json::from_slice(response.body()).map_err(|_| Error::Unknown)?;
-    match (response.status().as_u16(), payload["error"].as_str()) {
-        (200, None) if payload.is_object() => Ok(payload),
-        (400, Some("invalid"))
-        | (403, Some("denied"))
-        | (409, Some("stale"))
-        | (429, Some("throttled"))
-            if payload["v"] == 1 =>
+    if response.status().as_u16() == 200 {
+        let reply: Reply = serde_json::from_slice(response.body()).map_err(|_| Error::Unknown)?;
+        return serde_json::to_value(reply).map_err(|_| Error::Unknown);
+    }
+    let refusal: Refusal = serde_json::from_slice(response.body()).map_err(|_| Error::Unknown)?;
+    match (response.status().as_u16(), refusal.error.as_str()) {
+        (400, "invalid") | (403, "denied") | (409, "stale") | (429, "throttled")
+            if refusal.v == 1 =>
         {
             Err(Error::Rejected)
         }

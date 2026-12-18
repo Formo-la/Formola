@@ -171,8 +171,6 @@ impl<T: Transport> Client<T> {
         {
             sent["head_sha"] = json!(sha)
         }
-        ledger.reserve(i, &target, &sent)?;
-        let verified = self.begin(ws, i, stop)?;
         let issues_url = format!("https://api.github.com{}", self.path("/issues"));
         let validate = |r: &Value, id: u64| -> Result<Value> {
             if r["id"] != id || id == 0 {
@@ -198,15 +196,30 @@ impl<T: Transport> Client<T> {
                 _ => Err(Error::Denied),
             }
         };
-        if let Some(id) = remote {
-            let old = self.get(&target, stop)?;
-            if post.prior != Some(digest(&validate(&old, id)?)) {
-                return Err(Error::Ambiguous);
+        let preflight = (|| {
+            ledger.reserve(i, &target, &sent)?;
+            let verified = self.begin(ws, i, stop)?;
+            if let Some(id) = remote {
+                let old = self.get(&target, stop)?;
+                if post.prior != Some(digest(&validate(&old, id)?)) {
+                    return Err(Error::Ambiguous);
+                }
             }
-        }
-        self.verify(ws, i, stop)?;
-        if !check && comment(ws, &verified, stop)? != subject {
-            return Err(Error::Stale);
+            self.verify_repository(stop)?;
+            self.verify(ws, i, stop)?;
+            if !check && comment(ws, &verified, stop)? != subject {
+                return Err(Error::Stale);
+            }
+            Ok(())
+        })();
+        if let Err(error) = preflight {
+            // A rejected read is known not to have mutated the target.
+            // Leave post-send failures fenced for manual reconciliation.
+            ledger.0.execute(
+                "UPDATE posts SET pending=NULL WHERE slot=? AND pending=?",
+                params![post.slot, i.op],
+            )?;
+            return Err(error);
         }
         self.next_write = Instant::now() + Duration::from_secs(1);
         let method = if remote.is_none() {
