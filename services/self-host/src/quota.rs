@@ -1,0 +1,93 @@
+use super::{Fault, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+#[derive(Serialize, Deserialize, Default)]
+pub struct Quota {
+    day: u64,
+    minute: u64,
+    calls: u16,
+    control: u16,
+    slots: BTreeMap<String, u16>,
+    // Each pool charges estimated requests, reads and writes.
+    daily: [[u32; 3]; 3],
+}
+impl Quota {
+    pub fn admit(&mut self, slot: &str, op: &str, n: u32, now: u64) -> Result<()> {
+        if now / 86400 != self.day {
+            *self = Self {
+                day: now / 86400,
+                ..Self::default()
+            }
+        }
+        if now / 60 != self.minute {
+            self.minute = now / 60;
+            self.slots.clear();
+            self.calls = 0;
+            self.control = 0;
+        }
+        let (pool, reads, writes) = match op {
+            "activate" | "pause" | "publish" | "retire" => (2, 2, 1),
+            "transition" => (2, 2, 3),
+            "stage" => (1, 2, n * 2 + 1),
+            "checkpoint" | "recovery" => (1, 131, 1),
+            "cleanup" => (0, 130, 129),
+            "append" => (0, n + 3, n + 3),
+            _ => (0, 4, 1),
+        };
+        if pool == 2 && self.control < 12 {
+            self.control += 1
+        } else {
+            let used = self.slots.entry(slot.to_owned()).or_default();
+            if *used >= 60 || self.calls >= 240 {
+                return Err(Fault::Rate(60 - now % 60));
+            }
+            *used += 1;
+            self.calls += 1;
+        }
+        let mut limits = [[1000, 90000, 1300], [250, 40000, 1400], [140, 9500, 400]][pool];
+        if op == "retire" {
+            limits = [150, 10000, 500];
+        }
+        let over = Fault::Rate(86400 - now % 86400);
+        if op == "pause"
+            && self.daily[1]
+                .iter()
+                .zip([96, 13000, 1200])
+                .zip([250, 40000, 1400])
+                .any(|((&v, cost), limit)| v + cost > limit)
+        {
+            return Err(over);
+        }
+        for ((used, cost), limit) in self.daily[pool]
+            .iter_mut()
+            .zip([1, reads, writes])
+            .zip(limits)
+        {
+            if *used + cost > limit {
+                return Err(over);
+            }
+            *used += cost;
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reserve_survives_burst() {
+        let mut q = Quota::default();
+        for _ in 0..60 {
+            q.admit("s", "head", 0, 1).unwrap()
+        }
+        assert_eq!(q.admit("s", "head", 0, 2), Err(Fault::Rate(58)));
+        q.admit("s", "retire", 0, 2).unwrap();
+        for t in 1..=128 {
+            if q.admit("s", "cleanup", 0, t * 60).is_err() {
+                break;
+            }
+        }
+        assert!(q.admit("s", "cleanup", 0, 8000).is_err());
+        q.admit("s", "cleanup", 0, 86400).unwrap();
+    }
+}

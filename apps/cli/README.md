@@ -1,0 +1,59 @@
+# Work offline
+
+Use the same executable for scripts and the installed private helper. Build from the repository root with `cargo build --locked --release -p formola-cli`. Use `target/release/formola` or the unpacked `formola` from a verified archive. Set `FORMOLA_HOME` to a private, canonical absolute directory on a local disk. Otherwise the process uses `$XDG_DATA_HOME/formola` or `$HOME/.local/share/formola`. Use an application container shared with the verified helper on macOS. Keep this directory outside synchronized folders.
+
+## Create, change and reopen one issue
+
+Run this example in a new private directory. It uses Python 3 and the executable only. Change the path when using an unpacked archive. The generated operation IDs in this disposable example live in memory. Persist each new ID and its exact input before sending real work.
+
+```python
+import json, os, pathlib, subprocess, tempfile, uuid
+program = pathlib.Path("target/release/formola").resolve(strict=True)
+os.environ["FORMOLA_HOME"] = str(pathlib.Path(tempfile.mkdtemp()).resolve())
+
+def call(*args, data=None):
+    p = subprocess.run([program, *args, "--json"], capture_output=True,
+        input=b"" if data is None else (json.dumps(data)+"\n").encode(), timeout=10)
+    response = json.loads(p.stdout)
+    if p.returncode:
+        raise RuntimeError(response["error"])
+    return response["result"]
+
+def request(method, **params):
+    return call("request", data={"v":2,"method":method,"params":params,"id":uuid.uuid4().hex})
+
+workspace = call("workspace","create",data={"name":"Core"})["workspace"]
+call("workspace","select",workspace)
+caps = call("capabilities")
+assert {"issue.create","issue.update","issue.get","operation.get"} <= set(caps["operations"])
+issue, op = str(uuid.uuid4()), str(uuid.uuid4())
+inc = caps["incarnation"]
+request("issue.create",issue=issue,op=op,incarnation=inc,fields={"title":"Book the hall"})
+row = request("issue.get",issue=issue)
+finish = str(uuid.uuid4())
+request("issue.update",issue=issue,op=finish,incarnation=inc,
+        expected=row["revision"],patch={"status":"done"})
+assert request("operation.get",op=finish)["durability"] == "local"
+assert request("issue.get",issue=issue)["status"] == "done"
+print(workspace, row["key"])
+```
+
+For a synthetic workspace use `formola workspace sample --synthetic --json`. Select the returned workspace with `formola workspace select UUID --json` or pass `--workspace UUID` per command. The sample has seven open issues. `formola issue get COR-128 --json` returns an issue in progress with a simulated pull request. `formola issue list --assignee me --priority urgent --limit 10 --json` intersects the filters. Use `--status`, `--show-done`, `--text`, `--label`, `--view`, `--cycle`, `--group-by` and `--sort-by` as needed. `none` selects unassigned or unplanned for assignee and cycle. Pass the opaque `--cursor` unchanged with the same filters. Continue until `next` is null, even after an empty page. A reset needs a new first page.
+
+## Connect a private child
+
+Use an absolute, verified executable and literal arguments `serve --stdio`. Give it dedicated pipes, a minimal environment and a single workspace. Never let a delegated recipient invoke this trusted channel. A local process with the same OS permissions can open user files independently. No network, login, listener or agent is needed.
+
+1. Before showing editable data, send `{"v":2,"id":"a","method":"hello","params":{"workspace":"UUID","maxMinor":0,"require":["issue.get","issue.update","operation.get","changes.list"]}}` with the real workspace UUID. Match the schema ID and SHA-256 to the exact trusted `contracts/local/v2/schema.json`. Reject a different major, unsupported required method or unexpected incarnation. Never fetch a peer-suggested schema. `formola schema --json` returns the parsed contract. Hash the distributed file bytes.
+2. Use UTF-8, one object and a final LF, at most 262,144 bytes including LF and depth 16. Send one command at a time. Use unique alphanumeric request IDs up to 64 bytes. Reconnect before 65,536 frames. Use `timeoutMs` between 1 and 30,000. The default is 5,000. Drain both channels. No diagnostic should become a result. A write with no valid response has an unknown outcome.
+3. Subscribe by retaining `changeCursor`, invalidating on a receipt, foreground return, manual refresh and advisory file changes. Coalesce notifications. Request `changes.list` with the saved cursor. Rebuild the view on `cursor_reset`. Recheck `workspace.status` before consequential actions. Keep selection by UUID, drafts and their original revisions across invalidation. Never infer consent from a newer read.
+4. To interrupt a pending request send `{"v":2,"id":"b","method":"cancel","params":{"requestId":"a"}}` using the target ID. Read the original response. There is no additional reply. Close stdin and reap on exit. A blocked writer loses the session after five seconds. On a broken channel, retain the operation and inputs, reopen and ask `operation.get` with that op. An absent receipt can race an existing writer. Only retry the identical intent with the same op. Never retry a changed intent automatically.
+5. For export, call `workspace.export` with an empty object. Pass the returned job to `job.get` with decimal string ordinals starting at `"0"`. Decode at most 128 KiB per chunk, verify the final `integrity.sha256` and decimal byte count, then atomically publish the chosen file. Use `job.stop` to discard it. An idle job expires after 30 seconds, a transfer after ten minutes. A stopped transfer needs a new snapshot.
+
+## Recover safely
+
+Use `workspace list` to reconcile a lost creation result and `workspace verify` to check the current store. Keep the database, continuity file and live sidecars under engine control. Use `workspace backup ABSOLUTE_NEW_PATH` for a backup or `workspace export ABSOLUTE_NEW_PATH` for a portable copy. Protect both as plaintext. Import with `workspace restore BACKUP_PATH` or `workspace import EXPORT_PATH`. Each creates a separate workspace. Verify its contents before selecting it. A restored copy has independent identity. It cannot rejoin an encrypted group as an old device. For the limited earlier fixture format use `workspace migrate-v1 PATH`.
+
+Machine responses contain exactly one result or error. Handle `outcome` before considering a retry. Exit 2 means invalid, limited or unsupported, 3 absent, 4 conflict, stale revision, reused op or cursor reset, 5 denied or read-only, 6 temporary failure or cancellation and 7 incompatibility, exhausted keys, storage or internal failure. Inspect the code and recovery action. A signal, partial frame or unparseable result requires reconciliation for writes.
+
+The source tree includes a runnable helper client in `tests/headless.py`, a direct Rust writer in `crates/formola-store/examples/independent.rs` and a Swift client in `apps/mac`. Default builds refuse optional Powers. See `integrations/powers/README.md` for separate opt-in and peer control.

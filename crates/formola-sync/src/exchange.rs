@@ -1,0 +1,485 @@
+//! Application-facing exchange. Keep ordinary traffic bounded and require
+//! explicit checkpoint trust whenever crossing an epoch boundary.
+use super::{
+    checkpoint::{manifest_head, restore},
+    device::Record,
+    mls::Session,
+    recovery::{Archive, Floor, Manifest, Scope},
+    wire::{Access, Frame, Head, Kind},
+    *,
+};
+use formola_core::{Context, State};
+use formola_store::Workspace;
+use serde_json::json;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// Only through the verified head observed during this run.
+    Current {
+        generation: u32,
+        position: u32,
+        owner_cut_requested: bool,
+    },
+    More,
+    /// Use a separate foreground adoption after explicit trust in the Owner cut.
+    Checkpoint {
+        generation: u32,
+    },
+}
+fn download(
+    relay: &Relay,
+    access: &Access,
+    g: u32,
+    ticket: Option<&str>,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<Frame>> {
+    let mut frames = vec![];
+    let mut size = 0;
+    let mut count = None;
+    let op = if ticket.is_some() {
+        "recovery"
+    } else {
+        "checkpoint"
+    };
+    loop {
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        let reply = relay.send(
+            access,
+            op,
+            json!({"gen":g,"index":frames.len()}),
+            &[],
+            ticket,
+        )?;
+        let total = reply.total.ok_or(Error::Invalid)?;
+        check(
+            reply.at.r#gen == g
+                && reply.index == Some(frames.len())
+                && !reply.frames.is_empty()
+                && count.is_none_or(|n| n == total),
+        )?;
+        count = Some(total);
+        if total > 512 || frames.len() + reply.frames.len() > total {
+            return Err(Error::Limit);
+        }
+        size += reply.frames.iter().map(|f| f.data.len()).sum::<usize>();
+        if size > ARCHIVE {
+            return Err(Error::Limit);
+        }
+        frames.extend(reply.frames);
+        if frames.len() == total {
+            return Ok(frames);
+        }
+    }
+}
+struct Verified {
+    info: Archive,
+    descriptor: Hash,
+    cursor: Head,
+    members: Vec<device::Member>,
+    serial: u64,
+    base: State,
+}
+fn verify(
+    scope: &Scope,
+    session: &mut Session,
+    g: u32,
+    frames: &[Frame],
+    device: &str,
+    incarnation: &str,
+) -> Result<Verified> {
+    let (first, pieces) = frames.split_first().ok_or(Error::Invalid)?;
+    check(first.kind == Some(Kind::Manifest))?;
+    let mut cursor = manifest_head(g);
+    let (sender, bytes) =
+        session.open(&first.data, &cursor.aad(scope.handle, 2, first.id, 0, 1))?;
+    check(sender == scope.owner)?;
+    cursor.prev = hash(&first.data);
+    let manifest: Manifest = decode(&bytes)?;
+    let (info, descriptor, plain) = Archive::decrypt(scope, &manifest.key, pieces)?;
+    check(info.r#gen == g && manifest.digest == descriptor)?;
+    let (members, serial, base) = restore(&plain, Some(device), incarnation)?;
+    check(members[0].pin == scope.owner)?;
+    session.verify_roster(scope.owner, members.iter().map(|m| m.pin).collect())?;
+    Ok(Verified {
+        info,
+        descriptor,
+        cursor,
+        members,
+        serial,
+        base,
+    })
+}
+impl Joiner {
+    /// Install only the approved Welcome and its matching published archive.
+    /// A missed Welcome needs a fresh invitation.
+    pub fn install(
+        self,
+        path: &Path,
+        relay: &Relay,
+        protector: Box<dyn Protector>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(Device, Workspace)> {
+        let scope = self.offer.scope;
+        check(scope.origin == relay.origin())?;
+        let g = self.offer.at.r#gen.checked_add(1).ok_or(Error::Limit)?;
+        let mut frames = download(relay, &self.access, g, None, cancel)?;
+        let welcome = frames.pop().ok_or(Error::Invalid)?;
+        check(welcome.kind == Some(Kind::Welcome))?;
+        let (keys, mut session) =
+            self.candidate
+                .join(scope.handle, g, scope.owner, &welcome.data)?;
+        let v = verify(&scope, &mut session, g, &frames, &self.hello.device, &id())?;
+        check(
+            v.info.prior == self.offer.at
+                && v.members[0].slot == self.offer.slot
+                && v.members[0].alias == self.offer.alias,
+        )?;
+        check(v.members.iter().any(|m| {
+            m.device == self.hello.device
+                && m.pin == keys.fingerprint()
+                && m.slot == self.access.slot
+                && m.alias == self.hello.alias
+                && m.person == self.offer.person
+                && m.digest == hash(&self.access.bearer)
+                && m.stamp.is_none()
+        }))?;
+        let r = Record {
+            trash: Default::default(),
+            scope,
+            keys,
+            access: self.access,
+            signer: None,
+            snapshot: session.save()?.into(),
+            at: v.cursor,
+            floor: Floor {
+                r#gen: g,
+                digest: v.descriptor,
+            },
+            base: v.base,
+            roster: v.members,
+            serial: v.serial,
+            seconds: v.info.seconds,
+            pending: None,
+            stage: None,
+            skipped: 0,
+            skipped_handshakes: 0,
+            paused: false,
+            unlinked: false,
+            retired: false,
+        };
+        let mut d = Device::new(protector)?;
+        let w = d.install(path, &r)?;
+        Ok((d, w))
+    }
+}
+
+/// Isolated inspection of one signed checkpoint, possibly older than the latest
+/// publication. Never includes the live tail or a usable sync identity.
+pub struct Recovery {
+    pub generation: u32,
+    pub seconds: u64,
+    pub gap: bool,
+    state: State,
+}
+impl Recovery {
+    pub fn name(&self) -> &str {
+        self.state.name()
+    }
+    pub fn fork(self, path: &Path) -> Result<Workspace> {
+        Ok(Workspace::fork(path, &self.state)?)
+    }
+}
+impl RecoveryKit {
+    pub fn handle(&self) -> String {
+        hex::encode(self.scope.handle)
+    }
+    /// Retrieve only the finalized signed descriptor and archive at a fixed generation.
+    pub fn retrieve(
+        &self,
+        relay: &Relay,
+        g: u32,
+        ticket: &str,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        check(relay.origin() == self.scope.origin && g >= self.floor.r#gen)?;
+        let access = Access::fresh(self.scope.handle)?;
+        let records = download(relay, &access, g, Some(ticket), cancel)?;
+        let archive = encode(&records)?;
+        check(self.inspect(&archive)?.generation == g)?;
+        Ok(archive)
+    }
+    /// Use a protected portable encrypted copy. Inspect freshness before choosing to fork.
+    pub fn inspect(&self, bytes: &[u8]) -> Result<Recovery> {
+        if bytes.len() > ARCHIVE + FRAME {
+            return Err(Error::Limit);
+        }
+        let frames: Vec<Frame> = decode(bytes)?;
+        let (info, plain) = self.open(&frames)?;
+        let (members, _, state) = restore(&plain, None, &id())?;
+        check(members[0].pin == self.scope.owner)?;
+        Ok(Recovery {
+            generation: info.r#gen,
+            seconds: info.seconds,
+            gap: info.r#gen > self.floor.r#gen.saturating_add(1),
+            state,
+        })
+    }
+}
+
+impl Device {
+    /// One ordinary pull-before-push run. Explicit pause override leaves the pause in place.
+    pub fn sync(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        now: u64,
+        once: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Outcome> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        match r.active(relay) {
+            Err(Error::Paused) if once => {}
+            other => other?,
+        }
+        let deadline = Instant::now() + Duration::from_secs(30);
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        let mut calls = usize::from(relay.verify()?);
+        let mut observed = None;
+        let mut requested = false;
+        loop {
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            if calls >= 16 || Instant::now() >= deadline {
+                return Ok(Outcome::More);
+            }
+            let g = r.at.r#gen;
+            if observed.is_none() {
+                let h = relay.send(&r.access, "head", json!({"gen":g}), &[], None)?;
+                calls += 1;
+                if h.pending.is_some() {
+                    return Err(Error::Conflict);
+                }
+                if h.at.r#gen > g {
+                    return Ok(Outcome::Checkpoint {
+                        generation: h.at.r#gen,
+                    });
+                }
+                if h.at.r#gen != g || h.at.head < r.at.head {
+                    return Err(Error::Continuity);
+                }
+                requested = h.cut_requested;
+                observed = Some(h.at);
+                continue;
+            }
+            let at = observed.ok_or(Error::Invalid)?;
+            let queue = w.sync_outbox()?;
+            if r.at.head < at.head {
+                let reply = relay.send(
+                    &r.access,
+                    "read",
+                    json!({"gen":g,"head":r.at.head}),
+                    &[],
+                    None,
+                )?;
+                calls += 1;
+                check(
+                    reply.at == stream::end(r.at, &reply.frames)?
+                        && reply.at.head <= at.head
+                        && (reply.at.head != at.head || reply.at.prev == at.prev),
+                )?;
+                let (acked, events) = r.receive(&reply.frames, &queue, now)?;
+                self.reduce(w, &r, &acked, &events, now)?;
+                continue;
+            }
+            if at != r.at {
+                return Err(Error::Continuity);
+            }
+            if queue.is_empty() {
+                if r.pending.is_some() {
+                    return Err(Error::Continuity);
+                }
+                let month = r.at.head > 0 && now.saturating_sub(r.seconds) >= 30 * 86400;
+                return Ok(Outcome::Current {
+                    generation: g,
+                    position: r.at.head,
+                    owner_cut_requested: requested
+                        || r.at.head >= 8192
+                        || month
+                        || !r.eligible(now).is_empty(),
+                });
+            }
+            if r.pending.as_ref().is_none_or(|p| p.frames.is_empty()) {
+                r.reserve(&queue)?;
+                self.flush(w, &r)?;
+            }
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Ok(Outcome::More);
+            }
+            let frames = r.pending.as_ref().ok_or(Error::Continuity)?.frames.clone();
+            let h = json!({"gen":g,"head":r.at.head,"prev":hex::encode(r.at.prev)});
+            let reply = relay.send(&r.access, "append", h, &frames, None)?;
+            calls += 1;
+            check(
+                reply.at == stream::end(r.at, &frames)?
+                    && reply.headers == frames.iter().map(Frame::metadata).collect::<Vec<_>>(),
+            )?;
+            let (acked, events) = r.receive(&frames, &queue, now)?;
+            self.reduce(w, &r, &acked, &events, now)?;
+            observed = Some(reply.at);
+        }
+    }
+    /// Crossing an owner cut is a separate foreground operation. For unsent
+    /// work require explicit review of the new recipients and preserved observations.
+    pub fn adopt(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        g: u32,
+        reviewed: bool,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        r.active(relay)?;
+        let old = r.at.r#gen;
+        if g <= old || g - old > 8 || r.signer.is_some() {
+            return Err(Error::Continuity);
+        }
+        let mut session = r.session()?;
+        let mut expected = None;
+        for epoch in old..g {
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            let reply = relay.send(&r.access, "transitions", json!({"gen":epoch}), &[], None)?;
+            let cut = reply.cut.ok_or(Error::Invalid)?;
+            let [frame] = reply.frames.as_slice() else {
+                return Err(Error::Invalid);
+            };
+            check(frame.id == cut && frame.kind.is_none() && reply.at.r#gen == epoch)?;
+            if epoch == old
+                && (reply.at.head < r.at.head
+                    || reply.at.head == r.at.head && reply.at.prev != r.at.prev)
+            {
+                return Err(Error::Continuity);
+            }
+            session.advance(
+                &frame.data,
+                &reply.at.aad(r.scope.handle, 3, cut, 0, 1),
+                r.scope.owner,
+            )?;
+            expected = Some((reply.at, cut))
+        }
+        let mut frames = download(relay, &r.access, g, None, cancel)?;
+        if frames.last().is_some_and(|f| f.kind == Some(Kind::Welcome)) {
+            frames.pop();
+        }
+        let v = verify(
+            &r.scope,
+            &mut session,
+            g,
+            &frames,
+            r.base.device(),
+            r.base.incarnation(),
+        )?;
+        check(
+            expected == Some((v.info.prior, v.info.cut))
+                && v.base.workspace() == r.base.workspace()
+                && v.serial >= r.serial,
+        )?;
+        if g - old == 1 {
+            check(v.info.previous == r.floor.digest)?
+        }
+        for next in &v.members {
+            if let Some(old) = r.roster.iter().find(|m| m.pin == next.pin) {
+                check(
+                    next.device == old.device
+                        && next.slot == old.slot
+                        && next.person == old.person
+                        && next.writer == old.writer
+                        && next.alias == old.alias
+                        && next.digest == old.digest
+                        && stream::monotone(&old.stamp, &next.stamp),
+                )?;
+            } else {
+                check(next.writer >= r.serial)?;
+            }
+        }
+        let me = r.member(r.keys.fingerprint())?;
+        let next = v
+            .members
+            .iter()
+            .find(|m| m.pin == me.pin)
+            .ok_or(Error::Revoked)?;
+        check(
+            next.slot == me.slot
+                && next.person == me.person
+                && next.device == me.device
+                && next.alias == me.alias
+                && next.writer == me.writer
+                && next.digest == me.digest,
+        )?;
+        let current = w.state()?;
+        let queue = w.sync_outbox()?;
+        let mut acked = vec![];
+        if next.stamp != me.stamp {
+            let p = r.pending.as_ref().ok_or(Error::Continuity)?;
+            if next.stamp.as_ref() != Some(&p.stamp) {
+                return Err(Error::Continuity);
+            }
+            p.verify(&queue)?;
+            acked = p.ops.clone();
+        }
+        if w.sync_pending()? != queue.len() as u64 || queue.len() < acked.len() {
+            return Err(Error::Review);
+        }
+        let mut local = v.base.clone();
+        for event in &queue[acked.len()..] {
+            if !reviewed {
+                return Err(Error::Review);
+            }
+            local.replay(
+                &Context::local(&id(), v.info.seconds).authenticated(&me.person, &me.device),
+                event,
+            )?;
+        }
+        if !acked.is_empty() {
+            r.pending = None
+        }
+        if let Some(p) = &mut r.pending {
+            p.frames.clear()
+        }
+        r.floor = Floor {
+            r#gen: g,
+            digest: v.descriptor,
+        };
+        r.at = v.cursor;
+        r.seconds = v.info.seconds;
+        r.base = v.base;
+        r.serial = v.serial;
+        r.roster = v.members;
+        r.snapshot = session.save()?.into();
+        r.skipped = 0;
+        r.skipped_handshakes = 0;
+        self.commit(w, &r, &acked, |s| {
+            if s.head() != current.head() {
+                return Err(formola_core::Error::stale());
+            }
+            s.adopt(local, &id())?;
+            Ok(())
+        })
+    }
+}

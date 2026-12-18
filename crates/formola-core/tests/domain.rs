@@ -1,0 +1,949 @@
+#![forbid(unsafe_code)]
+use formola_core::{Context, DomainEvent, Error, State, cycle_bounds, key_number, valid_id};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+fn id(n: usize) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
+}
+fn fresh() -> State {
+    State::new(&id(1), "Core", &id(2), &id(3), &id(4)).unwrap()
+}
+fn ctx(n: usize) -> Context {
+    Context::local(&id(n + 1000), 100)
+}
+fn query(s: &State, m: &str, p: Value) -> Value {
+    s.query(&ctx(0), m, &p).unwrap()
+}
+fn issue(s: &State, i: usize) -> Value {
+    query(s, "issue.get", json!({"issue":id(i)}))
+}
+fn apply(s: &mut State, m: &str, op: usize, mut p: Value) -> Result<Value, Error> {
+    p["incarnation"] = json!(s.incarnation());
+    p["op"] = json!(id(op));
+    s.apply(&ctx(op), m, &p)
+}
+fn create(s: &mut State, n: usize) -> Value {
+    apply(
+        s,
+        "issue.create",
+        n + 100,
+        json!({"issue":id(n),"fields":{"title":format!("Issue {n}")}}),
+    )
+    .unwrap()
+}
+fn update(s: &mut State, n: usize, op: usize, patch: Value) -> Result<Value, Error> {
+    let r = issue(s, n);
+    apply(
+        s,
+        "issue.update",
+        op,
+        json!({"issue":id(n),"expected":r["revision"],"patch":patch}),
+    )
+}
+fn place(s: &mut State, n: usize, op: usize, parent: usize, rank: &str) -> Result<Value, Error> {
+    let rev = issue(s, n)["revision"].clone();
+    apply(
+        s,
+        "plan.move",
+        op,
+        json!({"issue":id(n),"expected":rev,"viewSequence":s.head().to_string(),"parent":id(parent),"rank":rank}),
+    )
+}
+fn scope(s: &State, n: usize, action: &str) -> Value {
+    let preview = query(
+        s,
+        "issue.deletePreview",
+        json!({"issue":id(n),"action":action}),
+    );
+    let r = issue(s, n);
+    json!({"issue":id(n),"expected":r["revision"],"viewSequence":preview["viewSequence"],"scopeDigest":preview["scopeDigest"],"observed":r["observed"]})
+}
+fn remote_event(s: &State, op: usize) -> DomainEvent {
+    s.event(&id(op)).unwrap()
+}
+fn deliver(s: &mut State, e: &DomainEvent, rev: usize) -> Result<(), Error> {
+    s.replay(&ctx(rev).authenticated(e.actor(), e.device()), e)
+}
+fn pair() -> (State, State) {
+    let mut a = fresh();
+    create(&mut a, 10);
+    create(&mut a, 11);
+    a.bind(&id(2), &id(3), "Me", 0).unwrap();
+    a.bind(&id(5), &id(6), "QA", 1).unwrap();
+    let cut = a.checkpoint();
+    assert_eq!(cut["history"], json!([]));
+    assert_eq!(cut["events"], json!({}));
+    assert!(!cut.to_string().contains(&id(4)));
+    let b = State::join(&cut, &id(6), &id(7)).unwrap();
+    (a, b)
+}
+
+#[test]
+fn ids_and_disjoint_keys() {
+    assert!(valid_id(&id(1)));
+    assert!(!valid_id(&id(255).to_uppercase()));
+    assert!(!valid_id("00000000-0000-0000-0000-000000000000"));
+    assert_eq!(
+        State::new(&id(1), "", &id(2), &id(3), &id(4))
+            .err()
+            .unwrap()
+            .code(),
+        "invalid"
+    );
+    assert_eq!(
+        State::new(&id(1), "π1", &id(2), &id(3), &id(4))
+            .unwrap()
+            .prefix(),
+        "ISS"
+    );
+    assert_eq!(
+        State::new(&id(1), "Ai", &id(2), &id(3), &id(4))
+            .unwrap()
+            .prefix(),
+        "AIX"
+    );
+    assert_eq!(key_number(128, 0, 99).unwrap(), 228);
+    assert_eq!(key_number(128, 0, 100).unwrap(), 229);
+    assert_eq!(key_number(128, 1, 0).unwrap(), 329);
+    let mut used = BTreeSet::new();
+    for writer in 0..8 {
+        for n in 0..1024 {
+            assert!(used.insert(key_number(1234, writer, n).unwrap()));
+        }
+    }
+    assert_eq!(
+        key_number(i64::MAX as u64, 0, 0).unwrap_err().code(),
+        "key_exhausted"
+    );
+    assert!(key_number(0, u64::MAX, u64::MAX).is_err());
+}
+#[test]
+fn immutable_retries_stale_edits_and_scope() {
+    let mut s = fresh();
+    let c = create(&mut s, 10);
+    assert_eq!(c["key"], "COR-1");
+    let before = s.cursor();
+    assert_eq!(create(&mut s, 10), c);
+    assert_eq!(s.cursor(), before);
+    let changed = apply(
+        &mut s,
+        "issue.create",
+        110,
+        json!({"issue":id(11),"fields":{"title":"Another"}}),
+    );
+    assert_eq!(changed.unwrap_err().code(), "op_reused");
+    assert_eq!(query(&s, "operation.get", json!({"op":id(110)})), c);
+    let p = json!({"op":id(25),"issue":id(10),"expected":c["revision"],"incarnation":id(4),"patch":{"status":"done"}});
+    assert_eq!(
+        s.apply(&ctx(25).read_only(), "issue.update", &p)
+            .unwrap_err()
+            .code(),
+        "read_only"
+    );
+    assert_eq!(
+        s.apply(&ctx(25).authenticated(&id(2), &id(9)), "issue.update", &p)
+            .unwrap_err()
+            .code(),
+        "denied"
+    );
+    let result = s.apply(&ctx(25), "issue.update", &p).unwrap();
+    assert_eq!(result["changed"], json!(["status"]));
+    assert_eq!(s.apply(&ctx(30), "issue.update", &p).unwrap(), result);
+    let mut stale = p;
+    stale["op"] = json!(id(27));
+    assert_eq!(
+        s.apply(&ctx(27), "issue.update", &stale)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    let changes = query(&s, "changes.list", json!({"cursor":before}));
+    assert_eq!(changes["items"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["cursor"], s.cursor());
+    assert_eq!(s.head(), 2);
+    assert!(s.validate().is_ok());
+}
+#[test]
+fn validation_atomicity_and_calendar() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    let before = s.export_jsonl().unwrap();
+    for v in [
+        json!({"title":" \t"}),
+        json!({"title":"ab\nc"}),
+        json!({"title":"ü".repeat(241)}),
+        json!({"body":"ü".repeat(4097)}),
+        json!({"body":"before\u{0}after"}),
+        json!({"priority":"highest"}),
+        json!({"assignee":id(999)}),
+        json!({"cycle":1}),
+        json!({"labels":["one","one"]}),
+        json!({"labels":["one",2]}),
+        json!({"title":"changed","due":"2028-02-30"}),
+        json!({"due":"2027-02-29"}),
+        json!({"status":"open"}),
+        json!({"placement":null}),
+        json!({"github":null}),
+        json!({"title":"changed","person":id(5)}),
+    ] {
+        assert!(update(&mut s, 10, 45, v).is_err());
+    }
+    assert_eq!(before, s.export_jsonl().unwrap());
+    update(
+        &mut s,
+        10,
+        45,
+        json!({"due":"2028-02-29","labels":["Z","A"],"body":"a\r\nb\rc"}),
+    )
+    .unwrap();
+    let r = issue(&s, 10);
+    assert_eq!(r["labels"], json!(["A", "Z"]));
+    assert_eq!(r["body"], "a\nb\nc");
+    let settings = query(&s, "workspace.settings", json!({}));
+    let cycles = json!({"enabled":true,"anchor":"2028-02-18","length":14});
+    apply(
+        &mut s,
+        "workspace.update",
+        46,
+        json!({"expected":settings["revision"],"patch":{"cycles":cycles,"palette":{"UI":"teal"}}}),
+    )
+    .unwrap();
+    update(&mut s, 10, 47, json!({"cycle":1})).unwrap();
+    let settings = query(&s, "workspace.settings", json!({}));
+    assert_eq!(apply(&mut s,"workspace.update",48,json!({"expected":settings["revision"],"patch":{"cycles":{"enabled":true,"anchor":"2028-02-19","length":14}}})).unwrap_err().code(),"conflict");
+    assert_eq!(
+        cycle_bounds("2028-02-18", 14, 1).unwrap().1.to_string(),
+        "2028-03-02"
+    );
+    assert!(cycle_bounds("9999-12-31", 2, 1).is_err());
+    assert!(cycle_bounds("2028-02-18", 14, u32::MAX).is_err());
+}
+#[test]
+fn inert_sample_and_read_views() {
+    let mut s = State::sample(&id(1), &id(2), &id(3), &id(4)).unwrap();
+    s.validate().unwrap();
+    assert!(s.is_sample());
+    assert!(s.bind(&id(2), &id(3), "Me", 0).is_err());
+    let open = query(&s, "issue.list", json!({}));
+    assert_eq!(open["counts"]["total"], 7);
+    assert_eq!(open["items"][0]["key"], "COR-128");
+    assert_eq!(
+        query(&s, "issue.count", json!({"priority":"urgent"}))["counts"]["total"],
+        1
+    );
+    assert_eq!(
+        query(&s, "issue.count", json!({"assignee":"me"}))["counts"]["total"],
+        2
+    );
+    assert_eq!(
+        query(&s, "issue.count", json!({"showDone":true}))["counts"]["total"],
+        8
+    );
+    let root = query(&s, "issue.get", json!({"key":"COR-128"}));
+    assert_eq!(root["plan"], json!({"done":1,"total":3}));
+    assert_eq!(root["pullRequest"]["number"], "482");
+    let plan = query(&s, "plan.list", json!({"issue":root["issue"]}));
+    assert_eq!(
+        plan["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["key"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["COR-126", "COR-125", "COR-124"]
+    );
+    let notes = query(&s, "comment.list", json!({"issue":root["issue"]}));
+    assert_eq!(notes["items"][1]["replyTo"], notes["items"][0]["comment"]);
+    assert_eq!(notes["items"][1]["plusOne"][0], notes["items"][0]["author"]);
+    assert_eq!(
+        query(&s, "issue.list", json!({"text":"offline"}))["counts"]["total"],
+        1
+    );
+    let copy = State::hydrate(s.snapshot().unwrap()).unwrap();
+    assert_eq!(query(&copy, "issue.list", json!({})), open);
+}
+#[test]
+fn pagination_scope_and_view_reset() {
+    let mut s = fresh();
+    for n in 10..16 {
+        create(&mut s, n);
+    }
+    let first = query(&s, "issue.list", json!({"limit":2,"sortBy":"key"}));
+    let cursor = &first["next"];
+    let next = query(
+        &s,
+        "issue.list",
+        json!({"limit":1,"sortBy":"key","cursor":cursor}),
+    );
+    assert_eq!(next["items"][0]["key"], "COR-3");
+    let bad = json!({"limit":2,"cursor":cursor});
+    assert_eq!(
+        s.query(&ctx(0), "issue.list", &bad).unwrap_err().code(),
+        "cursor_reset"
+    );
+    update(&mut s, 10, 31, json!({"priority":"low"})).unwrap();
+    assert_eq!(
+        s.query(
+            &ctx(0),
+            "issue.list",
+            &json!({"sortBy":"key","cursor":cursor})
+        )
+        .unwrap_err()
+        .code(),
+        "cursor_reset"
+    );
+}
+#[test]
+fn plan_cycle_delete_scope_undo_and_purge() {
+    let mut s = fresh();
+    for n in 10..13 {
+        create(&mut s, n);
+    }
+    place(&mut s, 11, 51, 10, "0").unwrap();
+    place(&mut s, 12, 52, 11, "-1").unwrap();
+    assert_eq!(
+        place(&mut s, 10, 53, 12, "0").unwrap_err().code(),
+        "conflict"
+    );
+    let preview = scope(&s, 10, "delete");
+    update(&mut s, 12, 54, json!({"priority":"low"})).unwrap();
+    assert_eq!(
+        apply(&mut s, "issue.delete", 55, preview)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    let p = scope(&s, 10, "delete");
+    apply(&mut s, "issue.delete", 56, p).unwrap();
+    assert_eq!(
+        query(&s, "issue.count", json!({"view":"trash"}))["counts"]["total"],
+        3
+    );
+    assert_eq!(s.purge(2_592_099).unwrap(), 0);
+    let p = scope(&s, 10, "restore");
+    apply(&mut s, "issue.restore", 57, p).unwrap();
+    assert_eq!(issue(&s, 11)["parent"], id(10));
+    assert_eq!(issue(&s, 12)["key"], "COR-3");
+    let p = scope(&s, 10, "delete");
+    apply(&mut s, "issue.delete", 58, p).unwrap();
+    assert_eq!(s.purge(2_592_100).unwrap(), 3);
+    assert_eq!(
+        apply(
+            &mut s,
+            "issue.create",
+            59,
+            json!({"issue":id(11),"fields":{"title":"Reuse"}})
+        )
+        .unwrap_err()
+        .code(),
+        "conflict"
+    );
+    assert_eq!(create(&mut s, 13)["key"], "COR-4");
+    s.validate().unwrap();
+}
+
+#[test]
+fn replay_conflicts_partial_resolution_and_replay_protection() {
+    let (mut a, mut b) = pair();
+    update(&mut a, 10, 201, json!({"title":"A only","priority":"high"})).unwrap();
+    update(&mut b, 10, 202, json!({"title":"B","due":"2027-01-01"})).unwrap();
+    let ea = remote_event(&a, 201);
+    let eb = remote_event(&b, 202);
+    deliver(&mut a, &eb, 210).unwrap();
+    deliver(&mut b, &ea, 211).unwrap();
+    let left = issue(&a, 10);
+    let right = issue(&b, 10);
+    for k in ["title", "priority", "due", "conflicts", "observed"] {
+        assert_eq!(left[k], right[k]);
+    }
+    assert_eq!(left["title"], "B");
+    assert_eq!(left["priority"], "high");
+    assert_eq!(left["due"], "2027-01-01");
+    assert_eq!(left["conflicts"], json!(["title"]));
+    let alt = query(
+        &a,
+        "issue.alternatives",
+        json!({"issue":id(10),"revision":left["revision"],"field":"title"}),
+    );
+    assert_eq!(alt["items"][0]["value"], "B");
+    assert_eq!(alt["items"][1]["value"], "A only");
+    assert_eq!(
+        query(&a, "issue.list", json!({"text":"a ONLY"}))["items"][0]["matchedAlternative"],
+        "title"
+    );
+    assert_eq!(
+        update(&mut a, 10, 203, json!({"title":"keep"}))
+            .unwrap_err()
+            .code(),
+        "conflict"
+    );
+    update(&mut a, 10, 204, json!({"priority":"medium"})).unwrap();
+    let r = issue(&a, 10);
+    let p = json!({"issue":id(10),"expected":r["revision"],"observed":{"title":r["observed"]["title"]},"patch":{"title":"B"}});
+    apply(&mut a, "issue.resolve", 205, p).unwrap();
+    assert_eq!(issue(&a, 10)["conflicts"], json!([]));
+    let before = a.head();
+    deliver(&mut a, &eb, 212).unwrap();
+    assert_eq!(a.head(), before);
+    deliver(&mut b, &remote_event(&a, 204), 213).unwrap();
+    deliver(&mut b, &remote_event(&a, 205), 214).unwrap();
+    assert_eq!(issue(&a, 10)["observed"], issue(&b, 10)["observed"]);
+    a.validate().unwrap();
+    b.validate().unwrap();
+}
+#[test]
+fn same_value_keeps_tags_and_distinct_children_can_form_a_cycle() {
+    let (mut a, mut b) = pair();
+    update(&mut a, 10, 250, json!({"title":"Both"})).unwrap();
+    update(&mut b, 10, 251, json!({"title":"Both"})).unwrap();
+    deliver(&mut b, &remote_event(&a, 250), 260).unwrap();
+    deliver(&mut a, &remote_event(&b, 251), 261).unwrap();
+    let r = issue(&a, 10);
+    assert_eq!(r["conflicts"], json!([]));
+    assert_eq!(r["alternateCounts"]["title"], 0);
+    let alt = query(
+        &a,
+        "issue.alternatives",
+        json!({"issue":id(10),"revision":r["revision"],"field":"title"}),
+    );
+    assert_eq!(alt["items"][0]["tags"], json!([id(251), id(250)]));
+    place(&mut a, 10, 252, 11, "0").unwrap();
+    place(&mut b, 11, 253, 10, "0").unwrap();
+    deliver(&mut b, &remote_event(&a, 252), 262).unwrap();
+    deliver(&mut a, &remote_event(&b, 253), 263).unwrap();
+    for s in [a, b] {
+        assert_eq!(issue(&s, 10)["parent"], id(11));
+        assert_eq!(issue(&s, 11)["parent"], Value::Null);
+        assert_eq!(issue(&s, 11)["detached"], true);
+        assert_eq!(issue(&s, 11)["placement"]["parent"], id(10));
+    }
+}
+#[test]
+fn concurrent_edit_survives_delete_and_expiry_deferred() {
+    let (mut a, mut b) = pair();
+    let p = scope(&a, 10, "delete");
+    apply(&mut a, "issue.delete", 250, p).unwrap();
+    update(&mut b, 10, 251, json!({"body":"Unsynced edit"})).unwrap();
+    deliver(&mut a, &remote_event(&b, 251), 260).unwrap();
+    deliver(&mut b, &remote_event(&a, 250), 261).unwrap();
+    update(&mut a, 10, 252, json!({"priority":"high"})).unwrap();
+    let r = issue(&a, 10);
+    assert_eq!(r["body"], "Unsynced edit");
+    assert_eq!(r["life"], "live");
+    assert_eq!(r["conflicts"], json!(["life"]));
+    assert!(a.purge(u64::MAX).is_err());
+    assert!(b.purge_checkpoint(&[id(250)]).is_err());
+    assert_eq!(a.purge_checkpoint(&[id(250)]).unwrap(), 0);
+    let p = scope(&a, 10, "restore");
+    apply(&mut a, "issue.restore", 253, p).unwrap();
+    assert_eq!(issue(&a, 10)["conflicts"], json!([]));
+    let p = scope(&a, 10, "delete");
+    apply(&mut a, "issue.delete", 254, p).unwrap();
+    assert_eq!(a.purge_checkpoint(&[id(250)]).unwrap(), 0);
+    assert_eq!(a.purge_checkpoint(&[id(254)]).unwrap(), 1);
+    assert!(
+        a.query(&ctx(0), "issue.get", &json!({"issue":id(10)}))
+            .is_err()
+    );
+    a.validate().unwrap();
+}
+#[test]
+fn issuer_binding_owner_and_malformed_event_rejection() {
+    let (mut a, mut b) = pair();
+    let p = query(&b, "workspace.settings", json!({}));
+    assert_eq!(
+        apply(
+            &mut b,
+            "workspace.update",
+            300,
+            json!({"expected":p["revision"],"patch":{"name":"Member change"}})
+        )
+        .unwrap_err()
+        .code(),
+        "denied"
+    );
+    assert_eq!(create(&mut b, 12)["key"], "COR-203");
+    let event = remote_event(&b, 112);
+    assert!(
+        a.replay(&ctx(312).authenticated(&id(2), &id(3)), &event)
+            .is_err()
+    );
+    for (pointer, value) in [
+        ("/changes/0/key", json!("COR-4")),
+        ("/changes/0/values/status", json!("open")),
+        (
+            "/changes/0/values/placement",
+            json!({"parent":id(12),"rank":"0"}),
+        ),
+        ("/source", json!("agent")),
+        ("/version", json!(3)),
+        ("/ordinal", json!(1)),
+        ("/workspace", json!(id(5))),
+    ] {
+        let mut bad = serde_json::to_value(&event).unwrap();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        let bad = serde_json::from_value::<DomainEvent>(bad).unwrap();
+        assert!(deliver(&mut a, &bad, 340).is_err());
+    }
+    deliver(&mut a, &event, 341).unwrap();
+    a.revoke(&id(6)).unwrap();
+    update(&mut b, 12, 342, json!({"priority":"high"})).unwrap();
+    assert!(deliver(&mut a, &remote_event(&b, 342), 343).is_err());
+    assert!(a.bind(&id(5), &id(8), "QA", 1).is_err());
+    assert!(State::join(&a.checkpoint(), &id(6), &id(20)).is_err());
+}
+#[test]
+fn comments_mentions_reactions_and_deleted_placeholders() {
+    let (mut a, mut b) = pair();
+    let mut p = json!({"issue":id(10),"expected":issue(&a,10)["revision"],"comment":id(20),"body":"é ok","mentions":[{"person":id(5),"start":1,"end":2}]});
+    assert!(apply(&mut a, "comment.create", 310, p.clone()).is_err());
+    p["mentions"][0]["start"] = json!(0);
+    let receipt = apply(&mut a, "comment.create", 310, p).unwrap();
+    deliver(&mut b, &remote_event(&a, 310), 320).unwrap();
+    let notes = query(&b, "comment.list", json!({"issue":id(10)}));
+    let note = &notes["items"][0];
+    assert_eq!(note["author"], id(2));
+    let mut p = json!({"issue":id(10),"issueRevision":issue(&b,10)["revision"],"comment":id(20),"expected":note["revision"]});
+    assert_eq!(
+        apply(&mut b, "comment.delete", 311, p.clone())
+            .unwrap_err()
+            .code(),
+        "denied"
+    );
+    p["plusOne"] = json!(true);
+    apply(&mut b, "comment.react", 311, p).unwrap();
+    deliver(&mut a, &remote_event(&b, 311), 321).unwrap();
+    let notes = query(&a, "comment.list", json!({"issue":id(10)}));
+    assert_eq!(notes["items"][0]["plusOne"], json!([id(5)]));
+    assert_ne!(receipt["commentRevision"], notes["items"][0]["revision"]);
+    let p = json!({"issue":id(10),"expected":issue(&a,10)["revision"],"comment":id(21),"replyTo":id(20),"body":"Reply"});
+    apply(&mut a, "comment.create", 312, p).unwrap();
+    let p = json!({"issue":id(10),"issueRevision":issue(&a,10)["revision"],"comment":id(20),"expected":notes["items"][0]["revision"]});
+    apply(&mut a, "comment.delete", 313, p).unwrap();
+    assert_eq!(a.purge_checkpoint(&[id(313)]).unwrap(), 1);
+    let notes = query(&a, "comment.list", json!({"issue":id(10)}));
+    let rows = notes["items"].as_array().unwrap();
+    let placeholder = rows.iter().find(|c| c["comment"] == id(20)).unwrap();
+    assert_eq!(placeholder["life"], "deleted");
+    assert!(placeholder.get("body").is_none());
+    a.validate().unwrap();
+}
+#[test]
+fn delegated_session_limits_and_github_evidence() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    let mut p = json!({"op":id(400),"issue":id(10),"incarnation":id(4),"expected":issue(&s,10)["revision"],"patch":{"status":"review","title":"No"}});
+    assert!(
+        s.apply(&Context::command(&id(1400), 100), "issue.update", &p)
+            .is_err()
+    );
+    p["patch"] = json!({"status":"review"});
+    s.apply(&Context::delegated(&id(1400), 100), "issue.update", &p)
+        .unwrap();
+    let mut observation = json!({"repository":"12","branch":"test/cor-1","base":"main","sha":"0".repeat(40),"events":["start"],"pullRequests":[]});
+    p = json!({"op":id(401),"issue":id(10),"incarnation":id(4),"expected":issue(&s,10)["revision"],"patch":{"status":"progress","assignee":id(2),"github":observation}});
+    assert!(s.apply(&ctx(401), "issue.update", &p).is_err());
+    s.apply(&Context::github(&id(1401), 100), "issue.update", &p)
+        .unwrap();
+    observation["events"] = json!(["start", "opened"]);
+    observation["pullRequests"] = json!([{"id":"2","number":"482","state":"open","sha":"0".repeat(40),"draft":false,"additions":123,"deletions":0}]);
+    p = json!({"op":id(402),"issue":id(10),"incarnation":id(4),"expected":issue(&s,10)["revision"],"patch":{"status":"review","github":observation}});
+    s.apply(&Context::github(&id(1402), 100), "issue.update", &p)
+        .unwrap();
+    assert_eq!(issue(&s, 10)["pullRequest"]["number"], "482");
+    update(&mut s, 10, 403, json!({"status":"progress"})).unwrap();
+    p["op"] = json!(id(404));
+    p["expected"] = issue(&s, 10)["revision"].clone();
+    assert!(
+        s.apply(&Context::github(&id(1404), 100), "issue.update", &p)
+            .is_err()
+    );
+    assert_eq!(issue(&s, 10)["status"], "progress");
+    update(&mut s, 10, 405, json!({"status":"done"})).unwrap();
+    p["expected"] = issue(&s, 10)["revision"].clone();
+    p["patch"] = json!({"status":"review"});
+    assert!(
+        s.apply(&Context::delegated(&id(1406), 100), "issue.update", &p)
+            .is_err()
+    );
+    s.validate().unwrap();
+}
+#[test]
+fn deterministic_legacy_transform() {
+    let v = json!({"schema":1,"name":"Core","issues":[{"issue":id(11),"title":"Second","status":"done","labels":["Work"],"deleted":true},{"issue":id(10),"op":id(110),"title":"First","status":"open"}]});
+    let s = State::from_v1(&v, &id(1), &id(2), &id(3), &id(4), 100).unwrap();
+    assert_eq!(issue(&s, 10)["key"], "COR-1");
+    assert_eq!(issue(&s, 10)["status"], "todo");
+    assert_eq!(issue(&s, 11)["life"], "deleted");
+    assert_eq!(issue(&s, 11)["labels"], json!(["Work"]));
+    assert_eq!(issue(&s, 10)["priority"], "none");
+}
+
+#[test]
+fn all_causal_orders_preserve_nonoverlapping_edits() {
+    let (mut a, mut b) = pair();
+    a.bind(&id(8), &id(9), "Third", 2).unwrap();
+    let cut = a.checkpoint();
+    b = State::join(&cut, &id(6), b.incarnation()).unwrap();
+    let mut c = State::join(&cut, &id(9), &id(12)).unwrap();
+    update(
+        &mut a,
+        10,
+        501,
+        json!({"priority":"urgent","title":"First"}),
+    )
+    .unwrap();
+    update(
+        &mut b,
+        10,
+        502,
+        json!({"due":"2028-05-01","title":"Second"}),
+    )
+    .unwrap();
+    update(&mut c, 10, 503, json!({"assignee":id(5),"title":"Third"})).unwrap();
+    let events = [
+        remote_event(&a, 501),
+        remote_event(&b, 502),
+        remote_event(&c, 503),
+    ];
+    let mut expected = None;
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut s = State::join(&cut, &id(3), &id(13)).unwrap();
+        for (n, i) in order.into_iter().enumerate() {
+            deliver(&mut s, &events[i], 550 + n).unwrap();
+        }
+        let r = issue(&s, 10);
+        assert_eq!(r["title"], "Third");
+        assert_eq!(r["priority"], "urgent");
+        assert_eq!(r["assignee"], id(5));
+        assert_eq!(r["due"], "2028-05-01");
+        assert_eq!(r["conflicts"], json!(["title"]));
+        assert_eq!(
+            &r["observed"],
+            expected.get_or_insert_with(|| r["observed"].clone())
+        );
+    }
+}
+#[test]
+fn automatic_status_never_wins_concurrent_manual_edit() {
+    let (mut a, mut b) = pair();
+    let checked = 100;
+    let pr = json!({"id":"1","number":"482","state":"open","sha":"0".repeat(40),"draft":true,"additions":10,"deletions":0,"checks":{"total":3,"passed":2,"failed":0}});
+    let observation = json!({"repository":"12","branch":"topic/cor-1","base":"main","sha":"0".repeat(40),"events":["opened"],"pullRequests":[pr],"checked":checked});
+    let p = json!({"op":id(650),"issue":id(10),"incarnation":a.incarnation(),"expected":issue(&a,10)["revision"],"patch":{"status":"review","github":observation}});
+    a.apply(&Context::github(&id(1650), 100), "issue.update", &p)
+        .unwrap();
+    update(&mut b, 10, 620, json!({"status":"progress"})).unwrap();
+    deliver(&mut a, &remote_event(&b, 620), 660).unwrap();
+    deliver(&mut b, &remote_event(&a, 650), 661).unwrap();
+    for s in [a, b] {
+        let r = issue(&s, 10);
+        assert_eq!(r["status"], "progress");
+        assert_eq!(r["conflicts"], json!([]));
+        assert_eq!(r["github"], observation);
+        assert_eq!(r["pullRequest"]["checks"]["passed"], 2);
+        let cut = s.checkpoint();
+        let restored = State::join(&cut, &id(3), &id(18)).unwrap();
+        assert_eq!(issue(&restored, 10)["github"]["events"][0], "opened");
+    }
+}
+#[test]
+fn bounded_search_continuation_and_mixed_language_limits() {
+    let mut s = fresh();
+    for i in 10..111 {
+        create(&mut s, i);
+    }
+    update(
+        &mut s,
+        110,
+        550,
+        json!({"body":"界".repeat(2730)+"ab","title":"Á界".repeat(120)}),
+    )
+    .unwrap();
+    let filter = json!({"text":"á界","groupBy":"none","sortBy":"key"});
+    let result = query(&s, "issue.list", filter.clone());
+    assert_eq!(result["counts"], Value::Null);
+    assert_eq!(result["items"], json!([]));
+    assert!(result["next"].is_string());
+    let mut next = filter.clone();
+    next["cursor"] = result["next"].clone();
+    let hits = query(&s, "issue.list", next);
+    assert_eq!(hits["next"], Value::Null);
+    assert_eq!(hits["items"][0]["issue"], id(110));
+    assert_eq!(query(&s, "issue.count", filter)["counts"]["total"], 1);
+    assert_eq!(issue(&s, 110)["body"].as_str().unwrap().len(), 8192);
+}
+#[test]
+fn import_validates_before_exposing_records() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    let bytes = s.export_jsonl().unwrap();
+    let mut fork =
+        State::import_jsonl(&bytes, &id(20), &id(21), &id(22), &id(23), "0123456789AB").unwrap();
+    assert_eq!(issue(&fork, 10)["key"], "COR-1");
+    assert_ne!(issue(&fork, 10)["revision"], issue(&s, 10)["revision"]);
+    assert_eq!(create(&mut fork, 11)["key"], "COR0123456789AB-1");
+    assert!(
+        fork.query(&ctx(0), "operation.get", &json!({"op":id(110)}))
+            .is_err()
+    );
+    let mut corrupt = bytes.clone();
+    let off = corrupt.iter().position(|&b| b == b'C').unwrap();
+    corrupt[off] = b'B';
+    assert!(
+        State::import_jsonl(&corrupt, &id(20), &id(21), &id(22), &id(23), "0123456789AB").is_err()
+    );
+    let mut state = serde_json::to_value(&s).unwrap();
+    state["issues"][id(10)]["fields"]["title"][id(110)] = json!("");
+    assert!(serde_json::from_value::<State>(state).is_err());
+}
+#[test]
+fn malformed_remote_event_cannot_smuggle_a_second_effect() {
+    let (mut a, mut b) = pair();
+    update(&mut b, 10, 775, json!({"status":"review"})).unwrap();
+    let event = remote_event(&b, 775);
+    let mut v = serde_json::to_value(&event).unwrap();
+    let mut hidden = v["changes"][0].clone();
+    hidden["id"] = json!(id(11));
+    hidden["key"] = json!("COR-2");
+    hidden["observed"] = json!({"status":[id(111)],"life":[id(111)]});
+    v["changes"].as_array_mut().unwrap().push(hidden);
+    let forged: DomainEvent = serde_json::from_value(v).unwrap();
+    let before = a.snapshot().unwrap();
+    assert!(deliver(&mut a, &forged, 776).is_err());
+    assert_eq!(a.head(), 2);
+    assert_eq!(before.len(), a.snapshot().unwrap().len());
+    assert_eq!(issue(&a, 10)["status"], "todo");
+    assert_eq!(issue(&a, 11)["status"], "todo");
+}
+
+#[test]
+fn hostile_export_with_valid_digest_cannot_reintroduce_authority_or_hidden_history() {
+    use sha2::{Digest, Sha256};
+    let mut s = fresh();
+    create(&mut s, 10);
+    let transfer = s.export_jsonl().unwrap();
+    let rows: Vec<Value> = transfer
+        .split(|&b| b == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect();
+    for (kind, field, value) in [
+        ("history", "source", json!("trusted")),
+        ("history", "actor", json!(id(999))),
+        (
+            "history",
+            "changed",
+            json!(["title", "arbitrary hidden text"]),
+        ),
+        ("workspace", "owner", json!(id(999))),
+        ("person", "active", json!(true)),
+    ] {
+        let mut attack = rows.clone();
+        let mut trailer = attack.pop().unwrap();
+        let target = attack.iter_mut().find(|r| r["kind"] == kind).unwrap();
+        target["value"][field] = value;
+        let mut payload = Vec::new();
+        for row in attack {
+            serde_json::to_writer(&mut payload, &row).unwrap();
+            payload.push(b'\n');
+        }
+        trailer["sha256"] = json!(hex::encode(Sha256::digest(&payload)));
+        serde_json::to_writer(&mut payload, &trailer).unwrap();
+        payload.push(b'\n');
+        assert!(
+            State::import_jsonl(&payload, &id(20), &id(21), &id(22), &id(23), "0123456789AB")
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn legacy_candidates_keep_tags_and_retained_status_provenance() {
+    let source = json!({
+        "schema":1,"name":"Core","people":{id(8):"QA"},
+        "issues":[{
+            "issue":id(10),"title":"Old issue","status":"open",
+            "candidates":{"status":{id(57):"open",id(58):"done"},"life":{id(59):"deleted"}}
+        }],
+        "history":[{"issue":id(10),"actor":id(8),"op":id(57),"status":"open"}]
+    });
+    let s = State::from_v1(&source, &id(1), &id(2), &id(3), &id(4), 100).unwrap();
+    assert_eq!(s.deleted_ops(), vec![id(59)]);
+    let r = issue(&s, 10);
+    assert_eq!(r["status"], "done");
+    assert_eq!(r["conflicts"], json!(["status"]));
+    let feed = query(&s, "changes.list", json!({}));
+    assert_eq!(feed["items"][0]["status"], "todo");
+    assert_eq!(feed["items"][0]["actor"], id(8));
+    let bytes = s.export_jsonl().unwrap();
+    let fork =
+        State::import_jsonl(&bytes, &id(20), &id(21), &id(22), &id(23), "0123456789AB").unwrap();
+    assert_eq!(issue(&fork, 10)["observed"], r["observed"]);
+    assert_eq!(fork.deleted_ops(), s.deleted_ops());
+}
+
+#[test]
+fn adopt_checkpoint_preserves_local_retries_and_invalidates_every_old_revision() {
+    let (mut a, mut b) = pair();
+    let expected = issue(&b, 10)["revision"].clone();
+    let p = json!({"issue":id(10),"expected":expected,"patch":{"title":"Verified local edit"}});
+    let receipt = apply(&mut b, "issue.update", 800, p.clone()).unwrap();
+    deliver(&mut a, &remote_event(&b, 800), 810).unwrap();
+    update(&mut a, 11, 801, json!({"priority":"high"})).unwrap();
+    let cursor = b.cursor();
+    let local_head = b.head();
+    let local_rev = issue(&b, 10)["revision"].clone();
+    let changed = State::join(&a.checkpoint(), &id(6), &id(41)).unwrap();
+    b.adopt(changed, &id(811)).unwrap();
+    assert_eq!(b.incarnation(), id(7));
+    assert!(b.head() > local_head);
+    assert_eq!(issue(&b, 11)["priority"], "high");
+    assert_ne!(issue(&b, 10)["revision"], local_rev);
+    assert_eq!(apply(&mut b, "issue.update", 800, p).unwrap(), receipt);
+    let page = query(&b, "changes.list", json!({"cursor":cursor}));
+    assert_eq!(page["items"][0]["changed"], json!(["checkpoint"]));
+    let before = b.head();
+    let old = State::join(&a.checkpoint(), &id(6), &id(42)).unwrap();
+    assert_eq!(b.adopt(old, &id(811)).unwrap_err().code(), "stale");
+    assert_eq!(b.head(), before);
+    let changed = State::join(&a.checkpoint(), &id(6), &id(43)).unwrap();
+    b.adopt(changed, &id(812)).unwrap();
+    b.validate().unwrap();
+    let copy = State::hydrate(b.snapshot().unwrap()).unwrap();
+    assert_eq!(
+        query(&copy, "operation.get", json!({"op":id(800)})),
+        receipt
+    );
+}
+#[test]
+fn detached_plan_cache_is_disposable_and_invalidated() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    create(&mut s, 11);
+    assert_eq!(issue(&s, 10)["plan"]["total"], 0);
+    place(&mut s, 11, 801, 10, "0").unwrap();
+    assert_eq!(issue(&s, 10)["plan"]["total"], 1);
+    update(&mut s, 11, 802, json!({"status":"done"})).unwrap();
+    assert_eq!(issue(&s, 10)["plan"]["done"], 1);
+    let p = scope(&s, 11, "delete");
+    apply(&mut s, "issue.delete", 803, p).unwrap();
+    assert_eq!(issue(&s, 10)["plan"]["total"], 0);
+    let p = scope(&s, 11, "restore");
+    apply(&mut s, "issue.restore", 804, p).unwrap();
+    let copy = State::hydrate(s.snapshot().unwrap()).unwrap();
+    assert_eq!(issue(&s, 10)["plan"], issue(&copy, 10)["plan"]);
+}
+#[test]
+fn identities_are_disjoint_and_broker_context_cannot_list() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    for i in [1, 2, 10] {
+        let p = json!({"issue":id(i),"fields":{"title":"collision"}});
+        assert!(apply(&mut s, "issue.create", 500, p).is_err());
+        let p = json!({"issue":id(10),"comment":id(i),"body":"collision","expected":issue(&s,10)["revision"]});
+        assert!(apply(&mut s, "comment.create", 500, p).is_err());
+    }
+    let call = s.query(&Context::delegated("", 0), "issue.list", &json!({}));
+    assert_eq!(call.unwrap_err().code(), "denied");
+}
+
+#[test]
+fn displayed_life_follows_surviving_witness_across_pages() {
+    let (mut a, mut b) = pair();
+    let note = json!({"issue":id(11),"expected":issue(&a,11)["revision"],"comment":id(20),"body":"Review"});
+    apply(&mut a, "comment.create", 270, note).unwrap();
+    deliver(&mut b, &remote_event(&a, 270), 271).unwrap();
+    let preview = scope(&a, 10, "delete");
+    apply(&mut a, "issue.delete", 275, preview).unwrap();
+    update(&mut b, 10, 273, json!({"body":"Keep"})).unwrap();
+    for (s, method, op) in [
+        (&mut a, "comment.delete", 276),
+        (&mut b, "comment.react", 274),
+    ] {
+        let notes = query(s, "comment.list", json!({"issue":id(11)}));
+        let mut p = json!({"issue":id(11),"issueRevision":issue(s,11)["revision"],"comment":id(20),"expected":notes["items"][0]["revision"]});
+        if method == "comment.react" {
+            p["plusOne"] = json!(true);
+        }
+        apply(s, method, op, p).unwrap();
+    }
+    for op in [273, 274] {
+        deliver(&mut a, &remote_event(&b, op), op + 20).unwrap();
+    }
+    for op in [275, 276] {
+        deliver(&mut b, &remote_event(&a, op), op + 20).unwrap();
+    }
+    for s in [&a, &b] {
+        let issue = issue(s, 10);
+        let notes = query(s, "comment.list", json!({"issue":id(11)}));
+        for (method, key, row) in [
+            ("issue.alternatives", "issue", &issue),
+            ("comment.alternatives", "comment", &notes["items"][0]),
+        ] {
+            assert_eq!(row["life"], "live");
+            assert_eq!(row["conflicts"], json!(["life"]));
+            let mut p = json!({key:row[key],"revision":row["revision"],"field":"life","limit":1});
+            let page = query(s, method, p.clone());
+            assert_eq!(page["items"][0]["value"], "deleted");
+            assert_eq!(page["items"][0]["displayed"], false);
+            p["cursor"] = page["next"].clone();
+            let page = query(s, method, p);
+            assert_eq!(page["items"][0]["value"], row["life"]);
+            assert_eq!(page["items"][0]["displayed"], true);
+            assert_eq!(page["next"], Value::Null);
+        }
+    }
+}
+
+#[test]
+fn cycle_assignment_in_a_hidden_candidate_still_protects_the_schedule() {
+    let (mut a, mut b) = pair();
+    let settings = query(&a, "workspace.settings", json!({}));
+    let cycles = json!({"enabled":true,"anchor":"2028-02-18","length":14});
+    apply(
+        &mut a,
+        "workspace.update",
+        60,
+        json!({"expected":settings["revision"],"patch":{"cycles":cycles}}),
+    )
+    .unwrap();
+    update(&mut a, 10, 61, json!({"cycle":1})).unwrap();
+    for op in [60, 61] {
+        deliver(&mut b, &remote_event(&a, op), op + 10).unwrap();
+    }
+    update(&mut a, 10, 62, json!({"cycle":2})).unwrap();
+    update(&mut b, 10, 63, json!({"cycle":null})).unwrap();
+    deliver(&mut a, &remote_event(&b, 63), 73).unwrap();
+    let row = issue(&a, 10);
+    assert_eq!(row["cycle"], Value::Null);
+    assert_eq!(row["conflicts"], json!(["cycle"]));
+    let settings = query(&a, "workspace.settings", json!({}));
+    let change = json!({"expected":settings["revision"],"patch":{"cycles":{"enabled":false,"anchor":null,"length":14}}});
+    let outcome = apply(&mut a, "workspace.update", 64, change);
+    a.validate().unwrap();
+    assert_eq!(outcome.unwrap_err().code(), "conflict");
+    assert_eq!(query(&a, "workspace.settings", json!({}))["cycles"], cycles);
+    let mut disabled = cycles;
+    disabled["enabled"] = json!(false);
+    apply(
+        &mut a,
+        "workspace.update",
+        65,
+        json!({"expected":settings["revision"],"patch":{"cycles":disabled}}),
+    )
+    .unwrap();
+    assert_eq!(
+        query(&a, "workspace.settings", json!({}))["cycles"],
+        disabled
+    );
+    a.validate().unwrap();
+}

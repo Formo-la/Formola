@@ -1,0 +1,11 @@
+{
+  "formatter": {"indentStyle":"space","indentWidth":2, "lineWidth":100},
+  "linter": {
+    "rules": {"style": {"noRestrictedImports": {"level":"error","options":{"paths":{
+      "effect":"Use a public subpath.",
+      "node:fs":"Files belong in an injected build tool.",
+      "@effect/platform-node":"Keep Node out of the browser.",
+      "better-sqlite3":"Use the IndexedDB adapter."
+    }}}}}
+  }
+}

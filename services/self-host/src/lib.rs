@@ -1,0 +1,722 @@
+//! Transactional relay protocol shared by the Linux relay and the Worker.
+//! Handles opaque authenticated records, never issue commands or keys.
+#![forbid(unsafe_code)]
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use subtle::ConstantTimeEq;
+#[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
+mod mailbox;
+#[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
+pub mod native;
+mod quota;
+#[cfg(target_arch = "wasm32")]
+mod wasm;
+
+pub const PAGE: usize = 524288;
+pub const HEADER: usize = 32768;
+pub type Result<T> = std::result::Result<T, Fault>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Invalid,
+    Denied,
+    Stale,
+    Capacity,
+    Busy,
+    Conflict,
+    Missing,
+    Storage,
+    Version,
+    Rate(u64),
+}
+impl Fault {
+    pub fn status(self) -> (u16, &'static str) {
+        match self {
+            Self::Invalid => (400, "invalid"),
+            Self::Denied => (403, "denied"),
+            Self::Stale => (409, "stale"),
+            Self::Capacity => (413, "capacity"),
+            Self::Busy => (409, "paused"),
+            Self::Conflict => (409, "conflict"),
+            Self::Missing => (404, "absent"),
+            Self::Storage => (503, "unknown"),
+            Self::Version => (400, "incompatible"),
+            Self::Rate(_) => (429, "throttled"),
+        }
+    }
+    pub fn body(self) -> Vec<u8> {
+        let (_, code) = self.status();
+        let mut v = json!({"v":1,"error":code});
+        if let Self::Rate(n) = self {
+            v["retryAfter"] = n.into();
+        }
+        v.to_string().into_bytes()
+    }
+}
+use Fault::*;
+pub fn hash(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+pub fn valid(s: &str, n: usize) -> bool {
+    s.len() == n
+        && s.bytes()
+            .all(|x| x.is_ascii_digit() || matches!(x, b'a'..=b'f'))
+}
+pub fn credential(s: &str) -> Result<String> {
+    if !valid(s, 64) {
+        return Err(Denied);
+    }
+    Ok(hash(&hex::decode(s).map_err(|_| Denied)?))
+}
+fn equal(a: &str, b: &str) -> bool {
+    a.as_bytes().ct_eq(b.as_bytes()).into()
+}
+
+/// All calls must use one synchronous rollback-on-error transaction.
+/// Keys are scoped by authenticated handle by the storage adapter.
+pub trait Records {
+    fn get(&self, k: &str) -> Result<Option<Vec<u8>>>;
+    fn set(&self, k: &str, v: &[u8]) -> Result<()>;
+    fn delete(&self, k: &str) -> Result<()>;
+    fn clean(&self, prefix: &str) -> Result<u32>;
+}
+fn load<T: serde::de::DeserializeOwned>(db: &dyn Records, k: &str) -> Result<Option<T>> {
+    db.get(k)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(|_| Storage))
+        .transpose()
+}
+fn save(db: &dyn Records, k: &str, v: &impl Serialize) -> Result<()> {
+    db.set(k, &serde_json::to_vec(v).map_err(|_| Storage)?)
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Frame {
+    id: String,
+    size: u32,
+    digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<String>,
+}
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Device {
+    slot: String,
+    digest: String,
+    alias: String,
+}
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    v: u32,
+    handle: String,
+    slot: String,
+    r#gen: u32,
+    head: Option<u32>,
+    prev: Option<String>,
+    cut: Option<String>,
+    index: Option<u32>,
+    total: Option<u32>,
+    #[serde(default)]
+    frames: Vec<Frame>,
+    #[serde(default)]
+    roster: Vec<Device>,
+}
+pub struct Packet<'a> {
+    h: Header,
+    data: &'a [u8],
+}
+impl Packet<'_> {
+    pub fn handle(&self) -> &str {
+        &self.h.handle
+    }
+}
+pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
+    let len =
+        u32::from_be_bytes(b.get(..4).ok_or(Invalid)?.try_into().map_err(|_| Invalid)?) as usize;
+    if len > HEADER || b.len() < 4 + len {
+        return Err(Invalid);
+    }
+    let raw = &b[4..4 + len];
+    let h: Header = serde_json::from_slice(raw).map_err(|_| Invalid)?;
+    let fields: Value = serde_json::from_slice(raw).map_err(|_| Invalid)?;
+    let allowed = match op {
+        "head" | "transitions" | "retire" | "cleanup" => "",
+        "activate" => "cut",
+        "read" => "head",
+        "append" => "head prev frames",
+        "receipt" => "head frames",
+        "pause" => "head prev cut",
+        "transition" => "head prev cut roster frames",
+        "stage" => "cut index frames",
+        "publish" => "cut total",
+        "checkpoint" | "recovery" => "index",
+        _ => return Err(Invalid),
+    };
+    let obj = fields.as_object().ok_or(Invalid)?;
+    if obj.len() != 4 + allowed.split_whitespace().count()
+        || allowed
+            .split_whitespace()
+            .any(|k| obj.get(k).is_none_or(Value::is_null))
+    {
+        return Err(Invalid);
+    }
+    if h.v != 1 {
+        return Err(Version);
+    }
+    if !valid(&h.handle, 64)
+        || !valid(&h.slot, 32)
+        || h.r#gen == 0
+        || h.cut.as_ref().is_some_and(|v| !valid(v, 32))
+        || h.prev.as_ref().is_some_and(|v| !valid(v, 64))
+    {
+        return Err(Invalid);
+    }
+    if h.frames.len() > 64 || h.roster.len() > 8 {
+        return Err(Capacity);
+    }
+    if allowed.contains("frames") && h.frames.is_empty() {
+        return Err(Invalid);
+    }
+    let data = &b[4 + len..];
+    let mut offset = 0;
+    let mut ids = BTreeSet::new();
+    for f in &h.frames {
+        if !valid(&f.id, 32)
+            || !ids.insert(&f.id)
+            || !valid(&f.digest, 64)
+            || f.size == 0
+            || f.size > 131072
+            || f.kind.is_some() != (op == "stage")
+        {
+            return Err(Invalid);
+        }
+        let end = offset + f.size as usize;
+        if end > PAGE {
+            return Err(Capacity);
+        }
+        if op != "receipt" && hash(data.get(offset..end).ok_or(Invalid)?) != f.digest {
+            return Err(Invalid);
+        }
+        offset = end;
+    }
+    if data.len() != if op == "receipt" { 0 } else { offset } {
+        return Err(Invalid);
+    }
+    Ok(Packet { h, data })
+}
+#[derive(Default, Serialize, Deserialize)]
+struct State {
+    format: u8,
+    r#gen: u32,
+    head: u32,
+    prev: String,
+    bytes: u32,
+    total: u32,
+    welcome: bool,
+    owner: String,
+    roster: Vec<Device>,
+    pause: Option<(String, u64)>,
+    pending: Option<Stage>,
+    published: String,
+    retired: bool,
+    obsolete: Option<u32>,
+    budgets: quota::Quota,
+}
+#[derive(Serialize, Deserialize)]
+struct Stage {
+    cut: String,
+    op: String,
+    start: u64,
+    uploaded: u32,
+    parts: Vec<Frame>,
+    bytes: u32,
+    manifest: String,
+    added: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+struct Batch {
+    frames: Vec<Frame>,
+    slot: String,
+    prev: String,
+}
+#[derive(Serialize, Deserialize)]
+struct Change {
+    r#gen: u32,
+    head: u32,
+    prev: String,
+    cut: String,
+    frame: Frame,
+    roster: Vec<Device>,
+}
+#[derive(Serialize, Deserialize)]
+struct CutPart {
+    meta: Frame,
+}
+/// Verified by the local credential adapter or trusted Worker binding, never deserialized from the public body.
+pub struct Auth<'a> {
+    pub digest: &'a str,
+    pub alias: &'a str,
+    pub now: u64,
+    pub initialize: bool,
+    pub recovery: bool,
+    pub admitted: &'a [String],
+}
+fn response(v: Value, data: &[u8]) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(&v).map_err(|_| Storage)?;
+    if bytes.len() > HEADER || data.len() > PAGE {
+        return Err(Storage);
+    }
+    let mut out = Vec::with_capacity(4 + bytes.len() + data.len());
+    out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+    out.extend(bytes);
+    out.extend_from_slice(data);
+    Ok(out)
+}
+pub fn capabilities(hosted: bool) -> Result<Vec<u8>> {
+    response(
+        json!({"v":1,"auth":if hosted{"session"}else{"operator"},"frame":131072,"page":PAGE,"frames":64,"header":HEADER,"operations":["activate","head","append","read","receipt","pause","transition","transitions","stage","publish","checkpoint","recovery","cleanup","retire"]}),
+        &[],
+    )
+}
+fn summary(s: &State) -> Result<Vec<u8>> {
+    response(
+        json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":[],"pending":s.pending.as_ref().map(|x|&x.cut),"published":s.published,"cleanup":s.obsolete.is_some(),"cutRequested":s.bytes>=8388608||s.head>=8192,"retired":s.retired}),
+        &[],
+    )
+}
+fn stage(cut: String, op: String, start: u64, added: Vec<String>) -> Stage {
+    Stage {
+        cut,
+        op,
+        start,
+        uploaded: 0,
+        parts: vec![],
+        bytes: 0,
+        manifest: String::new(),
+        added,
+    }
+}
+fn batch(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], op: &str) -> Result<Vec<u8>> {
+    let pos = h.head.ok_or(Invalid)?;
+    let key = format!("g{}/log/{pos}", s.r#gen);
+    let b = load::<Batch>(db, &key)?;
+    if pos == s.head && op == "read" {
+        return summary(s);
+    }
+    if let Some(b) = b {
+        if op != "read"
+            && (h.frames != b.frames
+                || b.slot != h.slot
+                || op == "append" && h.prev.as_ref() != Some(&b.prev))
+        {
+            return Err(Conflict);
+        }
+        let prev = &b.frames.last().ok_or(Storage)?.digest;
+        let out = if op == "read" {
+            db.get(&format!("{key}/data"))?.ok_or(Storage)?
+        } else {
+            vec![]
+        };
+        return response(
+            json!({"v":1,"gen":s.r#gen,"head":pos+b.frames.len() as u32,"prev":prev,"frames":b.frames}),
+            &out,
+        );
+    }
+    if op != "append" {
+        return Err(Missing);
+    }
+    if pos != s.head || h.prev.as_ref() != Some(&s.prev) {
+        return Err(Stale);
+    }
+    if s.pause.is_some() {
+        return Err(Busy);
+    }
+    if s.head + h.frames.len() as u32 > 16384 || s.bytes + data.len() as u32 > 16777216 {
+        return Err(Capacity);
+    }
+    for f in &h.frames {
+        let id = format!("g{}/id/{}", s.r#gen, f.id);
+        if db.get(&id)?.is_some() {
+            return Err(Conflict);
+        }
+        db.set(&id, &pos.to_be_bytes())?;
+    }
+    save(
+        db,
+        &key,
+        &Batch {
+            frames: h.frames.clone(),
+            slot: h.slot.clone(),
+            prev: s.prev.clone(),
+        },
+    )?;
+    db.set(&format!("{key}/data"), data)?;
+    s.head += h.frames.len() as u32;
+    s.bytes += data.len() as u32;
+    s.prev = h.frames.last().ok_or(Invalid)?.digest.clone();
+    response(
+        json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":h.frames}),
+        &[],
+    )
+}
+fn checkpoint(db: &dyn Records, h: &Header, s: &State, recovery: bool) -> Result<Vec<u8>> {
+    let i = h.index.ok_or(Invalid)?;
+    let start = u32::from(recovery);
+    let total = s.total - start - u32::from(recovery && s.welcome);
+    if i >= total {
+        return Err(Missing);
+    }
+    let mut frames = vec![];
+    let mut bytes = vec![];
+    for j in i + start..(total + start).min(i + start + 64) {
+        let k = format!("g{}/cp/{j}", s.r#gen);
+        let f = load::<CutPart>(db, &k)?.ok_or(Storage)?.meta;
+        if bytes.len() + f.size as usize > PAGE {
+            break;
+        }
+        if recovery && !matches!(f.kind.as_deref(), Some("archive" | "descriptor")) {
+            return Err(Storage);
+        }
+        frames.push(f);
+        bytes.extend(db.get(&format!("{k}/data"))?.ok_or(Storage)?);
+    }
+    response(
+        json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":frames,"index":i,"total":total}),
+        &bytes,
+    )
+}
+
+fn start_cut(
+    db: &dyn Records,
+    h: &Header,
+    s: &mut State,
+    data: &[u8],
+    a: &Auth<'_>,
+) -> Result<Vec<u8>> {
+    let cut = h.cut.clone().ok_or(Invalid)?;
+    if h.head != Some(s.head) || h.prev.as_ref() != Some(&s.prev) {
+        return Err(Stale);
+    }
+    if h.frames.len() != 1 || h.frames[0].id != cut {
+        return Err(Invalid);
+    }
+    if let Some(p) = &s.pending {
+        if p.op != hash(&h.encode()?) {
+            return Err(Conflict);
+        }
+        return summary(s);
+    }
+    if s.pause.as_ref().map(|p| &p.0) != Some(&cut) {
+        return Err(Stale);
+    }
+    if s.r#gen == u32::MAX || s.obsolete.is_some() {
+        return Err(Busy);
+    }
+    let owner = s.roster.iter().find(|d| d.slot == s.owner).ok_or(Storage)?;
+    if !h.roster.contains(owner) {
+        return Err(Denied);
+    }
+    let mut slots = BTreeSet::new();
+    let mut creds = BTreeSet::new();
+    let mut added = vec![];
+    for d in &h.roster {
+        if !valid(&d.slot, 32)
+            || !valid(&d.digest, 64)
+            || !valid(&d.alias, 32)
+            || !slots.insert(&d.slot)
+            || !creds.insert(&d.digest)
+        {
+            return Err(Invalid);
+        }
+        if !s.roster.contains(d) {
+            if !a.admitted.is_empty()
+                && !a
+                    .admitted
+                    .contains(&format!("{}:{}:{}", d.alias, d.slot, d.digest))
+            {
+                return Err(Denied);
+            }
+            if s.roster.iter().any(|known| known.slot == d.slot) {
+                return Err(Denied);
+            }
+            added.push(d.slot.clone())
+        }
+    }
+    let k = format!("commit/{}", s.r#gen % 8);
+    save(
+        db,
+        &k,
+        &Change {
+            r#gen: s.r#gen,
+            head: s.head,
+            prev: s.prev.clone(),
+            cut: cut.clone(),
+            frame: h.frames[0].clone(),
+            roster: s.roster.clone(),
+        },
+    )?;
+    db.set(&format!("{k}/data"), data)?;
+    s.roster = h.roster.clone();
+    s.pause = None;
+    s.pending = Some(stage(cut, hash(&h.encode()?), a.now, added));
+    summary(s)
+}
+impl Header {
+    fn encode(&self) -> Result<Vec<u8>> {
+        serde_json::to_vec(self).map_err(|_| Storage)
+    }
+}
+fn upload(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], now: u64) -> Result<Vec<u8>> {
+    let p = s.pending.as_mut().ok_or(Stale)?;
+    let index = h.index.ok_or(Invalid)? as usize;
+    if h.cut.as_ref() != Some(&p.cut) || index > p.parts.len() {
+        return Err(Stale);
+    }
+    if now >= p.start + 86400 {
+        // Re-stage the exact same authenticated cut. Retain fingerprints as an equivocation fence.
+        if s.r#gen == 0 {
+            return Err(Stale);
+        }
+        if index != 0 {
+            return Err(Stale);
+        }
+        p.start = now;
+        p.bytes = 0;
+        p.uploaded = 0;
+    }
+    let mut offset = 0;
+    if index + h.frames.len() > 512 {
+        return Err(Capacity);
+    }
+    for (idx, f) in h.frames.iter().enumerate() {
+        let i = idx + index;
+        let kind = f.kind.as_deref().ok_or(Invalid)?;
+        match (i, kind) {
+            (0, "manifest") | (1, "descriptor") => {}
+            (2.., "archive") | (3.., "welcome") => {}
+            _ => return Err(Invalid),
+        }
+        if p.parts.get(i).is_some_and(|old| old != f) {
+            return Err(Conflict);
+        }
+        if i == p.parts.len() {
+            if p.parts
+                .iter()
+                .any(|part| part.id == f.id || part.kind.as_deref() == Some("welcome"))
+            {
+                return Err(Conflict);
+            }
+            if i == 0 {
+                p.manifest = f.digest.clone();
+            }
+            p.parts.push(f.clone());
+        }
+        let end = offset + f.size as usize;
+        if i < p.uploaded as usize {
+            offset = end;
+            continue;
+        }
+        if i > p.uploaded as usize {
+            return Err(Stale);
+        }
+        p.bytes += f.size;
+        if p.bytes > 33554432 {
+            return Err(Capacity);
+        }
+        let k = format!("g{}/cp/{i}", s.r#gen + 1);
+        save(db, &k, &CutPart { meta: f.clone() })?;
+        db.set(&format!("{k}/data"), &data[offset..end])?;
+        offset = end;
+        p.uploaded += 1;
+    }
+    summary(s)
+}
+fn publish(h: &Header, s: &mut State, now: u64) -> Result<Vec<u8>> {
+    if h.cut.as_ref() == Some(&s.published) && s.r#gen == h.r#gen && h.total == Some(s.total) {
+        return summary(s);
+    }
+    let p = s.pending.take().ok_or(Stale)?;
+    if h.cut.as_ref() != Some(&p.cut)
+        || h.total != Some(p.parts.len() as u32)
+        || p.uploaded != p.parts.len() as u32
+        || p.parts.len() < 3
+        || now >= p.start + 86400
+    {
+        return Err(Stale);
+    }
+    s.welcome = p.parts.last().and_then(|f| f.kind.as_deref()) == Some("welcome");
+    if s.welcome == p.added.is_empty() {
+        return Err(Invalid);
+    }
+    if s.r#gen > 0 {
+        s.obsolete = Some(s.r#gen)
+    }
+    s.r#gen += 1;
+    s.head = 0;
+    s.prev = p.manifest;
+    s.total = p.uploaded;
+    s.bytes = 0;
+    s.published = p.cut;
+    summary(s)
+}
+fn consume(
+    db: &dyn Records,
+    h: &Header,
+    s: &mut State,
+    data: &[u8],
+    op: &str,
+    a: &Auth<'_>,
+) -> Result<Vec<u8>> {
+    let owner = h.slot == s.owner;
+    // A fresh recovery client has no enrolled slot. Only the ticket or fresh owner session authorizes this route.
+    if a.recovery != (op == "recovery") {
+        return Err(Denied);
+    }
+    if !a.recovery
+        && !s
+            .roster
+            .iter()
+            .any(|d| d.slot == h.slot && d.alias == a.alias && equal(&d.digest, a.digest))
+    {
+        return Err(Denied);
+    }
+    if s.retired
+        || !owner
+            && !a.recovery
+            && s.pending
+                .as_ref()
+                .is_some_and(|p| p.added.contains(&h.slot))
+    {
+        return Err(Denied);
+    }
+    if s.pause.as_ref().is_some_and(|(_, end)| *end <= a.now) {
+        s.pause = None
+    }
+    if !owner
+        && !a.recovery
+        && !matches!(
+            op,
+            "read" | "head" | "receipt" | "append" | "checkpoint" | "transitions"
+        )
+    {
+        return Err(Denied);
+    }
+
+    let r#gen = match op {
+        "stage" | "activate" => s.r#gen.checked_add(1).ok_or(Capacity)?,
+        "publish" if s.pending.is_some() => s.r#gen.checked_add(1).ok_or(Capacity)?,
+        "head" | "retire" | "transitions" => h.r#gen,
+        _ => s.r#gen,
+    };
+    if h.r#gen != r#gen {
+        return Err(Stale);
+    }
+    if s.r#gen == 0 && !matches!(op, "retire" | "head" | "stage" | "publish" | "activate") {
+        return Err(Stale);
+    }
+    if s.pending.is_some()
+        && !matches!(
+            op,
+            "head" | "activate" | "stage" | "publish" | "retire" | "recovery" | "transition"
+        )
+    {
+        return Err(Busy);
+    }
+    let charged_slot = if a.recovery { &s.owner } else { &h.slot };
+    s.budgets
+        .admit(charged_slot, op, h.frames.len() as u32, a.now)?;
+    match op {
+        "activate" => {
+            if s.r#gen == 0 && s.pending.as_ref().map(|p| &p.cut) == h.cut.as_ref() {
+                summary(s)
+            } else {
+                Err(Stale)
+            }
+        }
+        "head" => summary(s),
+        "retire" => {
+            s.retired = true;
+            summary(s)
+        }
+        "read" | "receipt" | "append" => batch(db, h, s, data, op),
+        "pause" => {
+            let cut = h.cut.clone().ok_or(Invalid)?;
+            if h.head != Some(s.head) || h.prev.as_ref() != Some(&s.prev) {
+                return Err(Stale);
+            }
+            if s.obsolete.is_some() || cut == s.published {
+                return Err(Busy);
+            }
+            if let Some((ref paused, _)) = s.pause {
+                if *paused != cut {
+                    return Err(Busy);
+                }
+            } else {
+                s.pause = Some((cut, a.now + 120))
+            }
+            summary(s)
+        }
+        "transition" => start_cut(db, h, s, data, a),
+        "stage" => upload(db, h, s, data, a.now),
+        "publish" => publish(h, s, a.now),
+        "cleanup" => {
+            if let Some(g) = s.obsolete
+                && db.clean(&format!("g{g}/"))? < 128
+            {
+                s.obsolete = None
+            }
+            summary(s)
+        }
+        "checkpoint" | "recovery" => checkpoint(db, h, s, a.recovery),
+        "transitions" => {
+            let k = format!("commit/{}", h.r#gen % 8);
+            let c = load::<Change>(db, &k)?.ok_or(Missing)?;
+            if c.r#gen != h.r#gen
+                || !c
+                    .roster
+                    .iter()
+                    .any(|d| d.slot == h.slot && equal(&d.digest, a.digest))
+            {
+                return Err(Denied);
+            }
+            response(
+                json!({"v":1,"gen":c.r#gen,"head":c.head,"prev":c.prev,"cut":c.cut,"frames":[c.frame]}),
+                &db.get(&format!("{k}/data"))?.ok_or(Storage)?,
+            )
+        }
+        _ => Err(Invalid),
+    }
+}
+/// The caller must commit only on success and await durable storage before replying.
+pub fn handle(db: &dyn Records, op: &str, p: Packet<'_>, a: Auth<'_>) -> Result<Vec<u8>> {
+    let h = p.h;
+    let mut s = match load::<State>(db, "state")? {
+        Some(s) if s.format == 1 => s,
+        Some(_) => return Err(Version),
+        None if op == "activate" && a.initialize && valid(a.digest, 64) && valid(a.alias, 32) => {
+            let owner = Device {
+                slot: h.slot.clone(),
+                digest: a.digest.to_string(),
+                alias: a.alias.to_string(),
+            };
+            State {
+                format: 1,
+                owner: h.slot.clone(),
+                roster: vec![owner],
+                pending: Some(stage(
+                    h.cut.clone().ok_or(Invalid)?,
+                    String::new(),
+                    a.now,
+                    vec![],
+                )),
+                ..State::default()
+            }
+        }
+        _ => return Err(Denied),
+    };
+    let reply = consume(db, &h, &mut s, p.data, op, &a)?;
+    save(db, "state", &s)?;
+    Ok(reply)
+}

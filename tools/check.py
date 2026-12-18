@@ -1,10 +1,13 @@
 """Check the pinned baseline, local contract and affected validation lanes offline."""
 import argparse
+from required import aggregate
 import hashlib
 import json
 import pathlib
 import subprocess
 import sys
+import re
+from urllib.parse import unquote
 from copy import deepcopy
 
 from jsonschema import Draft202012Validator
@@ -13,10 +16,27 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PIN = "2f8ce11cd1853f8b848bcc50eb3c79074b17eb61"
 DIGEST = "44895c459c459059134ed746d15cd9bc6cd6b857fb7d7ebacd0f9c81f0332ec0"
 LOCAL = ROOT / "contracts/local/v2"
-LANES = {"native", "web", "sync", "powers", "hosted"}
-FOLLOW = {"core": {"native", "web", "sync", "powers"}, "native": {"sync", "powers"}}
-
-
+LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client"}
+FOLLOW = {
+    "core": {"store", "protocol"},
+    "publication": {"publication-client","accounts"},
+    "store": {"publication-client", "native", "sync", "powers", "web"},
+    "protocol": {"native", "web", "powers"},
+    "cli": {"native", "powers", "mac"},
+    "native": {"mac"},
+    "relay": {"sync", "accounts", "publication"},
+    "accounts": {"publication","relay"},
+}
+ROUTES = {
+    "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
+    "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
+    "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"sync",
+    "services/accounts/":"accounts", "services/publication/":"publication",
+    "services/relay/":"relay", "services/self-host/":"relay", "services/":"relay",
+    "contracts/sync/":"relay", "contracts/hosted/":"relay",
+    "integrations/publication/":"publication-client", "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/":"powers",
+    "tests/headless.py":"native", "tests/native.py":"mac", "tests/stress.py":"native",
+}
 def require(value, message):
     if not value:
         raise ValueError(message)
@@ -64,29 +84,39 @@ def vectors(schema, cases):
     require(cases["expect"]["V5"]["open"] == 7, "wrong count")
 
 
+def changed(raw):
+    return select([p.decode("utf-8", "surrogateescape") for p in raw.split(b"\0") if p])
+
+
 def select(paths):
     needed = set()
     for path in paths:
-        for prefix, target in [
-            ("crates/formola-core/", "core"), ("crates/formola-store/", "native"),
-            ("apps/cli/", "native"), ("crates/formola-protocol/", "native"),
-            ("apps/web/", "web"), ("crates/formola-web/", "web"),
-            ("crates/formola-sync/", "sync"), ("services/", "hosted"),
-            ("integrations/", "powers"), ("contracts/machine/", "powers"),
-            ("contracts/extensions/", "powers")
-        ]:
-            if path.startswith(prefix):
-                needed.add(target)
-                break
-        else:
-            if path.startswith(("contracts/sync/", "contracts/hosted/")):
-                needed.update(["hosted", "sync"])
-            elif not path.startswith(("docs/", "README.md")):
-                return LANES.copy()
-    for k in FOLLOW:
-        if k in needed:
-            needed.update(FOLLOW[k])
-    return needed & LANES
+        if path.startswith("docs/") or path == "README.md":
+            continue
+        target = next((v for k,v in ROUTES.items() if path.startswith(k)), None)
+        if not target:
+            return LANES.copy()
+        needed.add(target)
+    while True:
+        extended = needed.union(*(FOLLOW.get(k, set()) for k in needed))
+        if extended == needed:
+            return needed & LANES
+        needed = extended
+
+
+def docs():
+    # Use the index to exclude generated dependency trees and release products.
+    files = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=ROOT)
+    for name in files.decode().split("\0"):
+        if not name:
+            continue
+        source = ROOT / name
+        for ref in re.findall(r"\]\(([^)\s]+)\)", source.read_text()):
+            if ref.startswith(("https://", "http://", "mailto:", "#")):
+                continue
+            path = unquote(ref.split("#")[0])
+            dest = (source.parent / path).resolve()
+            require(dest.is_relative_to(ROOT) and dest.exists(), f"broken link in {name} to {ref}")
 
 
 def edges(graph):
@@ -100,11 +130,12 @@ def edges(graph):
                 allowed = {
                     "formola-protocol": {"formola-core"},
                     "formola-store": {"formola-core"},
-                    "formola-web": {"formola-core"},
+                    "formola-web": {"formola-core","formola-protocol"},
                     "formola-sync": {"formola-core", "formola-store"},
                     "formola-cli": {"formola-core", "formola-store", "formola-protocol",
                                     "formola-powers", "formola-github", "formola-sync"},
                     "formola-powers": {"formola-core", "formola-store", "formola-protocol"},
+                    "formola-publication": {"formola-core", "formola-store"},
                     "formola-github": {"formola-core", "formola-store", "formola-protocol"}
                 }
                 require(dep in allowed.get(name, set()), "forbidden layer dependency")
@@ -123,6 +154,7 @@ def rejects(fn, why):
 def verify(args):
     lock = load(ROOT / "governance/bible.lock")
     governance(lock)
+    docs()
     schema = load(LOCAL / "schema.json")
     cases = load(LOCAL / "vectors.json")
     manifest = load(LOCAL / "manifest.json")
@@ -142,9 +174,17 @@ def verify(args):
     rejects(lambda: vectors(bad, cases), "valid case 0 rejected")
     rejects(lambda: edges({"formola-core": ["rusqlite"]}), "forbidden core dependency")
     require(select(["contracts/local/v2/schema.json"]) == LANES, "incomplete contract fan-out")
-    require(select(["crates/formola-core/src/lib.rs"]) == LANES - {"hosted"}, "core closure")
+    require(select(["crates/formola-core/src/lib.rs"]) == LANES - {"accounts","publication","relay"}, "core closure")
+    require(changed(b"apps/web/client.ts\0apps/mac/Package.swift\0") == {"web","mac"}, "git path decoding")
+    require(changed(b"docs/old\0crates/formola-core/src/lib.rs\0") == select(["crates/formola-core/src/lib.rs"]), "rename fan-out")
     require(select(["apps/web/src/main.ts"]) == {"web"}, "web fan-out")
-    require(select(["contracts/sync/frame.json"]) == {"sync", "hosted"}, "relay closure")
+    require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client"}, "relay closure")
+    require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers"}, "cli closure")
+    require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client"}, "service scope")
+    require(select(["docs/systems.md"]) == set(), "docs scope")
+    rejects(lambda: aggregate({"native","web"},{"native":"success"}),"missing or failed")
+    rejects(lambda: aggregate({"native"},{"native":"failure"}),"missing or failed")
+    rejects(lambda: edges({"formola-store":["formola-sync"]}), "forbidden layer")
     print("pin, vectors, negative controls and affected lanes passed")
 
 

@@ -1,0 +1,80 @@
+# Service boundary and verification
+
+These are local W9, W12 and W13 systems. Read [the reference server guide](self-host/README.md), [transport contract](../contracts/hosted/README.md), [hosting decisions](../docs/genesis/hosting.md) and [replication decisions](../docs/genesis/replication.md). No registration, external credentials, live data, deployed namespace, provisioning or public traffic is required for these tests. Hosted admission and writes ship closed. Treat generated operation receipts, SQL files, login proofs, access logs, failed commands and public copy URLs as sensitive.
+
+## Reproduce the local checks
+
+Use the pinned root Rust toolchain, the `wasm32-unknown-unknown` target, wasm-bindgen CLI 0.2.130, Node 24.22.3 and npm with the per-package locks. After populating authorized dependency caches, these commands use no real user credentials or service accounts. Never put provider or deployment credentials in the test process. Run from the repository root.
+
+```sh
+set -eu
+cargo test --locked -p formola-self-host
+cargo build --locked -p formola-self-host
+python3 services/self-host/probe.py target/debug/formola-self-host
+services/build-policy.sh
+for service in accounts relay publication
+do
+  (
+    cd "services/$service"
+    npm ci --ignore-scripts --no-fund --no-audit
+    npm run types
+    npm run check
+    npm test
+    npm run build
+    npm run dry
+  )
+done
+python3 services/verify.py
+node services/relay/integration.mjs
+python3 services/capacity.py
+```
+
+Adjust the binary path for a custom Cargo target directory. `build-policy.sh` resolves the actual workspace target directory via Cargo metadata. Package-local cf 1.1.0 invokes the Vite plugin. Only development and staging modes exist. The dry command uses prebuilt staging output and passes `--dry-run`. The verifier checks mode, plugin, SQLite exports, service bindings, telemetry controls, closed defaults, secret placeholders, generated type machinery and canaries. It emits a digest over ordered relative artifact names and SHA-256 hashes. It deliberately fails a restricted import and a discarded Effect in temporary files. Hashes identify a particular build and are not a reproducibility guarantee. No generated Worker bundles, types, private files or caches belong in source control.
+
+The joined test loads the exact three cf bundles into a loopback Miniflare workerd instance. In-memory bindings substitute test-only values, enable disposable admission and intercept every outbound fetch. The GitHub responses are synthetic. Real service bindings and SQLite Durable Object classes exercise authorization, signed-in discovery, ciphertext ordering and publication. Synthetic transport bytes test shape and ordering only. For actual protocol cryptography, use the W8 tests separately.
+
+## Ownership and failure behavior
+
+- Each Worker has a separate lock and build. Account owns short-lived OAuth state, numeric identity, sessions, admission and pairing. Workspace owns its encrypted log, receipts, current roster and publication permissions. Publications stores only explicit plaintext projections and management metadata. Public routes return untrusted JSON under a separate origin with no authentication actions, CSP restrictions, no indexing, no sniffing and no-store. Public rendering, HTML and raster generation belong to the separate interface work. There is no renderer with an account or relay binding.
+- The Worker runtime, named service bindings, authorization, storage and lifecycle adapters are Effect TypeScript. The narrow reusable Rust protocol state machine is compiled twice, once for native SQLite and once to Wasm inside the Worker. The shared state machine avoids divergent validation, quotas, roster transitions, commit history and recovery filters between transports. This adds generated glue and a separate build target. It avoids a Rust Worker runtime. SQLite access remains synchronous and transactional on each host. The kernel accepts only three record operations and bounded prefix cleanup. No filesystem, network or database handle crosses the Wasm boundary.
+- `boundary.ts` injects platform capabilities, enforces byte counts while streaming, releases readers on exit, propagates cancellation, limits request lifetime, replaces loggers and returns fixed error codes. Interruption, provider timeout, storage barrier failure and defects give unknown outcomes. Resolve the original operation before retrying. The API never forwards provider payloads, stack traces or credentials in error bodies. Errors during a DO transaction throw to roll back all mutations. Commit output waits for storage synchronization. Session and ticket hashes are computed at the trusted gateway for directory verification. The object checks current role and the digest again in the transaction. The Rust verifier uses constant-time equality and the policy adapter uses Web Crypto timingSafeEqual.
+- The only test-specific Effect diagnostic downgrade is `unstableApiUsage` to suggestion in the three Vitest files. Effect 4.2.1 marks its own `it.effect` helper unstable. Recheck on every paired upgrade. All stock TypeScript diagnostics and other Effect warning/error exits remain active.
+- Bindings expose only a fixed identity check, roster read/maintenance, upload permit consumption or public inventory/removal. These are internal named entry points. Never route them directly to an internet client. Access and policy changes invalidate subsequent permit checks. Work already authorized can finish concurrently. Reconcile before announcing deletion. Account closure blocks while linked or while any copies remain. The scheduled directory pass verifies roster membership before detaching stale links, holds uncertain active slots, and initiates bounded draining on confirmed retirement or an expired unpublished first stage. An accepted membership cut can only roll forward.
+- Every publication read rechecks expiry. Withdrawal and takedown remove current plaintext in their write transaction. An earliest-deadline alarm and independent hourly sweep process bounded batches. An observed deletion overdue by a day blocks new posts. Moderation queues retain references and fixed reasons. Recover all publication data offline, reapply moderation and withdrawal records first and destroy uncertain rows. If continuity cannot be established, keep the namespace inaccessible. Never rely on cache expiry or restoring a previous database for rollback.
+
+## Recovery without a surviving device
+
+For HOST-07 and SY-05, the hosted account route `POST /v1/recovery-info` accepts a JSON object containing only the 64-character lowercase hexadecimal `handle` and requires `X-Formola-Session`. Only a session of the original owner issued less than five minutes earlier can read the positive finalized `gen`. The response contains this one number. Authorization is checked again after the relay lookup. Each handle has 24 owner lookups per UTC day, including requests while its first upload is incomplete. The general directory limit also applies. Day counters are trimmed on expiration at login initiation or sweep and on workspace removal. The bounded allowance supports manual retries while limiting repeated directory calls. No grant or archive accompanies this response.
+
+Self-host operators can read the same number after separately verifying the original owner. On the v1 SQLite schema use a read-only connection, bind the exact handle as parameter 1 and return the single positive integer only. No row means recovery must stop.
+
+```sql
+SELECT json_extract(CAST(value AS TEXT), '$.gen') AS generation
+FROM records
+WHERE handle = ?1 AND key = 'state'
+  AND json_extract(CAST(value AS TEXT), '$.retired') = 0
+  AND json_extract(CAST(value AS TEXT), '$.gen') > 0;
+```
+
+In both modes authenticate every `/v1/recovery` page separately and pin that generation. If a new publication wins the race, discard the incomplete archive and start again. The number is a retrieval hint. Verify the pinned owner signature, current independent floor and archive contents locally. Never claim recovery of changes beyond the verified checkpoint.
+
+## Resource evidence and holds
+
+`capacity.py` reproduces the dated 30-day assumptions from HOST-03. Modeled Standard totals are USD 5.00, 85.12 and 3,356.20 for 20, 10,000 and 250,000 workspaces. Daily maximum assumptions leave 49,000 Worker calls, 20,000 Object calls, 920,000 reads, 20,000 writes and 12,590.4 GB-s before free limits. The 20-slot storage allocation uses 4.3411 decimal GB and exceeds the 85% hold threshold of 4.25 GB. The admission code therefore stops at 19 in the synthetic open configuration, which reserves 4.1398 GB. Real admission remains closed. Unexpected errors, indexes, repeated credential checks, traffic bursts and cleanup all consume capacity. Cost estimates and Rust quota weights require reconciliation against actual provider meters.
+
+One local debug Linux probe during concurrent compilation produced these samples. CPU sums scheduled thread time from Linux schedstat. Wall time includes loopback and scheduling. Row and value totals are after each operation. They exclude the WAL, indexes and physical allocation. The command above produces current figures. These single observations provide no performance guarantee.
+
+| Operation | Request / reply bytes | SQLite rows / value bytes | CPU / elapsed µs |
+| --- | ---: | ---: | ---: |
+| Activate | 178 / 163 | 1 / 600 | 10,503 / 129,660 |
+| Stage | 641 / 163 | 7 / 1,601 | 8,396 / 104,916 |
+| Publish | 188 / 229 | 7 / 1,074 | 6,255 / 100,590 |
+| Append | 360 / 240 | 10 / 1,335 | 6,234 / 99,889 |
+| Receipt | 284 / 240 | 10 / 1,335 | 3,632 / 74,271 |
+| Read | 146 / 242 | 10 / 1,336 | 9,527 / 109,059 |
+| Stale | 360 / 26 | 10 / 1,336 | 10,264 / 145,348 |
+| Changed | 359 / 26 | 10 / 1,336 | 4,289 / 28,316 |
+| Bad digest | 360 / 25 | 10 / 1,336 | 2,997 / 18,846 |
+| Extra field | 380 / 25 | 10 / 1,336 | 1,877 / 18,677 |
+
+Keep production disabled pending independent crypto and vault review, authenticated client and browser enrollment, real provider consent and registration, HTTPS deployment authority, TLS and origin review, ingress rate limits, metered CPU and row accounting, eviction and saturation exercises, 512-frame checkpoint recovery, operational rollback, incident alerting, scheduled erasure under failure, abuse contact and duty coverage, retention review and a legally approved procedure for lost owner credentials and disputes. Local simulations cannot establish billing, regional retention, remote recovery or public takedown deadlines. The [client journal](../integrations/publication/README.md) and [offline image probe](../apps/web/test/raster.mjs) use synthetic inputs. Connect the approved UI consent flow, verify delegated provenance and evaluate actual rendering on each surface before release.

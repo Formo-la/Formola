@@ -1,0 +1,362 @@
+import * as Effect from "effect/Effect";
+import * as S from "effect/Schema";
+import {
+	atomic,
+	attempt,
+	body,
+	bytes,
+	decode,
+	denied,
+	digest,
+	id,
+	invalid,
+	json,
+	limit,
+	one,
+	Platform,
+	parse,
+	remote,
+	seconds,
+	token,
+	unknown,
+} from "../../boundary";
+
+export interface Settings {
+	CLIENT_ID: string;
+	CLIENT_SECRET: string;
+	CALLBACK: string;
+	APP_ORIGIN: string;
+}
+const login = "https://github.com/login/";
+const authorization = "https://api.github.com/applications/";
+const storeCookie = "__Host-formola";
+const sessionLifetime = 30 * 86400;
+const text = S.String;
+const flow = S.Struct({ initiator: id });
+const check = S.Struct({ transaction: id });
+const confirm = S.Struct({ transaction: id, account: text });
+const codeReply = S.Struct({
+	device_code: text,
+	user_code: text,
+	verification_uri: text,
+	expires_in: S.Finite,
+	interval: S.Finite,
+});
+const access = S.Struct({ access_token: text, scope: text });
+const self = S.Struct({ id: S.Finite });
+const details = S.Struct({ user: self, app: S.Struct({ client_id: text }), scopes: S.Array(text) });
+const authError = S.Struct({ error: text });
+const pkce = (s: string) =>
+	btoa(String.fromCharCode(...(s.match(/../g)?.map((x) => Number.parseInt(x, 16)) ?? [])))
+		.replaceAll("+", "-")
+		.replaceAll("/", "_")
+		.replaceAll("=", "");
+export function github(url: string, method: string, headers: Record<string, string>, params?: object) {
+	return Effect.gen(function* () {
+		const platform = yield* Platform;
+		const req = yield* attempt(
+			() =>
+				new Request(url, {
+					method,
+					headers: {
+						Accept: "application/json",
+						"Content-Type": "application/json",
+						"User-Agent": "Formola account verification",
+						...headers,
+					},
+					body: params ? JSON.stringify(params) : undefined,
+					redirect: "manual",
+				}),
+		);
+		const response = yield* remote((signal) => platform.send(new Request(req, { signal }))).pipe(
+			Effect.timeout(4000),
+			Effect.mapError(unknown),
+		);
+		if (!response.ok) return yield* denied();
+		if (method === "DELETE") return null;
+		return yield* bytes(response, 65536).pipe(Effect.flatMap(parse));
+	});
+}
+export function identify(env: Settings, credential: string, scope: string) {
+	return Effect.gen(function* () {
+		const url = `${authorization + env.CLIENT_ID}/token`;
+		const auth = { Authorization: `Basic ${btoa(`${env.CLIENT_ID}:${env.CLIENT_SECRET}`)}` };
+		const payload = { access_token: credential };
+		let revoked = false;
+		const account = yield* Effect.scoped(
+			Effect.gen(function* () {
+				yield* Effect.addFinalizer(() =>
+					github(url, "DELETE", auth, payload).pipe(
+						Effect.match({
+							onFailure: () => {},
+							onSuccess: () => {
+								revoked = true;
+							},
+						}),
+					),
+				);
+				if (scope !== "") return yield* denied();
+				const info = yield* S.decodeUnknownEffect(details)(
+					yield* github(url, "POST", auth, payload),
+				).pipe(Effect.mapError(denied));
+				if (info.app.client_id !== env.CLIENT_ID || info.scopes.length !== 0) return yield* denied();
+				const profile = yield* S.decodeUnknownEffect(self)(
+					yield* github("https://api.github.com/user", "GET", { Authorization: `Bearer ${credential}` }),
+				).pipe(Effect.mapError(denied));
+				if (!Number.isSafeInteger(profile.id) || profile.id < 1 || profile.id !== info.user.id)
+					return yield* denied();
+				return String(profile.id);
+			}),
+		);
+		return { account, revoked };
+	});
+}
+function initiator(req: Request) {
+	const secret = req.headers.get("x-formola-initiator") ?? "";
+	return digest(secret);
+}
+function load(sql: SqlStorage, transaction: string, proof: string, now: number) {
+	const row = one(
+		sql,
+		"SELECT * FROM login WHERE transaction_id=? AND proof=? AND expires>?",
+		transaction,
+		proof,
+		now,
+	);
+	if (!row) throw denied();
+	return row;
+}
+function context(req: Request, env: Settings) {
+	if (req.headers.has("Origin") && req.headers.get("Origin") !== env.APP_ORIGIN) throw denied();
+}
+function start(req: Request, storage: DurableObjectStorage, env: Settings, web: boolean) {
+	return Effect.gen(function* () {
+		const { initiator } = yield* decode(flow, yield* body(req));
+		if (
+			!env.CLIENT_ID ||
+			!env.CLIENT_SECRET ||
+			!env.CALLBACK.startsWith("https://") ||
+			!env.APP_ORIGIN.startsWith("https://")
+		)
+			return yield* denied();
+		if (web && req.headers.get("Origin") !== env.APP_ORIGIN) return yield* denied();
+		const now = yield* seconds;
+		const transaction = yield* token();
+		const verifier = yield* token();
+		const csrf = yield* token();
+		const csrfHash = yield* digest(csrf);
+		const challenge = pkce(
+			new Uint8Array(
+				yield* remote(() => crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))),
+			).reduce((s, n) => s + n.toString(16).padStart(2, "0"), ""),
+		);
+		yield* atomic(storage, (sql) => {
+			if (
+				one(sql, "SELECT 1 FROM login WHERE proof=?", initiator) ||
+				Number(one(sql, "SELECT COUNT(*) n FROM login")?.n) >= 64
+			)
+				throw limit();
+			sql.exec(
+				"INSERT INTO login(transaction_id,proof,csrf,code,expires,mode,wait,after) VALUES(?,?,?,?,?,?,0,0)",
+				transaction,
+				initiator,
+				csrfHash,
+				web ? verifier : "",
+				now + (web ? 600 : 900),
+				web ? "web" : "device",
+			);
+		});
+		if (web) {
+			const url = new URL(`${login}oauth/authorize`);
+			url.search = new URLSearchParams({
+				client_id: env.CLIENT_ID,
+				redirect_uri: env.CALLBACK,
+				state: transaction,
+				code_challenge: challenge,
+				code_challenge_method: "S256",
+			}).toString();
+			const res = json({ transaction, url: url.href });
+			res.headers.append(
+				"Set-Cookie",
+				`${storeCookie}=${csrf}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`,
+			);
+			return res;
+		}
+		const provider = yield* github(`${login}device/code`, "POST", {}, { client_id: env.CLIENT_ID });
+		const code = yield* S.decodeUnknownEffect(codeReply)(provider).pipe(Effect.mapError(denied));
+		if (
+			code.verification_uri !== "https://github.com/login/device" ||
+			!Number.isInteger(code.interval) ||
+			code.interval < 1 ||
+			code.interval > 900 ||
+			!Number.isInteger(code.expires_in) ||
+			code.expires_in < 1
+		)
+			return yield* denied();
+		const expires = now + Math.min(code.expires_in, 900);
+		yield* atomic(storage, (sql) => {
+			load(sql, transaction, initiator, now);
+			sql.exec(
+				"UPDATE login SET code=?,wait=?,after=?,expires=? WHERE transaction_id=?",
+				code.device_code,
+				code.interval,
+				now + code.interval,
+				expires,
+				transaction,
+			);
+		});
+		return json({
+			transaction,
+			code: code.user_code,
+			url: code.verification_uri,
+			interval: code.interval,
+			expires,
+		});
+	});
+}
+function exchange(req: Request, storage: DurableObjectStorage, env: Settings, callback: boolean) {
+	return Effect.gen(function* () {
+		const url = new URL(req.url);
+		const now = yield* seconds;
+		const cookie = req.headers
+			.get("Cookie")
+			?.split("; ")
+			.find((s) => s.startsWith(`${storeCookie}=`))
+			?.slice(storeCookie.length + 1);
+		const proof = callback ? yield* digest(cookie ?? "") : yield* initiator(req);
+		const transaction = callback
+			? yield* decode(id, url.searchParams.get("state"))
+			: (yield* decode(check, yield* body(req))).transaction;
+		if (
+			callback &&
+			(req.method !== "GET" ||
+				url.origin + url.pathname !== env.CALLBACK ||
+				url.searchParams.getAll("state").length !== 1 ||
+				url.searchParams.getAll("code").length !== 1)
+		)
+			return yield* denied();
+		const row = yield* atomic(storage, (sql) => {
+			const r = callback
+				? one(
+						sql,
+						"SELECT * FROM login WHERE transaction_id=? AND csrf=? AND expires>?",
+						transaction,
+						proof,
+						now,
+					)
+				: load(sql, transaction, proof, now);
+			if (!r || r.busy || (!r.code && !r.account)) throw denied();
+			if (!callback && r.account) return r;
+			if (callback !== (r.mode === "web") || r.account) throw denied();
+			if (now < Number(r.after)) throw limit();
+			sql.exec(
+				"UPDATE login SET busy=1,after=? WHERE transaction_id=?",
+				now + Number(r.wait),
+				transaction,
+			);
+			return r;
+		});
+		if (row.account) return json({ account: row.account, revoked: !!row.revoked });
+		const fields = callback
+			? { code: url.searchParams.get("code"), code_verifier: row.code, redirect_uri: env.CALLBACK }
+			: { device_code: row.code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" };
+		const reply = yield* github(
+			`${login}oauth/access_token`,
+			"POST",
+			{},
+			{ client_id: env.CLIENT_ID, client_secret: env.CLIENT_SECRET, ...fields },
+		);
+		const problem = S.decodeUnknownOption(authError)(reply);
+		if (problem._tag === "Some") {
+			const value = problem.value.error;
+			const interval = Number(row.wait) + (value === "slow_down" ? 5 : 0);
+			if (!callback && (value === "authorization_pending" || value === "slow_down")) {
+				yield* atomic(storage, (sql) => {
+					sql.exec(
+						"UPDATE login SET busy=0,wait=?,after=? WHERE transaction_id=?",
+						interval,
+						now + interval,
+						transaction,
+					);
+				});
+				return json({ pending: true, interval }, 202);
+			}
+			yield* atomic(storage, (sql) => {
+				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
+			});
+			return yield* denied();
+		}
+		const a = yield* S.decodeUnknownEffect(access)(reply).pipe(Effect.mapError(denied));
+		const profile = yield* identify(env, a.access_token, a.scope);
+		const done = yield* seconds;
+		yield* atomic(storage, (sql) => {
+			const same = load(sql, transaction, String(row.proof), done);
+			if (same.busy !== 1) throw denied();
+			sql.exec(
+				"UPDATE login SET busy=0,account=?,revoked=?,code='' WHERE transaction_id=?",
+				profile.account,
+				+profile.revoked,
+				transaction,
+			);
+		});
+		if (!callback) return json(profile);
+		return new Response(null, {
+			status: 303,
+			headers: {
+				Location: `${env.APP_ORIGIN}/`,
+				"Cache-Control": "no-store",
+				"Referrer-Policy": "no-referrer",
+				"Set-Cookie": `${storeCookie}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
+			},
+		});
+	});
+}
+export function signIn(req: Request, storage: DurableObjectStorage, env: Settings, op: string) {
+	return Effect.gen(function* () {
+		if (op !== "callback") yield* attempt(() => context(req, env));
+		if (op === "device" || op === "web") return yield* start(req, storage, env, op === "web");
+		if (op === "callback" || op === "poll") return yield* exchange(req, storage, env, op === "callback");
+		const proof = yield* initiator(req);
+		const now = yield* seconds;
+		const payload = yield* body(req);
+		if (op === "cancel") {
+			const { transaction } = yield* decode(check, payload);
+			return yield* atomic(storage, (sql) => {
+				load(sql, transaction, proof, now);
+				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
+				return json({ canceled: true });
+			});
+		}
+		if (op !== "confirm") return yield* invalid();
+		const input = yield* decode(confirm, payload);
+		const secret = yield* token();
+		const hashed = yield* digest(secret);
+		const key = yield* token(16);
+		return yield* atomic(storage, (sql) => {
+			const row = load(sql, input.transaction, proof, now);
+			if (row.account !== input.account || row.busy) throw denied();
+			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
+			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
+			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
+			if (!user || user.closed) throw denied();
+			if (
+				Number(
+					one(sql, "SELECT COUNT(*) n FROM sessions WHERE account=? AND expires>?", user.account, now)
+						?.n,
+				) >= 8 ||
+				Number(
+					one(
+						sql,
+						"SELECT COUNT(*) n FROM sessions WHERE account=? AND issued>?",
+						user.account,
+						now - 3600,
+					)?.n,
+				) >= 5
+			)
+				throw limit();
+			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);
+			sql.exec("DELETE FROM login WHERE transaction_id=?", input.transaction);
+			return json({ session: secret, expires: now + sessionLifetime, account: user.account });
+		});
+	});
+}

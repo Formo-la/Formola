@@ -1,0 +1,687 @@
+//! Owner cut protocol. A pending Commit, an accepted Commit, and a sealed archive
+//! have independent durable boundaries. Only the exact stored bytes can cross them.
+use super::{
+    device::{Member, Record},
+    mls::{Keys, Rotation},
+    recovery::{Archive, Floor, Scope, Signer},
+    wire::{Access, Frame, Head, Kind},
+    *,
+};
+use formola_core::State;
+use formola_store::Workspace;
+use serde_json::{Value, json};
+use std::time::Instant;
+use zeroize::Zeroizing;
+
+#[derive(Serialize, Deserialize)]
+enum Edit {
+    None,
+    Bind { slot: Id, name: String },
+    Remove(String),
+}
+impl Edit {
+    fn apply(
+        &self,
+        roster: &[Member],
+        s: &mut State,
+    ) -> std::result::Result<(), formola_core::Error> {
+        match self {
+            Self::None => Ok(()),
+            Self::Bind { slot, name } => {
+                let m = roster
+                    .iter()
+                    .find(|m| m.slot == *slot)
+                    .ok_or_else(formola_core::Error::stale)?;
+                s.bind(&m.person, &m.device, name, m.writer)
+            }
+            Self::Remove(device) => s.revoke(device),
+        }
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Before {
+    roster: Vec<Member>,
+    serial: u64,
+    recipient: String,
+    version: u32,
+}
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Stage {
+    eligible: Vec<String>,
+    before: Option<Before>,
+    prior: Head,
+    cut: Id,
+    seconds: u64,
+    edit: Edit,
+    commit: Option<Frame>,
+    welcome: Option<Frame>,
+    accepted: bool,
+    rotated: bool,
+    frames: Vec<Frame>,
+    digest: Option<Hash>,
+}
+impl Stage {
+    fn new(prior: Head, seconds: u64) -> Result<Self> {
+        Ok(Self {
+            eligible: vec![],
+            before: None,
+            prior,
+            cut: random()?,
+            seconds,
+            edit: Edit::None,
+            commit: None,
+            welcome: None,
+            accepted: prior.r#gen == 0,
+            rotated: false,
+            frames: vec![],
+            digest: None,
+        })
+    }
+}
+pub(crate) fn manifest_head(g: u32) -> Head {
+    Head {
+        r#gen: g,
+        head: 0,
+        prev: [0; 32],
+    }
+}
+fn snapshot(r: &Record) -> Result<Zeroizing<Vec<u8>>> {
+    let state = serde_json::to_vec(&r.base.checkpoint()).map_err(|_| Error::Invalid)?;
+    let data = encode(&(2u8, &r.roster, r.serial, serde_bytes::Bytes::new(&state)))?;
+    if data.len() + FRAME * 3 > ARCHIVE {
+        return Err(Error::Limit);
+    }
+    Ok(Zeroizing::new(data))
+}
+pub(crate) fn restore(
+    bytes: &[u8],
+    device: Option<&str>,
+    incarnation: &str,
+) -> Result<(Vec<Member>, u64, State)> {
+    let (schema, members, serial, json): (u8, Vec<Member>, u64, serde_bytes::ByteBuf) =
+        decode(bytes)?;
+    if schema != 2 {
+        return Err(Error::Incompatible);
+    }
+    check((1..=8).contains(&members.len()) && members[0].writer == 0)?;
+    for (i, m) in members.iter().enumerate() {
+        check(
+            m.writer < serial
+                && members[..i].iter().all(|o| {
+                    o.slot != m.slot
+                        && o.device != m.device
+                        && o.pin != m.pin
+                        && o.writer != m.writer
+                        && o.digest != m.digest
+                }),
+        )?;
+    }
+    let s = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
+    let state = State::join(&s, device.unwrap_or(&members[0].device), incarnation)?;
+    check(
+        members
+            .iter()
+            .any(|m| m.device == state.device() && m.person == state.person()),
+    )?;
+    Ok((members, serial, state))
+}
+fn archive(r: &mut Record) -> Result<()> {
+    let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
+    check(stage.accepted && stage.digest.is_none() && stage.frames.is_empty())?;
+    let signer = r.owner()?;
+    let mut session = r.session()?;
+    session.verify_roster(r.scope.owner, r.roster.iter().map(|m| m.pin).collect())?;
+    let info = Archive::new(
+        r.scope.clone(),
+        stage.prior,
+        r.floor.digest,
+        stage.cut,
+        stage.seconds,
+        signer.version,
+    )?;
+    let (manifest, mut frames) = info.encrypt(signer, &snapshot(r)?)?;
+    let id = random()?;
+    let data = session.seal(&encode(&manifest)?, r.at.aad(r.scope.handle, 2, id, 0, 1))?;
+    frames.insert(
+        0,
+        Frame {
+            id,
+            data,
+            kind: Some(Kind::Manifest),
+        },
+    );
+    if let Some(w) = &stage.welcome {
+        frames.push(w.clone())
+    }
+    if frames.len() > 512 || frames.iter().map(|f| f.data.len()).sum::<usize>() > ARCHIVE {
+        return Err(Error::Limit);
+    }
+    r.snapshot = session.save()?.into();
+    let stage = r.stage.as_mut().ok_or(Error::Conflict)?;
+    stage.digest = Some(manifest.digest);
+    stage.frames = frames;
+    Ok(())
+}
+
+fn check_saved(r: &Record, kit: &RecoveryKit) -> Result<()> {
+    let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
+    let n = stage.frames.len() - usize::from(stage.welcome.is_some());
+    let (info, plain) = kit.open(&stage.frames[1..n])?;
+    check(
+        stage.cut == info.cut
+            && r.scope == kit.scope
+            && r.at.r#gen == info.r#gen
+            && stage.digest == Some(kit.floor.digest)
+            && kit.floor.r#gen == info.r#gen
+            && *plain == *snapshot(r)?,
+    )
+}
+
+/// Initial no-traffic preparation. Keep this object local until the kit has been
+/// independently saved. Never initialize from a local sample or an existing slot.
+pub struct Enrollment {
+    record: Record,
+}
+impl Enrollment {
+    pub fn prepare(
+        w: &Workspace,
+        relay: &Relay,
+        alias: Option<Id>,
+        seconds: u64,
+    ) -> Result<(Self, RecoveryKit)> {
+        Self::with_access(w, relay, Access::fresh(random()?)?, alias, seconds)
+    }
+    pub(crate) fn with_access(
+        w: &Workspace,
+        relay: &Relay,
+        access: Access,
+        alias: Option<Id>,
+        seconds: u64,
+    ) -> Result<(Self, RecoveryKit)> {
+        let _lock = w.sync_lease()?;
+        if w.sync_record()?.0 != 0 {
+            return Err(Error::Conflict);
+        }
+        let mut base = w.state()?;
+        let person = base.person().to_string();
+        let device = base.device().to_string();
+        base.bind(&person, &device, "Owner", 0)?;
+        let keys = Keys::generate()?;
+        let (signer, secret) = Signer::new()?;
+        let scope = Scope {
+            origin: relay.origin(),
+            handle: access.handle,
+            owner: keys.fingerprint(),
+            verifier: signer.verifier()?,
+        };
+        let snapshot = keys.create(access.handle)?.save()?.into();
+        let owner = Member {
+            pin: scope.owner,
+            device,
+            person,
+            writer: 0,
+            slot: access.slot,
+            alias: alias.unwrap_or(access.slot),
+            digest: hash(&access.bearer),
+            stamp: None,
+        };
+        let mut record = Record {
+            trash: Default::default(),
+            scope,
+            access,
+            keys,
+            signer: Some(signer),
+            snapshot,
+            at: manifest_head(1),
+            floor: Floor {
+                r#gen: 0,
+                digest: [0; 32],
+            },
+            roster: vec![owner],
+            serial: 1,
+            seconds,
+            base,
+            pending: None,
+            stage: Some(Stage::new(manifest_head(0), seconds)?),
+            skipped: 0,
+            skipped_handshakes: 0,
+            paused: false,
+            unlinked: false,
+            retired: false,
+        };
+        record.observe_deletions(seconds);
+        archive(&mut record)?;
+        let digest = record
+            .stage
+            .as_ref()
+            .and_then(|s| s.digest)
+            .ok_or(Error::Invalid)?;
+        let kit = RecoveryKit::new(record.scope.clone(), Floor { r#gen: 1, digest }, 1, secret);
+        Ok((Self { record }, kit))
+    }
+    pub fn handle(&self) -> String {
+        hex::encode(self.record.scope.handle)
+    }
+    /// Confirm by opening the exact prepared archive using bytes read back from protected media.
+    pub fn confirm(
+        self,
+        w: &mut Workspace,
+        saved: &[u8],
+        protector: Box<dyn Protector>,
+    ) -> Result<Device> {
+        let _lock = w.sync_lease()?;
+        let r = self.record;
+        check_saved(&r, &RecoveryKit::import(saved)?)?;
+        check(
+            w.incarnation() == r.base.incarnation()
+                && w.device() == r.base.device()
+                && w.workspace() == r.base.workspace(),
+        )?;
+        let mut d = Device::new(protector)?;
+        d.commit(w, &r, &[], |s| {
+            if s.head() != r.base.head() {
+                return Err(formola_core::Error::stale());
+            }
+            s.bind(r.base.person(), r.base.device(), "Owner", 0)
+        })?;
+        Ok(d)
+    }
+}
+
+pub enum Change {
+    Refresh,
+    Add(Box<Admission>),
+    Remove(String),
+}
+impl From<Admission> for Change {
+    fn from(v: Admission) -> Self {
+        Self::Add(Box::new(v))
+    }
+}
+fn proposal(
+    r: &mut Record,
+    action: Change,
+    seconds: u64,
+    rotate: bool,
+    overlay: bool,
+) -> Result<Option<RecoveryKit>> {
+    let mut session = r.session()?;
+    let mut stage = Stage::new(r.at, seconds)?;
+    stage.before = Some(Before {
+        roster: r.roster.clone(),
+        serial: r.serial,
+        recipient: r.owner()?.recipient.clone(),
+        version: r.owner()?.version,
+    });
+    let intent = match &action {
+        Change::Refresh => Rotation::Refresh,
+        Change::Remove(device) => {
+            let i = r
+                .roster
+                .iter()
+                .position(|m| m.device == *device)
+                .ok_or(Error::Invalid)?;
+            check(i > 0)?;
+            let old = r.roster.remove(i);
+            stage.edit = Edit::Remove(device.clone());
+            Rotation::Remove(old.pin)
+        }
+        Change::Add(pair) => {
+            if pair.deadline <= Instant::now() {
+                return Err(Error::Expired);
+            }
+            if r.roster.len() >= 8 {
+                return Err(Error::Limit);
+            }
+            let (offer, hello) = (&pair.offer, &pair.hello);
+            check(
+                offer.scope == r.scope
+                    && offer.at == r.at
+                    && offer.slot == r.access.slot
+                    && offer.alias == r.roster[0].alias
+                    && hello.origin == r.scope.origin,
+            )?;
+            let pin = mls::package_pin(&hello.package)?;
+            let hosted = r.roster[0].slot != r.roster[0].alias;
+            for m in &r.roster {
+                check(
+                    m.pin != pin
+                        && m.device != hello.device
+                        && m.slot != hello.slot
+                        && m.digest != hello.digest,
+                )?;
+                if hosted && m.person == offer.person {
+                    check(m.alias == hello.alias)?
+                }
+            }
+            r.roster.push(Member {
+                pin,
+                device: hello.device.clone(),
+                person: offer.person.clone(),
+                writer: r.serial,
+                slot: hello.slot,
+                alias: hello.alias,
+                digest: hello.digest,
+                stamp: None,
+            });
+            r.serial = r.serial.checked_add(1).ok_or(Error::Limit)?;
+            stage.edit = Edit::Bind {
+                slot: hello.slot,
+                name: offer.name.clone(),
+            };
+            Rotation::Add(&hello.package)
+        }
+    };
+    let active = r.base.clone();
+    if !overlay {
+        stage.eligible = r.eligible(seconds);
+    }
+    r.base.purge_checkpoint(&stage.eligible)?;
+    stage.edit.apply(&r.roster, &mut r.base)?;
+    snapshot(r)?;
+    r.base = active;
+    let (data, welcome) = session.propose(intent, r.at.aad(r.scope.handle, 3, stage.cut, 0, 1))?;
+    if data.len() > FRAME || welcome.as_ref().is_some_and(|w| w.len() > FRAME) {
+        return Err(Error::Limit);
+    }
+    stage.commit = Some(Frame {
+        id: stage.cut,
+        kind: None,
+        data,
+    });
+    if let Some(data) = welcome {
+        stage.welcome = Some(Frame {
+            id: random()?,
+            kind: Some(Kind::Welcome),
+            data,
+        })
+    }
+    r.snapshot = session.save()?.into();
+    stage.rotated = rotate;
+    r.stage = Some(stage);
+    if rotate {
+        let signer = r.signer.as_mut().ok_or(Error::Authentication)?;
+        let secret = signer.rotate()?;
+        Ok(Some(RecoveryKit::new(
+            r.scope.clone(),
+            r.floor.clone(),
+            signer.version,
+            secret,
+        )))
+    } else {
+        Ok(None)
+    }
+}
+fn cut_header(prior: Head, cut: &str) -> Value {
+    json!({"gen":prior.r#gen,"head":prior.head,"prev":hex::encode(prior.prev),"cut":cut})
+}
+impl Device {
+    pub fn head(&mut self, w: &Workspace) -> Result<(u32, u32)> {
+        let _lock = w.sync_lease()?;
+        let r = self.load(w)?;
+        Ok((r.floor.r#gen, r.at.head))
+    }
+    pub fn receipt(&mut self, w: &Workspace) -> Result<Vec<u8>> {
+        let _lock = w.sync_lease()?;
+        let r = self.load(w)?;
+        if r.floor.r#gen == 0 || r.stage.is_some() {
+            return Err(Error::Conflict);
+        }
+        r.owner()?.receipt(&r.scope, &r.floor)
+    }
+    /// Stage exactly one owner-authorized change. If rotating, independently
+    /// persist the returned provisional kit before calling publish.
+    pub fn prepare(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        action: Change,
+        seconds: u64,
+        rotate: bool,
+    ) -> Result<Option<RecoveryKit>> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        r.active(relay)?;
+        r.owner()?;
+        let overlay = w.sync_pending()? > 0 || r.pending.is_some();
+        if overlay && matches!(action, Change::Add(_)) {
+            return Err(Error::Conflict);
+        }
+        if r.at.r#gen == u32::MAX || r.skipped_handshakes >= 256 {
+            return Err(Error::Limit);
+        }
+        let g = json!({"gen":r.at.r#gen});
+        let mut head = relay.send(&r.access, "head", g.clone(), &[], None)?;
+        if head.at != r.at || head.pending.is_some() {
+            return Err(Error::Conflict);
+        }
+        for _ in 0..12 {
+            if !head.cleanup {
+                break;
+            }
+            head = relay.send(&r.access, "cleanup", g.clone(), &[], None)?;
+        }
+        if head.cleanup {
+            return Err(Error::Limit);
+        }
+        let kit = proposal(&mut r, action, seconds, rotate, overlay)?;
+        self.flush(w, &r)?;
+        Ok(kit)
+    }
+
+    fn accept(&mut self, w: &mut Workspace, r: &mut Record, relay: &Relay) -> Result<()> {
+        let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
+        let cut = hex::encode(stage.cut);
+        let mut h = cut_header(stage.prior, &cut);
+        let head = relay.send(&r.access, "head", json!({"gen":r.at.r#gen}), &[], None)?;
+        if head.pending.is_none()
+            && head.at.r#gen == stage.prior.r#gen
+            && head.at.head > stage.prior.head
+        {
+            // Only an authenticated successor at this same predecessor can
+            // rule out the prepared transition. Preserve the burned handshake.
+            let page = relay.send(
+                &r.access,
+                "read",
+                json!({"gen":r.at.r#gen,"head":r.at.head}),
+                &[],
+                None,
+            )?;
+            check(
+                page.at == stream::end(r.at, &page.frames)?
+                    && page.at.head <= head.at.head
+                    && (page.at.head != head.at.head || page.at == head.at),
+            )?;
+            let stage = r.stage.take().ok_or(Error::Continuity)?;
+            let before = stage.before.ok_or(Error::Continuity)?;
+            r.roster = before.roster;
+            r.serial = before.serial;
+            let signer = r.signer.as_mut().ok_or(Error::Continuity)?;
+            signer.recipient = before.recipient;
+            signer.version = before.version;
+            let mut session = r.session()?;
+            session.abandon()?;
+            r.snapshot = session.save()?.into();
+            r.skipped_handshakes += 1;
+            if r.skipped_handshakes > 256 {
+                return Err(Error::Review);
+            }
+            let (acked, events) = r.receive(&page.frames, &w.sync_outbox()?, stage.seconds)?;
+            self.reduce(w, r, &acked, &events, stage.seconds)?;
+            return Err(Error::Conflict);
+        }
+        if head.at != stage.prior {
+            return Err(Error::Conflict);
+        }
+        if let Some(id) = head.pending {
+            check(id == cut)?
+        } else {
+            let pause = relay.send(&r.access, "pause", h.clone(), &[], None)?;
+            check(pause.at == stage.prior)?;
+        }
+        h["roster"]=Value::Array(r.roster.iter().map(|m|json!({"slot":hex::encode(m.slot),"alias":hex::encode(m.alias),"digest":hex::encode(m.digest)})).collect());
+        let commit = stage.commit.as_ref().ok_or(Error::Invalid)?;
+        let response = relay.send(
+            &r.access,
+            "transition",
+            h,
+            std::slice::from_ref(commit),
+            None,
+        )?;
+        check(response.pending == Some(cut) && response.at == stage.prior)?;
+        let mut session = r.session()?;
+        session.accept()?;
+        session.verify_roster(r.scope.owner, r.roster.iter().map(|m| m.pin).collect())?;
+        r.snapshot = session.save()?.into();
+        r.at = manifest_head(r.at.r#gen.checked_add(1).ok_or(Error::Limit)?);
+        r.skipped = 0;
+        r.skipped_handshakes = 0;
+        if let Some(p) = &mut r.pending {
+            p.frames.clear()
+        }
+        let stage = r.stage.as_mut().ok_or(Error::Invalid)?;
+        stage.before = None;
+        stage.accepted = true;
+        stage.commit = None;
+        let edit = std::mem::replace(&mut stage.edit, Edit::None);
+        let seconds = stage.seconds;
+        let eligible = std::mem::take(&mut stage.eligible);
+        r.base.purge_checkpoint(&eligible)?;
+        edit.apply(&r.roster, &mut r.base)?;
+        r.observe_deletions(seconds);
+        self.commit(w, r, &[], |s| {
+            s.purge_checkpoint(&eligible)?;
+            edit.apply(&r.roster, s)
+        })
+    }
+    /// Progress or retry an activation or a later cut. On a rotation, read back
+    /// the provisional kit. Return its new independently verifiable publication receipt.
+    pub fn publish(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        ticket: Option<&str>,
+        rotated: Option<&[u8]>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        r.destination(relay)?;
+        r.owner()?;
+        if r.paused {
+            return Err(Error::Paused);
+        }
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
+        let saved = if stage.rotated {
+            let k = RecoveryKit::import(rotated.ok_or(Error::Review)?)?;
+            k.matches(&r.scope, r.owner()?)?;
+            Some(k)
+        } else {
+            None
+        };
+        if !stage.accepted {
+            self.accept(w, &mut r, relay)?;
+        }
+        if r.stage.as_ref().is_none_or(|s| s.digest.is_none()) {
+            archive(&mut r)?;
+            self.flush(w, &r)?;
+        }
+        let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
+        let cut = hex::encode(stage.cut);
+        let digest = stage.digest.ok_or(Error::Continuity)?;
+        if let Some(mut k) = saved {
+            k.floor = Floor {
+                r#gen: r.at.r#gen,
+                digest,
+            };
+            check_saved(&r, &k)?;
+        }
+        let g = r.at.r#gen;
+        let query = json!({"gen":g});
+        let current = relay.send(&r.access, "head", query.clone(), &[], None);
+        let head = match current {
+            Err(Error::Revoked | Error::Continuity) if g == 1 => relay.send(
+                &r.access,
+                "activate",
+                json!({"gen":g,"cut":cut}),
+                &[],
+                Some(ticket.ok_or(Error::Authentication)?),
+            )?,
+            other => other?,
+        };
+        if head.at.r#gen != g {
+            check(head.pending == Some(cut.clone()) && head.at.r#gen == g - 1)?;
+            let mut index = 0;
+            while index < stage.frames.len() {
+                if cancel() {
+                    return Err(Error::Cancelled);
+                }
+                let mut end = index;
+                let mut size = 0;
+                for frame in stage.frames[index..].iter().take(64) {
+                    size += frame.data.len();
+                    if size > PAGE {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end == index {
+                    return Err(Error::Limit);
+                }
+                let reply = relay.send(
+                    &r.access,
+                    "stage",
+                    json!({"gen":g,"cut":cut,"index":index}),
+                    &stage.frames[index..end],
+                    None,
+                )?;
+                check(reply.pending.as_deref() == Some(&cut))?;
+                index = end;
+            }
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            let reply = relay.send(
+                &r.access,
+                "publish",
+                json!({"gen":g,"cut":cut,"total":stage.frames.len()}),
+                &[],
+                None,
+            )?;
+            check(reply.at.r#gen == g && reply.published.as_deref() == Some(&cut))?;
+        }
+        let head = relay.send(&r.access, "head", query, &[], None)?;
+        r.at.prev = hash(&stage.frames[0].data);
+        check(
+            head.at.r#gen == g
+                && head.published.as_deref() == Some(&cut)
+                && (head.at.head != 0 || head.at.prev == r.at.prev),
+        )?;
+        r.floor = Floor { r#gen: g, digest };
+        r.seconds = stage.seconds;
+        r.stage = None;
+        self.flush(w, &r)?;
+        r.owner()?.receipt(&r.scope, &r.floor)
+    }
+    pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        r.destination(relay)?;
+        r.owner()?;
+        relay.send(&r.access, "retire", json!({"gen":r.at.r#gen}), &[], None)?;
+        r.retired = true;
+        self.flush(w, &r)
+    }
+}
+
+impl Record {
+    pub fn active_roster(&self) -> &[Member] {
+        self.stage
+            .as_ref()
+            .and_then(|s| s.before.as_ref())
+            .map_or(&self.roster, |b| &b.roster)
+    }
+}

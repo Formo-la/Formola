@@ -1,0 +1,525 @@
+use super::*;
+use serde_json::Value;
+use std::{collections::BTreeSet, time::Duration};
+
+const HEADER: usize = 32768;
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Head {
+    pub r#gen: u32,
+    pub head: u32,
+    pub prev: Hash,
+}
+impl Head {
+    pub fn aad(&self, handle: Hash, kind: u8, id: Id, index: u16, count: u16) -> Vec<u8> {
+        let mut a = Vec::with_capacity(97);
+        a.extend(b"FSY1");
+        a.extend(handle);
+        a.extend(self.r#gen.to_be_bytes());
+        a.push(kind);
+        a.extend(self.head.to_be_bytes());
+        a.extend(index.to_be_bytes());
+        a.extend(count.to_be_bytes());
+        a.extend(id);
+        a.extend(self.prev);
+        a
+    }
+    pub fn advance(&mut self, f: &Frame) -> Result<()> {
+        self.head = self
+            .head
+            .checked_add(1)
+            .filter(|n| *n <= 16384)
+            .ok_or(Error::Limit)?;
+        self.prev = hash(&f.data);
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Kind {
+    Manifest,
+    Descriptor,
+    Archive,
+    Welcome,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub id: Id,
+    pub kind: Option<Kind>,
+    #[serde(with = "serde_bytes")]
+    pub data: Vec<u8>,
+}
+impl Frame {
+    pub fn metadata(&self) -> Meta {
+        Meta {
+            id: hex::encode(self.id),
+            kind: self.kind,
+            size: self.data.len(),
+            digest: hex::encode(hash(&self.data)),
+        }
+    }
+}
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Meta {
+    id: String,
+    size: usize,
+    digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<Kind>,
+}
+pub(crate) fn unhex<const N: usize>(value: &str) -> Result<[u8; N]> {
+    if value.len() != N * 2 || value.bytes().any(|b| b.is_ascii_uppercase()) {
+        return Err(Error::Invalid);
+    }
+    let mut b = [0; N];
+    hex::decode_to_slice(value, &mut b).map_err(|_| Error::Invalid)?;
+    Ok(b)
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    v: u8,
+    r#gen: u32,
+    head: u32,
+    prev: String,
+    frames: Vec<Meta>,
+    #[serde(default)]
+    pending: Option<String>,
+    #[serde(default)]
+    published: Option<String>,
+    #[serde(default)]
+    cleanup: bool,
+    #[serde(default, rename = "cutRequested")]
+    cut_requested: bool,
+    #[serde(default)]
+    retired: bool,
+    #[serde(default)]
+    cut: Option<String>,
+    #[serde(default)]
+    index: Option<usize>,
+    #[serde(default)]
+    total: Option<usize>,
+}
+pub(crate) struct Reply {
+    pub pending: Option<String>,
+    pub published: Option<String>,
+    pub cleanup: bool,
+    pub cut_requested: bool,
+    pub at: Head,
+    pub cut: Option<Id>,
+    pub index: Option<usize>,
+    pub total: Option<usize>,
+    pub frames: Vec<Frame>,
+    pub headers: Vec<Meta>,
+}
+fn split(b: &[u8]) -> Result<(&[u8], &[u8])> {
+    let n = u32::from_be_bytes(
+        b.get(..4)
+            .ok_or(Error::Invalid)?
+            .try_into()
+            .map_err(|_| Error::Invalid)?,
+    ) as usize;
+    if n > HEADER || b.len() < 4 + n || b.len() > 4 + n + PAGE {
+        return Err(Error::Limit);
+    }
+    Ok(b[4..].split_at(n))
+}
+fn unpack(meta: &[Meta], mut body: &[u8], payload: bool) -> Result<Vec<Frame>> {
+    if meta.len() > 64 {
+        return Err(Error::Limit);
+    }
+    let mut seen = BTreeSet::new();
+    let mut frames = vec![];
+    let mut n = 0;
+    for f in meta {
+        let id = unhex(&f.id)?;
+        let digest: Hash = unhex(&f.digest)?;
+        if !seen.insert(id) || !(1..=FRAME).contains(&f.size) {
+            return Err(Error::Invalid);
+        }
+        n += f.size;
+        if n > PAGE {
+            return Err(Error::Limit);
+        }
+        if payload {
+            let (data, left) = body.split_at_checked(f.size).ok_or(Error::Invalid)?;
+            check(hash(data) == digest)?;
+            frames.push(Frame {
+                id,
+                data: data.to_vec(),
+                kind: f.kind,
+            });
+            body = left;
+        }
+    }
+    if !body.is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(frames)
+}
+fn reply(b: &[u8], op: &str) -> Result<Reply> {
+    let (header, body) = split(b)?;
+    let e: Envelope = serde_json::from_slice(header).map_err(|_| Error::Invalid)?;
+    let payload = matches!(op, "read" | "transitions" | "checkpoint" | "recovery");
+    if e.retired != (op == "retire") {
+        return Err(Error::Revoked);
+    }
+    if e.v != 1 || e.head > 16384 {
+        return Err(Error::Incompatible);
+    }
+    let prev = if e.prev.is_empty() && e.head == 0 {
+        [0; 32]
+    } else {
+        unhex(&e.prev)?
+    };
+    Ok(Reply {
+        pending: e.pending,
+        published: e.published,
+        cleanup: e.cleanup,
+        cut_requested: e.cut_requested,
+        at: Head {
+            r#gen: e.r#gen,
+            head: e.head,
+            prev,
+        },
+        frames: unpack(&e.frames, body, payload)?,
+        headers: e.frames,
+        cut: e.cut.as_deref().map(unhex).transpose()?,
+        index: e.index,
+        total: e.total,
+    })
+}
+fn pack(header: &Value, frames: &[Frame], payload: bool) -> Result<Vec<u8>> {
+    let m = serde_json::to_vec(header).map_err(|_| Error::Invalid)?;
+    if m.len() > HEADER || frames.len() > 64 {
+        return Err(Error::Limit);
+    }
+    let mut out = (m.len() as u32).to_be_bytes().to_vec();
+    out.extend(m);
+    let mut n = 0;
+    for f in frames {
+        if !(1..=FRAME).contains(&f.data.len()) {
+            return Err(Error::Limit);
+        }
+        n += f.data.len();
+        if n > PAGE {
+            return Err(Error::Limit);
+        }
+        if payload {
+            out.extend(&f.data)
+        }
+    }
+    Ok(out)
+}
+
+/// Loopback-only synthetic transport. No DNS, redirects, proxies or automatic mutation retries.
+pub struct Relay {
+    port: u16,
+    verified: std::cell::Cell<bool>,
+    agent: ureq::Agent,
+    session: Option<zeroize::Zeroizing<String>>,
+}
+impl Relay {
+    pub fn loopback(port: u16) -> Self {
+        let cfg = ureq::Agent::config_builder()
+            .max_redirects(0)
+            .proxy(None)
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(15)))
+            .build();
+        Self {
+            port,
+            verified: std::cell::Cell::new(false),
+            agent: cfg.into(),
+            session: None,
+        }
+    }
+    pub fn set_session(&mut self, s: Option<String>) {
+        self.verified.set(false);
+        self.session = s.map(Into::into)
+    }
+    /// Discover compatibility without disclosing credentials. Returns true
+    /// if this call used one request. Discovery does not authenticate an operator.
+    pub fn verify(&self) -> Result<bool> {
+        if self.verified.get() {
+            return Ok(false);
+        }
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/capabilities", self.origin()))
+            .header("content-type", "application/octet-stream")
+            .send_empty()
+            .map_err(|_| Error::Offline)?;
+        if response.status().as_u16() != 200
+            || response.headers().contains_key("content-encoding")
+            || response
+                .headers()
+                .get("content-type")
+                .is_none_or(|s| s != "application/octet-stream")
+        {
+            return Err(Error::Incompatible);
+        }
+        let bytes = response
+            .body_mut()
+            .with_config()
+            .limit((4 + HEADER) as u64)
+            .read_to_vec()
+            .map_err(|_| Error::Incompatible)?;
+        let (h, b) = split(&bytes)?;
+        #[derive(Deserialize)]
+        struct Capabilities {
+            v: u8,
+            auth: String,
+            frame: usize,
+            page: usize,
+            frames: usize,
+            header: usize,
+            operations: Vec<String>,
+        }
+        let c: Capabilities = serde_json::from_slice(h).map_err(|_| Error::Incompatible)?;
+        let mode = if self.session.is_some() {
+            "session"
+        } else {
+            "operator"
+        };
+        let required = [
+            "activate",
+            "head",
+            "append",
+            "read",
+            "receipt",
+            "pause",
+            "transition",
+            "transitions",
+            "stage",
+            "publish",
+            "checkpoint",
+            "recovery",
+            "cleanup",
+            "retire",
+        ];
+        if !b.is_empty()
+            || c.v != 1
+            || c.auth != mode
+            || c.frame != FRAME
+            || c.page != PAGE
+            || c.frames != 64
+            || c.header != HEADER
+            || !required
+                .iter()
+                .all(|op| c.operations.iter().any(|item| item == op))
+        {
+            return Err(Error::Incompatible);
+        }
+        self.verified.set(true);
+        Ok(true)
+    }
+    pub(crate) fn origin(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+    pub(crate) fn send(
+        &self,
+        auth: &Access,
+        op: &str,
+        mut header: Value,
+        frames: &[Frame],
+        ticket: Option<&str>,
+    ) -> Result<Reply> {
+        header["v"] = 1.into();
+        header["handle"] = hex::encode(auth.handle).into();
+        header["slot"] = hex::encode(auth.slot).into();
+        if !frames.is_empty() {
+            header["frames"] =
+                serde_json::to_value(frames.iter().map(Frame::metadata).collect::<Vec<_>>())
+                    .map_err(|_| Error::Invalid)?;
+        }
+        let body = pack(&header, frames, op != "receipt")?;
+        let b = self.post(auth, op, &body, ticket)?;
+        reply(&b, op)
+    }
+    pub(crate) fn mail(
+        &self,
+        auth: &Access,
+        op: &str,
+        index: u8,
+        ticket: Option<&str>,
+        raw: &[u8],
+    ) -> Result<Vec<u8>> {
+        if index >= 24 || raw.len() > 16384 {
+            return Err(Error::Limit);
+        }
+        let h = serde_json::json!({"v":1,"handle":hex::encode(auth.handle),"slot":hex::encode(auth.slot),"index":index});
+        let mut packet = pack(&h, &[], false)?;
+        packet.extend(raw);
+        let b = self.post(auth, op, &packet, ticket)?;
+        let (h, body) = split(&b)?;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Ack {
+            v: u8,
+            index: u8,
+            total: u8,
+            expires: u64,
+        }
+        let m: Ack = serde_json::from_slice(h).map_err(|_| Error::Invalid)?;
+        check(
+            m.v == 1
+                && m.index == index
+                && m.total <= 24
+                && m.expires > 0
+                && body.len() <= 16384
+                && (op == "receive") != body.is_empty(),
+        )?;
+        Ok(body.to_vec())
+    }
+    fn post(&self, auth: &Access, op: &str, body: &[u8], ticket: Option<&str>) -> Result<Vec<u8>> {
+        self.verify()?;
+        let mut req = self
+            .agent
+            .post(format!("{}/v1/{op}", self.origin()))
+            .header("content-type", "application/octet-stream")
+            .header(
+                "authorization",
+                format!("Bearer {}", hex::encode(auth.bearer)),
+            );
+        if let Some(s) = &self.session {
+            unhex::<32>(s)?;
+            req = req.header("x-formola-session", s.as_str())
+        }
+        if let Some(t) = ticket {
+            unhex::<32>(t)?;
+            req = req.header("x-formola-ticket", t)
+        }
+        let mut response = req.send(body).map_err(|_| Error::Offline)?;
+        let status = response.status().as_u16();
+        if response.headers().contains_key("content-encoding") {
+            return Err(Error::Invalid);
+        }
+        let b = response
+            .body_mut()
+            .with_config()
+            .limit((4 + HEADER + PAGE) as u64)
+            .read_to_vec()
+            .map_err(|_| Error::Unknown)?;
+        if status != 200 {
+            return Err(match status {
+                401 | 403 => Error::Revoked,
+                404 if op != "receive" => Error::Continuity,
+                409 => Error::Conflict,
+                413 => Error::Limit,
+                429 => Error::Throttled(
+                    serde_json::from_slice::<Value>(&b)
+                        .ok()
+                        .and_then(|v| v["retryAfter"].as_u64())
+                        .unwrap_or(60)
+                        .clamp(1, 86400),
+                ),
+                404 if op == "receive" => Error::Waiting,
+                400 => Error::Invalid,
+                _ => Error::Unknown,
+            });
+        }
+        if response
+            .headers()
+            .get("content-type")
+            .is_none_or(|s| s != "application/octet-stream")
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(b)
+    }
+}
+#[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
+pub(crate) struct Access {
+    pub handle: Hash,
+    pub slot: Id,
+    pub bearer: Hash,
+}
+impl Access {
+    pub fn fresh(handle: Hash) -> Result<Self> {
+        Ok(Self {
+            handle,
+            slot: random()?,
+            bearer: random()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn mls_context_frozen() {
+        let examples: Vec<Value> =
+            serde_json::from_str(include_str!("../../../contracts/sync/authenticated.json"))
+                .unwrap();
+        for v in examples {
+            let s = |k: &str| v[k].as_str().unwrap();
+            let n = |k: &str| v[k].as_u64().unwrap();
+            let h = Head {
+                r#gen: n("gen") as u32,
+                head: n("position") as u32,
+                prev: unhex(s("prev")).unwrap(),
+            };
+            assert_eq!(
+                hex::encode(h.aad(
+                    unhex(s("handle")).unwrap(),
+                    n("kind") as u8,
+                    unhex(s("id")).unwrap(),
+                    n("index") as u16,
+                    n("count") as u16
+                )),
+                s("aad")
+            );
+        }
+    }
+    #[test]
+    fn independent_wire_corpus() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../contracts/hosted/relay.json")).unwrap();
+        for (name, v) in fixture["cases"].as_object().unwrap() {
+            let bytes = hex::decode(v["hex"].as_str().unwrap()).unwrap();
+            let (h, p) = split(&bytes).unwrap();
+            let header: Value = serde_json::from_slice(h).unwrap();
+            assert_eq!(header, v["header"]);
+            if let Some(f) = header.get("frames") {
+                let meta: Vec<Meta> = serde_json::from_value(f.clone()).unwrap();
+                let frames = unpack(&meta, p, name != "receipt");
+                assert_eq!(frames.is_err(), name == "digest");
+                if let Ok(frames) = frames {
+                    let other = pack(&header, &frames, true).unwrap();
+                    let (h, b) = split(&other).unwrap();
+                    assert_eq!(serde_json::from_slice::<Value>(h).unwrap(), header);
+                    assert_eq!(b, p)
+                }
+            }
+        }
+        assert!(split(&[0xff; 10]).is_err());
+    }
+    #[test]
+    fn retired_ack_requires_matching_request() {
+        let mut h = serde_json::json!({"v":1,"gen":1,"head":0,"prev":"00".repeat(32),"frames":[],"retired":true});
+        let b = pack(&h, &[], false).unwrap();
+        assert!(reply(&b, "retire").is_ok());
+        assert!(reply(&b, "head").is_err());
+        h["retired"] = false.into();
+        assert!(reply(&pack(&h, &[], false).unwrap(), "retire").is_err());
+    }
+    #[test]
+    fn independent_mailbox_corpus() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../contracts/hosted/mailbox.json")).unwrap();
+        for case in fixture["requests"].as_array().unwrap() {
+            let bytes = hex::decode(case["hex"].as_str().unwrap()).unwrap();
+            let (json, opaque) = split(&bytes).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(json).unwrap(),
+                case["header"]
+            );
+            assert_eq!(case["route"] == "/v1/send", !opaque.is_empty());
+            assert!(opaque.len() <= 16384);
+            assert!(case["header"]["index"].as_u64().unwrap() < 24);
+        }
+    }
+}

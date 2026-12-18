@@ -1,0 +1,117 @@
+#![forbid(unsafe_code)]
+//! Bounded, deterministic, in-memory engine probe. No host persistence.
+//! cargo run -p formola-core --example corpus --release -- 100
+use formola_core::{Context, Error, State};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::time::Instant;
+
+const SEED: usize = 41;
+
+fn id(index: usize) -> String {
+    format!("{SEED:08x}-0000-4000-8000-{index:012x}")
+}
+
+fn create(s: &mut State, index: usize, hash: &mut Sha256) -> Result<(), Error> {
+    let issue = id(index * 8);
+    let label = (SEED + index) % 20;
+    let title = format!("{:<64}", format!("Issue {index:06}"));
+    let marker = if index.is_multiple_of(100) {
+        "rare41"
+    } else {
+        "common"
+    };
+    let first = format!("{marker}{}", "A".repeat(506));
+    let second = format!("{marker}{}", "B".repeat(506));
+    let change = if index.is_multiple_of(5) {
+        json!({"status": "done"})
+    } else {
+        json!({"labels":[format!("label{}",(label+1)%20)]})
+    };
+    let mut expected = Value::Null;
+    for (offset, value) in [
+        json!({"title":title,"body":first,"labels":[format!("label{label}")]}),
+        json!({"body":second}),
+        change,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut args =
+            json!({"op":id(index*8+1+offset),"issue":issue,"incarnation":s.incarnation()});
+        let method = if offset == 0 {
+            args["fields"] = value;
+            "issue.create"
+        } else {
+            args["patch"] = value;
+            args["expected"] = expected;
+            "issue.update"
+        };
+        args.sort_all_objects();
+        hash.update(args.to_string().as_bytes());
+        hash.update(b"\n");
+        let context = Context::local(&id(index * 8 + 4 + offset), 100);
+        let result = s.apply(&context, method, &args)?;
+        expected = result["revision"].clone();
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Error> {
+    let size = match std::env::args().nth(1).as_deref() {
+        None | Some("100") => 100,
+        Some("10000") => 10_000,
+        Some("100000") => 100_000,
+        _ => std::process::exit(2),
+    };
+    let mut state = State::new(&id(1), "Core", &id(2), &id(3), &id(4))?;
+    let mut hash = Sha256::new();
+    let setup = Instant::now();
+    for i in 1..=size {
+        create(&mut state, i, &mut hash)?;
+    }
+    let elapsed = setup.elapsed().as_micros();
+    assert_eq!(state.head(), 3 * size as u64);
+    let context = Context::local("", 0);
+    let counts = state.query(&context, "issue.count", &json!({"showDone":true}))?;
+    assert_eq!(counts["counts"]["total"], size);
+    assert_eq!(counts["counts"]["open"], size - size / 5);
+    assert_eq!(
+        state.query(
+            &context,
+            "issue.count",
+            &json!({"showDone":true,"text":"rare41"})
+        )?["counts"]["total"],
+        size / 100
+    );
+    println!(
+        "seed={SEED} size={size} input_sha256={} setup_us={elapsed}",
+        hex::encode(hash.finalize())
+    );
+    for (name, method, args) in [
+        ("get", "issue.get", json!({"issue":id(8)})),
+        ("filter", "issue.list", json!({"label":"label3"})),
+        ("history", "issue.history", json!({"issue":id(8)})),
+        (
+            "rare",
+            "issue.list",
+            json!({"showDone":true,"text":"rare41"}),
+        ),
+        ("common", "issue.list", json!({"text":"common"})),
+        ("miss", "issue.list", json!({"text":"absent"})),
+    ] {
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let start = Instant::now();
+            let page = state.query(&context, method, &args)?;
+            std::hint::black_box(page);
+            times.push(start.elapsed().as_micros());
+        }
+        times.sort_unstable();
+        println!(
+            "probe={name} iterations=20 p50_us={} p95_us={} max_us={}",
+            times[9], times[18], times[19]
+        );
+    }
+    Ok(())
+}

@@ -1,0 +1,14 @@
+{
+  "mcp": {
+    "servers": {
+      "formola": {
+        "type": "local",
+        "command": ["/absolute/verified/formola", "assistant", "--stdio"],
+        "protocol": "legacy",
+        "pool": false,
+        "codemode": false,
+        "timeout": {"startup": 5000, "catalog": 5000, "execution": 5000}
+      }
+    }
+  }
+}

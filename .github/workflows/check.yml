@@ -5,20 +5,134 @@ on:
     branches: [main]
   schedule:
     - cron: '11 3 * * 1'
+    - cron: '11 3 * * 0,2-6'
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  CARGO_BUILD_JOBS: 4
+  CF_SEND_TELEMETRY: 'false'
+  CARGO_TERM_COLOR: never
 jobs:
   contracts:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.choose.outputs.matrix }}
+      selected: ${{ steps.choose.outputs.selected }}
+      run: ${{ steps.choose.outputs.run }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: python3 -m pip install --user jsonschema==4.26.0
+          fetch-depth: 0
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/env"
+          echo "$RUNNER_TEMP/env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/env/bin/python" -m pip install jsonschema==4.26.0
       - run: python3 tools/check.py
+      - run: python3 tools/audit.py
+      - id: choose
+        env:
+          ADVISORY_ONLY: ${{ github.event.schedule == '11 3 * * 0,2-6' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: python3 tools/selection.py
       - name: Prove a broken contract fails
         run: |
           if python3 tools/check.py --break-contract 2>failure; then exit 1; fi
           grep -F 'ValueError: valid case 0 rejected' failure
+      - if: github.event_name == 'schedule' || contains(steps.choose.outputs.matrix, '"rust"') || contains(steps.choose.outputs.matrix, '"services"') || contains(steps.choose.outputs.matrix, '"web"')
+        run: bash tools/dependencies.sh
+  checks:
+    needs: contracts
+    if: needs.contracts.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.contracts.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      LANES: ${{ needs.contracts.outputs.selected }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - if: matrix.group == 'web' || matrix.group == 'services' || (matrix.group == 'rust' && contains(env.LANES, 'powers'))
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Restore dependency downloads only
+        id: downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.npm/_cacache
+          key: deps-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-${{ matrix.group }}-${{ hashFiles('Cargo.lock', '**/package-lock.json', 'tools/lane.py') }}
+          restore-keys: |
+            deps-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-${{ matrix.group }}-
+      - name: Prepare Python tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/env"
+          echo "$RUNNER_TEMP/env/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/env/bin/python" -m pip install jsonschema==4.26.0 psutil==7.2.2
+      - if: matrix.group == 'rust' && contains(env.LANES, 'powers')
+        run: python3 -m pip install -r contracts/extensions/probes/python-3.12.txt
+      - if: matrix.group != 'services' || contains(env.LANES, 'relay')
+        run: |
+          rustup show active-toolchain
+          rustc -Vv
+          cargo -V
+      - if: matrix.group == 'web' || (matrix.group == 'services' && contains(env.LANES, 'relay'))
+        run: |
+          rustup target add wasm32-unknown-unknown
+          bash tools/install-bindgen.sh
+      - if: matrix.group == 'web'
+        run: echo "CHROMIUM_PATH=$(command -v google-chrome)" >> "$GITHUB_ENV"
+      - name: Report build environment
+        run: |
+          echo "$ImageOS $ImageVersion"
+          python3 --version
+          if command -v npm; then node --version && npm --version; fi
+          if [ "$RUNNER_OS" = macOS ]; then swift --version && xcodebuild -version; fi
+      - name: Run selected systems checks
+        env:
+          CACHE_MATCH: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || steps.downloads.outputs.cache-hit == 'false' && 'partial' || 'miss' }}
+          GROUP: ${{ matrix.group }}
+        run: python3 tools/lane.py "$GROUP" --lanes "$LANES"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: evidence-${{ matrix.group }}-${{ github.run_attempt }}
+          path: .local/evidence/*.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+      - if: github.event_name == 'push' && ((matrix.group == 'rust' && contains(env.LANES, 'native')) || (matrix.group == 'services' && contains(env.LANES, 'relay')))
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: unsigned-linux-${{ matrix.group }}-${{ github.run_attempt }}
+          path: .local/artifacts/*.tar.gz
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
+  required:
+    if: always()
+    needs: [contracts, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - if: needs.contracts.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: evidence-*-${{ github.run_attempt }}
+          path: reports
+      - env:
+          CONTRACTS: ${{ needs.contracts.result }}
+          LANES: ${{ needs.contracts.outputs.selected }}
+          RESULT: ${{ needs.checks.result }}
+        run: python3 tools/required.py

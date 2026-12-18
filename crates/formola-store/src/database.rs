@@ -1,0 +1,491 @@
+//! All statement execution and host storage policy lives on the native side.
+use super::*;
+use formola_core::StorageRow;
+use rusqlite::{OpenFlags, limits::Limit, params};
+use sha2::{Digest, Sha256};
+use std::fs::{self, File, OpenOptions};
+use std::path::PathBuf;
+
+const BASE: &str = include_str!("../migrations/001.sql");
+const EXTENSIONS: &str = include_str!("../migrations/002.sql");
+const APPLICATION: i64 = 1179603533;
+const VERSION: i64 = 2;
+const MAX_STATE: usize = 256 * 1024 * 1024;
+
+pub(crate) fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn local_directory(path: &Path) -> Result<PathBuf> {
+    let dir = parent(path).canonicalize()?;
+    if dir.components().any(|c| {
+        let name = c.as_os_str().to_string_lossy().to_lowercase();
+        matches!(
+            name.as_str(),
+            "dropbox"
+                | "onedrive"
+                | "icloud drive"
+                | "google drive"
+                | "mobile documents"
+                | "nextcloud"
+                | "syncthing"
+        ) || name.starts_with("onedrive - ")
+    }) {
+        return Err(Error::denied());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = dir.metadata()?;
+        if meta.mode() & 0o022 != 0 {
+            return Err(Error::denied());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let kind = mounts
+            .lines()
+            .filter_map(|line| {
+                let (before, after) = line.split_once(" - ")?;
+                let mount = before
+                    .split_ascii_whitespace()
+                    .nth(4)?
+                    .replace("\\040", " ");
+                dir.starts_with(&mount)
+                    .then_some((mount.len(), after.split_ascii_whitespace().next()?))
+            })
+            .max_by_key(|x| x.0)
+            .ok_or_else(Error::denied)?
+            .1;
+        if !matches!(
+            kind,
+            "ext2"
+                | "ext3"
+                | "ext4"
+                | "xfs"
+                | "btrfs"
+                | "overlay"
+                | "tmpfs"
+                | "zfs"
+                | "f2fs"
+                | "bcachefs"
+        ) {
+            return Err(Error::denied());
+        }
+    }
+    Ok(dir)
+}
+
+pub(crate) fn lease(path: &Path, exclusive: bool, purpose: &str) -> Result<File> {
+    let dir = local_directory(path)?;
+    let mut name = path.file_name().ok_or_else(Error::invalid)?.to_owned();
+    name.push(purpose);
+    let lease = dir.join(name);
+    if lease.is_symlink() {
+        return Err(Error::denied());
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let f = opts.open(&lease)?;
+    if !f.metadata()?.is_file() {
+        return Err(Error::denied());
+    }
+    let acquired = if exclusive {
+        f.try_lock()
+    } else {
+        f.try_lock_shared()
+    };
+    acquired.map_err(|_| Error::new("busy"))?;
+    Ok(f)
+}
+
+pub(crate) fn anchor(path: &Path) -> Result<Vec<u8>> {
+    anchor_for(path, path)
+}
+
+pub(crate) fn anchor_for(path: &Path, source: &Path) -> Result<Vec<u8>> {
+    let meta = source.symlink_metadata()?;
+    if !meta.file_type().is_file() {
+        return Err(Error::denied());
+    }
+    let mut hash = Sha256::new();
+    hash.update(
+        parent(path)
+            .canonicalize()?
+            .join(path.file_name().ok_or_else(Error::invalid)?)
+            .as_os_str()
+            .as_encoded_bytes(),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.mode() & 0o077 != 0 || meta.nlink() != 1 {
+            return Err(Error::denied());
+        }
+        hash.update(meta.ino().to_be_bytes());
+    }
+    Ok(hash.finalize().to_vec())
+}
+
+pub(crate) fn open(path: &Path, writable: bool) -> Result<Connection> {
+    let mode = if writable {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(
+        path,
+        mode | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    db.busy_timeout(Duration::from_millis(250))?;
+    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 129 * 1024 * 1024)?;
+    db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
+    db.execute_batch(
+        "PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;PRAGMA recursive_triggers=ON;",
+    )?;
+    if writable {
+        // Never convert an unrelated or future database on open.
+        if path.metadata()?.len() == 0 {
+            db.execute_batch("PRAGMA journal_mode=WAL;")?;
+        }
+        db.execute_batch("PRAGMA synchronous=FULL;")?;
+        let configured:bool=db.query_row("SELECT journal_mode='wal' AND synchronous=2 AND foreign_keys=1 FROM pragma_journal_mode,pragma_synchronous,pragma_foreign_keys",[],|r|r.get(0))?;
+        if !configured {
+            return Err(Error::incompatible());
+        }
+    }
+    Ok(db)
+}
+
+fn shape(db: &Connection) -> Result<Vec<u8>> {
+    let mut stmt =
+        db.prepare("SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type,name")?;
+    let mut rows = stmt.query([])?;
+    let mut hash = Sha256::new();
+    while let Some(row) = rows.next()? {
+        let sql: String = row.get(0)?;
+        hash.update(sql.as_bytes());
+        hash.update([0]);
+    }
+    Ok(hash.finalize().to_vec())
+}
+
+fn schema(conn: &Connection, v: i64) -> Result<()> {
+    conn.execute_batch(BASE)?;
+    if v == VERSION {
+        conn.execute_batch(EXTENSIONS)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn inspect(db: &Connection) -> Result<i64> {
+    let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    let app: i64 = db.pragma_query_value(None, "application_id", |r| r.get(0))?;
+    if app != APPLICATION || !matches!(version, 1 | VERSION) {
+        return Err(Error::incompatible());
+    }
+    let model = Connection::open_in_memory()?;
+    schema(&model, version)?;
+    let observed = shape(db)?;
+    if observed != shape(&model)? {
+        return Err(Error::incompatible());
+    }
+    let (reader, writer, objects): (i64, i64, Vec<u8>) = db.query_row(
+        "SELECT reader,writer,objects FROM metadata WHERE id=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if reader != version || writer != version || objects != observed {
+        return Err(Error::incompatible());
+    }
+    Ok(version)
+}
+
+pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    if inspect(&tx)? != 1 {
+        return Err(Error::incompatible());
+    }
+    tx.execute_batch(EXTENSIONS)?;
+    tx.execute("UPDATE metadata SET objects=? WHERE id=1", [shape(&tx)?])?;
+    inspect(&tx)?;
+    integrity(&tx)?;
+    commit(tx)
+}
+
+pub(crate) fn init(
+    conn: &mut Connection,
+    s: &State,
+    location: &[u8],
+    version: i64,
+    sealed: Option<&[u8]>,
+) -> Result<()> {
+    s.validate()?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    schema(&tx, version)?;
+    tx.execute("INSERT INTO metadata(id,workspace,incarnation,person,device,anchor,reader,writer,head,generation,objects)
+       VALUES(1,?1,?2,?3,?4,?5,?6,?6,?7,0,?8)",params![s.workspace(),s.incarnation(),s.person(),s.device(),location,version,s.head(),shape(&tx)?])?;
+    write(&tx, s, true)?;
+    if let Some(blob) = sealed {
+        tx.execute("INSERT INTO sync_record VALUES(1,1,?)", [blob])?;
+    }
+    commit(tx)
+}
+
+pub(crate) fn commit(tx: rusqlite::Transaction<'_>) -> Result<()> {
+    tx.commit().map_err(|e| {
+        let mut mapped = Error::from(e);
+        mapped.unknown = mapped.code() == "storage";
+        mapped
+    })
+}
+
+pub(crate) struct Identity {
+    pub(crate) workspace: String,
+    pub(crate) incarnation: String,
+    pub(crate) person: String,
+    pub(crate) device: String,
+    pub(crate) anchor: Vec<u8>,
+    pub(crate) schema_version: i64,
+    pub(crate) floor: continuity::Floor,
+}
+
+impl Identity {
+    pub(crate) fn read(
+        db: &Connection,
+        expected: &str,
+        location: Vec<u8>,
+        path: &Path,
+    ) -> Result<Self> {
+        if inspect(db)? != VERSION {
+            return Err(Error::incompatible());
+        }
+        let (workspace, incarnation, person, device, stored): (
+            String,
+            String,
+            String,
+            String,
+            Vec<u8>,
+        ) = db.query_row(
+            "SELECT workspace,incarnation,person,device,anchor FROM metadata WHERE id=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )?;
+        if expected != workspace || location != stored {
+            return Err(Error::denied());
+        }
+        let schema_version = db.pragma_query_value(None, "schema_version", |r| r.get(0))?;
+        let floor = continuity::Floor::new(path, &location, &workspace, &incarnation);
+        Ok(Self {
+            floor,
+            workspace,
+            incarnation,
+            person,
+            device,
+            anchor: location,
+            schema_version,
+        })
+    }
+
+    pub(crate) fn check(&self, db: &Connection) -> Result<u64> {
+        // First operation after BEGIN. In WAL mode a commit can advance the floor
+        // while an earlier reader is still using its original SQLite snapshot.
+        // Capture the minimum before the first SELECT, never after it. Immediate
+        // transactions already exclude a writer advancing past their snapshot.
+        self.check_at(db, self.floor.minimum()?)
+    }
+
+    pub(super) fn check_at(&self, db: &Connection, minimum: u64) -> Result<u64> {
+        let mut stmt=db.prepare_cached("SELECT generation FROM metadata, pragma_user_version,pragma_schema_version,pragma_application_id
+            WHERE metadata.id=1 AND workspace=?1 AND incarnation=?2 AND person=?3 AND device=?4
+            AND anchor=?5 AND reader=?6 AND writer=?6 AND user_version=?6 AND schema_version=?7 AND application_id=?8")?;
+        let generation = stmt
+            .query_row(
+                params![
+                    self.workspace,
+                    self.incarnation,
+                    self.person,
+                    self.device,
+                    self.anchor,
+                    VERSION,
+                    self.schema_version,
+                    APPLICATION
+                ],
+                |r| r.get(0),
+            )
+            .map_err(|e| {
+                if matches!(e, rusqlite::Error::QueryReturnedNoRows) {
+                    Error::incompatible()
+                } else {
+                    e.into()
+                }
+            })?;
+        if generation < minimum {
+            return Err(Error::denied());
+        }
+        Ok(generation)
+    }
+}
+
+fn checksum(kind: &str, id: &str, bytes: &[u8]) -> Vec<u8> {
+    let mut hash = Sha256::new();
+    hash.update(kind.as_bytes());
+    hash.update([0]);
+    hash.update(id.as_bytes());
+    hash.update([0]);
+    hash.update(bytes);
+    hash.finalize().to_vec()
+}
+
+pub(crate) fn load(db: &Connection) -> Result<State> {
+    let mut stmt =
+        db.prepare_cached("SELECT kind,id,payload,checksum FROM records ORDER BY kind,id")?;
+    let mut data = stmt.query([])?;
+    let mut rows = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = data.next()? {
+        let kind: String = row.get(0)?;
+        let id: String = row.get(1)?;
+        let data: Vec<u8> = row.get(2)?;
+        bytes = bytes.checked_add(data.len()).ok_or_else(Error::limit)?;
+        if bytes > MAX_STATE || rows.len() >= 2_000_000 {
+            return Err(Error::limit());
+        }
+        if row.get::<_, Vec<u8>>(3)? != checksum(&kind, &id, &data) {
+            return Err(Error::storage());
+        }
+        rows.push(StorageRow { kind, id, data });
+    }
+    let count = rows.len();
+    let s = State::hydrate(rows).map_err(|_| Error::storage())?;
+    let matches:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?)",
+      params![s.workspace(),s.incarnation(),s.person(),s.device(),s.head(),count,bytes],|r|r.get(0))?;
+    if !matches {
+        return Err(Error::storage());
+    }
+    Ok(s)
+}
+
+fn index(db: &Connection, s: &State, id: &str) -> Result<()> {
+    let issue = s.indexed_issue(id)?;
+    db.prepare_cached("INSERT INTO issues VALUES(?,?,?,?,?,?,?,?,?)")?
+        .execute(params![
+            id,
+            issue.key,
+            issue.sequence,
+            issue.live,
+            issue.status,
+            issue.priority,
+            issue.assignee,
+            issue.cycle,
+            issue.parent
+        ])?;
+    for label in issue.labels {
+        db.prepare_cached("INSERT INTO labels VALUES(?,?)")?
+            .execute(params![id, label])?;
+    }
+    Ok(())
+}
+
+pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
+    let rows = if rebuild {
+        db.execute_batch("DELETE FROM records; DELETE FROM issues; DELETE FROM totals;")?;
+        s.snapshot()?
+    } else {
+        s.delta()?
+    };
+    let mut upsert=db.prepare_cached("INSERT INTO records(kind,id,payload,checksum) VALUES (?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,checksum=excluded.checksum")?;
+    for row in rows {
+        if row.kind == "issue" {
+            db.prepare_cached("DELETE FROM issues WHERE id=?")?
+                .execute([&row.id])?;
+            if !row.data.is_empty() {
+                index(db, s, &row.id)?;
+            }
+        }
+        if row.data.is_empty() {
+            db.prepare_cached("DELETE FROM records WHERE kind=? AND id=?")?
+                .execute(params![row.kind, row.id])?;
+        } else {
+            let digest = checksum(&row.kind, &row.id, &row.data);
+            upsert.execute(params![row.kind, row.id, row.data, digest])?;
+        }
+    }
+    db.prepare_cached("UPDATE metadata SET head=?,generation=generation+1 WHERE id=1")?
+        .execute([s.head()])?;
+    Ok(())
+}
+
+pub(crate) fn rebuild(db: &Connection, state: &State) -> Result<()> {
+    db.execute_batch("DELETE FROM totals; DELETE FROM labels; DELETE FROM issues;")?;
+    let mut ids = db.prepare("SELECT id FROM records WHERE kind='issue' ORDER BY id")?;
+    let mut rows = ids.query([])?;
+    while let Some(row) = rows.next()? {
+        index(db, state, &row.get::<_, String>(0)?)?;
+    }
+    integrity(db)
+}
+
+pub(crate) fn integrity(db: &Connection) -> Result<()> {
+    let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if ok != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(Error::storage());
+    }
+    let state = load(db)?;
+    let mut counts = std::collections::BTreeMap::new();
+    let mut issue_count = 0;
+    let mut label_count = 0;
+    let mut stmt = db.prepare(
+        "SELECT id,human_key,seq,live,status,priority,assignee,cycle,parent FROM issues",
+    )?;
+    let mut data = stmt.query([])?;
+    while let Some(row) = data.next()? {
+        issue_count += 1;
+        let id: String = row.get(0)?;
+        let core = state.indexed_issue(&id).map_err(|_| Error::storage())?;
+        if row.get::<_, String>(1)? != core.key
+            || row.get::<_, u64>(2)? != core.sequence
+            || row.get::<_, bool>(3)? != core.live
+            || row.get::<_, String>(4)? != core.status
+            || row.get::<_, String>(5)? != core.priority
+            || row.get::<_, Option<String>>(6)?.as_deref() != core.assignee
+            || row.get::<_, Option<i64>>(7)? != core.cycle
+            || row.get::<_, Option<String>>(8)?.as_deref() != core.parent
+        {
+            return Err(Error::storage());
+        }
+        if core.live {
+            *counts.entry(core.status.to_owned()).or_insert(0u64) += 1;
+        }
+        for label in core.labels {
+            label_count += 1;
+            if !db
+                .prepare_cached("SELECT 1 FROM labels WHERE issue=? AND label=?")?
+                .exists(params![id, label])?
+            {
+                return Err(Error::storage());
+            }
+        }
+    }
+    let mismatch:bool=db.query_row("SELECT (SELECT count(*) FROM records WHERE kind='issue')!=? OR (SELECT count(*) FROM labels)!=? OR (SELECT count(*) FROM totals)!=?",params![issue_count,label_count,counts.len()],|r|r.get(0))?;
+    if mismatch {
+        return Err(Error::storage());
+    }
+    for (status, count) in counts {
+        if !db
+            .prepare_cached("SELECT 1 FROM totals WHERE status=? AND n=?")?
+            .exists(params![status, count])?
+        {
+            return Err(Error::storage());
+        }
+    }
+    Ok(())
+}

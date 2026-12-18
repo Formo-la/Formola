@@ -1,0 +1,493 @@
+#![forbid(unsafe_code)]
+//! Local, durable Formola workspaces. Open one handle per thread.
+//!
+//! Use only in a trusted local process with a private, approved data directory.
+//! Inputs contain no caller identities, paths or device-supplied roles.
+//! The returned receipt of a successful write follows the SQLite commit.
+//!
+//! ```
+//! use formola_store::Workspace;
+//! use serde_json::json;
+//! let dir = tempfile::tempdir()?;
+//! let mut db = Workspace::create(&dir.path().join("local.db"), "Core")?;
+//! let result = db.query("issue.list", &json!({}), &|| false)?;
+//! assert_eq!(result["items"], json!([]));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+
+mod continuity;
+mod database;
+mod grants;
+mod sync;
+#[cfg(test)]
+mod tests;
+mod transfer;
+
+use database as sql;
+pub use formola_core::METHODS;
+use formola_core::{Context, State, is_write, valid_id};
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// Sanitized failure at the local boundary. No database diagnostics or paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Error {
+    code: &'static str,
+    unknown: bool,
+}
+impl Error {
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+    /// When true, reconcile by operation ID before trying any further write.
+    pub fn unknown(&self) -> bool {
+        self.unknown
+    }
+    fn new(code: &'static str) -> Self {
+        Self {
+            code,
+            unknown: false,
+        }
+    }
+    fn denied() -> Self {
+        Self::new("denied")
+    }
+    fn storage() -> Self {
+        Self::new("storage")
+    }
+    fn invalid() -> Self {
+        Self::new("invalid")
+    }
+    fn incompatible() -> Self {
+        Self::new("incompatible")
+    }
+    fn limit() -> Self {
+        Self::new("limit")
+    }
+    fn stale() -> Self {
+        Self::new("stale")
+    }
+}
+impl From<formola_core::Error> for Error {
+    fn from(e: formola_core::Error) -> Self {
+        Self::new(e.code())
+    }
+}
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::*;
+        match e.sqlite_error_code() {
+            Some(DatabaseBusy | DatabaseLocked) => Self::new("busy"),
+            Some(ReadOnly) => Self::new("read_only"),
+            Some(TooBig) => Self::limit(),
+            _ => Self::storage(),
+        }
+    }
+}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        use std::io::ErrorKind::*;
+        match e.kind() {
+            NotFound => Self::new("absent"),
+            AlreadyExists => Self::new("conflict"),
+            PermissionDenied => Self::denied(),
+            _ => Self::storage(),
+        }
+    }
+}
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.code)
+    }
+}
+impl std::error::Error for Error {}
+
+fn random() -> String {
+    Uuid::new_v4().to_string()
+}
+fn clock() -> Result<u64> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::new("unavailable"))?
+        .as_secs())
+}
+fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
+    if cancel() {
+        Err(Error::new("cancelled"))
+    } else {
+        Ok(())
+    }
+}
+
+/// A writer and reader handle. The cache is disposable. Every call verifies
+/// its transaction's durable generation, including reads after a competing write.
+pub struct Workspace {
+    conn: Connection,
+    _lease: File,
+    identity: sql::Identity,
+    path: PathBuf,
+    name: String,
+    prefix: String,
+    cache: Option<(u64, State)>,
+    data_version: u64,
+    suspect: bool,
+    initial_retention_review: bool,
+}
+
+impl Workspace {
+    /// Create a local workspace in a new file in a private existing directory.
+    pub fn create(path: &Path, name: &str) -> Result<Self> {
+        Self::install(
+            path,
+            State::new(&random(), name, &random(), &random(), &random())?,
+            None,
+        )
+    }
+
+    /// Create an isolated synthetic Core workspace only on explicit request.
+    pub fn sample(path: &Path) -> Result<Self> {
+        Self::install(
+            path,
+            State::sample(&random(), &random(), &random(), &random())?,
+            None,
+        )
+    }
+
+    fn install(path: &Path, state: State, sealed: Option<&[u8]>) -> Result<Self> {
+        state.validate()?;
+        let guard = sql::lease(path, true, ".lease")?;
+        if path.try_exists()? {
+            return Err(Error::new("conflict"));
+        }
+        // Build in the same directory, checkpoint and close before the no-clobber link.
+        let staged = tempfile::NamedTempFile::new_in(sql::parent(path))?;
+        let mut conn = sql::open(staged.path(), true)?;
+        let location = sql::anchor_for(path, staged.path())?;
+        sql::init(&mut conn, &state, &location, 2, sealed)?;
+        sql::integrity(&conn)?;
+        transfer::finish(conn)?;
+        staged.as_file().sync_all()?;
+        continuity::Floor::new(path, &location, state.workspace(), state.incarnation())
+            .create(1)?;
+        staged
+            .persist_noclobber(path)
+            .map_err(|e| Error::from(e.error))?;
+        transfer::flush_dir(path)?;
+        drop(guard);
+        Self::open(path, state.workspace())
+    }
+
+    /// Open an installed workspace. Refuses copied databases and unsupported schemas.
+    pub fn open(path: &Path, expected: &str) -> Result<Self> {
+        if !valid_id(expected) {
+            return Err(Error::invalid());
+        }
+        let lease = sql::lease(path, false, ".lease")?;
+        let location = sql::anchor(path)?;
+        let mut conn = sql::open(path, true)?;
+        // Discover the candidate binding separately. Recheck all its fields
+        // and the installation floor in the actual read transaction below.
+        let identity = sql::Identity::read(&conn, expected, location, &path.canonicalize()?)?;
+        let tx = conn.transaction()?;
+        let generation = identity.check(&tx)?;
+        let state = sql::load(&tx)?;
+        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        tx.commit()?;
+        let initial_retention_review = state.maintenance_summary(clock()?)["retentionDue"] != "0";
+        identity.floor.publish(generation)?;
+        Ok(Self {
+            conn,
+            _lease: lease,
+            identity,
+            path: path.canonicalize()?,
+            name: state.name().into(),
+            prefix: state.prefix().into(),
+            cache: Some((generation, state)),
+            data_version,
+            suspect: false,
+            initial_retention_review,
+        })
+    }
+
+    pub fn workspace(&self) -> &str {
+        &self.identity.workspace
+    }
+    pub fn person(&self) -> &str {
+        &self.identity.person
+    }
+    pub fn device(&self) -> &str {
+        &self.identity.device
+    }
+    pub fn incarnation(&self) -> &str {
+        &self.identity.incarnation
+    }
+    /// Name at the last successful read or write. Re-query settings for the latest.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    pub fn capabilities(&mut self) -> Result<Value> {
+        self.inspect_state(|s|{
+            let rights=if s.is_owner(){json!(["read","write","owner"])}else{json!(["read","write"])};
+            Ok(json!({"workspace":s.workspace(),"incarnation":s.incarnation(),"changeCursor":s.cursor(),
+                "operations":METHODS,"rights":rights,"person":s.person(),"device":s.device()}))
+        })
+    }
+
+    pub fn can_delegate(&mut self) -> Result<bool> {
+        Ok(self.inspect_state(|s| Ok(s.can_delegate()))?
+            && !self.conn.prepare("SELECT 1 FROM sync_record")?.exists([])?)
+    }
+
+    /// On startup, request elapsed-time proof before collecting eligible
+    /// tombstones. A true value alone never authorizes a purge.
+    pub fn retention_review_on_open(&self) -> bool {
+        self.initial_retention_review
+    }
+
+    /// Local-only report for an explicit export, enrollment or maintenance review.
+    pub fn maintenance(&mut self) -> Result<Value> {
+        let mut status = self.inspect_state(|s| Ok(s.maintenance_summary(clock()?)))?;
+        status["databaseBytes"] = json!(self.path.metadata()?.len().to_string());
+        let mut wal = self.path.as_os_str().to_owned();
+        wal.push("-wal");
+        let size = match std::fs::metadata(wal) {
+            Ok(meta) => meta.len(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e.into()),
+        };
+        status["walBytes"] = json!(size.to_string());
+        status["pending"] = json!(self.sync_pending()?.to_string());
+        Ok(status)
+    }
+
+    fn check_file(&self) -> Result<()> {
+        if self.suspect {
+            return Err(Error::storage());
+        }
+        self.check_anchor()
+    }
+
+    fn check_anchor(&self) -> Result<()> {
+        if sql::anchor(&self.path)? != self.identity.anchor {
+            return Err(Error::denied());
+        }
+        Ok(())
+    }
+
+    fn inspect_state<T>(&mut self, read: impl FnOnce(&State) -> Result<T>) -> Result<T> {
+        self.check_file()?;
+        let tx = self.conn.transaction()?;
+        let generation = self.identity.check(&tx)?;
+        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        if data_version != self.data_version
+            || self.cache.as_ref().is_none_or(|(g, _)| *g != generation)
+        {
+            self.cache = Some((generation, sql::load(&tx)?));
+            self.data_version = data_version;
+        }
+        tx.commit()?;
+        let (_, s) = self.cache.as_ref().ok_or_else(Error::storage)?;
+        self.name = s.name().to_owned();
+        read(s)
+    }
+
+    /// Read a consistent snapshot. `cancel` must be a nonblocking cancellation
+    /// and deadline check only. It must never reenter the database.
+    pub fn query(&mut self, method: &str, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+        if is_write(method) {
+            return Err(Error::invalid());
+        }
+        check_cancel(cancel)?;
+        let c = Context::local(&random(), clock()?);
+        let mut value = self.inspect_state(|s| Ok(s.query(&c, method, p)?))?;
+        if method == "operation.get" {
+            value["durability"] = json!("local");
+        }
+        check_cancel(cancel)?;
+        Ok(value)
+    }
+
+    /// Inspect a durable local receipt. A missing receipt alone does not prove
+    /// that another writer has stopped.
+    pub fn receipt(&mut self, op: &str) -> Result<Value> {
+        self.query("operation.get", &json!({"op":op}), &|| false)
+    }
+
+    pub fn changes(&mut self, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+        self.query("changes.list", p, cancel)
+    }
+
+    /// Execute one trusted local-v2 request. No external effects are dispatched.
+    pub fn call(&mut self, method: &str, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+        if is_write(method) {
+            self.execute(method, p, cancel)
+        } else {
+            self.query(method, p, cancel)
+        }
+    }
+
+    /// Perform one conditional local command. Supply a nonblocking flag or
+    /// clock check, never an I/O callback. Reconcile an unknown outcome by op.
+    pub fn execute(&mut self, method: &str, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+        self.write(method, p, cancel, Source::Local)
+    }
+
+    /// For the trusted adapter after verifying repository evidence.
+    pub fn call_github(
+        &mut self,
+        method: &str,
+        p: &Value,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        self.write(method, p, cancel, Source::Github)
+    }
+
+    fn write(
+        &mut self,
+        method: &str,
+        p: &Value,
+        cancel: &dyn Fn() -> bool,
+        source: Source<'_>,
+    ) -> Result<Value> {
+        if !is_write(method) {
+            return Err(Error::invalid());
+        }
+        check_cancel(cancel)?;
+        self.check_file()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let generation = self.identity.check(&tx)?;
+        check_cancel(cancel)?;
+        let data_version = tx.pragma_query_value(None, "data_version", |r| r.get(0))?;
+        let mut s = match self.cache.take() {
+            Some((g, s)) if g == generation && data_version == self.data_version => s,
+            _ => sql::load(&tx)?,
+        };
+        self.data_version = data_version;
+        let (revision, now) = (random(), clock()?);
+        let ctx = match source {
+            Source::Local => Context::local(&revision, now),
+            Source::Github => Context::github(&revision, now),
+            Source::Grant(g) if g.command => Context::command(&revision, now),
+            Source::Grant(_) => Context::delegated(&revision, now),
+        };
+        let delegated = if let Source::Grant(g) = source {
+            if !s.can_delegate() || tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
+                return Err(Error::denied());
+            }
+            match g.prepare(&tx, &s, method, p)? {
+                grants::Prepared::Retry(receipt) => {
+                    check_cancel(cancel)?;
+                    self.cache = Some((generation, s));
+                    return Ok(receipt);
+                }
+                grants::Prepared::Submit(mapped) => Some(mapped),
+            }
+        } else {
+            None
+        };
+        let command = delegated.as_ref().unwrap_or(p);
+        let head = s.head();
+        let mut receipt = s.apply(&ctx, method, command)?;
+        let generation = if s.head() != head {
+            sql::write(&tx, &s, false)?;
+            sync::enqueue(&tx, &s, command)?;
+            generation.checked_add(1).ok_or_else(Error::limit)?
+        } else {
+            generation
+        };
+        receipt["durability"] = json!("local");
+        if let Source::Grant(g) = source {
+            g.record(&tx, &s, method, p, &mut receipt)?;
+        }
+        check_cancel(cancel)?;
+        sql::commit(tx)?;
+        self.identity.floor.publish(generation)?;
+        self.name = s.name().into();
+        self.cache = Some((generation, s));
+        Ok(receipt)
+    }
+
+    /// Discard only the rebuildable issue, label and count indexes. A
+    /// damaged authoritative row prevents any repair from committing.
+    pub fn rebuild_projections(&mut self) -> Result<()> {
+        self.check_anchor()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        self.identity.check(&tx)?;
+        let state = sql::load(&tx)?;
+        sql::rebuild(&tx, &state)?;
+        sql::commit(tx)?;
+        self.suspect = false;
+        self.cache = None;
+        Ok(())
+    }
+
+    pub fn verify(&mut self) -> Result<()> {
+        self.check_file()?;
+        let tx = self.conn.transaction()?;
+        self.identity.check(&tx)?;
+        sql::inspect(&tx)?;
+        if let Err(e) = sql::integrity(&tx) {
+            self.suspect = e.code() == "storage";
+            return Err(e);
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Run after independent continuous-clock confirmation. Never expire
+    /// encrypted or unsent data on a local clock.
+    pub fn purge(&mut self, trusted_now: u64) -> Result<usize> {
+        if trusted_now > clock()? {
+            return Err(Error::denied());
+        }
+        self.check_file()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let generation = self.identity.check(&tx)?;
+        if tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
+            return Err(Error::denied());
+        }
+        let mut s = sql::load(&tx)?;
+        let n = s.purge(trusted_now)?;
+        if n > 0 {
+            sql::write(&tx, &s, true)?;
+        }
+        sql::commit(tx)?;
+        if n > 0 {
+            self.identity.floor.publish(generation + 1)?;
+        }
+        Ok(n)
+    }
+
+    /// Request a nonblocking WAL checkpoint. Returns (busy, total pages, checkpointed).
+    pub fn checkpoint(&self) -> Result<(bool, i64, i64)> {
+        self.check_file()?;
+        Ok(self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Local,
+    Github,
+    Grant(grants::Grant<'a>),
+}

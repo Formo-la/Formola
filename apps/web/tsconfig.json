@@ -1,0 +1,51 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2024",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "strict": true,
+    "exactOptionalPropertyTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": [
+      "node"
+    ],
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "floatingEffect": "error",
+          "duplicatePackage": "error",
+          "missingEffectContext": "error",
+          "promiseInEffectSuccess": "error"
+        },
+        "overrides": [
+          {
+            "include": [
+              "test/**/*.test.ts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "unstableApiUsage": "suggestion",
+                "floatingEffect": "error",
+                "duplicatePackage": "error",
+                "missingEffectContext": "error",
+                "promiseInEffectSuccess": "error"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

@@ -1,0 +1,308 @@
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import init, { Engine, fault } from "../gen/formola_web.js";
+import { faultCodes, integrity } from "../gen/version";
+import {
+  classify,
+  deadline,
+  decode,
+  failure,
+  type HostError,
+  noLogs,
+  Platform,
+  platform,
+  type Reply,
+  type Result,
+  reply,
+  setup,
+  strict,
+  uuid,
+  workspaceLimit,
+} from "./boundary";
+import { execute, list, Projection, type Workspace, waitForChange } from "./database";
+
+export { schemaDigest } from "../gen/version";
+export type { Fault, Reply, Request, Result } from "./boundary";
+export type { Workspace } from "./database";
+
+const services = Layer.merge(platform, noLogs);
+type Task<A> = Effect.Effect<A, HostError, Platform>;
+type Preview = { mode: "read_only"; result: Reply; output: Uint8Array };
+type Storage = { persistent: boolean; usage?: number; quota?: number };
+type NewWorkspace = { name: string } | { sample: true } | { input: Uint8Array };
+type Slot = {
+  workspace: string;
+  incarnation: string;
+  person: string;
+  device: string;
+  suffix: string;
+};
+
+export interface Client {
+  list(
+    after?: string,
+    signal?: AbortSignal,
+  ): Promise<Result<{ items: Workspace[]; next: string | null }>>;
+  create(input: { name: string }, signal?: AbortSignal): Promise<Result<Workspace>>;
+  sample(signal?: AbortSignal): Promise<Result<Workspace>>;
+  importWorkspace(input: Uint8Array, signal?: AbortSignal): Promise<Result<Workspace>>;
+  preview(input: Uint8Array, request: Uint8Array, signal?: AbortSignal): Promise<Result<Preview>>;
+  request(workspace: string, input: Uint8Array, signal?: AbortSignal): Promise<Result<Reply>>;
+  exportWorkspace(workspace: string, signal?: AbortSignal): Promise<Result<Uint8Array>>;
+  storage(signal?: AbortSignal): Promise<Result<Storage>>;
+  requestPersistence(signal?: AbortSignal): Promise<Result<boolean>>;
+  nextChange(signal: AbortSignal): Promise<Result<void>>;
+  close(): void;
+}
+
+const clock = () => BigInt(Math.floor(Date.now() / 1000));
+
+function allocate(crypto: Crypto): Slot {
+  return {
+    workspace: crypto.randomUUID(),
+    incarnation: crypto.randomUUID(),
+    person: crypto.randomUUID(),
+    device: crypto.randomUUID(),
+    suffix: crypto.randomUUID().replaceAll("-", "").slice(0, 12).toUpperCase(),
+  };
+}
+function createEngine(slot: Slot, spec: NewWorkspace) {
+  const { workspace, incarnation, person, device, suffix } = slot;
+  if ("input" in spec)
+    return Engine.import_jsonl(spec.input, workspace, person, device, incarnation, suffix, clock());
+  if ("sample" in spec) return Engine.sample(workspace, person, device, incarnation);
+  return Engine.create(workspace, spec.name, person, device, incarnation);
+}
+
+function copy(source: Uint8Array): Effect.Effect<Uint8Array, HostError> {
+  if (!(source instanceof Uint8Array) || !source.length) return Effect.fail(failure("invalid"));
+  if (source.length > workspaceLimit) return Effect.fail(failure("limit"));
+  return Effect.succeed(new Uint8Array(source));
+}
+
+function response(raw: string, id: string) {
+  return Effect.gen(function* () {
+    const value: unknown = yield* Effect.sync(() => JSON.parse(raw));
+    const decoded = yield* Schema.decodeUnknownEffect(reply)(value, {
+      onExcessProperty: "ignore",
+    }).pipe(Effect.mapError(() => failure("internal", true)));
+    if (decoded.id !== id) return yield* failure("internal", true);
+    return decoded;
+  });
+}
+
+const preview = (source: Uint8Array, request: Uint8Array) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const input = yield* copy(source);
+      const { bytes, envelope } = yield* decode(request);
+      const { crypto } = yield* Platform;
+      const slot = allocate(crypto);
+      const foreign = <A>(run: () => A) =>
+        Effect.try({
+          try: run,
+          catch: (reason) => {
+            if (typeof reason === "string" && faultCodes.has(reason)) return failure(reason);
+            throw reason;
+          },
+        });
+      const engine = yield* Effect.acquireRelease(
+        foreign(() => createEngine(slot, { input })),
+        (handle) => Effect.sync(() => handle.free()),
+      );
+      const raw = yield* foreign(() => engine.inspect(bytes, clock()));
+      const result = yield* response(raw, envelope.id);
+      const output = yield* foreign(() => engine.export_jsonl());
+      return { mode: "read_only" as const, result, output };
+    }),
+  );
+
+const storage = Effect.gen(function* () {
+  const { storage } = yield* Platform;
+  if (!storage) return yield* failure("unavailable");
+  const persistent = yield* Effect.tryPromise({
+    try: () => storage.persisted(),
+    catch: () => failure("unavailable"),
+  });
+  const estimate = yield* Effect.tryPromise({
+    try: () => storage.estimate(),
+    catch: () => failure("unavailable"),
+  });
+  return { persistent, ...estimate };
+});
+const requestPersistence = Effect.gen(function* () {
+  const { storage } = yield* Platform;
+  if (!storage) return yield* failure("unavailable");
+  return yield* Effect.tryPromise({
+    try: () => storage.persist(),
+    catch: () => failure("unavailable"),
+  });
+});
+
+// No retained Effect services. Each host request owns its own layer scope and
+// signal. The only durable authority is the IndexedDB transaction.
+async function run<A>(
+  task: Task<A>,
+  signal: AbortSignal | undefined,
+  oneShot = true,
+): Promise<Result<A>> {
+  const scoped = Effect.provide(task, services);
+  const work = oneShot ? deadline(scoped, 30_000) : scoped;
+  const exit = await Effect.runPromiseExit(work, signal ? { signal } : {});
+  // JS can abort in the same delivery turn in which a callback wins an
+  // Effect race. Never acknowledge a write back to a disposed consumer.
+  if (signal?.aborted && Exit.isSuccess(exit))
+    return classify(Exit.fail(failure("cancelled", true)));
+  return classify(exit);
+}
+
+const client = (): Client => {
+  const cache = new Projection();
+  const lifetime = new AbortController();
+  let busy = false;
+  let listening = false;
+  const invoke = async <A>(task: Task<A>, signal?: AbortSignal): Promise<Result<A>> => {
+    if (busy) return run(Effect.fail(failure("busy")), signal);
+    const both = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
+    busy = true;
+    try {
+      const result = await run(task, both);
+      if (!result.ok && result.error.recovery !== "export_free_space") {
+        // The code and unknown outcome are the only inputs to this trusted
+        // binding. Reuse the Rust protocol's full recovery vocabulary.
+        const detail = JSON.parse(fault(result.error.code, result.error.outcome === "unknown"));
+        return { ok: false, error: detail };
+      }
+      return result;
+    } finally {
+      busy = false;
+    }
+  };
+  const install = (spec: Effect.Effect<NewWorkspace, HostError>, signal?: AbortSignal) =>
+    invoke(
+      Effect.gen(function* () {
+        const source = yield* spec;
+        const { crypto } = yield* Platform;
+        const slot = allocate(crypto);
+        return yield* execute({
+          workspace: slot.workspace,
+          token: crypto.randomUUID(),
+          until: performance.now() + 30_000,
+          cache,
+          create: { incarnation: slot.incarnation, make: () => createEngine(slot, source) },
+          decide: (_, meta) => meta,
+        });
+      }),
+      signal,
+    );
+  return {
+    list: (after, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          if (after !== undefined) yield* strict(uuid, after);
+          return yield* list(performance.now() + 5000, after);
+        }),
+        signal,
+      ),
+    create: (value, signal) => install(strict(setup, value), signal),
+    sample: (signal) => install(Effect.succeed({ sample: true }), signal),
+    importWorkspace: (source, signal) =>
+      install(copy(source).pipe(Effect.map((input) => ({ input }))), signal),
+    preview: (source, input, signal) => invoke(preview(source, input), signal),
+    request: (workspace, source, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          const start = performance.now();
+          yield* strict(uuid, workspace);
+          const { bytes, envelope } = yield* decode(source);
+          const ms = envelope.timeoutMs ?? 5000;
+          const { crypto } = yield* Platform;
+          const raw = yield* deadline(
+            execute({
+              workspace,
+              token: crypto.randomUUID(),
+              until: start + ms,
+              cache,
+              decide: (engine) => engine.execute(bytes, crypto.randomUUID(), clock()),
+            }),
+            ms,
+          );
+          return yield* response(raw, envelope.id);
+        }),
+        signal,
+      ),
+    exportWorkspace: (workspace, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          yield* strict(uuid, workspace);
+          const { crypto } = yield* Platform;
+          return yield* execute({
+            workspace,
+            token: crypto.randomUUID(),
+            until: performance.now() + 30_000,
+            cache,
+            decide: (engine) => engine.export_jsonl(),
+          });
+        }),
+        signal,
+      ),
+    storage: (signal) => invoke(storage, signal),
+    requestPersistence: (signal) => invoke(requestPersistence, signal),
+    nextChange: async (signal) => {
+      if (listening) return run(Effect.fail(failure("busy")), signal);
+      listening = true;
+      try {
+        return await run(waitForChange, AbortSignal.any([signal, lifetime.signal]), false);
+      } finally {
+        listening = false;
+      }
+    },
+    close: () => {
+      lifetime.abort();
+      cache.close();
+    },
+  };
+};
+
+// Serialize initialization across clients in the same JavaScript realm. A
+// failed attempt never leaves a rejected promise cached for subsequent calls.
+let loading: Promise<unknown> | undefined;
+function initialize(signal: AbortSignal) {
+  loading ??= fetch(new URL("./formola_web_bg.wasm", import.meta.url), {
+    integrity,
+    credentials: "omit",
+    referrerPolicy: "no-referrer",
+    redirect: "error",
+    signal,
+  })
+    .then((response) => {
+      if (!response.ok) throw failure("unavailable");
+      return init({ module_or_path: response });
+    })
+    .catch((reason) => {
+      loading = undefined;
+      throw reason;
+    });
+  return loading;
+}
+export function openClient(signal?: AbortSignal): Promise<Result<Client>> {
+  return run(
+    Effect.tryPromise({
+      try: initialize,
+      catch: () => failure("unavailable"),
+    }).pipe(Effect.map(client)),
+    signal,
+  );
+}
+
+// Pure syntax only. Never start a command, network lookup or grant here.
+// The host must clear the fragment before loading other application code.
+export function parsePrivateLink(input: string) {
+  const base = "https://app.formo.la/open#";
+  if (typeof input !== "string" || !input.startsWith(base) || input.length !== base.length + 73)
+    return undefined;
+  const [workspace, issue] = input.slice(base.length).split("/");
+  return Schema.is(uuid)(workspace) && Schema.is(uuid)(issue) ? { workspace, issue } : undefined;
+}

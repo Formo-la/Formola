@@ -1,0 +1,471 @@
+//! Cross-package boundary exercises with disposable workspaces. Never contact a live relay.
+use super::*;
+use formola_store::Workspace;
+use serde_json::{Value, json};
+use std::{
+    net::{TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::{Duration, Instant},
+};
+fn guard() -> Box<dyn Protector> {
+    Box::new(MemoryProtector::default())
+}
+fn new(w: &mut Workspace, title: &str) -> Result<String> {
+    let issue = id();
+    w.call(
+        "issue.create",
+        &json!({"incarnation":w.incarnation(),"op":id(),"issue":issue,"fields":{"title":title}}),
+        &|| false,
+    )?;
+    Ok(issue)
+}
+fn get(w: &mut Workspace, issue: &str) -> Result<Value> {
+    Ok(w.query("issue.get", &json!({"issue":issue}), &|| false)?)
+}
+fn edit(w: &mut Workspace, issue: &str, title: &str) -> Result<()> {
+    let item = get(w, issue)?;
+    w.call("issue.update",&json!({"incarnation":w.incarnation(),"op":id(),"issue":issue,"expected":item["revision"],"patch":{"title":title}}),&||false)?;
+    Ok(())
+}
+fn confirm(
+    d: &mut Device,
+    w: &Workspace,
+    handle: &str,
+    relay: &Relay,
+) -> Result<(Admission, Joiner)> {
+    let mut owner = d.invite(w, None, "Guest")?;
+    let mut left = d.mailbox(w, relay, &mut owner)?;
+    let mut guest = Pairing::join(&owner.code(), relay, None)?;
+    let mut right = guest.mailbox_join(relay, handle)?;
+    assert_eq!(left.receive(relay), Err(Error::Waiting));
+    right.send(relay, &guest.exchange(&[])?)?;
+    let message = left.receive(relay)?;
+    left.send(relay, &owner.exchange(&message)?)?;
+    let message = right.receive(relay)?;
+    right.send(relay, &guest.exchange(&message)?)?;
+    let message = left.receive(relay)?;
+    left.send(relay, &owner.exchange(&message)?)?;
+    guest.exchange(&right.receive(relay)?)?;
+    owner.confirm(&guest.compare()?.words)?;
+    guest.confirm(&owner.compare()?.words)?;
+    left.send(relay, &owner.exchange(&[])?)?;
+    let message = right.receive(relay)?;
+    right.send(relay, &guest.exchange(&message)?)?;
+    owner.exchange(&left.receive(relay)?)?;
+    Ok((owner.admission()?, guest.finish()?))
+}
+#[test]
+fn enrollment_kit_and_rollback_guard() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local.db");
+    let mut w = Workspace::create(&path, "Synthetic")?;
+    let relay = Relay::loopback(1234);
+    let (prepare, kit) = Enrollment::prepare(&w, &relay, None, 10)?;
+    let issue = new(&mut w, "changed after preparation")?;
+    assert!(prepare.confirm(&mut w, &kit.export()?, guard()).is_err());
+    assert_eq!(w.sync_record()?.0, 0);
+    let (prepare, kit) = Enrollment::prepare(&w, &relay, None, 11)?;
+    let mut d = prepare.confirm(&mut w, &kit.export()?, guard())?;
+    let (v, before) = w.sync_record()?;
+    assert!(!before.windows(9).any(|w| w == b"Synthetic"));
+    let mut r = d.load(&w)?;
+    assert!(r.destination(&Relay::loopback(1235)).is_err());
+    assert!(Device::resume(&w, guard()).is_err());
+    edit(&mut w, &issue, "remains local")?;
+    let queue = w.sync_outbox()?;
+    assert_eq!(queue.len(), 1);
+    r.reserve(&queue)?;
+    d.flush(&mut w, &r)?;
+    let after = w.sync_record()?;
+    assert_eq!(after.0, v + 1);
+    let mut d = Device::resume(&w, d.into_protector())?;
+    let resumed = d.load(&w)?;
+    assert!(resumed.pending.unwrap().frames == r.pending.unwrap().frames);
+    w.sync_cas(after.0, &before)?;
+    assert!(matches!(d.load(&w), Err(Error::Continuity)));
+    assert_eq!(get(&mut w, &issue)?["title"], "remains local");
+    Ok(())
+}
+
+struct Server {
+    child: Child,
+    db: PathBuf,
+    exe: PathBuf,
+}
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Server {
+    fn start(dir: &Path) -> (Self, Relay) {
+        let exe = PathBuf::from(
+            std::env::var_os("FORMOLA_SELF_HOST")
+                .expect("set FORMOLA_SELF_HOST to the freshly built local W9 binary"),
+        );
+        let db = dir.join("opaque.db");
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let child = Command::new(&exe)
+            .arg("serve")
+            .arg(&db)
+            .arg(addr.to_string())
+            .spawn()
+            .unwrap();
+        let server = Self { child, db, exe };
+        let start = Instant::now();
+        while TcpStream::connect(addr).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        (server, Relay::loopback(addr.port()))
+    }
+    fn ticket(&self, mode: &str, handle: &str) -> String {
+        let out = Command::new(&self.exe)
+            .arg(mode)
+            .arg(&self.db)
+            .arg(handle)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    }
+}
+fn current(d: &mut Device, w: &mut Workspace, relay: &Relay) -> Result<()> {
+    assert!(matches!(
+        d.sync(w, relay, 30, false, &|| false)?,
+        Outcome::Current { .. }
+    ));
+    Ok(())
+}
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn loopback_replication() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, mut relay) = Server::start(dir.path());
+    let mut a = Workspace::create(&dir.path().join("a.db"), "Private synthetic")?;
+    let issue = new(&mut a, "Synthetic checkpoint text")?;
+    let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
+    owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
+    let mut owner = Device::resume(&a, owner.into_protector())?;
+    let count = std::cell::Cell::new(0);
+    let cancel = || {
+        count.set(count.get() + 1);
+        count.get() >= 2
+    };
+    assert_eq!(
+        owner.publish(&mut a, &relay, None, None, &cancel),
+        Err(Error::Cancelled)
+    );
+    let mut owner = Device::resume(&a, owner.into_protector())?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    let (mut guest, mut b) = join.install(&dir.path().join("b.db"), &relay, guard(), &|| false)?;
+    assert_eq!(get(&mut b, &issue)?["title"], "Synthetic checkpoint text");
+    edit(&mut a, &issue, "Owner candidate")?;
+    guest.pause(&mut b, true)?;
+    edit(&mut b, &issue, "Guest candidate")?;
+    assert_eq!(
+        guest.sync(&mut b, &relay, 20, false, &|| false),
+        Err(Error::Paused)
+    );
+    guest.pause(&mut b, false)?;
+    guest.sign_out(&mut b, &mut relay)?;
+    assert!(guest.status(&b, 22)?.unlinked);
+    assert_eq!(
+        guest.sync(&mut b, &relay, 22, true, &|| false),
+        Err(Error::Authentication)
+    );
+    guest.relink(&mut b, &relay)?;
+    // A colliding reservation cannot rewind the MLS application ratchet.
+    let mut r = guest.load(&b)?;
+    r.reserve(&b.sync_outbox()?)?;
+    guest.flush(&mut b, &r)?;
+    current(&mut owner, &mut a, &relay)?;
+    current(&mut guest, &mut b, &relay)?;
+    current(&mut owner, &mut a, &relay)?;
+    let left = get(&mut a, &issue)?;
+    let right = get(&mut b, &issue)?;
+    assert_eq!(left["observed"]["title"], right["observed"]["title"]);
+    assert_eq!(left["alternateCounts"]["title"], 1);
+    // Prepare a cut, then let the member consume its predecessor.
+    owner.prepare(&mut a, &relay, Change::Refresh, 25, false)?;
+    let issue2 = new(&mut b, "Indivisible upload")?;
+    let expected = get(&mut b, &issue2)?;
+    b.call("comment.create",&json!({"incarnation":b.incarnation(),"issue":issue2,"op":id(),"comment":id(),"body":"Grouped action","expected":expected["revision"]}),&||false)?;
+    // Lose the entire response. The relay accepted three frames in one append.
+    let mut r = guest.load(&b)?;
+    r.reserve(&b.sync_outbox()?)?;
+    guest.flush(&mut b, &r)?;
+    let frames = &r.pending.as_ref().unwrap().frames;
+    assert_eq!(frames.len(), 3);
+    let header = json!({"gen":r.at.r#gen,"head":r.at.head,"prev":hex::encode(r.at.prev)});
+    relay.send(&r.access, "append", header.clone(), frames, None)?;
+    relay.send(&r.access, "append", header.clone(), frames, None)?;
+    let mut bad = frames.clone();
+    bad[2].data[0] ^= 1;
+    assert!(relay.send(&r.access, "append", header, &bad, None).is_err());
+    let at = owner.head(&a)?;
+    let mut staged = owner.load(&a)?;
+    assert!(staged.receive(&bad, &[], 25).is_err());
+    assert!(staged.at == r.at);
+    assert_eq!(owner.head(&a)?, at);
+    assert_eq!(
+        owner.publish(&mut a, &relay, None, None, &|| false),
+        Err(Error::Conflict)
+    );
+    assert!(!owner.status(&a, 28)?.checkpoint_pending);
+    current(&mut owner, &mut a, &relay)?;
+    assert_eq!(get(&mut a, &issue2)?["title"], "Indivisible upload");
+    owner.prepare(&mut a, &relay, Change::Refresh, 40, false)?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    let mut guest = Device::resume(&b, guest.into_protector())?;
+    assert_eq!(
+        guest.sync(&mut b, &relay, 41, false, &|| false)?,
+        Outcome::Checkpoint { generation: 3 }
+    );
+    let pending = new(&mut b, "Queued across checkpoint")?;
+    assert_eq!(
+        guest.adopt(&mut b, &relay, 3, false, &|| false),
+        Err(Error::Review)
+    );
+    guest.adopt(&mut b, &relay, 3, true, &|| false)?;
+    assert_eq!(b.sync_pending()?, 1);
+    current(&mut guest, &mut b, &relay)?;
+    current(&mut owner, &mut a, &relay)?;
+    assert_eq!(get(&mut a, &pending)?["title"], "Queued across checkpoint");
+    assert!(b.sync_outbox()?.is_empty());
+    let ticket = server.ticket("recovery", &kit.handle());
+    let archive = kit.retrieve(&relay, 3, &ticket, &|| false)?;
+    let view = kit.inspect(&archive)?;
+    assert_eq!((view.generation, view.seconds), (3, 40));
+    let mut fork = view.fork(&dir.path().join("fork.db"))?;
+    assert_ne!(fork.workspace(), a.workspace());
+    assert!(fork.sync_record()?.1.is_empty());
+    assert_eq!(get(&mut fork, &issue2)?["title"], "Indivisible upload");
+    let mut replacement = owner
+        .prepare(&mut a, &relay, Change::Remove(b.device().into()), 45, true)?
+        .unwrap();
+    assert!(
+        owner
+            .publish(&mut a, &relay, None, Some(&kit.export()?), &|| false)
+            .is_err()
+    );
+    replacement.advance(&owner.publish(
+        &mut a,
+        &relay,
+        None,
+        Some(&replacement.export()?),
+        &|| false,
+    )?)?;
+    new(&mut b, "Pending after removal")?;
+    assert_eq!(
+        guest.sync(&mut b, &relay, 50, false, &|| false),
+        Err(Error::Revoked)
+    );
+    assert_eq!(b.sync_outbox()?.len(), 1);
+    let ticket = server.ticket("recovery", &kit.handle());
+    assert!(kit.retrieve(&relay, 4, &ticket, &|| false).is_err());
+    replacement.retrieve(&relay, 4, &ticket, &|| false)?;
+    assert!(replacement.inspect(&archive).is_err());
+    assert!(kit.inspect(&archive).is_ok());
+    for path in [&server.db, &server.db.with_extension("db-wal")] {
+        if let Ok(data) = std::fs::read(path) {
+            for word in [
+                "Synthetic checkpoint text",
+                "Guest candidate",
+                "Grouped action",
+                "Private synthetic",
+            ] {
+                assert!(!data.windows(word.len()).any(|w| w == word.as_bytes()))
+            }
+        }
+    }
+    owner.retire(&mut a, &relay)?;
+    assert!(owner.status(&a, 60)?.retired);
+    assert_eq!(
+        owner.sync(&mut a, &relay, 60, false, &|| false),
+        Err(Error::Revoked)
+    );
+    Ok(())
+}
+
+#[test]
+fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let mut w = Workspace::create(&root.path().join("owner.db"), "Synthetic")?;
+    let relay = Relay::loopback(42);
+    let registration = DeviceRegistration::fresh()?;
+    let slot = registration.slot();
+    let digest = registration.digest();
+    let handle = hex::encode(random::<32>()?);
+    let alias = hex::encode(random::<16>()?);
+    let (enroll, kit) = registration.prepare_hosted(&w, &relay, &handle, &alias, 100)?;
+    assert_eq!(enroll.handle(), handle);
+    let mut owner = enroll.confirm(&mut w, &kit.export()?, guard())?;
+    let state = owner.load(&w)?;
+    let member = &state.roster[0];
+    assert_eq!(hex::encode(member.slot), slot);
+    assert_eq!(hex::encode(member.digest), digest);
+    assert_eq!(hex::encode(member.alias), alias);
+    assert_eq!(hash(&state.access.bearer), member.digest);
+    let mut invitation = Pairing::invite(pairing::Offer {
+        scope: state.scope,
+        at: state.at,
+        slot: member.slot,
+        alias: member.alias,
+        person: id(),
+        name: "New person".into(),
+    })?;
+    let code = invitation.code();
+    assert_eq!(
+        Pairing::reference(&code)?,
+        hex::encode(invitation.mailbox())
+    );
+    let registration = DeviceRegistration::fresh()?;
+    let slot = registration.slot();
+    let digest = registration.digest();
+    let alias = hex::encode(random::<16>()?);
+    let mut join = registration.join_hosted(&code, &relay, &handle, &alias)?;
+    let reply = invitation.exchange(&join.exchange(&[])?)?;
+    let final_flight = join.exchange(&reply)?;
+    join.exchange(&invitation.exchange(&final_flight)?)?;
+    let comparison = join.compare()?;
+    assert_eq!(hex::encode(comparison.member_alias), alias);
+    invitation.confirm(&comparison.words)?;
+    join.confirm(&invitation.compare()?.words)?;
+    let flight = invitation.exchange(&[])?;
+    invitation.exchange(&join.exchange(&flight)?)?;
+    let approved = invitation.admission()?;
+    assert_eq!(hex::encode(approved.hello.slot), slot);
+    assert_eq!(hex::encode(approved.hello.digest), digest);
+    Ok(())
+}
+
+#[test]
+fn no_credential_before_compatible_discovery() -> Result<()> {
+    use std::io::{Read, Write};
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut relay = Relay::loopback(listener.local_addr().unwrap().port());
+    let peer = std::thread::spawn(move || {
+        let (mut sock, _) = listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") && data.len() < 4096 {
+            let mut b = [0];
+            sock.read_exact(&mut b).unwrap();
+            data.push(b[0]);
+        }
+        let raw = String::from_utf8(data).unwrap().to_lowercase();
+        assert!(raw.starts_with("post /v1/capabilities "));
+        for header in ["authorization:", "x-formola-session:", "x-formola-ticket:"] {
+            assert!(!raw.contains(header))
+        }
+        sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 6\r\nConnection: close\r\n\r\n\0\0\0\x02{}").unwrap();
+    });
+    let access = wire::Access::fresh(random()?)?;
+    relay.set_session(Some(hex::encode(random::<32>()?)));
+    assert!(matches!(
+        relay.send(
+            &access,
+            "head",
+            json!({"gen":1}),
+            &[],
+            Some(&hex::encode(random::<32>()?))
+        ),
+        Err(Error::Incompatible)
+    ));
+    peer.join().unwrap();
+    Ok(())
+}
+
+/// Fail *before* a protected write without changing its previous value.
+struct FailOne {
+    root: Box<dyn Protector>,
+    countdown: std::rc::Rc<std::cell::Cell<usize>>,
+}
+impl Protector for FailOne {
+    fn read(&self) -> Result<Option<zeroize::Zeroizing<Vec<u8>>>> {
+        self.root.read()
+    }
+    fn replace(&mut self, data: &[u8]) -> Result<()> {
+        let count = self.countdown.get();
+        self.countdown.set(count.saturating_sub(1));
+        if count == 1 {
+            return Err(Error::Storage);
+        }
+        self.root.replace(data)
+    }
+}
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, relay) = Server::start(dir.path());
+    let mut w = Workspace::create(&dir.path().join("a.db"), "Interruptions")?;
+    let (prepare, mut kit) = Enrollment::prepare(&w, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &prepare.handle());
+    let fail = std::rc::Rc::new(std::cell::Cell::new(0));
+    let vault = Box::new(FailOne {
+        root: guard(),
+        countdown: fail.clone(),
+    });
+    let mut owner = prepare.confirm(&mut w, &kit.export()?, vault)?;
+    // A lost publication acknowledgement must not require another ticket.
+    fail.set(1);
+    assert_eq!(
+        owner.publish(&mut w, &relay, Some(&ticket), None, &|| false),
+        Err(Error::Storage)
+    );
+    owner = Device::resume(&w, owner.into_protector())?;
+    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    // A reservation which never became durable cannot have transmitted anything.
+    new(&mut w, "One local edit")?;
+    fail.set(1);
+    assert_eq!(
+        owner.sync(&mut w, &relay, 12, false, &|| false),
+        Err(Error::Storage)
+    );
+    assert_eq!(owner.head(&w)?, (1, 0));
+    // Lose a verified append receipt at the local CAS, then reconcile the echo.
+    fail.set(2);
+    assert_eq!(
+        owner.sync(&mut w, &relay, 13, false, &|| false),
+        Err(Error::Storage)
+    );
+    assert_eq!(w.sync_pending()?, 1);
+    owner = Device::resume(&w, owner.into_protector())?;
+    current(&mut owner, &mut w, &relay)?;
+    assert_eq!(owner.head(&w)?, (1, 1));
+    assert_eq!(w.sync_pending()?, 0);
+    // A failed pending-Commit write is still local. No pause or membership change.
+    fail.set(1);
+    assert!(matches!(
+        owner.prepare(&mut w, &relay, Change::Refresh, 20, false),
+        Err(Error::Storage)
+    ));
+    assert!(!owner.status(&w, 20)?.checkpoint_pending);
+    owner.prepare(&mut w, &relay, Change::Refresh, 21, false)?;
+    // Fail after transition acceptance, after sealing, and after publication.
+    for _ in 0..3 {
+        fail.set(1);
+        assert_eq!(
+            owner.publish(&mut w, &relay, None, None, &|| false),
+            Err(Error::Storage)
+        );
+        owner = Device::resume(&w, owner.into_protector())?;
+        assert!(owner.status(&w, 22)?.checkpoint_pending);
+        assert_eq!(owner.status(&w, 22)?.published_generation, 1);
+    }
+    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    assert_eq!(kit.floor(), 2);
+    assert_eq!(owner.head(&w)?, (2, 0));
+    Ok(())
+}

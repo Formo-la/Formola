@@ -1,0 +1,237 @@
+# Browser systems adapter
+
+The browser calls the same [Rust core](../../crates/formola-core) and
+[local v2 protocol](../../contracts/local/v2) as the installed engine. This
+package exports a headless, account-free client. It owns local persistence.
+It has no rendering, sign-in, pairing, grant, publication or remote transport
+entry point. The browser is a separate origin-scoped store.
+
+## Build and verify
+
+Use the repository's locked Rust toolchain with `wasm32-unknown-unknown`,
+`wasm-bindgen-cli 0.2.130`, Python 3.11+, Node 24.22.3 and npm 11.19.1.
+Use a current Linux Chromium at `/usr/bin/chromium` or set `CHROMIUM_PATH`.
+Playwright Core does not install a browser.
+
+```sh
+# From the repository root
+cargo test --locked -p formola-web
+cd apps/web
+npm ci --ignore-scripts --no-audit --no-fund
+npm run check
+npm test
+npm run build
+```
+
+`npm run bindings` resolves the actual locked Cargo output from its artifact
+stream, invokes the version-matched generator and binds the protocol and Wasm
+hashes. `npm run types` alone checks existing bindings. The full check adds
+Biome, independent stock and Effect diagnostics, and two deliberately failing
+controls. `npm test` packages a synthetic document, starts only a loopback server
+and uses disposable Chromium profiles. It consumes the same vectors as the Rust
+test and a [native JSON Lines export](../../crates/formola-store/fixtures/core-v2.jsonl).
+Browser checks are in [test/browser.test.ts](test/browser.test.ts).
+
+## Embedding
+
+Load `dist/client.js` as an ES module with `dist/formola_web_bg.wasm` alongside
+it, served as `application/wasm`. Keep the public origin isolated and HTTPS.
+Use no third-party resources. Send `Referrer-Policy: no-referrer` and a restrictive
+same-origin CSP with only the necessary Wasm permission. Serve `NOTICE.txt` with
+the bundle. It contains notices from the Rust dependency closure used by this
+build, plus Effect's license and third-party notices. The bindings under `gen`
+are private implementation details. Types for the public exports are in
+[src/client.ts](src/client.ts).
+
+```js
+import { openClient, schemaDigest } from "./client.js"
+
+const opened = await openClient()
+if (opened.ok) {
+  const client = opened.value
+  try {
+    const created = await client.sample()
+    if (created.ok) {
+      const hello = new TextEncoder().encode(JSON.stringify({
+        v: 2, id: "h", method: "hello",
+        params: { workspace: created.value.workspace, maxMinor: 0, require: ["issue.list"] }
+      }))
+      const peer = await client.request(created.value.workspace, hello)
+      if (!peer.ok || peer.value.result.schema.sha256 !== schemaDigest) throw Error("Incompatible")
+      const packet = new TextEncoder().encode(JSON.stringify({
+        v: 2, id: "first", method: "issue.list", params: { status: "open" }
+      }))
+      const page = await client.request(created.value.workspace, packet)
+      // Consume page.value.result or page.error locally. Do not log packets.
+    }
+  } finally {
+    client.close()
+  }
+}
+```
+
+- `list(after?)` pages the registry in opaque workspace order. `create({ name })`
+  and `sample()` create isolated local workspaces. Use `hello` with that
+  workspace, `maxMinor: 0` and the required method names before proceeding.
+  The embedding client owns negotiation. Direct calls still validate every
+  request and grant no additional rights. Compare the returned schema digest with `schemaDigest`. Only negotiated
+  operations are available. Keep the supplied incarnation with the workspace.
+- `request(workspace, bytes, signal?)` takes a complete v2 UTF-8 request.
+  One command per client at once. Calls fail busy instead of queuing writes.
+  Use one fresh operation UUID per intent. Never silently regenerate it.
+  A write is confirmed only by a successful result containing the local
+  receipt. On `unknown`, preserve the draft, use `operation.get` for the same
+  operation and incarnation, and reconcile before another attempt. On stale,
+  reread and compare. Keep both versions available to the person.
+- `nextChange(signal)` waits for a single origin-wide refresh hint. It can
+  overlap one active command. Resubscribe after a hint, use `changes.list` with
+  the last confirmed cursor and refresh on foreground even if no hint arrived.
+  A notice carries no identifiers or data and cannot certify a commit. No idle
+  poll runs. Abort the signal to unsubscribe. `close()` aborts work and releases
+  the cached Wasm handle. Never rely on unloading a page to finish a command.
+- `storage()` returns persistence status and browser usage and quota estimates.
+  After disclosure, `requestPersistence()` can return false. Either way the
+  user or browser may remove all site data. Private sessions and eviction can
+  lose work. A missing workspace needs restore. Never recreate under the old ID.
+- `exportWorkspace(id)` returns a plaintext, portable JSON Lines v2 snapshot.
+  Explicitly warn before saving it. `importWorkspace(bytes)` validates the
+  entire transfer and creates a fresh workspace, identity, incarnation and
+  allocation namespace. Imported tombstones receive a fresh grace period.
+  Browser clocks cannot prove 30 continuous days across restarts. Expiry
+  remains pending on that uncertainty. When storage is blocked, `preview(bytes, packet)`
+  allows one read-only query and a new export without making a durable claim.
+  This adapter buffers a bounded transfer. It rejects files over 64 MiB,
+  workspaces over 100,000 internal records or 64 MiB of encoded row data,
+  and packets over 256 KiB. It cannot assure enough memory near those limits.
+- `parsePrivateLink(text)` accepts only the canonical opaque HTTPS link from
+  UX-04. The shell must capture and clear the fragment immediately, before
+  loading subresources. Do not log it. Resolve only through authorized local
+  reads. Give the same unavailable result for absent and inaccessible targets.
+  A link never starts a grant, pairing action or write.
+
+## Transaction boundary
+
+The Effect program validates bounded envelopes and supplies the platform
+through a Layer. One command-scoped runner observes the full Exit. The
+IndexedDB adapter acquires one connection and closes it on exit or version
+change. Writes, receipt checks, generation checks, allocator updates and
+ordered records use overlapping strict readwrite transactions. Only the
+IDB callback turn runs synchronous Rust and queues writes. Never insert
+unrelated awaited work there. Individual request success is provisional.
+Completion alone returns a candidate result. An abort drops the speculative
+Wasm projection. A newer format is refused, with no destructive fallback.
+
+The metadata generation is a cache token local to one successful commit.
+Cold reads hydrate ordered opaque Rust records in 128-row pages. Warm reads
+recheck the generation and physical row count in the same transaction.
+The browser trusts the private origin and the IndexedDB implementation to
+store individual values faithfully. It does not authenticate rows against
+a malicious same-origin script. A valid replacement of the same length can
+evade corruption checks. On suspect data stop writes and restore from a
+known-good export into a fresh workspace. One mutation persists the
+core's dirty rows and metadata together. Wasm executes synchronously in the
+calling JavaScript realm. Timers cannot preempt a running Wasm call. The
+adapter checks the deadline around the callback turn and treats a missing
+acknowledgment conservatively. Use a dedicated module worker for expensive
+work when integrating the visual host and verify actual responsiveness there.
+
+## Offline lifecycle
+
+The build emits a public-asset worker. To include an audited, self-contained
+host document, run `python3 tools/package.py --document PATH --out DIRECTORY`
+after building. Serve the resulting file `open` as HTML at the same relative
+route. Register `./worker.js` as a module with `updateViaCache: "none"`.
+The first successful load must be online. Wait for the service worker to
+be ready before advertising cached return. The test fixture is not an app.
+
+The worker installs only the exact public document when supplied, client,
+Wasm and notices with per-file SHA-256 integrity, omitted credentials and no
+redirects. No dynamic URL, query string or workspace data enters its cache.
+A failed update cannot replace an active worker. Normal activation waits for
+prior clients and then removes obsolete generations. A missing cached asset
+fails closed. Restore the matching public assets online on a clean worker
+update. Never clear IndexedDB as a cache repair. Browser-delivered code still
+depends on trust in its serving origin. Signed delivery, actual production
+headers, device keys, Safari, phones, visual behavior and enrollment remain
+separate gates.
+
+## Verify cost without a release claim
+
+After building the bindings, run `python3 tools/measure.py` on Linux with
+the repository lane's psutil dependency. The probe copies the source and
+generated type inputs into a temporary directory. It reuses the installed
+dependency root, measures the stock compiler twice, the Effect checker, two
+independent JS builds, one private deadline edit and one public signature
+edit with its consumer. It runs no other package and removes the temporary
+edits on exit. The 100 ms process-tree RSS samples count shared pages more
+than once and can miss transient peaks. `npm test` runs the integrated
+build separately and prints decoded and gzip sizes for each public file.
+Only the pinned test kit's instability notice is a suggestion in test files.
+Retain all four diagnostic errors in both compiler configurations.
+
+Directional observations on 2026-12-18 used Linux x86_64, four shared vCPUs,
+16 GiB cgroup memory, Chromium 156.0.8078.79 and a disposable profile.
+The isolated npm install took approximately 113 s and occupied 613 MiB
+including development tools. The production dependency tree contained
+only Effect 4.2.1. Stripping the initial Wasm's names and producer metadata
+reduced 980,317 raw bytes to 805,748 and gzip from 282,993 to 266,160.
+The build now uses both official generator switches, remaps repository and
+registry paths and prints the actual sizes after every build.
+
+The measured build with the reviewed native transfer fixture
+(`07b5a015…`) produced the following headless bytes. The JS column budget
+applies to both modules together. There were 134 lock entries including
+platform alternatives. No optional route or web font shipped.
+
+| File | Raw bytes | gzip bytes |
+| --- | ---: | ---: |
+| Client module | 121,970 | 41,314 |
+| Asset worker | 58,619 | 20,810 |
+| Wasm | 853,993 | 282,382 |
+| Notices | 45,869 | 4,545 |
+| Total | 1,080,451 | 349,051 |
+
+A loopback profile at 1280 × 800 used the test document and storage without
+persistence. The document was loaded before timing `openClient()` with
+`performance.now()`. Wasm fetch and initialization took 644 ms. Creating
+the eight-issue sample took 695 ms. Listing the seven open issues with
+limit 50 took 217 ms. After the worker was ready the server denied asset
+requests and Chromium was set offline. Reload through the first list
+response, including client creation and workspace discovery, took 1,550 ms.
+No public asset request reached the server in that interval. Twenty
+identical reads on the warm client had a 71.65 ms median. Chromium's
+`Performance.getMetrics` reported 3,724,360 bytes of JS heap used after
+closing the client. This excludes native browser storage, Wasm memory
+and the full tab and worker cost.
+
+The TypeScript probe used the existing generated bindings. All checks passed,
+including the two negative controls. The fixture edits existed only in a
+disposable copy. Memory is sampled aggregate process-tree RSS.
+
+| Operation | Seconds | Peak MiB |
+| --- | ---: | ---: |
+| Strict TypeScript | 8.836 | 180.6 |
+| Strict repeat | 9.937 | 177.6 |
+| Effect diagnostics | 20.404 | 188.8 |
+| Bundle to fresh output | 4.845 | 107.7 |
+| Identical bundle | 4.323 | 108.8 |
+| Private edit bundle | 3.185 | 108.2 |
+| Public edit with consumer, strict | 6.708 | 176.2 |
+| Public edit bundle | 2.805 | 103.6 |
+
+The eight Effect and real-browser tests took 91.36 s with one test worker.
+The integrated test command took 847.98 s including a Cargo lock wait and
+a release rebuild. These overlapped other work, so this cannot serve as a
+clean-build baseline. The immediately repeated integrated package took
+23.298 s including a 0.99 s Cargo no-op. The client and Wasm digests matched
+the tested assets on repeat. Profile generation and shared-runner scheduling
+before setting any ceiling. Combined diagnostics exceeded 12 s.
+
+The cached probe exceeded the proposed 600 ms target. Keep the channel
+unqualified. The build and browser shared a busy VM with other compilation
+jobs, so repeat on the designated idle references before attribution.
+The baseline is a single shared-host measurement. Full initial route costs
+still require the production document, visual assets and responsive host.
+Retain the separate [budget and reference methodology](../../docs/genesis/budgets.md)
+for idle and active browser deltas, cold profiles, warm launches, interaction
+latency, supported devices and release approval.

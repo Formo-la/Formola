@@ -1,0 +1,261 @@
+// Run after all three staging builds. Every outbound subrequest has an in-memory fixture.
+import assert from "node:assert/strict"
+import { createHash,randomBytes } from "node:crypto"
+import { readFileSync, readdirSync } from "node:fs"
+import { resolve } from "node:path"
+import { setTimeout as sleep } from "node:timers/promises"
+import { Miniflare, Response as Result } from "miniflare"
+
+const sha = bytes => createHash("sha256").update(bytes).digest("hex")
+const secret = (n=32) => randomBytes(n).toString("hex")
+const proof = s => sha(Buffer.from(s,"hex"))
+const read = file => JSON.parse(readFileSync(file,"utf8"))
+const fixture=read(resolve(import.meta.dirname,"../../contracts/hosted/relay.json"))
+const services=resolve(import.meta.dirname,"..")
+const accounts="https://accounts.invalid", callback=accounts+"/v1/callback"
+const relay="https://relay.invalid",publish="https://publish.invalid",view="https://public.invalid"
+const operator=secret()
+const configVars={ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
+let revoked=0,providerAccount=123
+const reply=x=>Result.json(x)
+async function provider(req) {
+ const uri=new URL(req.url)
+ if(uri.origin==="https://github.com"){
+ if(uri.pathname==="/login/device/code")return reply({device_code:"test-code",user_code:"test",verification_uri:"https://github.com/login/device",interval:1,expires_in:300})
+ if(uri.pathname==="/login/oauth/access_token")return reply({scope:"",access_token:"only-synthetic"})
+ }
+ if(uri.origin==="https://api.github.com"){
+ if(uri.pathname==="/applications/synthetic/token"){
+ if(req.method==="DELETE"){revoked++;return new Result(null,{status:204})}
+ return reply({app:{client_id:"synthetic"},scopes:[],user:{id:providerAccount}})
+ }
+ if(uri.pathname==="/user")return reply({id:providerAccount})
+ }
+ throw new Error("outbound request refused")
+}
+function worker(service) {
+ const root=resolve(services,service,".cloudflare/output/v1/workers/default")
+ const config=read(resolve(root,"worker.config.json"))
+ const bundle=resolve(root,"bundle")
+ const modules={}
+ for(const filename of readdirSync(bundle,{recursive:true})){
+ if(filename.endsWith(".wasm"))modules[filename]={type:"wasm",contents:readFileSync(resolve(bundle,filename))}
+ if(filename.endsWith(".js"))modules[filename]={type:"esm",contents:readFileSync(resolve(bundle,filename),"utf8")}
+ }
+ config.manifest={modules,mainModule:config.manifest.mainModule}
+ for(const key of Object.keys(config.env))if(key in configVars)config.env[key]={type:"text",value:configVars[key]}
+ const dev={outboundService:{type:"fetcher",handler:provider}}
+ return {config,dev}
+}
+const workers=["accounts","relay","publication"].map(worker)
+const mf=new Miniflare({workers,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
+async function run(){
+ const clients=new Map()
+ for(const [i,origin] of [accounts,relay,publish,view].entries()){
+ clients.set(origin,await mf.getWorker(workers[Math.min(i,2)].config.name))
+ }
+ async function send(origin,path,payload,headers={},expected=200){
+ const client=clients.get(origin)
+ const init=payload===undefined?{headers}:{method:"POST",body:JSON.stringify(payload),headers:{"content-type":"application/json",...headers}}
+ const reply=await (origin===accounts?mf.dispatchFetch(origin+path,{...init,redirect:"manual"}):client.fetch(origin+path,{...init,redirect:"manual"}))
+ assert.equal(reply.status,expected,path)
+ if(reply.status===303)return reply
+ const value=await reply.json()
+ assert(!JSON.stringify(value).includes("only-synthetic"))
+ return value
+ }
+ const initiator=secret()
+ const originProof={"x-formola-initiator":initiator}
+ const {transaction}=await send(accounts,"/v1/device",{initiator:proof(initiator)})
+ await send(accounts,"/v1/poll",{transaction},{"x-formola-initiator":secret()},403)
+ await sleep(1150)
+ assert.deepEqual(await send(accounts,"/v1/poll",{transaction},originProof),{account:"123",revoked:true})
+ assert.equal(revoked,1)
+ await send(accounts,"/v1/confirm",{transaction,account:"124"},originProof,403)
+ const {session,account}=await send(accounts,"/v1/confirm",{transaction,account:"123"},originProof)
+ await send(accounts,"/v1/confirm",{transaction,account:"123"},originProof,403)
+ const headers={"x-formola-session":session}
+ const bearer=secret()
+ const slot=fixture.cases.activate.header.slot
+ const enrollment={op:secret(16),slot,digest:proof(bearer)}
+ const reservation=await send(accounts,"/v1/reserve",enrollment,headers)
+ assert.deepEqual(await send(accounts,"/v1/reserve",enrollment,headers),reservation)
+ await send(accounts,"/v1/reserve",{...enrollment,slot:secret(16)},headers,409)
+ const {handle}=reservation
+ const firstDay=Math.floor(Date.now()/86_400_000)
+ const generation=(auth=headers,expected=200)=>send(accounts,"/v1/recovery-info",{handle},auth,expected)
+ await generation(headers,403)
+ const {ticket}=await send(accounts,"/v1/initialize",{handle,confirmed:true},headers)
+ console.log("device confirmation, initiator binding, provider disposal and idempotent reservation passed")
+ const device={...headers,authorization:"Bearer "+bearer}
+ const binary={...device,"content-type":"application/octet-stream"}
+ const raw=(name)=>Buffer.from(fixture.cases[name].hex,"hex").toString("latin1").replace(fixture.cases.activate.header.handle,handle)
+ async function transfer(name,headers=binary,expected=fixture.expected[name]){
+ const body=Buffer.from(raw(name),"latin1")
+ const res=await clients.get(relay).fetch(relay+fixture.cases[name].route,{method:"POST",body,headers})
+ const data=Buffer.from(await res.arrayBuffer())
+ assert.equal(res.status,expected,name+" "+(res.ok?"":data.toString().slice(0,100)))
+ if(res.ok){
+ const end=4+data.readUInt32BE(0)
+ return {header:JSON.parse(data.subarray(4,end)),data:data.subarray(end)}
+ }
+ }
+ await transfer("activate",binary,403)
+ await transfer("activate",{...binary,"x-formola-ticket":ticket,authorization:"Bearer "+secret()},403)
+ const substituted=Buffer.from(raw("activate").replace(slot,secret(16)),"latin1")
+ const denied=await clients.get(relay).fetch(relay+"/v1/activate",{method:"POST",body:substituted,headers:{...binary,"x-formola-ticket":ticket}})
+ assert.equal(denied.status,403)
+ await denied.arrayBuffer()
+ await transfer("activate",{...binary,"x-formola-ticket":ticket})
+ await generation(headers,403)
+ for(const name of Object.keys(fixture.cases).slice(1))await transfer(name)
+ const a=await transfer("append")
+ const b=await transfer("read")
+ assert.deepEqual(a.header,b.header)
+ assert(Buffer.from(raw("append"),"latin1").subarray(-b.data.length).equals(b.data))
+ await transfer("read",{...binary,authorization:"Bearer "+secret()},403)
+ const found=await send(accounts,"/v1/discover",{},headers)
+ assert.equal(found.workspaces[0].handle,handle)
+ console.log("shared synthetic relay vectors, authorization, receipt, discovery and retry passed")
+ assert.deepEqual(await generation(),{gen:1})
+ await generation({},403)
+ await send(accounts,"/v1/recovery-info",{handle:secret()},headers,403)
+ // Exercise the signed-in member boundary with a second independent synthetic account.
+ providerAccount=456
+ const peerProof=secret(),peerInit={"x-formola-initiator":peerProof}
+ const peerTx=await send(accounts,"/v1/device",{initiator:proof(peerProof)})
+ await sleep(1150)
+ const proofBody={transaction:peerTx.transaction}
+ await send(accounts,"/v1/poll",proofBody,peerInit)
+ const guest=await send(accounts,"/v1/confirm",{...proofBody,account:"456"},peerInit)
+ providerAccount=123
+ const guestHeaders={"x-formola-session":guest.session}
+ assert.notEqual(guest.account,account)
+ await generation(guestHeaders,403)
+ const nextBearer=secret()
+ const nextSlot=secret(16)
+ const owner={slot,digest:proof(bearer),alias:reservation.alias}
+ const invitation={handle,owner:slot,recipient:guest.account,ref:secret()}
+ const grant=await send(accounts,"/v1/invite",invitation,device)
+ await send(accounts,"/v1/invite",{...invitation,ref:secret()},device,409)
+ const registration={ref:invitation.ref,slot:nextSlot,digest:proof(nextBearer)}
+ await send(accounts,"/v1/pair",registration,guestHeaders)
+ await send(accounts,"/v1/pair",registration,guestHeaders,403)
+ await send(accounts,"/v1/send",{ref:invitation.ref,seq:0,payload:"0102"},headers)
+ assert.equal((await send(accounts,"/v1/receive",{ref:invitation.ref},guestHeaders)).messages[0].payload,"0102")
+ const peer={slot:nextSlot,digest:proof(nextBearer),alias:grant.alias}
+ async function op(name,h,data=Buffer.alloc(0),other=false,expected=200){
+ const bytes=Buffer.from(JSON.stringify({v:1,handle,slot:other?nextSlot:slot,...h}))
+ const len=Buffer.alloc(4);len.writeUInt32BE(bytes.length)
+ const reqHeaders=other?{...binary,...guestHeaders,authorization:"Bearer "+nextBearer}:binary
+ const r=await clients.get(relay).fetch(relay+"/v1/"+name,{method:"POST",body:Buffer.concat([len,bytes,data]),headers:reqHeaders})
+ assert.equal(r.status,expected,name)
+ const raw=Buffer.from(await r.arrayBuffer())
+ if(r.ok)return JSON.parse(raw.subarray(4,4+raw.readUInt32BE(0)))
+ }
+ const example=Buffer.from(raw("stage"),"latin1")
+ for(const gen of [1,2]){
+ const cut=secret(16),{head,prev}=await op("head",{gen})
+ const base={gen,head,prev,cut}
+ await op("pause",base)
+ const commit=randomBytes(16)
+ const roster=gen===1?[owner,peer]:[owner]
+ await op("transition",{...base,roster,frames:[{id:cut,digest:sha(commit),size:16}]},commit)
+ await op("head",{gen},undefined,true,403)
+ const frames=[...fixture.cases.stage.header.frames]
+ let stage=example.subarray(example.readUInt32BE(0)+4)
+ if(gen===1){
+ const welcome=randomBytes(8)
+ frames.push({id:secret(16),kind:"welcome",size:8,digest:sha(welcome)})
+ stage=Buffer.concat([stage,welcome])
+ }
+ await op("stage",{gen:gen+1,cut,index:0,frames},stage)
+ assert.deepEqual(await generation(),{gen})
+ await op("publish",{gen:gen+1,cut,total:frames.length})
+ assert.deepEqual(await generation(),{gen:gen+1})
+ await generation(guestHeaders,403)
+ assert.equal((await op("transitions",{gen})).cut,cut)
+ if(gen===1){
+ const page=await op("checkpoint",{gen:2,index:0},undefined,true)
+ assert.equal(page.frames.at(-1).kind,"welcome")
+ await op("recovery",{gen:2,index:0},undefined,true,403)
+ assert.equal((await op("recovery",{gen:2,index:0,slot:secret(16)})).total,2)
+ }else await op("head",{gen:3},undefined,true,403)
+ await op("cleanup",{gen:gen+1})
+ }
+ // Seven authenticated owner lookups above, including both unpublished states.
+ if(Math.floor((Date.now()+120_000)/86_400_000)===firstDay){
+ for(let i=7;i<24;i++)assert.deepEqual(await generation(),{gen:3})
+ await generation(headers,429)
+ await generation(guestHeaders,403)
+ }
+ await send(accounts,"/v1/abort",{ref:invitation.ref},headers)
+ await send(accounts,"/v1/receive",{ref:invitation.ref},headers,403)
+ console.log("racing invite denial, mailbox, atomic add and removal, recovery filter and cut cleanup passed")
+ const policy=secret(16)
+ const fresh=(n=32)=>Math.floor(Date.now()/1000).toString(16).padStart(8,"0")+secret(n-4)
+ const projection={fields:{title:"Test",description:"<synthetic>"},ttl:1}
+ const copy=JSON.stringify(projection),ref=fresh()
+ async function authorize(action,copy,edition,op=fresh(16),id=ref){
+ const input={handle,op,action,edition,ref:id,projection:sha(copy)}
+ const {permit}=await send(relay,"/v1/permit",{...input,policy,slot},device)
+ return {...input,permit,copy}
+ }
+ const write=(body,expected)=>send(publish,"/v1/write",body,{},expected)
+ await send(relay,"/v1/policy",{handle,slot,revision:policy,expected:null,enabled:true,members:false},device)
+ const cmd=await authorize("create",copy,0)
+ await write({...cmd,copy:"{}"},400)
+ const created=await write(cmd)
+ const {link}=created
+ const url="/p/"+link
+ await write(cmd,403)
+ const status=await send(publish,"/v1/status",{op:cmd.op,ref})
+ assert.deepEqual(status.receipt,created)
+ assert.deepEqual(await write(await authorize("create",copy,0,cmd.op)),created)
+ assert.deepEqual((await send(view,url)).fields,projection.fields)
+ await send(view,url,undefined,headers,403)
+ await write(await authorize("update",JSON.stringify({fields:{title:"x",people:["x"]}}),1),400)
+ const updated=await write(await authorize("update",JSON.stringify({fields:{title:"Changed"}}),1))
+ assert.equal(updated.expires,created.expires)
+ assert.equal(updated.link,link)
+ await write(await authorize("update",copy,1),409)
+ const late=await authorize("update",copy,2)
+ await write(await authorize("withdraw","{}",2))
+ await write(late,409)
+ await send(view,url,undefined,{},404)
+ await write(await authorize("create",copy,0),409)
+ const badgeRef=fresh(),badge=JSON.stringify({count:12,observed:Math.floor(Date.now()/1000),seq:1})
+ const posted=await write(await authorize("badge",badge,0,fresh(16),badgeRef))
+ assert.equal((await send(view,"/p/"+posted.link)).fields.count,12)
+ await write(await authorize("badge",badge,1,fresh(16),badgeRef),409)
+ await send(view,"/v1/report",{link:posted.link,reason:"privacy"})
+ const opHeaders={"x-operator":operator}
+ const queue=await send(publish,"/v1/queue",{},opHeaders)
+ assert.equal(queue.reports[0].link,posted.link)
+ await send(publish,"/v1/moderate",{link:posted.link,action:"remove"},opHeaders)
+ await send(view,"/p/"+posted.link,undefined,{},404)
+ const pending=await authorize("create",copy,0,fresh(16),fresh())
+ await send(accounts,"/v1/signout",{},headers)
+ await generation(headers,403)
+ console.log("fresh owner generation pinning, staged and finalized cuts, member and signed-out denials passed")
+ await write(pending,403)
+ await transfer("read",binary,403)
+ console.log("publication allowlist, permits, editions, receipts, withdrawal, badges, abuse and session revocation passed")
+ const web=secret(), origin=configVars.APP_ORIGIN
+ const entry=await mf.dispatchFetch(accounts+"/v1/web",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({initiator:proof(web)})})
+ assert.equal(entry.status,200)
+ const cookie=entry.headers.get("set-cookie").split(";")[0]
+ const started=await entry.json()
+ assert.equal(new URL(started.url).searchParams.get("code_challenge_method"),"S256")
+ const endpoint="/v1/callback?state="+started.transaction+"&code=synthetic"
+ await send(accounts,endpoint,undefined,{},403)
+ const result=await send(accounts,endpoint,undefined,{cookie},303)
+ assert.equal(result.headers.get("location"),origin+"/")
+ await send(accounts,endpoint,undefined,{cookie},403)
+ const bound={"x-formola-initiator":web,origin}
+ const profile=await send(accounts,"/v1/poll",{transaction:started.transaction},bound)
+ assert.equal(profile.account,"123")
+ await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
+ console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
+}
+try {await run()} finally {await mf.dispose()}

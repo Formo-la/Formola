@@ -1,0 +1,662 @@
+//! Durable row and account-free transfer codecs shared by every storage host.
+//! Internal rows contain local identity and must never be sent as an export.
+use super::*;
+use serde::de::DeserializeOwned;
+
+impl Error {
+    /// Convert a failed streaming transfer sink without exposing host diagnostics.
+    pub fn storage_error() -> Self {
+        Error("storage")
+    }
+}
+
+/// A single opaque local row. Empty bytes mean deletion in a delta only.
+pub struct StorageRow {
+    pub kind: String,
+    pub id: String,
+    pub data: Vec<u8>,
+}
+
+impl StorageRow {
+    fn encoded<T: Serialize>(kind: &str, id: &str, record: Option<&T>) -> Result<Self> {
+        let data = match record {
+            Some(record) => serde_json::to_vec(record).map_err(|_| INVALID)?,
+            None => Vec::new(),
+        };
+        Ok(Self {
+            kind: kind.into(),
+            id: id.into(),
+            data,
+        })
+    }
+    fn decode<T: DeserializeOwned>(&self) -> Result<T> {
+        serde_json::from_slice(&self.data).map_err(|_| INVALID)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Local {
+    workspace: String,
+    name: String,
+    person: String,
+    device: String,
+    incarnation: String,
+    prefix: String,
+    issued: u64,
+    head: u64,
+    sample: bool,
+    settings: Record,
+    bindings: BTreeMap<String, (String, u64)>,
+    owner: String,
+    shared: bool,
+    ordinals: BTreeMap<u64, u64>,
+    #[serde(default)]
+    imported_policies: Vec<Value>,
+}
+
+/// Rebuildable indexes. They are never read as the authority for a command.
+#[derive(PartialEq, Eq)]
+pub struct IndexedIssue<'a> {
+    pub key: &'a str,
+    pub sequence: u64,
+    pub live: bool,
+    pub status: &'a str,
+    pub priority: &'a str,
+    pub assignee: Option<&'a str>,
+    pub cycle: Option<i64>,
+    pub parent: Option<&'a str>,
+    pub labels: Vec<&'a str>,
+}
+
+impl State {
+    pub fn indexed_issue(&self, id: &str) -> Result<IndexedIssue<'_>> {
+        let r = self.issues.get(id).ok_or(ABSENT)?;
+        Ok(IndexedIssue {
+            key: &r.key,
+            sequence: r.sequence,
+            live: r.live(),
+            status: r.value("status").as_str().ok_or(INVALID)?,
+            priority: r.value("priority").as_str().ok_or(INVALID)?,
+            assignee: r.value("assignee").as_str(),
+            cycle: r.value("cycle").as_i64(),
+            parent: r.value("placement")["parent"].as_str(),
+            labels: r
+                .value("labels")
+                .as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .map(|v| v.as_str().ok_or(INVALID))
+                .collect::<Result<_>>()?,
+        })
+    }
+
+    fn metadata(&self) -> Result<StorageRow> {
+        let local = Local {
+            workspace: self.workspace.clone(),
+            name: self.name.clone(),
+            person: self.person.clone(),
+            device: self.device.clone(),
+            incarnation: self.incarnation.clone(),
+            prefix: self.prefix.clone(),
+            issued: self.issued,
+            head: self.head,
+            sample: self.sample,
+            settings: self.settings.clone(),
+            bindings: self.bindings.clone(),
+            owner: self.owner.clone(),
+            shared: self.shared,
+            ordinals: self.ordinals.clone(),
+            imported_policies: self.imported_policies.clone(),
+        };
+        StorageRow::encoded("local", "0", Some(&local))
+    }
+
+    /// Capture a consistent state. Keep rows with their original metadata.
+    pub fn snapshot(&self) -> Result<Vec<StorageRow>> {
+        let mut rows = vec![self.metadata()?];
+        macro_rules! add {
+            ($kind:literal,$table:ident) => {
+                for (id, value) in &self.$table {
+                    rows.push(StorageRow::encoded($kind, id, Some(value))?);
+                }
+            };
+        }
+        add!("person", people);
+        add!("issue", issues);
+        add!("comment", comments);
+        add!("retired", retired);
+        add!("receipt", receipts);
+        add!("event", events);
+        for (index, value) in self.history.iter().enumerate() {
+            rows.push(StorageRow::encoded(
+                "history",
+                &format!("{index:020}"),
+                Some(value),
+            )?);
+        }
+        Ok(rows)
+    }
+
+    /// Install only immediately after one successful local mutation.
+    /// Use a fresh snapshot after maintenance, restore, or multiple changes.
+    pub fn delta(&self) -> Result<Vec<StorageRow>> {
+        let mut rows = vec![self.metadata()?];
+        for (kind, id) in &self.dirty {
+            rows.push(match kind.as_str() {
+                "issue" => StorageRow::encoded(kind, id, self.issues.get(id))?,
+                "person" => StorageRow::encoded(kind, id, self.people.get(id))?,
+                "comment" => StorageRow::encoded(kind, id, self.comments.get(id))?,
+                "retired" => StorageRow::encoded(kind, id, self.retired.get(id))?,
+                "receipt" => StorageRow::encoded(kind, id, self.receipts.get(id))?,
+                "event" => StorageRow::encoded(kind, id, self.events.get(id))?,
+                "history" => {
+                    let index: usize = id.parse().map_err(|_| INVALID)?;
+                    StorageRow::encoded(kind, &format!("{index:020}"), self.history.get(index))?
+                }
+                "workspace" | "settings" => continue,
+                _ => return Err(INVALID),
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Load internal rows from a single, verified local storage generation.
+    /// Supply history in index order. Reject ambiguous or unknown data.
+    pub fn hydrate(rows: Vec<StorageRow>) -> Result<Self> {
+        let mut local = None;
+        let mut people = BTreeMap::new();
+        let mut issues = BTreeMap::new();
+        let mut comments = BTreeMap::new();
+        let mut retired = BTreeMap::new();
+        let mut receipts = BTreeMap::new();
+        let mut events = BTreeMap::new();
+        let mut history = Vec::new();
+        for row in rows {
+            macro_rules! put {
+                ($m:ident,$t:ty) => {{
+                    let v: $t = row.decode()?;
+                    if $m.insert(row.id, v).is_some() {
+                        return Err(INVALID);
+                    }
+                }};
+            }
+            match row.kind.as_str() {
+                "local" if row.id == "0" && local.is_none() => local = Some(row.decode::<Local>()?),
+                "person" => put!(people, Record),
+                "issue" => put!(issues, Record),
+                "comment" => put!(comments, Record),
+                "retired" => put!(retired, String),
+                "receipt" => put!(receipts, Receipt),
+                "event" => put!(events, DomainEvent),
+                "history" if row.id == format!("{:020}", history.len()) => {
+                    history.push(row.decode()?)
+                }
+                _ => return Err(INVALID),
+            }
+        }
+        let Local {
+            workspace,
+            name,
+            person,
+            device,
+            incarnation,
+            prefix,
+            issued,
+            head,
+            sample,
+            settings,
+            bindings,
+            owner,
+            shared,
+            ordinals,
+            imported_policies,
+        } = local.ok_or(INVALID)?;
+        let state = Self {
+            workspace,
+            name,
+            person,
+            device,
+            incarnation,
+            prefix,
+            issued,
+            head,
+            sample,
+            settings,
+            bindings,
+            owner,
+            shared,
+            ordinals,
+            imported_policies,
+            people,
+            issues,
+            comments,
+            retired,
+            receipts,
+            events,
+            history,
+            dirty: BTreeSet::new(),
+            plans: Default::default(),
+        };
+        state.validate()?;
+        Ok(state)
+    }
+
+    /// Is the currently bound device the owner device?
+    pub fn is_owner(&self) -> bool {
+        self.owner == self.device
+    }
+    /// Conservative gate. The broker must still verify a live grant.
+    pub fn can_delegate(&self) -> bool {
+        !self.sample
+            && !self.shared
+            && self.prefix.len() == 3
+            && self.owner == self.device
+            && self
+                .bindings
+                .get(&self.device)
+                .is_some_and(|(p, _)| p == &self.person)
+    }
+}
+
+pub const MAX_TRANSFER: usize = 128 * 1024 * 1024;
+const MAX_LINE: usize = 256 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    format: String,
+    schema: u8,
+    workspace: String,
+    head: String,
+    #[serde(rename = "historyStart")]
+    history_start: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Portable {
+    name: String,
+    prefix: String,
+    issued: String,
+    #[serde(default, rename = "importedPolicies")]
+    imported_policies: Vec<Value>,
+    sample: bool,
+    settings: Record,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    kind: String,
+    id: String,
+    value: Value,
+}
+
+fn number(text: &str) -> Result<u64> {
+    let n = text.parse::<u64>().map_err(|_| INVALID)?;
+    if n > i64::MAX as u64 || n.to_string() != text {
+        return Err(INVALID);
+    }
+    Ok(n)
+}
+fn canonical(mut v: Value) -> Result<Vec<u8>> {
+    v.sort_all_objects();
+    let mut bytes = serde_json::to_vec(&v).map_err(|_| INVALID)?;
+    bytes.push(b'\n');
+    if bytes.len() > MAX_LINE {
+        return Err(LIMIT);
+    }
+    Ok(bytes)
+}
+fn read_line(bytes: &[u8]) -> Result<Value> {
+    if bytes.len() > MAX_LINE {
+        return Err(LIMIT);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    // The canonical re-encoding also detects duplicate names and missing LF.
+    if canonical(v.clone())? != bytes {
+        return Err(INVALID);
+    }
+    Ok(v)
+}
+fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
+    serde_json::from_value(v).map_err(|_| INVALID)
+}
+fn valid_prefix(s: &str) -> bool {
+    (s.len() == 3 || s.len() == 15)
+        && s.is_ascii()
+        && s[..3].bytes().all(|b| b.is_ascii_uppercase())
+        && s[3..]
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
+}
+fn historical_key(key: &str) -> bool {
+    key.split_once('-')
+        .is_some_and(|(p, n)| valid_prefix(p) && number(n).is_ok_and(|n| n > 0))
+}
+
+impl State {
+    /// Start a fresh grace period for imported tombstones on first trusted
+    /// local observation. This never advances established deletion clocks.
+    pub fn start_import_grace(&mut self, now: u64) -> Result<()> {
+        check(self.prefix.len() == 15 && !self.shared && !self.imported_policies.is_empty())?;
+        for row in self.issues.values_mut().chain(self.comments.values_mut()) {
+            if row.deleted() && !row.live() && row.deleted_at.is_none() {
+                row.deleted_at = Some(now)
+            }
+        }
+        Ok(())
+    }
+
+    /// Informational only. Wall time cannot establish clock continuity.
+    pub fn maintenance_summary(&self, now: u64) -> Value {
+        let mut due = 0u64;
+        let mut pending = 0u64;
+        let mut conflicts = 0u64;
+        for row in self
+            .issues
+            .values()
+            .chain(self.comments.values())
+            .chain(self.people.values())
+            .chain([&self.settings])
+        {
+            if row.fields.keys().any(|k| row.disputed(k)) {
+                conflicts += 1;
+            }
+            if row.deleted() {
+                if self.shared || row.live() || row.deleted_at.is_none_or(|t| now < t) {
+                    pending += 1;
+                } else if row
+                    .deleted_at
+                    .is_some_and(|t| now.saturating_sub(t) >= 2_592_000)
+                    && (row.issue.is_empty() || row.fields.contains_key("content"))
+                {
+                    due += 1;
+                }
+            }
+        }
+        let mut last = 0u64;
+        let mut gap = false;
+        for row in &self.history {
+            if let Some(n) = row["sequence"].as_str().and_then(|s| s.parse::<u64>().ok()) {
+                gap |= n > last.saturating_add(1);
+                last = n;
+            }
+        }
+        json!({"historyGap":gap||last!=self.head,"historyEntries":self.history.len().to_string(),
+            "retentionPending":pending.to_string(),"retentionDue":due.to_string(),
+            "conflictedRecords":conflicts.to_string(),"importedPolicies":self.imported_policies.len()})
+    }
+
+    /// Inert values for explicit local review. These never confer permission.
+    pub fn imported_policies(&self) -> &[Value] {
+        &self.imported_policies
+    }
+
+    /// Stream an unencrypted portable v2 file. The sink must discard partial output on error.
+    pub fn write_jsonl(&self, mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        self.validate()?;
+        let mut hash = Sha256::new();
+        let mut size = 0usize;
+        let mut counts = BTreeMap::<&str, u64>::new();
+        let mut put = |v| -> Result<()> {
+            let bytes = canonical(v)?;
+            size = size.checked_add(bytes.len()).ok_or(LIMIT)?;
+            if size > MAX_TRANSFER {
+                return Err(LIMIT);
+            }
+            hash.update(&bytes);
+            sink(&bytes)
+        };
+        let history_start = self
+            .history
+            .first()
+            .map(|h| h["sequence"].as_str().ok_or(INVALID))
+            .transpose()?
+            .unwrap_or("0");
+        put(
+            json!({"format":"formola","schema":2,"workspace":self.workspace,"head":self.head.to_string(),"historyStart":history_start}),
+        )?;
+        let mut row = |kind: &'static str, id: &str, value: Value| -> Result<()> {
+            *counts.entry(kind).or_default() += 1;
+            put(json!({"kind":kind,"id":id,"value":value}))
+        };
+        let mut issued = self.issued;
+        for key in self
+            .issues
+            .values()
+            .map(|i| &i.key)
+            .chain(self.retired.values())
+        {
+            if let Some((prefix, n)) = key.split_once('-')
+                && prefix == self.prefix
+            {
+                issued = issued.max(number(n)?);
+            }
+        }
+        row(
+            "workspace",
+            &self.workspace,
+            json!({"name":self.name,"prefix":self.prefix,"issued":issued.to_string(),"sample":self.sample,"settings":self.settings,"importedPolicies":self.imported_policies}),
+        )?;
+        for (kind, records) in [
+            ("person", &self.people),
+            ("issue", &self.issues),
+            ("comment", &self.comments),
+        ] {
+            for (id, r) in records {
+                row(kind, id, json!(r))?;
+            }
+        }
+        for (id, k) in &self.retired {
+            row("retired", id, json!(k))?;
+        }
+        for (n, h) in self.history.iter().enumerate() {
+            row("history", &format!("{n:020}"), h.clone())?;
+        }
+        let trailer = canonical(json!({"counts":counts,"sha256":hex::encode(hash.finalize())}))?;
+        if size + trailer.len() > MAX_TRANSFER {
+            return Err(LIMIT);
+        }
+        sink(&trailer)
+    }
+
+    /// For a bounded host without a streaming sink. Contains plaintext, including Trash.
+    pub fn export_jsonl(&self) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.write_jsonl(|line| {
+            bytes.extend_from_slice(line);
+            Ok(())
+        })?;
+        Ok(bytes)
+    }
+
+    /// Import into a new, disconnected owner context. Supply independent random IDs
+    /// and a fresh 12-digit uppercase hexadecimal namespace suffix.
+    pub fn import_jsonl(
+        bytes: &[u8],
+        workspace: &str,
+        person: &str,
+        device: &str,
+        incarnation: &str,
+        suffix: &str,
+    ) -> Result<Self> {
+        if bytes.len() > MAX_TRANSFER {
+            return Err(LIMIT);
+        }
+        let mut lines = bytes.split_inclusive(|b| *b == b'\n');
+        let header: Header = decode(read_line(lines.next().ok_or(INVALID)?)?)?;
+        if header.format != "formola" || header.schema != 2 {
+            return Err(Error("incompatible"));
+        }
+        if !valid_id(&header.workspace) || header.workspace == workspace {
+            return Err(INVALID);
+        }
+        let entry: Entry = decode(read_line(lines.next().ok_or(INVALID)?)?)?;
+        if entry.kind != "workspace" || entry.id != header.workspace {
+            return Err(INVALID);
+        }
+        let p: Portable = decode(entry.value)?;
+        let head = number(&header.head)?;
+        let issued = number(&p.issued)?;
+        if !valid_prefix(&p.prefix)
+            || p.settings.id != header.workspace
+            || p.settings.sequence > head
+            || p.settings.value("name") != p.name.as_str()
+        {
+            return Err(INVALID);
+        }
+        let mut state = Self::new(workspace, &p.name, person, device, incarnation)?;
+        state.imported_policies = p.imported_policies;
+        state.settings = p.settings;
+        state.sample = p.sample;
+        state.head = head;
+        let mut previous = None;
+        let mut imported_ids = BTreeSet::new();
+        let mut counts = BTreeMap::from([("workspace".to_owned(), 1_u64)]);
+        let mut keys = BTreeSet::new();
+        let mut iter = lines.peekable();
+        while let Some(line) = iter.next() {
+            if iter.peek().is_none() {
+                let digest = Sha256::digest(&bytes[..bytes.len() - line.len()]);
+                let trailer = read_line(line)?;
+                if trailer != json!({"counts":counts,"sha256":hex::encode(digest)}) {
+                    return Err(INVALID);
+                }
+                if state
+                    .history
+                    .first()
+                    .and_then(|h| h["sequence"].as_str())
+                    .unwrap_or("0")
+                    != header.history_start
+                {
+                    return Err(INVALID);
+                }
+                if !counts.contains_key("person") {
+                    return Err(INVALID);
+                }
+                return state.finish_import(suffix, &p.prefix, issued, keys);
+            }
+            let Entry { kind, id, value } = decode(read_line(line)?)?;
+            let order = ["person", "issue", "comment", "retired", "history"]
+                .iter()
+                .position(|s| *s == kind)
+                .ok_or(INVALID)?;
+            if order != 4
+                && (!valid_id(&id)
+                    || !imported_ids.insert(id.clone())
+                    || id == header.workspace
+                    || [workspace, person, device, incarnation].contains(&id.as_str()))
+            {
+                return Err(INVALID);
+            }
+            let position = (order, id.clone());
+            if previous.as_ref().is_some_and(|prev| prev >= &position) {
+                return Err(INVALID);
+            }
+            previous = Some(position);
+            *counts.entry(kind.clone()).or_default() += 1;
+            match kind.as_str() {
+                "person" | "issue" | "comment" => {
+                    let r: Record = decode(value)?;
+                    if r.id != id || r.sequence > head || !valid_id(&r.revision) {
+                        return Err(INVALID);
+                    }
+                    match kind.as_str() {
+                        "person" => {
+                            state.people.insert(id, r);
+                        }
+                        "issue" => {
+                            if !historical_key(&r.key) || !keys.insert(r.key.clone()) {
+                                return Err(INVALID);
+                            }
+                            state.issues.insert(id, r);
+                        }
+                        _ => {
+                            state.comments.insert(id, r);
+                        }
+                    }
+                }
+                "retired" => {
+                    let k: String = decode(value)?;
+                    if (!k.is_empty() && (!historical_key(&k) || !keys.insert(k.clone())))
+                        || state.issues.contains_key(&id)
+                    {
+                        return Err(INVALID);
+                    }
+                    state.retired.insert(id, k);
+                }
+                _ => {
+                    // State::validate owns history schema and causal reference checks.
+                    if id != format!("{:020}", state.history.len()) {
+                        return Err(INVALID);
+                    }
+                    state.history.push(value);
+                }
+            }
+        }
+        Err(INVALID)
+    }
+
+    fn finish_import(
+        mut self,
+        suffix: &str,
+        prefix: &str,
+        issued: u64,
+        keys: BTreeSet<String>,
+    ) -> Result<Self> {
+        let proposed = format!("{}{suffix}", &prefix[..3]);
+        if suffix.len() != 12 || !valid_prefix(&proposed) || proposed == prefix {
+            return Err(INVALID);
+        }
+        for key in keys {
+            let (p, n) = key.split_once('-').ok_or(INVALID)?;
+            if p == proposed || (p == prefix && number(n)? > issued) {
+                return Err(INVALID);
+            }
+        }
+        self.prefix = proposed;
+        self.issued = 0;
+        self.validate_record(&self.settings, "workspace")?;
+        self.imported_policies.push(json!({
+            "workspace":self.settings.id,
+            "publishing":self.settings.fields.get("publishing"),
+            "membersMayPublish":self.settings.fields.get("membersMayPublish")
+        }));
+        for origin in &self.imported_policies {
+            closed(origin, "workspace publishing membersMayPublish")?;
+            id(origin, "workspace")?;
+            for field in ["publishing", "membersMayPublish"] {
+                let tags = origin[field].as_object().ok_or(INVALID)?;
+                if tags.is_empty()
+                    || tags.len() > 512
+                    || tags
+                        .iter()
+                        .any(|(tag, v)| !valid_id(tag) || !v.is_boolean())
+                {
+                    return Err(INVALID);
+                }
+            }
+        }
+        self.settings.id = self.workspace.clone();
+        self.settings.revision = derive_id(&self.incarnation, "settings");
+        for f in ["publishing", "membersMayPublish"] {
+            self.settings
+                .set(f, &self.settings.revision.clone(), json!(false));
+        }
+        for r in self
+            .people
+            .values_mut()
+            .chain(self.issues.values_mut())
+            .chain(self.comments.values_mut())
+        {
+            if r.group.as_deref().is_some_and(|v| !valid_id(v)) {
+                return Err(INVALID);
+            }
+            // A transfer never proves elapsed trusted retention time.
+            r.deleted_at = None;
+            r.revision = derive_id(&self.incarnation, &r.id);
+        }
+        self.validate()?;
+        Ok(self)
+    }
+}

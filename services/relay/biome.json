@@ -1,0 +1,29 @@
+{
+  "linter": {
+    "rules": {
+      "preset": "recommended",
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "paths": {
+              "node:fs": "No filesystem",
+              "node:child_process": "No processes",
+              "effect": "Use Effect subpaths"
+            }
+          }
+        }
+      }
+    }
+  },
+  "formatter": {
+    "lineWidth": 105
+  },
+  "files": {
+    "includes": [
+      "**/*.ts",
+      "!**/generated/**",
+      "!**/.cloudflare/**"
+    ]
+  }
+}

@@ -1,0 +1,190 @@
+"""End-to-end subprocess check for a trusted local CLI built with powers.
+
+All consent events and data are synthetic and confined to one temporary profile.
+"""
+import contextlib
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import select
+import subprocess as sp
+import sys
+import tempfile
+from time import monotonic
+from uuid import uuid4
+
+from jsonschema import Draft202012Validator
+
+
+def uid():
+    return str(uuid4())
+
+
+class Control:
+    def __init__(self, cli, env, *args):
+        self.fd, slave = pty.openpty()
+        self.process = sp.Popen([cli, *args], env=env, stdin=slave, stderr=slave,
+                                stdout=sp.DEVNULL)
+        os.close(slave)
+        self.received = b""
+
+    def expect(self, pattern):
+        end = monotonic() + 30
+        while monotonic() < end:
+            match = re.search(pattern, self.received)
+            if match:
+                self.received = self.received[match.end():]
+                return match
+            if select.select([self.fd], [], [], 0.25)[0]:
+                self.received += os.read(self.fd, 32768)
+        raise TimeoutError("trusted channel unavailable")
+
+    def answer(self, text):
+        os.write(self.fd, text + b"\n")
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.terminate()
+            self.process.wait(timeout=10)
+        os.close(self.fd)
+
+
+def exchange(peer, message):
+    peer.stdin.write(json.dumps(message).encode() + b"\n")
+    peer.stdin.flush()
+    assert select.select([peer.stdout], [], [], 15)[0]
+    line = peer.stdout.readline()
+    assert b"withheld" not in line
+    result = json.loads(line)
+    assert result["id"] == message["id"]
+    return result
+
+
+def check(cli, root):
+    env = {"FORMOLA_HOME": str(root / "data"), "XDG_RUNTIME_DIR": str(root),
+           "HOME": str(root), "PATH": "/usr/bin"}
+
+    def run(*args, payload=None):
+        data = json.dumps(payload).encode() + b"\n" if payload is not None else b""
+        return json.loads(sp.run([cli, *args], input=data, check=True, env=env,
+                                 timeout=30, stdout=sp.PIPE).stdout)
+
+    workspace = run("workspace", "create", "--json", payload={"name": "Core"})["result"]
+    ws = workspace["workspace"]
+    issue = uid()
+    run("request", "--workspace", ws, "--json", payload={
+        "v": 2, "id": "a", "method": "issue.create",
+        "params": {"op": uid(), "issue": issue, "incarnation": workspace["incarnation"],
+                   "fields": {"title": "Synthetic", "body": "withheld"}}})
+
+    def stored():
+        return run("issue", "get", issue, "--workspace", ws, "--json")["result"]
+
+    schemas = Path(__file__).resolve().parents[2] / "machine/v1"
+    responses = Draft202012Validator(json.loads((schemas / "response.json").read_bytes()))
+    target = ["--workspace", ws, "--issue", issue, "--peer", "synthetic"]
+    with contextlib.closing(Control(cli, env, "access", "supervise", "--mode", "machine",
+                                    *target, "--fields", "title,status", "--review")) as control:
+        control.expect(b"ALLOW")
+        control.answer(b"ALLOW")
+        grant = control.expect(rb"Grant ([a-f0-9-]{36}) expires").group(1).decode()
+        with sp.Popen([cli, "access", "--stdio"], stdin=sp.PIPE, stdout=sp.PIPE,
+                      env=env) as peer:
+            control.answer(control.expect(rb"Type ([0-9a-f]{6}) to bind").group(1))
+
+            def request(method, params):
+                response = exchange(peer, {"v": 1, "id": uuid4().hex,
+                                           "method": "access." + method, "params": params})
+                responses.validate(response)
+                return response
+
+            h = request("hello", {"maxMinor": 0, "required": ["access.review"]})["result"]
+            assert h["issue"] == issue
+            schema = schemas / "schema.json"
+            assert h["schema"]["sha256"] == hashlib.sha256(schema.read_bytes()).hexdigest()
+            assert request("read", {"issue": uid()})["error"]["code"] == "invalid"
+            assert request("read", {})["result"]["title"] == "Synthetic"
+            op = {"op": uid(), "expected": h["revision"]}
+            move = request("review", op)["result"]
+            assert request("review", op)["result"] == move
+            assert request("read", {})["error"]["code"] == "stale"
+            assert stored()["status"] == "review"
+            control.answer(b"STOP")
+            assert control.process.wait(timeout=10) == 0
+            assert peer.wait(timeout=10) == 0
+        receipts = run("access", "receipts", "--workspace", ws, "--grant", grant)
+        assert len(receipts) == 1 and receipts[0]["op"] == op["op"]
+    assert stored()["revision"] == move["revision"]
+    assert stored()["body"] == "withheld"
+    print("temporary foreground grant and independent receipt check passed")
+
+
+    def write(name, text):
+        path = root / name
+        path.write_text(text)
+        path.chmod(0o600)
+        return str(path)
+
+    path = write("reviewed", """#!/usr/bin/python3
+import json
+print(input(), flush=True)
+item = json.loads(input())["items"][0]
+assert "body" not in item
+print(json.dumps({"v": 1, "method": "plugin.propose", "items": [{"issue": item["issue"],
+      "expected": item["revision"], "patch": {"title": "Manually approved"}}]}))
+""")
+    Path(path).chmod(0o700)
+    digest = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    install = write("installation", json.dumps({"path": path, "sha256": digest,
+                    "publisher": "synthetic", "license": "MIT", "version": "1",
+                    "major": 1, "operations": ["plugin.propose"]}))
+    with contextlib.closing(Control(cli, env, "extension", "run", "--installation-file",
+                                    install, *target)) as control:
+        control.expect(b"ALLOW")
+        control.answer(b"ALLOW")
+        challenge = control.expect(rb"Type APPLY ([a-f0-9-]{36})")
+        assert stored()["title"] == "Synthetic"
+        control.answer(b"APPLY " + challenge.group(1))
+        assert control.process.wait(timeout=15) == 0
+    assert stored()["title"] == "Manually approved"
+    assert stored()["body"] == "withheld"
+
+    repo = root / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        return sp.check_output(["/usr/bin/git", "-c", "core.hooksPath=/dev/null",
+                                "-c", "user.name=synthetic", "-c", "user.email=synthetic@example.invalid",
+                                *args], env=env, cwd=repo, timeout=15)
+
+    git("init", "-q")
+    git("commit", "--allow-empty", "-m", "temporary synthetic control")
+    command = write("check", """#!/usr/bin/python3
+import json
+import sys
+item = json.loads(input())
+assert item["selection"] == "with" and "title" not in item and "body" not in item
+assert sys.argv[1] == item["issue"]
+""")
+    Path(command).chmod(0o700)
+    destination = root / "tree"
+    plan = write("plan", json.dumps({"executable": command,
+                 "digest": hashlib.sha256(Path(command).read_bytes()).hexdigest(),
+                 "args": ["{id}"], "plain": True, "repository": str(repo),
+                 "base": git("rev-parse", "HEAD").decode().strip(),
+                 "branch": "agent/" + stored()["key"].lower(), "destination": str(destination)}))
+    with contextlib.closing(Control(cli, env, "session", "start", "--command-file",
+                                    plan, *target, "--selection", "0..4")) as control:
+        control.expect(b"ALLOW")
+        control.answer(b"ALLOW")
+        assert control.process.wait(timeout=35) == 0
+    assert (destination / ".git").exists()
+    print("plugin approval and separate command checkout passed")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as root:
+        check(str(Path(sys.argv[1]).resolve()), Path(root))
