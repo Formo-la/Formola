@@ -220,14 +220,13 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
         return Err(Error::incompatible());
     }
     integrity(&tx)?;
-    let state = load(&tx)?;
     if version == 1 {
         tx.execute_batch(EXTENSIONS)?;
     }
     tx.execute_batch(PAGES)?;
     tx.execute("UPDATE metadata SET objects=? WHERE id=1", [shape(&tx)?])?;
     inspect(&tx)?;
-    rebuild(&tx, &state)?;
+    rebuild(&tx)?;
     commit(tx)
 }
 
@@ -356,6 +355,13 @@ pub(super) fn checksum(kind: &str, id: &str, bytes: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn load(db: &Connection) -> Result<State> {
+    consistent(db)?;
+    if db.query_row("SELECT bytes FROM metadata WHERE id=1", [], |r| {
+        r.get::<_, usize>(0)
+    })? > MAX_STATE
+    {
+        return Err(Error::limit());
+    }
     let mut stmt =
         db.prepare_cached("SELECT kind,id,payload,checksum FROM records ORDER BY kind,id")?;
     let mut data = stmt.query([])?;
@@ -474,13 +480,14 @@ pub(super) fn save<'a>(
     Ok(())
 }
 
-pub(crate) fn rebuild(db: &Connection, state: &State) -> Result<()> {
+pub(crate) fn rebuild(db: &Connection) -> Result<()> {
     db.execute_batch("DELETE FROM totals; DELETE FROM labels; DELETE FROM issues;")?;
-    let mut ids = db.prepare("SELECT id FROM records WHERE kind='issue' ORDER BY id")?;
+    let mut ids = db.prepare("SELECT * FROM records WHERE kind='issue' ORDER BY id")?;
     let mut rows = ids.query([])?;
     while let Some(row) = rows.next()? {
-        let id: String = row.get(0)?;
-        index(db, state.indexed_issue(&id)?, &id, true)?;
+        let r = pages::record(row)?;
+        r.project(|issue| index(db, issue, &r.id, true))
+            .map_err(|_| Error::storage())??;
     }
     clean(db)?;
     integrity(db)

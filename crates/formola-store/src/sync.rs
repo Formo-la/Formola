@@ -176,6 +176,7 @@ impl Workspace {
         if self.identity.check(&tx)? != generation || version(&tx)? != expected {
             return Err(Error::stale());
         }
+        sql::consistent(&tx)?;
         for op in acked {
             if tx.execute(
                 "DELETE FROM outbox WHERE op=? AND position=(SELECT min(position) FROM outbox)",

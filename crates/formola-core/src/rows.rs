@@ -309,6 +309,9 @@ fn number(text: &str) -> Result<u64> {
     Ok(n)
 }
 fn canonical(mut v: Value) -> Result<Vec<u8>> {
+    canonical_bytes(&mut v)
+}
+fn canonical_bytes(v: &mut Value) -> Result<Vec<u8>> {
     v.sort_all_objects();
     let mut bytes = serde_json::to_vec(&v).map_err(|_| INVALID)?;
     bytes.push(b'\n');
@@ -321,9 +324,9 @@ fn read_line(bytes: &[u8]) -> Result<Value> {
     if bytes.len() > MAX_LINE {
         return Err(LIMIT);
     }
-    let v: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+    let mut v: Value = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     // The canonical re-encoding also detects duplicate names and missing LF.
-    if canonical(v.clone())? != bytes {
+    if canonical_bytes(&mut v)? != bytes {
         return Err(INVALID);
     }
     Ok(v)
@@ -359,42 +362,19 @@ impl State {
 
     /// Informational only. Wall time cannot establish clock continuity.
     pub fn maintenance_summary(&self, now: u64) -> Value {
-        let mut due = 0u64;
-        let mut pending = 0u64;
-        let mut conflicts = 0u64;
+        let mut scan = Maintenance::new(self, now);
         for row in self
             .issues
             .values()
             .chain(self.comments.values())
             .chain(self.people.values())
-            .chain([&self.settings])
         {
-            if row.fields.keys().any(|k| row.disputed(k)) {
-                conflicts += 1;
-            }
-            if row.deleted() {
-                if self.shared || row.live() || row.deleted_at.is_none_or(|t| now < t) {
-                    pending += 1;
-                } else if row
-                    .deleted_at
-                    .is_some_and(|t| now.saturating_sub(t) >= 2_592_000)
-                    && (row.issue.is_empty() || row.fields.contains_key("content"))
-                {
-                    due += 1;
-                }
-            }
+            scan.add(row);
         }
-        let mut last = 0u64;
-        let mut gap = false;
-        for row in &self.history {
-            if let Some(n) = row["sequence"].as_str().and_then(|s| s.parse::<u64>().ok()) {
-                gap |= n > last.saturating_add(1);
-                last = n;
-            }
+        for h in &self.history {
+            scan.change(h);
         }
-        json!({"historyGap":gap||last!=self.head,"historyEntries":self.history.len().to_string(),
-            "retentionPending":pending.to_string(),"retentionDue":due.to_string(),
-            "conflictedRecords":conflicts.to_string(),"importedPolicies":self.imported_policies.len()})
+        scan.finish()
     }
 
     /// Inert values for explicit local review. These never confer permission.
@@ -813,5 +793,145 @@ impl Recovery {
             _ => return Err(INVALID),
         }
         Ok(None)
+    }
+}
+
+/// Same counters for streaming and memory-backed hosts.
+pub struct Maintenance {
+    now: u64,
+    shared: bool,
+    head: u64,
+    policies: usize,
+    due: u64,
+    pending: u64,
+    conflicts: u64,
+    last: u64,
+    gap: bool,
+    history: u64,
+}
+impl Maintenance {
+    fn new(s: &State, now: u64) -> Self {
+        let mut scan = Self {
+            now,
+            shared: s.shared,
+            head: s.head,
+            policies: s.imported_policies.len(),
+            due: 0,
+            pending: 0,
+            conflicts: 0,
+            last: 0,
+            gap: false,
+            history: 0,
+        };
+        scan.add(&s.settings);
+        scan
+    }
+    pub fn start(row: StorageRow, now: u64) -> Result<Self> {
+        Ok(Self::new(&State::decode_rows(vec![row])?, now))
+    }
+    pub fn inspect(&mut self, row: &StorageRow) -> Result<()> {
+        match row.kind.as_str() {
+            "issue" | "person" | "comment" => self.add(&row.decode()?),
+            "history" => self.change(&row.decode()?),
+            _ => return Err(INVALID),
+        }
+        Ok(())
+    }
+    fn change(&mut self, row: &Value) {
+        if let Some(n) = row["sequence"].as_str().and_then(|s| s.parse::<u64>().ok()) {
+            self.gap |= n > self.last.saturating_add(1);
+            self.last = n;
+        }
+        self.history += 1;
+    }
+    fn add(&mut self, row: &Record) {
+        if row.fields.keys().any(|k| row.disputed(k)) {
+            self.conflicts += 1;
+        }
+        if row.deleted() {
+            if self.shared || row.live() || row.deleted_at.is_none_or(|t| self.now < t) {
+                self.pending += 1;
+            } else if row
+                .deleted_at
+                .is_some_and(|t| self.now.saturating_sub(t) >= 2_592_000)
+                && (row.issue.is_empty() || row.fields.contains_key("content"))
+            {
+                self.due += 1;
+            }
+        }
+    }
+    pub fn finish(self) -> Value {
+        json!({"historyGap":self.gap||self.last!=self.head,"historyEntries":self.history.to_string(),
+            "retentionPending":self.pending.to_string(),"retentionDue":self.due.to_string(),
+            "conflictedRecords":self.conflicts.to_string(),"importedPolicies":self.policies})
+    }
+}
+impl StorageRow {
+    pub fn project<T>(&self, consume: impl FnOnce(IndexedIssue<'_>) -> T) -> Result<T> {
+        check(self.kind == "issue")?;
+        let r: Record = self.decode()?;
+        check(self.id == r.id)?;
+        Ok(consume(State::project(&r)?))
+    }
+}
+
+/// Retention cut over checked tombstones and all comments on expiring issues.
+/// Apply only to local, unenrolled data after elapsed-time confirmation.
+pub struct Purge {
+    pub count: usize,
+    pub rows: Vec<StorageRow>,
+    pub head: u64,
+    scrub: BTreeSet<String>,
+}
+impl Purge {
+    pub fn prepare(rows: Vec<StorageRow>, now: u64) -> Result<Self> {
+        let mut s = State::decode_rows(rows)?;
+        let comments = s
+            .comments
+            .iter()
+            .filter(|(_, c)| c.fields.contains_key("content"))
+            .map(|(id, _)| id.clone())
+            .collect::<BTreeSet<_>>();
+        let count = s.purge(now)?;
+        let mut scrub = s.retired.keys().cloned().collect::<BTreeSet<_>>();
+        let mut rows = vec![];
+        if count > 0 {
+            rows.push(s.metadata()?);
+            for (id, v) in &s.retired {
+                let kind = if v.key().is_empty() {
+                    "comment"
+                } else {
+                    "issue"
+                };
+                rows.push(StorageRow {
+                    kind: kind.into(),
+                    id: id.clone(),
+                    data: vec![],
+                });
+                rows.push(StorageRow::encoded("retired", id, Some(v))?);
+            }
+            for (id, c) in &s.comments {
+                if comments.contains(id) && !c.fields.contains_key("content") {
+                    scrub.insert(id.clone());
+                    rows.push(StorageRow::encoded("comment", id, Some(c))?);
+                }
+            }
+        }
+        Ok(Self {
+            head: s.head,
+            count,
+            rows,
+            scrub,
+        })
+    }
+    pub fn inspect_event(&mut self, mut row: StorageRow) -> Result<()> {
+        check(row.kind == "event")?;
+        let event: DomainEvent = row.decode()?;
+        check(row.id == event.op)?;
+        if event.changes.iter().any(|c| self.scrub.contains(&c.id)) {
+            row.data.clear();
+            self.rows.push(row);
+        }
+        Ok(())
     }
 }

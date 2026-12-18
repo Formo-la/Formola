@@ -1,5 +1,6 @@
-//! Revision-scoped reads. No SQL predicate decides a command. All canonical
-//! values and all continuations come from the same reducer as other hosts.
+const TOMBSTONES: &str = "SELECT * FROM records INDEXED BY tombstones WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') END <= ?";
+// Revision-scoped reads. No SQL predicate decides a command. All canonical
+// values and all continuations come from the same reducer as other hosts.
 use super::*;
 use formola_core::{Segment, Selection, StorageRow, Window};
 use rusqlite::{OptionalExtension, params_from_iter, types::Value as Param};
@@ -58,7 +59,7 @@ pub(super) fn due(db: &Connection, now: u64) -> Result<bool> {
     let Some(cutoff) = formola_core::Segment::retention_cutoff(now) else {
         return Ok(false);
     };
-    let mut stmt=db.prepare("SELECT * FROM records INDEXED BY tombstones WHERE kind IN ('comment','issue') AND CASE WHEN json_valid(CAST(payload AS TEXT)) THEN json_extract(CAST(payload AS TEXT),'$.deleted_at') END <= ?")?;
+    let mut stmt = db.prepare(TOMBSTONES)?;
     let mut r = stmt.query([cutoff])?;
     while let Some(row) = r.next()? {
         let mut rows = base(db)?;
@@ -86,10 +87,7 @@ pub(super) fn edit(
     method: &str,
     p: &Value,
 ) -> Result<Option<(Value, bool, String)>> {
-    // Cycle settings depend on all assignments including hidden alternatives.
-    if method == "workspace.update" && p["patch"].get("cycles").is_some()
-        || db.prepare_cached("SELECT 1 FROM sync_record")?.exists([])?
-    {
+    if db.prepare_cached("SELECT 1 FROM sync_record")?.exists([])? {
         return Ok(None);
     }
     let mut rows = base(db)?;
@@ -99,6 +97,14 @@ pub(super) fn edit(
             if let Some(row) = lookup(db, kind, op)? {
                 rows.push(row)
             }
+        }
+    }
+    // The domain asks whether *any* assignment survives. Supply one witness
+    // including hidden tags and Trash. Never rely on the displayed cycle.
+    if method == "workspace.update" && p["patch"].get("cycles").is_some() {
+        let mut stmt=db.prepare("SELECT * FROM records WHERE kind='issue' AND EXISTS(SELECT 1 FROM json_each(CAST(records.payload AS TEXT),'$.fields.cycle') WHERE type!='null') LIMIT 1")?;
+        if let Some(r) = stmt.query([])?.next()? {
+            rows.push(record(r)?)
         }
     }
     let issue = p["issue"].as_str();
@@ -552,4 +558,40 @@ pub(super) fn query(
         _ => return Err(Error::new("unsupported")),
     }
     Ok(decode(rows)?.query(c, method, p, len)?)
+}
+
+pub(super) fn purge(db: &Connection, now: u64) -> Result<usize> {
+    let h = header(db)?;
+    if h.shared() {
+        return Err(Error::denied());
+    }
+    let Some(cutoff) = Segment::retention_cutoff(now) else {
+        return Ok(0);
+    };
+    let mut rows = base(db)?;
+    let mut affected = BTreeSet::new();
+    let mut stmt = db.prepare(TOMBSTONES)?;
+    let mut data = stmt.query([cutoff])?;
+    while let Some(r) = data.next()? {
+        let v = record(r)?;
+        if v.kind == "issue" {
+            affected.insert(v.id.clone());
+        }
+        rows.push(v)
+    }
+    for id in &affected {
+        comments(db, &mut rows, id)?;
+    }
+    let mut seen = BTreeSet::new();
+    rows.retain(|r| r.kind != "comment" || seen.insert(r.id.clone()));
+    let mut cut = formola_core::rows::Purge::prepare(rows, now)?;
+    if cut.count > 0 {
+        let mut stmt = db.prepare("SELECT * FROM records WHERE kind='event'")?;
+        let mut data = stmt.query([])?;
+        while let Some(row) = data.next()? {
+            cut.inspect_event(record(row)?)?;
+        }
+        sql::save(db, cut.head, cut.rows, |_| Err(Error::storage()), true)?;
+    }
+    Ok(cut.count)
 }

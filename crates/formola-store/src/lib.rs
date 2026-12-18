@@ -277,7 +277,15 @@ impl Workspace {
 
     /// Local-only report for an explicit export, enrollment or maintenance review.
     pub fn maintenance(&mut self) -> Result<Value> {
-        let mut status = self.inspect_state(|s| Ok(s.maintenance_summary(clock()?)))?;
+        let mut status=self.read(|db,_|{
+            let mut root=db.prepare("SELECT * FROM records WHERE kind='local'")?;
+            let mut rows=root.query([])?;
+            let mut scan=formola_core::rows::Maintenance::start(pages::record(rows.next()?.ok_or_else(Error::storage)?)?,clock()?)?;
+            let mut stmt=db.prepare("SELECT * FROM records WHERE kind IN ('person','issue','comment','history') ORDER BY kind,id")?;
+            let mut data=stmt.query([])?;
+            while let Some(row)=data.next()?{scan.inspect(&pages::record(row)?).map_err(|_|Error::storage())?}
+            Ok(scan.finish())
+        })?;
         status["databaseBytes"] = json!(self.path.metadata()?.len().to_string());
         let mut wal = self.path.as_os_str().to_owned();
         wal.push("-wal");
@@ -453,6 +461,18 @@ impl Workspace {
         Ok(receipt)
     }
 
+    /// Open for explicit projection repair after a dirty-index refusal. Verify
+    /// all authority and the reconstructed indexes before committing anything.
+    pub fn repair(path: &Path, expected: &str) -> Result<()> {
+        let _lease = sql::lease(path, true, ".lease")?;
+        let mut db = sql::open(path, true)?;
+        let id = sql::Identity::read(&db, expected, sql::anchor(path)?, &path.canonicalize()?)?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+        id.check(&tx)?;
+        sql::inspect(&tx)?;
+        sql::rebuild(&tx)?;
+        sql::commit(tx)
+    }
     /// Discard only the rebuildable issue, label and count indexes. A
     /// damaged authoritative row prevents any repair from committing.
     pub fn rebuild_projections(&mut self) -> Result<()> {
@@ -461,8 +481,8 @@ impl Workspace {
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         self.identity.check(&tx)?;
-        let state = sql::load(&tx)?;
-        sql::rebuild(&tx, &state)?;
+        sql::inspect(&tx)?;
+        sql::rebuild(&tx)?;
         sql::commit(tx)?;
         self.suspect = false;
         Ok(())
@@ -495,11 +515,7 @@ impl Workspace {
         if tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
             return Err(Error::denied());
         }
-        let mut s = sql::load(&tx)?;
-        let n = s.purge(trusted_now)?;
-        if n > 0 {
-            sql::write(&tx, &s, true)?;
-        }
+        let n = pages::purge(&tx, trusted_now)?;
         sql::commit(tx)?;
         if n > 0 {
             self.identity.floor.publish(generation + 1)?;
