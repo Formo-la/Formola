@@ -398,6 +398,59 @@ fn no_credential_before_compatible_discovery() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn changed_protected_slot_aborts_before_writing() -> Result<()> {
+    use std::{cell::Cell, rc::Rc};
+    use zeroize::Zeroizing;
+
+    struct Probe {
+        slot: MemoryProtector,
+        read_count: Rc<Cell<usize>>,
+        writes: Rc<Cell<usize>>,
+    }
+    impl Protector for Probe {
+        fn read(&self) -> Result<Option<Zeroizing<Vec<u8>>>> {
+            let mut value = self.slot.read()?;
+            let read = self.read_count.get();
+            self.read_count.set(read.saturating_sub(1));
+            if read == 1
+                && let Some(value) = &mut value
+            {
+                value[0] ^= 1;
+            }
+            Ok(value)
+        }
+        fn replace(&mut self, secret: &[u8]) -> Result<()> {
+            self.writes.set(self.writes.get() + 1);
+            self.slot.replace(secret)
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut workspace = Workspace::create(&dir.path().join("keys"), "Synthetic")?;
+    let relay = Relay::loopback(1234);
+    let (prepared, kit) = Enrollment::prepare(&workspace, &relay, None, 1)?;
+    let read_count = Rc::new(Cell::new(0));
+    let writes = Rc::new(Cell::new(0));
+    let mut device = prepared.confirm(
+        &mut workspace,
+        &kit.export()?,
+        Box::new(Probe {
+            slot: MemoryProtector::default(),
+            read_count: read_count.clone(),
+            writes: writes.clone(),
+        }),
+    )?;
+    let before = workspace.sync_record()?;
+    let written = writes.get();
+    read_count.set(2);
+    assert_eq!(device.pause(&mut workspace, true), Err(Error::Continuity));
+    assert_eq!(workspace.sync_record()?, before);
+    assert_eq!(writes.get(), written);
+    assert!(!device.status(&workspace, 1)?.paused);
+    Ok(())
+}
+
 /// Fail *before* a protected write without changing its previous value.
 struct FailOne {
     root: Box<dyn Protector>,

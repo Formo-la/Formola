@@ -6,10 +6,7 @@
 //! `hydrate` with arbitrary records. Use `import_jsonl` instead.
 #![forbid(unsafe_code)]
 
-use formola_core::{
-    Context, IssueId, IssueIndex, METHODS, OperationId, Segment, State, StorageRow, Window,
-    is_write,
-};
+use formola_core::{Context, IssueIndex, METHODS, Segment, State, StorageRow, Window, is_write};
 use formola_core::{CountMemo, Selection};
 use formola_protocol as protocol;
 use serde_json::{Value, json};
@@ -54,46 +51,57 @@ pub fn can_browse(method: &str) -> bool {
 // The reducer owns validation and authorization. This selects only the
 // dependency closure for operations that cannot inspect other records.
 fn selection(method: &str, p: &Value) -> Option<Vec<String>> {
-    let mut keys = vec!["local".to_owned(), "0".to_owned()];
-    let mut add = |kind: &str, id: &str| {
-        keys.push(kind.to_owned());
-        keys.push(id.to_owned());
+    let mut keys = std::collections::BTreeSet::from([("local".to_owned(), "0".to_owned())]);
+    let mut add = |kind: &str, raw: &Value| {
+        if let Some(id) = raw.as_str().filter(|id| formola_core::valid_id(id)) {
+            keys.insert((kind.to_owned(), id.to_owned()));
+        }
     };
     match method {
         "hello" | "workspace.status" | "workspace.settings" | "changes.list" => {}
-        "operation.get" => {
-            let op = OperationId::parse(p["op"].as_str()?).ok()?;
-            add("receipt", op.as_str());
-        }
-        "issue.update" | "issue.resolve" | "issue.create" => {
-            let issue = IssueId::parse(p["issue"].as_str()?).ok()?;
-            let op = OperationId::parse(p["op"].as_str()?).ok()?;
-            add("issue", issue.as_str());
-            add("receipt", op.as_str());
-            add("event", op.as_str());
-            let fields = if method == "issue.create" {
-                // A source excerpt or a move requires the full placement
-                // dependency closure. Do not guess it from one row.
-                if p.get("source").is_some() || !p["fields"]["parent"].is_null() {
-                    return None;
+        "operation.get" => add("receipt", &p["op"]),
+        "person.alternatives" => add("person", &p["person"]),
+        "workspace.update" if p["patch"].get("cycles").is_some() => return None,
+        "workspace.update" | "person.update" | "issue.update" | "issue.resolve"
+        | "issue.create" | "comment.create" | "comment.update" | "comment.delete"
+        | "comment.restore" | "comment.react" => {
+            add("receipt", &p["op"]);
+            add("event", &p["op"]);
+            match method {
+                "workspace.update" => {}
+                "person.update" => add("person", &p["person"]),
+                "issue.create" => {
+                    // A source excerpt or placement needs other issue rows.
+                    if p.get("source").is_some() || !p["fields"]["parent"].is_null() {
+                        return None;
+                    }
+                    for kind in ["issue", "comment", "person", "retired"] {
+                        add(kind, &p["issue"]);
+                    }
+                    add("person", &p["fields"]["assignee"]);
                 }
-                add("comment", issue.as_str());
-                add("retired", issue.as_str());
-                add("person", issue.as_str());
-                &p["fields"]
-            } else {
-                &p["patch"]
-            };
-            if let Some(person) = fields["assignee"].as_str()
-                && (method != "issue.create" || person != issue.as_str())
-                && let Ok(id) = IssueId::parse(person)
-            {
-                add("person", id.as_str());
+                "issue.update" | "issue.resolve" => {
+                    add("issue", &p["issue"]);
+                    add("person", &p["patch"]["assignee"]);
+                }
+                _ => {
+                    add("issue", &p["issue"]);
+                    add("comment", &p["comment"]);
+                    if method == "comment.create" {
+                        for kind in ["issue", "person", "retired"] {
+                            add(kind, &p["comment"]);
+                        }
+                        add("comment", &p["replyTo"]);
+                    }
+                    for mention in p["mentions"].as_array().into_iter().flatten().take(32) {
+                        add("person", &mention["person"]);
+                    }
+                }
             }
         }
         _ => return None,
     }
-    Some(keys)
+    Some(keys.into_iter().flat_map(|(kind, id)| [kind, id]).collect())
 }
 
 /// Pairs of exact IndexedDB keys. An empty plan uses the general path.

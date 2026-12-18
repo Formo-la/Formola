@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import init, { can_browse, Engine, fault, requires_write } from "../gen/formola_web.js";
+import init, { Engine, fault, requires_write } from "../gen/formola_web.js";
 import { faultCodes, integrity } from "../gen/version";
 import {
   classify,
@@ -255,7 +255,7 @@ const client = (): Client => {
             execute({
               workspace,
               token: mutation ? crypto.randomUUID() : undefined,
-              browse: can_browse(envelope.method),
+              browse: envelope.method === "people.list",
               request: bytes,
               page: (raw: string) => raw,
               until: start + ms,

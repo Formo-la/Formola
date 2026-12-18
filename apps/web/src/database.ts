@@ -652,9 +652,8 @@ export function execute<A>(job: Job<A>) {
           });
           if (engine) return;
         }
-        // Only the issue, local and person keys lie in this lexical range.
-        // The shared Rust projection owns filtering, plans, counts and cursors.
-        const from = browse ? [workspace, "issue"] : [workspace];
+        // The remaining partial route needs only the local and person rows.
+        const from = browse ? [workspace, "local"] : [workspace];
         const to = browse ? [workspace, "person", []] : [workspace, []];
         const history = browse ? historyTail() : undefined;
         batch = new Batch();

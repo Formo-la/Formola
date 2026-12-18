@@ -193,6 +193,67 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
       expect(absent).toBeNull();
     }),
   );
+  it.effect("checks comment dependencies and replays the receipt without scanning history", () =>
+    Effect.gen(function* () {
+      const { page, origin } = yield* launch;
+      yield* visit(page, origin);
+      const info = unwrap(
+        yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Core" }))),
+      );
+      const { workspace, incarnation } = info;
+      const caps = unwrap(
+        yield* send(page, workspace, {
+          v: 2,
+          id: "hello",
+          method: "hello",
+          params: { workspace, maxMinor: 0, require: ["comment.create"] },
+        }),
+      );
+      const created = createPayload(incarnation);
+      const issue = unwrap(yield* send(page, workspace, created));
+      yield* visit(page, origin);
+      const packet = {
+        v: 2,
+        id: "comment",
+        method: "comment.create",
+        params: {
+          issue: created.params.issue,
+          expected: issue.result.revision,
+          incarnation,
+          op: crypto.randomUUID(),
+          comment: crypto.randomUUID(),
+          body: "Hi",
+          mentions: [{ person: caps.result.person, start: 0, end: 2 }],
+        },
+      };
+      const { first, retry, reads } = yield* Effect.promise(() =>
+        page.evaluate(
+          async ({ workspace, packet }) => {
+            const getAll = IDBObjectStore.prototype.getAll;
+            let reads = 0;
+            IDBObjectStore.prototype.getAll = function (...args) {
+              reads++;
+              return getAll.apply(this, args);
+            };
+            const send = () =>
+              window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
+            try {
+              return { first: await send(), retry: await send(), reads };
+            } finally {
+              IDBObjectStore.prototype.getAll = getAll;
+            }
+          },
+          { workspace, packet },
+        ),
+      );
+      expect(reads).toBe(0);
+      expect(unwrap(first).result).toMatchObject({
+        comment: packet.params.comment,
+        durability: "local",
+      });
+      expect(retry).toEqual(first);
+    }),
+  );
   it.effect(
     "same Rust vectors, two tabs, restart, receipt recovery, export and private-link routing",
     () =>
