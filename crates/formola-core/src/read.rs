@@ -915,6 +915,10 @@ impl IssueIndex {
         check(self.0.insert(row.id, entry).is_none())
     }
 
+    pub fn remove(&mut self, issue: &str) {
+        self.0.remove(issue);
+    }
+
     pub fn list(&self, q: &Selection, method: &str, p: &Value) -> Result<Window> {
         check(method == "issue.list" || method == "issue.count" && q.search.is_empty())?;
         let mut counts = [0; 6];

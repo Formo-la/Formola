@@ -406,6 +406,7 @@ function applyDelta<A>(
   meta: Workspace,
   batch: Batch,
   token: string,
+  refresh?: (kind: string, id: string, data: Uint8Array, digest: Uint8Array) => void,
 ) {
   const store = d.tx.objectStore(records);
   const snapshot = initial?.format !== version;
@@ -424,6 +425,7 @@ function applyDelta<A>(
       const id = record.key();
       const digest = record.digest(meta.workspace);
       const data = record.take();
+      refresh?.(kind, id, data, digest);
       const next = { workspace: meta.workspace, kind, id, data, digest };
       pending++;
       if (snapshot) {
@@ -483,8 +485,6 @@ export function execute<A>(job: Job<A>) {
     let token: string | undefined;
     d.dispose((committed) => {
       batch?.free();
-      if (listView && committed && listToken) cache.retainList(listToken, listView);
-      else listView?.free();
       if (engine && committed && token) {
         if (engine.reusable()) cache.retain(token, engine);
         else {
@@ -504,6 +504,8 @@ export function execute<A>(job: Job<A>) {
           }
         }
       } else engine?.free();
+      if (listView && committed && listToken) cache.retainList(listToken, listView);
+      else listView?.free();
     });
     const wasm = <T>(run: () => T): T => {
       try {
@@ -539,12 +541,24 @@ export function execute<A>(job: Job<A>) {
         if (!job.token) throw failure("internal");
         token = job.token;
         batch = wasm(() => handle.batch(prior?.format !== version));
+        const head = handle.head();
+        const view = prior && !handle.reusable() ? cache.takeList(prior.generation) : undefined;
+        if (view) {
+          listView = view;
+          listToken = job.token;
+        }
         applyDelta(
           d,
           prior,
-          { ...meta, head: handle.head(), name: handle.name(), sample: handle.is_sample() },
+          { ...meta, head, name: handle.name(), sample: handle.is_sample() },
           batch,
           job.token,
+          view
+            ? (kind, id, data, digest) => {
+                if (kind === "issue" || kind === "local")
+                  wasm(() => view.apply(head, kind, id, data, digest));
+              }
+            : undefined,
         );
       } else token = prior.generation;
       d.queue(result);

@@ -226,7 +226,15 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           mentions: [{ person: caps.result.person, start: 0, end: 2 }],
         },
       };
-      const { first, retry, reads } = yield* Effect.promise(() =>
+      const initialPage = unwrap(
+        yield* send(page, workspace, {
+          v: 2,
+          id: "list",
+          method: "issue.list",
+          params: { limit: 50 },
+        }),
+      );
+      const { first, retry, reads, after } = yield* Effect.promise(() =>
         page.evaluate(
           async ({ workspace, packet }) => {
             const getAll = IDBObjectStore.prototype.getAll;
@@ -238,7 +246,15 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             const send = () =>
               window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
             try {
-              return { first: await send(), retry: await send(), reads };
+              const first = await send();
+              const retry = await send();
+              const after = await window.client.request(
+                workspace,
+                new TextEncoder().encode(
+                  JSON.stringify({ v: 2, id: "list", method: "issue.list", params: { limit: 50 } }),
+                ),
+              );
+              return { first, retry, reads, after };
             } finally {
               IDBObjectStore.prototype.getAll = getAll;
             }
@@ -252,6 +268,8 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
         durability: "local",
       });
       expect(retry).toEqual(first);
+      expect(unwrap(after).result.viewSequence).toBe("2");
+      expect(unwrap(after).result.counts).toEqual(initialPage.result.counts);
     }),
   );
   it.effect(

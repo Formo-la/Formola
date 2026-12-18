@@ -201,6 +201,41 @@ impl BrowserList {
             .map_err(|_| "storage".into())
     }
 
+    /// Update a disposable index with the exact delta of the committing
+    /// transaction. The host must drop the entire index if it aborts.
+    pub fn apply(
+        &mut self,
+        head: &str,
+        kind: &str,
+        id: &str,
+        data: Vec<u8>,
+        digest: &[u8],
+    ) -> Result<()> {
+        match kind {
+            "local" => {
+                if id != "0" || !verified(&self.workspace, kind, id, &data, digest) {
+                    return Err("storage".into());
+                }
+                self.header = Batch::segment(
+                    vec![Self::local_row(&data)],
+                    &self.workspace,
+                    self.header.incarnation(),
+                    head,
+                )?;
+                self.local = data;
+                self.count_memo = CountMemo::default();
+            }
+            "issue" => {
+                self.index.remove(id);
+                if !data.is_empty() {
+                    self.candidate(id.into(), data, digest)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn select(&mut self, request: &[u8]) -> Result<Vec<String>> {
         if !Self::supports(request)? || self.page.is_some() {
             return Err("storage".into());
