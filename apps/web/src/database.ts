@@ -726,6 +726,37 @@ export function execute<A>(job: Job<A>) {
         if (ids.length > h.count) throw failure("storage");
         let pending = 0;
         let offset = 0;
+        const finish = () => {
+          d.queue(project(wasm(() => view.finish())));
+          listToken = h.generation;
+        };
+        const related = () => {
+          const kind = view.related_kind();
+          if (!kind) {
+            finish();
+            return;
+          }
+          let visited = 0;
+          let bytes = 0;
+          const query = store.openCursor(
+            IDBKeyRange.bound([workspace, kind], [workspace, kind, []]),
+            "prev",
+          );
+          query.onsuccess = d.guard(() => {
+            const cursor = query.result;
+            if (!cursor) {
+              finish();
+              return;
+            }
+            const item = row(cursor.value, workspace, h.format);
+            const digest = item.digest;
+            bytes += item.data.byteLength;
+            if (item.kind !== kind || !digest || ++visited > h.count || bytes > h.bytes)
+              throw failure("storage");
+            if (wasm(() => view.related(kind, item.id, item.data, digest))) finish();
+            else cursor.continue();
+          });
+        };
         const fetchPage = () => {
           const end = Math.min(ids.length, offset + 128);
           while (offset < end) {
@@ -741,10 +772,7 @@ export function execute<A>(job: Job<A>) {
               if (--pending === 0) fetchPage();
             });
           }
-          if (pending === 0) {
-            d.queue(project(wasm(() => view.finish())));
-            listToken = h.generation;
-          }
+          if (pending === 0) related();
         };
         fetchPage();
       };

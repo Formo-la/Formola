@@ -270,6 +270,34 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
       expect(retry).toEqual(first);
       expect(unwrap(after).result.viewSequence).toBe("2");
       expect(unwrap(after).result.counts).toEqual(initialPage.result.counts);
+      const discussion = unwrap(
+        yield* send(page, workspace, {
+          v: 2,
+          id: "discussion",
+          method: "comment.list",
+          params: { issue: created.params.issue },
+        }),
+      );
+      expect(discussion.result.items).toEqual([
+        expect.objectContaining({
+          comment: packet.params.comment,
+          body: "Hi",
+          author: caps.result.person,
+        }),
+      ]);
+      const history = unwrap(
+        yield* send(page, workspace, {
+          v: 2,
+          id: "history",
+          method: "issue.history",
+          params: { issue: created.params.issue },
+        }),
+      );
+      expect(history.result.items).toEqual([
+        expect.objectContaining({ op: packet.params.op, kind: "comment" }),
+        expect.objectContaining({ op: packet.params.op, kind: "issue" }),
+        expect.objectContaining({ op: created.params.op, kind: "issue" }),
+      ]);
     }),
   );
   it.effect(

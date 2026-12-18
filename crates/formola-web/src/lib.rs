@@ -153,6 +153,9 @@ struct PendingPage {
     request: protocol::Request,
     window: Option<Window>,
     count: Option<(Selection, String)>,
+    target: Option<String>,
+    recent: Vec<Vec<u8>>,
+    history_next: Option<usize>,
     rows: Vec<StorageRow>,
 }
 
@@ -164,7 +167,13 @@ impl BrowserList {
             .map_err(|e| e.code())?;
         Ok(matches!(
             req.method.as_str(),
-            "issue.list" | "issue.count" | "issue.get" | "plan.list" | "issue.alternatives"
+            "issue.list"
+                | "issue.count"
+                | "issue.get"
+                | "plan.list"
+                | "issue.alternatives"
+                | "issue.history"
+                | "comment.list"
         ))
     }
 
@@ -268,6 +277,7 @@ impl BrowserList {
             }
             _ => None,
         };
+        let mut target = None;
         let rows = if let Some(window) = &window {
             if count.is_some() {
                 window.ids.iter().map(|(_, id)| id.clone()).collect()
@@ -276,14 +286,18 @@ impl BrowserList {
                     .with_ancestors(window.ids.iter().map(|(_, id)| id.clone()))
             }
         } else {
-            let children = req.method != "issue.alternatives";
-            self.index
-                .with_ancestors(self.index.detail(&req.params, children))
+            let children = matches!(req.method.as_str(), "issue.get" | "plan.list");
+            let selected = self.index.detail(&req.params, children);
+            target = selected.first().cloned();
+            self.index.with_ancestors(selected)
         };
         self.page = Some(PendingPage {
             request: req,
             window,
             count,
+            target,
+            recent: Vec::new(),
+            history_next: None,
             rows: vec![Self::local_row(&self.local)],
         });
         Ok(rows)
@@ -308,11 +322,81 @@ impl BrowserList {
         Ok(())
     }
 
+    pub fn related_kind(&self) -> Option<String> {
+        let page = self.page.as_ref()?;
+        page.target.as_ref()?;
+        match page.request.method.as_str() {
+            "issue.history" => Some("history".into()),
+            "comment.list" => Some("comment".into()),
+            _ => None,
+        }
+    }
+
+    /// The host visits checked related records in descending key order.
+    /// History retains the most recent 100 changes for the selected issue.
+    pub fn related(
+        &mut self,
+        kind: String,
+        id: String,
+        data: Vec<u8>,
+        digest: &[u8],
+    ) -> Result<bool> {
+        if self.related_kind().as_ref() != Some(&kind)
+            || !verified(&self.workspace, &kind, &id, &data, digest)
+        {
+            return Err("storage".into());
+        }
+        let page = self.page.as_mut().ok_or("storage")?;
+        let target = page.target.as_deref().ok_or("storage")?;
+        if kind == "comment" {
+            let comment: Value = serde_json::from_slice(&data).map_err(|_| "storage")?;
+            if comment["id"] != id {
+                return Err("storage".into());
+            }
+            if comment["issue"] == target {
+                page.rows.push(StorageRow { kind, id, data });
+            }
+            return Ok(false);
+        }
+        let end = history_end(&id)?;
+        let changes = data.split(|b| *b == b'\n');
+        let count = changes.clone().count();
+        if count > HISTORY_PAGE || count > end || page.history_next.is_some_and(|next| next != end)
+        {
+            return Err("storage".into());
+        }
+        page.history_next = Some(end - count);
+        for change in changes.rev() {
+            let value: Value = serde_json::from_slice(change).map_err(|_| "storage")?;
+            if value["issue"] == target {
+                page.recent.push(change.to_vec());
+                if page.recent.len() == 100 {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub fn finish(&mut self) -> Result<String> {
         let mut page = self.page.take().ok_or("storage")?;
+        if page.recent.len() < 100 && page.history_next.is_some_and(|next| next != 0) {
+            return Err("storage".into());
+        }
         if page.count.is_some() {
             page.window.as_mut().ok_or("storage")?.ids.clear();
         }
+        page.rows.extend(
+            page.recent
+                .into_iter()
+                .rev()
+                .enumerate()
+                .map(|(i, data)| StorageRow {
+                    kind: "history".into(),
+                    id: format!("{i:020}"),
+                    data,
+                }),
+        );
         let view = Segment::read(page.rows).map_err(|_| "storage")?;
         let req = page.request;
         let ctx = Context::local("", 0);
