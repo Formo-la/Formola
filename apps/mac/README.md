@@ -1,21 +1,43 @@
 # Connect a native workspace
 
-`FormolaProcess` is a Swift package with no graphical framework. Build the library before packaging a helper. Run `swift test --package-path apps/mac` for codec tests. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` to exercise the wrong peer and two real children. Test launch is internal to the package.
+`FormolaProcess` is a Swift package with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
 
-On macOS embed the matching CLI at `Contents/Helpers/formola` and sign it with the expected team and identifier. Pass those build constants, the verified parent bundle, a private canonical data root and the selected UUID to `Session`. The initializer checks the helper's designated identity, protocol, version, features and schema digest. The executable cannot be substituted via PATH. Validate the complete signed bundle, its provenance and its installation permissions on a real Mac before distribution. Apple Security checks and directory watches are macOS-only. Successful Linux protocol tests provide no evidence about Apple signing or sandbox behavior.
+## Open a local session
 
-Call the [one-shot setup operations](../cli/README.md) in a trusted process before connecting. Own one session per workspace on a serial background task. Share it across the workspace's windows. Keep all pending text, selection, operation IDs, base revisions and the old incarnation outside the process. Expose pending state until the typed receipt arrives. Select the generic `Value` result for extensible projections. Require a known case for any status before offering edits. Decode with
-`KnownStatus` or explicitly match its raw values. A malformed frame, duplicate
-object key or mismatched write receipt invalidates the session. Reconcile a
-pending write after reconnecting.
+Embed the matching CLI at `Contents/Helpers/formola` in the verified parent bundle. Construct [Installation](Sources/FormolaProcess/Installation.swift) with the bundle, constant expected signing team and helper identifier, and a private canonical data root. Check the signed distribution, provenance and installation permissions on real Apple hardware before distribution. The production constructor and file notifications require macOS. An internal test initializer accepts the fixture executable on Linux.
+
+On a serial background executor, use `list(cursor:limit:)` to find registrations. Preserve unavailable entries for recovery. Follow each opaque continuation. Use `create(name:)` or `syntheticSample()` only on explicit action. Select a registration with `select(workspace:)`. Connect to the chosen UUID and require the saved incarnation. A connection rechecks the helper before launch and negotiates the [local v2 contract](../../contracts/local/v2). A different device, person or incarnation invalidates existing recovery context.
 
 ```swift
+let session = try installation.connect(workspace: record.workspace,
+                                       expectedIncarnation: record.incarnation)
+defer { session.close() }
+let status = try session.status()
 let issue = try session.request("issue.get", ["key": .string("COR-128")], as: Value.self)
-let page = try session.changes(after: savedCursor)
 ```
 
-Use one `Invalidations` per consumer, consumed by a single task. Keep a `RegistryWatch` alive to route directory changes. Call `signal()` after receipts and on focus, resume and explicit refresh. No polling occurs. For each signal, read `workspace.status` and retain its cursor before refreshing a snapshot. Follow every change continuation and recheck the head before acting. Rebuild projections on `cursor_reset`. Preserve drafts on conflicts. Pass a thread-safe flag via `cancelled` to interrupt in-flight work. Reconcile `ProcessFailure.unknown` after opening a fresh compatible child with `receipt(for:incarnation:)`. A missing receipt is inconclusive. Retry the same operation only after reviewing the outcome. Never renew a grant automatically.
+Keep one session per open workspace and share it across windows. Pass the complete intent and operation ID to `request`. Keep those inputs, base revision, known actor, workspace and incarnation outside the session. A capability advertises a possible operation. Rust checks authority and revisions on every command. Decode known statuses before offering edits. Confine any thread-safe `cancelled` callback to a fast flag check. A cancellation sent after a complete request can race a commit. The original receipt still wins. Call `close()` on the last release. A registered shortcut alone needs no child.
 
-Call `finish()` and `close()` when the last user of a session closes. Keep the helper off while a shortcut is merely registered. Startup failure, recovery choices, file selection, window lifetime and every user-facing interaction belong to the shell. The renderer, signed pairing of packaged binaries, shortcut behavior, accessibility and Mac runtime measurements still need R, D and F review.
+## Observe and recover
 
-Start invalidations at `capabilities.changeCursor`. Apply each `changes(after:)` result and persist its `cursor` with the resulting projection. If `next` is present fetch the following page immediately. When `next` is absent keep the returned cursor as the baseline for future notices. A separate status query could jump over an intervening write.
+Use `session.invalidations.stream` from one task. The session signals after its own writes and closes the stream on shutdown. On macOS call `observeRegistry()` before the initial snapshot. It coalesces advisory registry and floor-file changes with receipt notices. Signal on focus, resume and explicit refresh. A notice proves no mutation. Verify `status()` before consequential actions.
+
+Capture a baseline from `status().changeCursor` **before** reading a fresh projection. Start `ChangeFeed(session:cursor:)` from that cursor or the cursor persisted alongside an accepted projection. Omitting the cursor starts at the handshake. For each notice, call `catchUp(using:apply:)` on the same serial executor. Apply each page and its cursor together. Throw to retain the last accepted cursor. A false return requires another bounded batch. On `cursor_reset`, preserve the draft and rebuild with a fresh baseline. Substituting a later status cursor after the read can skip a concurrent edit.
+
+On a broken pipe or uncertain receipt, retain the original operation and capabilities. `installation.reconcile(previous:operation:)` attempts one fresh, identity-checked connection and receipt lookup. A nil receipt remains inconclusive. Retry only the same operation with identical inputs after review. A failed restart needs explicit recovery. Preserve grants separately and never renew them automatically.
+
+## Persist a draft
+
+[Draft checkpoints](Sources/FormolaProcess/Draft.swift) use the [trusted CLI](../cli/README.md) on private pipes. Capture input in memory immediately, coalesce background writes and wait for a durable checkpoint before leaving an editor. Input after the last successful checkpoint can still be lost on forced termination. Keep pending text visible through storage denial, contention and stale responses.
+
+1. Read `session.draft(issue:)`. For first input provide a nil generation and the observed issue revision. For further input use the returned generation and base. Supply the field, exact text, composition state and decimal-millisecond clock through `.input`. An optional editing session UUID bounds typing groups.
+2. Use `commitDraft` with a fresh checkpoint and the actual trigger. Rust decides whether the field is ready. The client dispatches only its newly persisted operation. It returns any older pending operation for review without replay. A successful confirmation can leave newer text unsettled.
+3. After loss, reopen the original identity, reread the checkpoint and reconcile its pending operation. Use `.acknowledge` with the latest generation and confirmed op. Rust verifies the stored receipt and intent. Only an unchanged failure bound to the same update permits `.rejected`. An absent receipt provides no such evidence. Reread on stale generation. Use `.escape` for one field or explicit `.discard` for a draft with no pending write.
+
+## Manage private files and preferences
+
+Use `verifyStore` to check a registration. For an explicitly selected, canonical local file use `saveCopy` and `openCopy` with `.portable` or `.backup`. Both formats are sensitive plaintext. Rust refuses overwrite and opens a separate workspace with new identity. Treat a lost setup acknowledgment as uncertain. Check the registry and selected destination before repeating an action. For deliberate sample removal resolve pending drafts, obtain the reviewed status, close all its sessions and call `removeSample(reviewed:)` with that exact status. Never refresh a stale confirmation automatically.
+
+Keep a separate, private, canonical per-profile configuration directory with mode 0700 outside the workspace root. Use [DevicePreferences](Sources/FormolaProcess/Preferences.swift) factories `.appearance(in:)`, `.terminal(in:)` and `.general(in:)`. Load a snapshot, edit a typed copy of `values`, then `save(_:replacing:)`. A stale snapshot requires a fresh choice after reload. Reset only the chosen record with `reset(replacing:)`. Omission inherits current defaults. General switches start off and convey no grant. Store no credentials, shortcut registrations, resolved system values, workspace identities or access policy here.
+
+A malformed snapshot falls back to defaults until explicit reset. A newer version disables all writes to that record. If storage fails, keep safe session values, leave issue work available and reload before retrying an uncertain outcome. Refresh on focus or a change signal. The shell owns platform accessibility constraints, shortcut registration and focus preservation. Linux tests cannot qualify any of those interactions.

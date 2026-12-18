@@ -1,0 +1,208 @@
+import Foundation
+#if os(macOS)
+import Security
+#endif
+
+public struct Registration: Decodable, Sendable {
+    public let workspace: String
+    public let name: String
+    public let prefix: String
+    public let incarnation: String
+
+    fileprivate var valid: Bool { canonicalUUID(workspace) && canonicalUUID(incarnation) }
+}
+
+public struct RegistryPage: Decodable, Sendable {
+    public let items: [Entry]
+    public let selected: String?
+    public let next: String?
+
+    public enum Entry: Decodable, Sendable {
+        case ready(Registration)
+        case unavailable(workspace: String, error: String)
+
+        private enum Key: CodingKey { case workspace, error, incarnation, name, prefix }
+        public init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            if fields.contains(.error) {
+                let id = try fields.decode(String.self, forKey: .workspace)
+                let code = try fields.decode(String.self, forKey: .error)
+                guard canonicalUUID(id), Failure.codes.contains(code),
+                      !fields.contains(.incarnation), !fields.contains(.name), !fields.contains(.prefix)
+                else { throw ProcessFailure.incompatible }
+                self = .unavailable(workspace: id, error: code)
+            } else {
+                let entry = try Registration(from: decoder)
+                guard entry.valid else { throw ProcessFailure.incompatible }
+                self = .ready(entry)
+            }
+        }
+    }
+}
+
+/// Local, trusted setup and session factory. There is no public arbitrary command path.
+public struct Installation {
+    let home: URL
+    private let verify: () throws -> URL
+
+    #if os(macOS)
+    /// Team and identifier must be constants of the signed parent target.
+    public init(bundle: Bundle, team: String, helperIdentifier: String, home: URL) throws {
+        let executable = bundle.bundleURL.appendingPathComponent("Contents/Helpers/formola")
+        guard team.range(of: #"^[A-Z0-9]{10}\z"#, options: .regularExpression) != nil,
+              helperIdentifier.range(of: #"^[A-Za-z0-9.-]{1,200}\z"#, options: .regularExpression) != nil
+        else { throw ProcessFailure.untrusted }
+        self.home = home
+        self.verify = {
+            guard executable.resolvingSymlinksInPath().path == executable.path else {
+                throw ProcessFailure.untrusted
+            }
+            let rule = "anchor apple generic and identifier \"\(helperIdentifier)\" and certificate leaf[subject.OU] = \"\(team)\""
+            var code: SecStaticCode?
+            var requirement: SecRequirement?
+            let flags = SecCSFlags(rawValue: 0)
+            guard SecStaticCodeCreateWithPath(executable as CFURL, flags, &code) == errSecSuccess,
+                  let code,
+                  SecRequirementCreateWithString(rule as CFString, flags, &requirement) == errSecSuccess,
+                  let requirement,
+                  SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
+            else { throw ProcessFailure.untrusted }
+            return executable
+        }
+        _ = try verifiedExecutable()
+    }
+    #endif
+
+    // Internal so tests can supply a literal path on Linux without a production bypass.
+    init(executable: URL, home: URL) {
+        self.home = home
+        verify = { executable }
+    }
+
+    func verifiedExecutable() throws -> URL {
+        let executable = try verify()
+        guard executable.isFileURL, home.isFileURL, executable.path.hasPrefix("/"),
+              home.path.hasPrefix("/"), !home.path.utf8.contains(0), !executable.path.utf8.contains(0)
+        else { throw ProcessFailure.invalid }
+        return executable
+    }
+
+    public func connect(workspace: String, expectedIncarnation: String? = nil) throws -> Session {
+        try Session(installation: self, workspace: workspace, expectedIncarnation: expectedIncarnation)
+    }
+
+    /// Make one reconnection attempt. Never replay a write or renew a grant.
+    /// An absent receipt can race another writer and stays unresolved.
+    public func reconcile(previous: Capabilities, operation: String) throws -> (Session, Receipt?) {
+        guard canonicalUUID(operation) else { throw ProcessFailure.invalid }
+        let session = try connect(workspace: previous.workspace, expectedIncarnation: previous.incarnation)
+        guard session.capabilities?.person == previous.person, session.capabilities?.device == previous.device
+        else { session.close(); throw ProcessFailure.incompatible }
+        do {
+            return (session, try session.receipt(for: operation, incarnation: previous.incarnation))
+        } catch let failure as Failure where failure.code == "absent" && failure.outcome == "unchanged" {
+            return (session, nil)
+        } catch {
+            session.close()
+            throw error
+        }
+    }
+
+    public func create(name: String) throws -> Registration {
+        try register(["workspace", "create"], input: ["name": .string(name)])
+    }
+
+    public func syntheticSample() throws -> Registration {
+        try register(["workspace", "sample", "--synthetic"])
+    }
+
+    public func select(workspace: String) throws -> Registration {
+        guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
+        let registration = try register(["workspace", "select", workspace])
+        guard registration.workspace == workspace else { throw ProcessFailure.unknown(operation: nil) }
+        return registration
+    }
+
+    private func register(_ arguments: [String], input: [String: Value]? = nil) throws -> Registration {
+        let entry: Registration = try once(arguments, input: input)
+        guard entry.valid else { throw ProcessFailure.unknown(operation: nil) }
+        return entry
+    }
+
+    public func list(cursor: String? = nil, limit: Int = 50) throws -> RegistryPage {
+        guard (1...100).contains(limit) else { throw ProcessFailure.invalid }
+        var args = ["workspace", "list", "--limit", String(limit)]
+        if let cursor {
+            guard validCursor(cursor) else { throw ProcessFailure.invalid }
+            args += ["--cursor", cursor]
+        }
+        let page: RegistryPage = try once(args)
+        guard page.items.count <= limit, page.selected.map(canonicalUUID) != false,
+              page.next.map({ validCursor($0) && $0 != cursor }) != false
+        else { throw ProcessFailure.incompatible }
+        return page
+    }
+
+    public func verifyStore(workspace: String) throws {
+        guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
+        let result: Value = try once(["--workspace", workspace, "workspace", "verify"])
+        guard result["workspace"] == .string(workspace), result["completed"] == .bool(true)
+        else { throw ProcessFailure.incompatible }
+    }
+
+    public enum CopyKind: Sendable { case portable, backup }
+
+    /// A trusted local selection only. A destination must be new. Both formats are sensitive.
+    public func saveCopy(_ kind: CopyKind, workspace: String, to destination: URL) throws {
+        guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
+        let result: Value = try once(["--workspace", workspace, "workspace",
+                                     kind == .portable ? "export" : "backup", try path(destination)])
+        guard result["workspace"] == .string(workspace), result["completed"] == .bool(true)
+        else { throw ProcessFailure.unknown(operation: nil) }
+    }
+
+    /// The engine imports or restores a separate registration with fresh identity.
+    public func openCopy(_ kind: CopyKind, from source: URL) throws -> Registration {
+        try register(["workspace", kind == .portable ? "import" : "restore", try path(source)])
+    }
+
+    private func path(_ url: URL) throws -> String {
+        guard url.isFileURL, url.host?.isEmpty != false, !url.path.utf8.contains(0),
+              url.path.hasPrefix("/"), url.resolvingSymlinksInPath().path == url.path
+        else { throw ProcessFailure.invalid }
+        return url.path
+    }
+
+    /// Use only after explicit review. Save drafts and close all sample sessions first.
+    /// The helper checks the registered sample, reviewed incarnation and exact head.
+    public func removeSample(reviewed status: WorkspaceStatus) throws {
+        guard canonicalUUID(status.workspace), canonicalUUID(status.incarnation), decimal(status.head) != nil,
+              status.mode == .writable else { throw ProcessFailure.invalid }
+        let result: Value = try once(["workspace", "remove-sample", "--workspace", status.workspace],
+                                     input: ["incarnation": .string(status.incarnation), "head": .string(status.head)])
+        guard result["workspace"] == .string(status.workspace), result["completed"] == .bool(true)
+        else { throw ProcessFailure.unknown(operation: nil) }
+    }
+
+    func once<R: Decodable>(_ arguments: [String], input: [String: Value]? = nil) throws -> R {
+        let frame = try input.map { try Child.frame($0) }
+        let child = try Child(self, arguments: arguments + ["--json"])
+        defer { child.stop() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        do {
+            if let frame { try child.send(frame, deadline) }
+            child.finishInput()
+            let reply = try child.receive(deadline)
+            let status = try child.exitStatus(by: deadline)
+            do {
+                let method = arguments.first == "draft" ? "draft" : arguments.prefix(2).joined(separator: ".")
+                let result = try checkedReply(reply, id: nil, operation: nil, method: method, as: R.self)
+                guard status == 0 else { throw ProcessFailure.incompatible }
+                return result
+            } catch let failure as Failure where status == failure.exitStatus {
+                throw failure
+            } catch { throw ProcessFailure.incompatible }
+        } catch let failure as Failure { throw failure }
+        catch { throw ProcessFailure.unknown(operation: input?["op"]?.string) }
+    }
+}
