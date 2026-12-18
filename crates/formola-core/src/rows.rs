@@ -120,11 +120,25 @@ impl State {
 
     /// Capture a consistent state. Keep rows with their original metadata.
     pub fn snapshot(&self) -> Result<Vec<StorageRow>> {
-        let mut rows = vec![self.metadata()?];
+        let mut rows = Vec::new();
+        self.visit_snapshot(|row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        Ok(rows)
+    }
+
+    /// Emit one encoded row at a time, with exactly the same order and
+    /// contents as snapshot. The sink owns any transaction and commit.
+    pub fn visit_snapshot<E: From<Error>>(
+        &self,
+        mut emit: impl FnMut(StorageRow) -> std::result::Result<(), E>,
+    ) -> std::result::Result<(), E> {
+        emit(self.metadata()?)?;
         macro_rules! add {
             ($kind:literal,$table:ident) => {
                 for (id, value) in &self.$table {
-                    rows.push(StorageRow::encoded($kind, id, Some(value))?);
+                    emit(StorageRow::encoded($kind, id, Some(value))?)?;
                 }
             };
         }
@@ -135,13 +149,13 @@ impl State {
         add!("receipt", receipts);
         add!("event", events);
         for (index, value) in self.history.iter().enumerate() {
-            rows.push(StorageRow::encoded(
+            emit(StorageRow::encoded(
                 "history",
                 &format!("{index:020}"),
                 Some(value),
-            )?);
+            )?)?;
         }
-        Ok(rows)
+        Ok(())
     }
 
     /// Install only immediately after one successful local mutation.
@@ -170,11 +184,26 @@ impl State {
     /// Load internal rows from a single, verified local storage generation.
     /// Supply history in index order. Reject ambiguous or unknown data.
     pub fn hydrate(rows: Vec<StorageRow>) -> Result<Self> {
-        let state = Self::decode_rows(rows)?;
+        Self::hydrate_checked(rows.into_iter().map(Ok))
+    }
+
+    /// Consume checked rows without retaining a second encoded snapshot.
+    /// A read failure or any failed invariant discards the candidate state.
+    pub fn hydrate_checked<E: From<Error>>(
+        rows: impl IntoIterator<Item = std::result::Result<StorageRow, E>>,
+    ) -> std::result::Result<Self, E> {
+        let state = Self::decode_checked(rows)?;
         state.validate()?;
         Ok(state)
     }
+
     pub(super) fn decode_rows(rows: Vec<StorageRow>) -> Result<Self> {
+        Self::decode_checked(rows.into_iter().map(Ok))
+    }
+
+    fn decode_checked<E: From<Error>>(
+        rows: impl IntoIterator<Item = std::result::Result<StorageRow, E>>,
+    ) -> std::result::Result<Self, E> {
         let mut local = None;
         let mut people = BTreeMap::new();
         let mut issues = BTreeMap::new();
@@ -184,11 +213,12 @@ impl State {
         let mut events = BTreeMap::new();
         let mut history = Vec::new();
         for row in rows {
+            let row = row?;
             macro_rules! put {
                 ($m:ident,$t:ty) => {{
                     let v: $t = row.decode()?;
                     if $m.insert(row.id, v).is_some() {
-                        return Err(INVALID);
+                        return Err(INVALID.into());
                     }
                 }};
             }
@@ -203,7 +233,7 @@ impl State {
                 "history" if row.id == format!("{:020}", history.len()) => {
                     history.push(row.decode()?)
                 }
-                _ => return Err(INVALID),
+                _ => return Err(INVALID.into()),
             }
         }
         let Local {

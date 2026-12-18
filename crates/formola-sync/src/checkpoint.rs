@@ -87,8 +87,7 @@ pub(crate) fn manifest_head(g: u32) -> Head {
     }
 }
 fn snapshot(r: &Record) -> Result<Zeroizing<Vec<u8>>> {
-    let state =
-        Zeroizing::new(serde_json::to_vec(&r.base.checkpoint()).map_err(|_| Error::Invalid)?);
+    let state = Zeroizing::new(r.base.encode_checkpoint()?);
     let json = serde_bytes::Bytes::new(&state);
     let data = match r.profile {
         Profile::Legacy => encode(&(2u8, &r.roster, r.serial, json))?,
@@ -135,23 +134,20 @@ pub(crate) fn restore(
                 }),
         )?;
     }
-    let s: Value = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
-    // The domain and MLS roster must agree for every device, not only this reader.
+    let json = Zeroizing::new(json.into_vec());
+    let state = State::join_json(&json, device.unwrap_or(&members[0].device), incarnation)?;
+    // Check all bindings against the authenticated MLS roster.
     check(
-        s["owner"] == members[0].device
-            && s["bindings"]
-                .as_object()
-                .is_some_and(|b| b.len() == members.len())
-            && members.iter().all(|m| {
-                s["bindings"][&m.device] == json!([m.person, m.writer])
-                    && m.stamp.as_ref().is_none_or(stream::Stamp::valid)
-            })
-            && s["ordinals"].as_object().is_some_and(|o| {
-                o.keys()
-                    .all(|k| k.parse::<u64>().is_ok_and(|id| id < serial))
-            }),
+        state.matches_roster(
+            &members[0].device,
+            serial,
+            members
+                .iter()
+                .map(|m| (m.device.as_str(), m.person.as_str(), m.writer)),
+        ) && members
+            .iter()
+            .all(|m| m.stamp.as_ref().is_none_or(stream::Stamp::valid)),
     )?;
-    let state = State::join(&s, device.unwrap_or(&members[0].device), incarnation)?;
     if let Some(ledger) = trash {
         check(ledger.keys().eq(state.deleted_ops().iter()))?;
     }

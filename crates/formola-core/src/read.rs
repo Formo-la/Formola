@@ -1,8 +1,11 @@
 //! Query semantics and scope-bound pagination.
 use super::*;
 fn number_key(r: &Record) -> Option<(&str, u64)> {
-    r.key
-        .split_once('-')
+    split_key(&r.key)
+}
+
+fn split_key(key: &str) -> Option<(&str, u64)> {
+    key.split_once('-')
         .map(|(s, n)| (s, n.parse().unwrap_or_default()))
 }
 /// A successful match optionally identifies the non-projected field.
@@ -196,6 +199,25 @@ impl State {
         details(r, &mut v);
         v
     }
+    /// Base fields for the trusted local v2 handshake. The protocol host
+    /// adds versions and transport limits after matching the workspace.
+    pub fn local_capabilities(&self) -> Value {
+        self.capabilities_at(self.history.len())
+    }
+
+    fn capabilities_at(&self, history: usize) -> Value {
+        let rights = if self.is_owner() {
+            json!(["read", "write", "owner"])
+        } else {
+            json!(["read", "write"])
+        };
+        json!({
+            "workspace":self.workspace,"incarnation":self.incarnation,
+            "person":self.person,"device":self.device,"rights":rights,
+            "operations":METHODS,"changeCursor":self.token("changes.list", &json!({}), history)
+        })
+    }
+
     /// Opaque resume position after all locally observed changes.
     pub fn cursor(&self) -> String {
         self.token("changes.list", &json!({}), self.history.len())
@@ -348,14 +370,6 @@ impl State {
     }
     fn list(&self, method: &str, p: &Value) -> Result<Value> {
         let q = self.selection(method, p)?;
-        let Selection {
-            trash,
-            group,
-            by_key,
-            ..
-        } = q;
-        let priority = q.priority.as_str();
-        let assignee = &q.assignee;
         let mut counts = [0usize; 6];
         let mut candidates = vec![];
         let scanning = method == "issue.count" && !q.search.is_empty();
@@ -368,27 +382,9 @@ impl State {
         }
         let after = std::ops::Bound::Excluded(last.clone());
         for (_, r) in self.issues.range((after, std::ops::Bound::Unbounded)) {
-            if !(if trash { r.deleted() } else { r.live() }) {
+            let Some(pos) = q.includes(p, &r.into())? else {
                 continue;
-            }
-            let status = r.value("status");
-            let pos = position(status);
-            if pos >= 6 {
-                return Err(INVALID);
-            }
-            if !q.statuses.contains(&STATUS[pos]) {
-                continue;
-            }
-            if !priority.is_empty() && r.value("priority") != priority
-                || p.get("assignee").is_some() && r.value("assignee") != assignee
-                || p.get("cycle").is_some() && r.value("cycle") != &p["cycle"]
-                || p.get("label").is_some()
-                    && r.value("labels")
-                        .as_array()
-                        .is_none_or(|a| !a.contains(&p["label"]))
-            {
-                continue;
-            }
+            };
             if method == "issue.count" {
                 if scanning {
                     if scanned == q.count_end()? {
@@ -407,7 +403,7 @@ impl State {
                 continue;
             }
             counts[pos] += 1;
-            candidates.push((r, if group { pos } else { 0 }));
+            candidates.push((r, q.group_position(pos)));
         }
         if scanning && q.start > scanned {
             return Err(RESET);
@@ -433,7 +429,7 @@ impl State {
         let order = |(a, g): &(&Record, usize), (b, h): &(&Record, usize)| {
             g.cmp(h)
                 .then_with(|| {
-                    if by_key {
+                    if q.by_key {
                         number_key(a).cmp(&number_key(b))
                     } else {
                         b.sequence.cmp(&a.sequence)
@@ -762,6 +758,31 @@ pub struct Selection {
     pub limit: usize,
 }
 impl Selection {
+    fn includes(&self, p: &Value, row: &ListFields<'_>) -> Result<Option<usize>> {
+        if !(if self.trash { row.deleted } else { row.live }) {
+            return Ok(None);
+        }
+        let pos = position(row.status);
+        check(pos < 6)?;
+        if !self.statuses.contains(&STATUS[pos])
+            || !self.priority.is_empty() && row.priority != self.priority.as_str()
+            || p.get("assignee").is_some() && row.assignee != &self.assignee
+            || p.get("cycle").is_some() && row.cycle != &p["cycle"]
+            || p.get("label").is_some()
+                && row
+                    .labels
+                    .as_array()
+                    .is_none_or(|a| !a.contains(&p["label"]))
+        {
+            return Ok(None);
+        }
+        Ok(Some(pos))
+    }
+
+    fn group_position(&self, status: usize) -> usize {
+        if self.group { status } else { 0 }
+    }
+
     pub fn count_end(&self) -> Result<usize> {
         self.start.checked_add(256).ok_or(RESET)
     }
@@ -812,6 +833,185 @@ pub(super) fn terms(r: &Record) -> i64 {
         }
     }
     bits
+}
+
+struct ListFields<'a> {
+    live: bool,
+    deleted: bool,
+    status: &'a Value,
+    priority: &'a Value,
+    assignee: &'a Value,
+    cycle: &'a Value,
+    labels: &'a Value,
+}
+
+impl<'a> From<&'a Record> for ListFields<'a> {
+    fn from(row: &'a Record) -> Self {
+        Self {
+            live: row.live(),
+            deleted: row.deleted(),
+            status: row.value("status"),
+            priority: row.value("priority"),
+            assignee: row.value("assignee"),
+            cycle: row.value("cycle"),
+            labels: row.value("labels"),
+        }
+    }
+}
+
+/// Checked, revision-scoped issue metadata. This index discovers which
+/// full rows the query needs, including the transitive placement ancestors.
+#[derive(Default)]
+pub struct IssueIndex(BTreeMap<String, IndexEntry>);
+
+struct IndexEntry {
+    key: String,
+    parent: Option<String>,
+    sequence: u64,
+    live: bool,
+    deleted: bool,
+    status: Value,
+    priority: Value,
+    assignee: Value,
+    cycle: Value,
+    labels: Value,
+}
+
+impl<'a> From<&'a IndexEntry> for ListFields<'a> {
+    fn from(row: &'a IndexEntry) -> Self {
+        Self {
+            live: row.live,
+            deleted: row.deleted,
+            status: &row.status,
+            priority: &row.priority,
+            assignee: &row.assignee,
+            cycle: &row.cycle,
+            labels: &row.labels,
+        }
+    }
+}
+
+impl IssueIndex {
+    pub fn push(&mut self, row: StorageRow) -> Result<()> {
+        check(row.kind == "issue")?;
+        let record: Record =
+            serde_json::from_slice(&row.data).map_err(|_| Error::storage_error())?;
+        check(record.id == row.id)?;
+        let fields = ListFields::from(&record);
+        let entry = IndexEntry {
+            key: record.key.clone(),
+            parent: placement(&record).map(str::to_owned),
+            sequence: record.sequence,
+            live: fields.live,
+            deleted: fields.deleted,
+            status: fields.status.clone(),
+            priority: fields.priority.clone(),
+            assignee: fields.assignee.clone(),
+            cycle: fields.cycle.clone(),
+            labels: fields.labels.clone(),
+        };
+        check(self.0.insert(row.id, entry).is_none())
+    }
+
+    pub fn list(&self, q: &Selection, method: &str, p: &Value) -> Result<Window> {
+        check(matches!(method, "issue.list" | "issue.count") && q.search.is_empty())?;
+        let mut counts = [0; 6];
+        let mut entries = Vec::new();
+        for (id, row) in &self.0 {
+            let Some(status) = q.includes(p, &row.into())? else {
+                continue;
+            };
+            counts[status] += 1;
+            if method == "issue.list" {
+                entries.push((id, row, q.group_position(status)));
+            }
+        }
+        let total = counts.iter().sum::<usize>();
+        let mut window = Window {
+            total,
+            end: total,
+            counts: Some(counts),
+            ids: vec![],
+        };
+        if method == "issue.count" {
+            return Ok(window);
+        }
+        let start = q.start;
+        if start > total {
+            return Err(RESET);
+        }
+        window.end = total.min(start.saturating_add(q.limit));
+        let order = |(a, r, g): &(&String, &IndexEntry, usize),
+                     (b, s, h): &(&String, &IndexEntry, usize)| {
+            g.cmp(h)
+                .then_with(|| {
+                    if q.by_key {
+                        split_key(&r.key).cmp(&split_key(&s.key))
+                    } else {
+                        s.sequence.cmp(&r.sequence)
+                    }
+                })
+                .then_with(|| a.cmp(b))
+        };
+        if window.end < total {
+            entries.select_nth_unstable_by(window.end, order);
+        }
+        entries.truncate(window.end);
+        if start == entries.len() {
+            return Ok(window);
+        }
+        if start > 0 {
+            entries.select_nth_unstable_by(start, order);
+        }
+        entries[start..].sort_unstable_by(order);
+        window.ids.extend(
+            entries
+                .into_iter()
+                .skip(start)
+                .enumerate()
+                .map(|(n, (id, _, _))| (n, id.clone())),
+        );
+        Ok(window)
+    }
+
+    pub fn detail(&self, p: &Value, children: bool) -> Vec<String> {
+        let issue = match (p["issue"].as_str(), p["key"].as_str()) {
+            (Some(id), None) => self.0.get_key_value(id).map(|(id, _)| id),
+            (None, Some(key)) => self
+                .0
+                .iter()
+                .find(|(_, row)| row.key == key)
+                .map(|(id, _)| id),
+            _ => None,
+        };
+        let Some(issue) = issue else {
+            return Vec::new();
+        };
+        let mut selected = vec![issue.clone()];
+        if children {
+            selected.extend(
+                self.0
+                    .iter()
+                    .filter(|(_, r)| r.parent.as_ref() == Some(issue))
+                    .map(|(id, _)| id.clone()),
+            );
+        }
+        selected
+    }
+
+    pub fn with_ancestors(&self, ids: impl IntoIterator<Item = String>) -> Vec<String> {
+        let mut found = BTreeSet::new();
+        for id in ids {
+            let mut next = Some(&id);
+            while let Some((id, row)) = next.and_then(|key| self.0.get_key_value(key)) {
+                if !found.insert(id) {
+                    break;
+                }
+                next = row.parent.as_ref();
+            }
+        }
+        found.into_iter().cloned().collect()
+    }
 }
 
 /// Offsets refer to pre-search candidates including those rejected by the mask.
@@ -868,6 +1068,9 @@ impl Segment {
     }
     pub fn retention_due(&self, now: u64) -> bool {
         self.0.maintenance_summary(now)["retentionDue"] != "0"
+    }
+    pub fn local_capabilities(&self, history_len: usize) -> Value {
+        self.0.capabilities_at(history_len)
     }
     pub fn cursor(&self, len: usize) -> String {
         self.0.token("changes.list", &json!({}), len)

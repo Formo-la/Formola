@@ -29,6 +29,12 @@ macro_rules! state_fields {
  ($( $(#[$meta:meta])* $name:ident : $ty:ty),* $(,)?) => {
   #[derive(Clone,PartialEq,Serialize)]
   pub struct State { $( $(#[$meta])* $name:$ty, )* }
+  #[derive(Serialize)]
+  #[expect(dead_code, reason = "transient fields share the state declaration and are skipped by Serde")]
+  struct BorrowedState<'a> { $( $(#[$meta])* $name:&'a $ty, )* }
+  impl State {
+   fn borrowed(&self) -> BorrowedState<'_> { BorrowedState { $( $name:&self.$name, )* } }
+  }
   #[derive(Deserialize)]
   #[serde(deny_unknown_fields)]
   struct UncheckedState { $( $(#[$meta])* $name:$ty, )* }
@@ -122,7 +128,7 @@ struct Record {
     source: String,
     reply_to: Option<String>,
     // field -> op -> value
-    fields: BTreeMap<String, BTreeMap<String, Value>>,
+    fields: BTreeMap<String, tags::Tags>,
     deleted_at: Option<u64>,
     group: Option<String>,
 }
@@ -169,8 +175,9 @@ pub use embedding::{
 mod edit;
 mod maintenance;
 mod read;
-pub use read::{CountMemo, Segment, Selection, Window};
+pub use read::{CountMemo, IssueIndex, Segment, Selection, Window};
 mod replication;
+mod tags;
 mod values;
 use values::*;
 pub use values::{cycle_bounds, key_number};
@@ -301,7 +308,7 @@ impl Record {
     }
     fn set(&mut self, field: &str, op: &str, value: Value) {
         self.fields
-            .insert(field.into(), BTreeMap::from([(op.into(), value)]));
+            .insert(field.into(), tags::Tags::single(op.into(), value));
     }
     fn live(&self) -> bool {
         self.fields

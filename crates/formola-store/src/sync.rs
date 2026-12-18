@@ -189,6 +189,42 @@ impl Workspace {
         Ok(next)
     }
 
+    /// Replay an authenticated inbound batch. The sync host must verify
+    /// continuity and membership before passing events to the domain.
+    /// Repeated writes to the same row replace earlier provisional deltas.
+    pub fn sync_replay(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        events: &[DomainEvent],
+        now: u64,
+    ) -> Result<u64> {
+        if expected == 0 {
+            return Err(Error::stale());
+        }
+        if events.is_empty() {
+            return self.sync_ack(expected, sealed, acked);
+        }
+        self.sync_update(expected, sealed, acked, |state| {
+            let mut changes = std::collections::BTreeMap::new();
+            for event in events {
+                let before = state.head();
+                state.replay(
+                    &Context::local(&random(), now).authenticated(event.actor(), event.device()),
+                    event,
+                )?;
+                if state.head() != before {
+                    for row in state.delta()? {
+                        let key = (row.kind.clone(), row.id.clone());
+                        changes.insert(key, row);
+                    }
+                }
+            }
+            Ok(Some(changes.into_values().collect()))
+        })
+    }
+
     /// Optimistic apply. Stage pure domain decisions outside the write transaction.
     /// The enrolling caller must verify its cut against the state supplied here.
     /// A racing writer invalidates the entire grant, cursor and receipt update.
@@ -198,6 +234,19 @@ impl Workspace {
         sealed: &[u8],
         acked: &[String],
         apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        self.sync_update(expected, sealed, acked, |state| {
+            apply(state)?;
+            Ok(None)
+        })
+    }
+
+    fn sync_update(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        apply: impl FnOnce(&mut State) -> Result<Option<Vec<formola_core::StorageRow>>>,
     ) -> Result<u64> {
         check_sealed(sealed)?;
         self.check_file()?;
@@ -218,7 +267,7 @@ impl Workspace {
         if state.is_sample() {
             return Err(Error::denied());
         }
-        apply(&mut state)?;
+        let delta = apply(&mut state)?;
         state.validate()?;
         if state.workspace() != self.workspace()
             || state.incarnation() != self.incarnation()
@@ -235,7 +284,17 @@ impl Workspace {
         }
         sql::consistent(&tx)?;
         remove_prefix(&tx, acked)?;
-        sql::write(&tx, &state, true)?;
+        if let Some(rows) = delta {
+            sql::save(
+                &tx,
+                state.head(),
+                rows,
+                |id| Ok(state.indexed_issue(id)?),
+                true,
+            )?;
+        } else {
+            sql::write(&tx, &state, true)?;
+        }
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
         sql::clean(&tx)?;
         sql::commit(tx)?;

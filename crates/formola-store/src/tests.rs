@@ -510,6 +510,68 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
 }
 
 #[test]
+fn inbound_batch_updates_only_the_replayed_rows() {
+    let dir = tempdir().unwrap();
+    let mut local = Workspace::create(&dir.path().join("db"), "Core").unwrap();
+    let touched = create(&local);
+    let untouched = create(&local);
+    let quiet = untouched["issue"].as_str().unwrap();
+    local.execute("issue.create", &touched, &|| false).unwrap();
+    local
+        .execute("issue.create", &untouched, &|| false)
+        .unwrap();
+    let actor = local.person().to_owned();
+    let device = local.device().to_owned();
+    let peer = random();
+    let receiver = random();
+    local
+        .sync_apply(0, b"initial", &[], |state| {
+            state.bind(&actor, &device, "Owner", 0)?;
+            state.bind(&peer, &receiver, "Peer", 1)
+        })
+        .unwrap();
+    let state = local.state().unwrap();
+    let mut remote =
+        State::join_json(&state.encode_checkpoint().unwrap(), &receiver, &random()).unwrap();
+    let mut events = vec![];
+    let target = &touched["issue"];
+    for patch in [json!({"title":"Received"}), json!({"status":"done"})] {
+        let row = remote
+            .query(
+                &Context::local("", 0),
+                "issue.get",
+                &json!({"issue":target}),
+            )
+            .unwrap();
+        let op = random();
+        remote.apply(&Context::local(&random(), 0), "issue.update", &json!({
+            "incarnation":remote.incarnation(),"issue":target,"expected":row["revision"],"op":op,"patch":patch
+        })).unwrap();
+        events.push(remote.event(&op).unwrap());
+    }
+    local.conn.execute_batch(&format!("CREATE TEMP TRIGGER no_full_rewrite BEFORE DELETE ON main.records
+        WHEN old.kind='issue' AND old.id='{quiet}' BEGIN SELECT RAISE(ABORT,'unrelated record rewritten'); END;")).unwrap();
+    assert_eq!(
+        local.sync_replay(1, b"received", &[], &events, 1).unwrap(),
+        2
+    );
+    assert_eq!(local.sync_record().unwrap(), (2, b"received".to_vec()));
+    let row = local
+        .query("issue.get", &json!({"issue":target}), &|| false)
+        .unwrap();
+    assert_eq!(row["title"], "Received");
+    assert_eq!(row["status"], "done");
+    let count = local
+        .query("issue.count", &json!({"status":"done"}), &|| false)
+        .unwrap();
+    assert_eq!(count["counts"]["total"], 1);
+    let head = local.state().unwrap().head();
+    local.sync_replay(2, b"retry", &[], &events, 1).unwrap();
+    assert_eq!(local.state().unwrap().head(), head);
+    local.verify().unwrap();
+}
+
+#[test]
 fn pending_events_must_match_checked_authority_even_after_later_edits() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("local.db");
@@ -681,6 +743,9 @@ fn reject_foreign_identity_open_alias_or_public_file() {
         Workspace::open(&p, &random()).err().unwrap().code(),
         "denied"
     );
+    let parent_alias = dir.path().join("directory-alias");
+    symlink(dir.path(), &parent_alias).unwrap();
+    assert!(Workspace::open(&parent_alias.join("db"), &id).is_ok());
     let other = dir.path().join("alias");
     symlink(&p, &other).unwrap();
     assert!(Workspace::open(&other, &id).is_err());

@@ -21,11 +21,22 @@ import {
   uuid,
   workspaceLimit,
 } from "./boundary";
-import { execute, list, Projection, type Workspace, waitForChange } from "./database";
+import {
+  type DraftCopy,
+  type DraftKey,
+  draft,
+  draftKey,
+  draftLimit,
+  execute,
+  list,
+  Projection,
+  type Workspace,
+  waitForChange,
+} from "./database";
 
 export { schemaDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
-export type { Workspace } from "./database";
+export type { DraftCopy, DraftKey, Workspace } from "./database";
 
 const services = Layer.merge(platform, noLogs);
 type Task<A> = Effect.Effect<A, HostError, Platform>;
@@ -51,6 +62,13 @@ export interface Client {
   preview(input: Uint8Array, request: Uint8Array, signal?: AbortSignal): Promise<Result<Preview>>;
   request(workspace: string, input: Uint8Array, signal?: AbortSignal): Promise<Result<Reply>>;
   exportWorkspace(workspace: string, signal?: AbortSignal): Promise<Result<Uint8Array>>;
+  readDraft(key: DraftKey, signal?: AbortSignal): Promise<Result<DraftCopy | null>>;
+  writeDraft(
+    key: DraftKey,
+    expected: string | null,
+    bytes: Uint8Array | null,
+    signal?: AbortSignal,
+  ): Promise<Result<string | null>>;
   storage(signal?: AbortSignal): Promise<Result<Storage>>;
   requestPersistence(signal?: AbortSignal): Promise<Result<boolean>>;
   nextChange(signal: AbortSignal): Promise<Result<void>>;
@@ -164,6 +182,7 @@ async function run<A>(
 
 const client = (): Client => {
   const cache = new Projection();
+  const editor = new Projection();
   const lifetime = new AbortController();
   let busy = false;
   let listening = false;
@@ -237,6 +256,8 @@ const client = (): Client => {
               workspace,
               token: mutation ? crypto.randomUUID() : undefined,
               browse: can_browse(envelope.method),
+              request: bytes,
+              page: (raw: string) => raw,
               until: start + ms,
               cache,
               decide: (engine) =>
@@ -263,6 +284,36 @@ const client = (): Client => {
         }),
         signal,
       ),
+    readDraft: (key, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          const target = yield* strict(draftKey, key);
+          return yield* draft(editor, target, performance.now() + 5000);
+        }),
+        signal,
+      ),
+    writeDraft: async (key, expected, bytes, signal) => {
+      const saved = await invoke(
+        Effect.gen(function* () {
+          const target = yield* strict(draftKey, key);
+          if (expected !== null) yield* strict(uuid, expected);
+          const { crypto } = yield* Platform;
+          if (bytes !== null) {
+            if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0)
+              return yield* failure("invalid");
+            if (bytes.byteLength > draftLimit) return yield* failure("limit");
+          }
+          const next =
+            bytes === null ? null : { revision: crypto.randomUUID(), bytes: new Uint8Array(bytes) };
+          const result = yield* draft(editor, target, performance.now() + 5000, { expected, next });
+          return result?.revision ?? null;
+        }),
+        signal,
+      );
+      if (!saved.ok && saved.error.outcome === "unknown")
+        return { ok: false, error: { ...saved.error, recovery: "reread" } };
+      return saved;
+    },
     storage: (signal) => invoke(storage, signal),
     requestPersistence: (signal) => invoke(requestPersistence, signal),
     nextChange: async (signal) => {
@@ -277,6 +328,7 @@ const client = (): Client => {
     close: () => {
       lifetime.abort();
       cache.close();
+      editor.close();
     },
   };
 };

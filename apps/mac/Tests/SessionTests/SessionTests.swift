@@ -80,6 +80,10 @@ final class SessionTests: XCTestCase {
         let second = try connect()
         defer { second.close() }
         let caps = try XCTUnwrap(child.capabilities)
+        let other = try XCTUnwrap(second.capabilities)
+        XCTAssertEqual(caps.person, other.person)
+        XCTAssertEqual(caps.device, other.device)
+        XCTAssertEqual(caps.limits, other.limits)
         let issue = UUID().uuidString.lowercased()
         let op = UUID().uuidString.lowercased()
         let new: [String: Value] = ["op": .string(op), "incarnation": .string(caps.incarnation),

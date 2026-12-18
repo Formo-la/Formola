@@ -57,12 +57,22 @@ public enum ProcessFailure: Error {
 public struct Capabilities: Decodable, Sendable {
     public let workspace: String
     public let incarnation: String
+    public let person: String
+    public let device: String
     public let changeCursor: String
     public let operations: Set<String>
     public let rights: Set<String>
     public let major: Int
     public let minor: Int
     public let schema: Schema
+    public let limits: Limits
+    public struct Limits: Decodable, Sendable, Equatable {
+        public let frameBytes: Int
+        public let depth: Int
+        public let timeoutMs: Int
+        public let page: Int
+        public let inFlight: Int
+    }
     public struct Schema: Decodable, Sendable {
         public let id: String
         public let sha256: String

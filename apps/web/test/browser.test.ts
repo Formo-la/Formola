@@ -122,6 +122,77 @@ const createPayload = (incarnation: string) => ({
 });
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
+  it.effect("keeps private draft bytes across reload and refuses stale journal changes", () =>
+    Effect.gen(function* () {
+      const { page, origin, context } = yield* launch;
+      yield* visit(page, origin);
+      const peer = yield* Effect.promise(() => context.newPage());
+      yield* visit(peer, origin);
+      const key = [
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+        crypto.randomUUID(),
+      ] as const;
+      const written = unwrap(
+        yield* Effect.promise(() =>
+          page.evaluate((key) => window.client.writeDraft(key, null, Uint8Array.of(1, 2, 3)), key),
+        ),
+      );
+      expect(written).toBeTypeOf("string");
+      yield* visit(page, origin);
+      const reloaded = unwrap(
+        yield* Effect.promise(() =>
+          page.evaluate(async (key) => {
+            const found = await window.client.readDraft(key);
+            if (!found.ok) return found;
+            if (!found.value) return { ok: true as const, value: null };
+            return {
+              ok: true as const,
+              value: {
+                revision: found.value.revision,
+                bytes: Array.from(found.value.bytes),
+              },
+            };
+          }, key),
+        ),
+      );
+      expect(reloaded).toEqual({ revision: written, bytes: [1, 2, 3] });
+      const race = yield* Effect.all(
+        [
+          Effect.promise(() =>
+            page.evaluate(
+              ({ key, written }) => window.client.writeDraft(key, written, Uint8Array.of(4)),
+              { key, written },
+            ),
+          ),
+          Effect.promise(() =>
+            peer.evaluate(
+              ({ key, written }) => window.client.writeDraft(key, written, Uint8Array.of(5)),
+              { key, written },
+            ),
+          ),
+        ],
+        { concurrency: 2 },
+      );
+      expect(race.filter((result) => result.ok)).toHaveLength(1);
+      expect(race.find((result) => !result.ok)).toMatchObject({ error: { code: "stale" } });
+      const latest = unwrap(race.find((result) => result.ok) ?? race[0]);
+      const discarded = unwrap(
+        yield* Effect.promise(() =>
+          peer.evaluate(({ key, latest }) => window.client.writeDraft(key, latest, null), {
+            key,
+            latest,
+          }),
+        ),
+      );
+      expect(discarded).toBeNull();
+      const absent = unwrap(
+        yield* Effect.promise(() => page.evaluate((key) => window.client.readDraft(key), key)),
+      );
+      expect(absent).toBeNull();
+    }),
+  );
   it.effect(
     "same Rust vectors, two tabs, restart, receipt recovery, export and private-link routing",
     () =>

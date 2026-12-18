@@ -333,7 +333,7 @@ impl State {
             if let Some(person) = field.strip_prefix("plusOne:") {
                 check(kind == "comment" && self.people.contains_key(person))?;
             }
-            for (tag, v) in tags {
+            for (tag, v) in tags.iter() {
                 check(valid_id(tag))?;
                 match kind {
                     "issue" => {
@@ -525,7 +525,7 @@ impl State {
                 for (field, values) in raw.as_object().ok_or(INVALID)? {
                     let entries = values.as_object().ok_or(INVALID)?;
                     check((1..=512).contains(&entries.len()))?;
-                    let mut candidates = BTreeMap::new();
+                    let mut candidates = tags::Tags::default();
                     for (tag, candidate) in entries {
                         check(valid_id(tag))?;
                         let value = if field == "status" {

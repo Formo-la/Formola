@@ -3,7 +3,7 @@ use super::*;
 use formola_core::StorageRow;
 use rusqlite::{OpenFlags, limits::Limit, params};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
 const BASE: &str = include_str!("../migrations/001.sql");
@@ -46,7 +46,7 @@ fn local_directory(path: &Path) -> Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
         let kind = mounts
             .lines()
             .filter_map(|line| {
@@ -142,6 +142,15 @@ pub(crate) fn open(path: &Path, writable: bool) -> Result<Connection> {
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
+    // SQLite rejects symlinks in any component with NOFOLLOW. Resolve
+    // the parent as the installation anchor does, including macOS /var.
+    // Keep the leaf unresolved and let SQLite refuse leaf substitution.
+    #[cfg(unix)]
+    let resolved = parent(path)
+        .canonicalize()?
+        .join(path.file_name().ok_or_else(Error::invalid)?);
+    #[cfg(unix)]
+    let path = resolved.as_path();
     let db = Connection::open_with_flags(
         path,
         mode | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -392,23 +401,27 @@ pub(crate) fn load(db: &Connection) -> Result<State> {
     let mut stmt =
         db.prepare_cached("SELECT kind,id,payload,checksum FROM records ORDER BY kind,id")?;
     let mut data = stmt.query([])?;
-    let mut rows = Vec::new();
+    let mut count = 0;
     let mut bytes = 0usize;
-    while let Some(row) = data.next()? {
-        let kind: String = row.get(0)?;
-        let id: String = row.get(1)?;
-        let data: Vec<u8> = row.get(2)?;
-        bytes = bytes.checked_add(data.len()).ok_or_else(Error::limit)?;
-        if bytes > MAX_STATE || rows.len() >= 2_000_000 {
+    let mut next = || -> Result<Option<StorageRow>> {
+        let Some(row) = data.next()? else {
+            return Ok(None);
+        };
+        let r = pages::record(row)?;
+        count += 1;
+        bytes = bytes.checked_add(r.data.len()).ok_or_else(Error::limit)?;
+        if bytes > MAX_STATE || count > 2_000_000 {
             return Err(Error::limit());
         }
-        if row.get::<_, Vec<u8>>(3)? != checksum(&kind, &id, &data) {
-            return Err(Error::storage());
+        Ok(Some(r))
+    };
+    let s = State::hydrate_checked(std::iter::from_fn(|| next().transpose())).map_err(|e| {
+        if e.code() == "limit" {
+            e
+        } else {
+            Error::storage()
         }
-        rows.push(StorageRow { kind, id, data });
-    }
-    let count = rows.len();
-    let s = State::hydrate(rows).map_err(|_| Error::storage())?;
+    })?;
     let matches:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?)",
       params![s.workspace(),s.incarnation(),s.person(),s.device(),s.head(),count,bytes],|r|r.get(0))?;
     if !matches {
@@ -460,21 +473,26 @@ pub(super) fn index(
 }
 
 pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
-    let rows = if rebuild {
-        db.execute_batch("DELETE FROM records; DELETE FROM issues; DELETE FROM totals;")?;
-        s.snapshot()?
-    } else {
-        s.delta()?
-    };
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    save(
+    if !rebuild {
+        return save(
+            db,
+            s.head(),
+            s.delta()?,
+            |id| Ok(s.indexed_issue(id)?),
+            version == VERSION,
+        );
+    }
+    db.execute_batch("DELETE FROM records; DELETE FROM issues; DELETE FROM totals;")?;
+    save_from(
         db,
         s.head(),
-        rows,
         |id| Ok(s.indexed_issue(id)?),
         version == VERSION,
+        |sink| s.visit_snapshot(sink),
     )
 }
+
 pub(super) fn save<'a>(
     db: &Connection,
     head: u64,
@@ -482,8 +500,20 @@ pub(super) fn save<'a>(
     lookup: impl Fn(&str) -> Result<formola_core::rows::IndexedIssue<'a>>,
     v3: bool,
 ) -> Result<()> {
+    save_from(db, head, lookup, v3, |sink| {
+        rows.into_iter().try_for_each(sink)
+    })
+}
+
+fn save_from<'a>(
+    db: &Connection,
+    head: u64,
+    lookup: impl Fn(&str) -> Result<formola_core::rows::IndexedIssue<'a>>,
+    v3: bool,
+    emit: impl FnOnce(&mut dyn FnMut(StorageRow) -> Result<()>) -> Result<()>,
+) -> Result<()> {
     let mut upsert=db.prepare_cached("INSERT INTO records(kind,id,payload,checksum) VALUES (?,?,?,?) ON CONFLICT(kind,id) DO UPDATE SET payload=excluded.payload,checksum=excluded.checksum")?;
-    for row in rows {
+    let mut insert = |row: StorageRow| {
         if row.kind == "issue" {
             db.prepare_cached("DELETE FROM issues WHERE id=?")?
                 .execute([&row.id])?;
@@ -498,7 +528,9 @@ pub(super) fn save<'a>(
             let digest = checksum(&row.kind, &row.id, &row.data);
             upsert.execute(params![row.kind, row.id, row.data, digest])?;
         }
-    }
+        Ok(())
+    };
+    emit(&mut insert)?;
     db.prepare_cached("UPDATE metadata SET head=?,generation=generation+1 WHERE id=1")?
         .execute([head])?;
     if v3 {

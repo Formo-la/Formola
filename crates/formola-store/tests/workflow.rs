@@ -5,7 +5,7 @@ use formola_core::{
     draft::{Draft, Field::*, Trigger::*},
     preview::CopyMode,
 };
-use formola_store::Workspace;
+use formola_store::{DraftJournal, Workspace};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -105,6 +105,68 @@ fn draft_serializes_overlapping_triggers_and_reconciles_an_unknown_reply() {
     assert_eq!(get(&mut db, issue)["title"], "Initial");
     draft.escape(Body);
     assert!(draft.settled());
+}
+
+#[test]
+fn journal_retains_pending_identity_composition_and_base_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workspace");
+    let journal_path = dir.path().join("editor.draft");
+    let mut db = Workspace::create(&path, "Plan").unwrap();
+    let created = create(&mut db, json!({"title":"Initial"}));
+    let key = created["issue"].as_str().unwrap();
+    let issue = IssueId::parse(key).unwrap();
+    let incarnation = Incarnation::parse(db.incarnation()).unwrap();
+    let mut draft = Draft::open(incarnation.clone(), &get(&mut db, key)).unwrap();
+    let journal = DraftJournal::open(&journal_path, incarnation.clone(), issue.clone()).unwrap();
+    assert!(journal.load(0).unwrap().is_none());
+    assert_eq!(
+        DraftJournal::open(&journal_path, incarnation.clone(), issue.clone())
+            .err()
+            .unwrap()
+            .code(),
+        "busy",
+    );
+    draft.input(Title, "First edit", false, 20_000).unwrap();
+    let operation = op();
+    let pending = draft
+        .submit(Title, Enter, &operation)
+        .unwrap()
+        .unwrap()
+        .clone();
+    draft.input(Body, "未確定", true, 20_100).unwrap();
+    journal.save(&draft).unwrap();
+    db.execute("issue.update", &pending, &|| false).unwrap();
+    drop(draft);
+    drop(journal);
+
+    let journal = DraftJournal::open(&journal_path, incarnation.clone(), issue.clone()).unwrap();
+    let mut recovered = journal.load(100).unwrap().unwrap();
+    assert_eq!(recovered.pending(), Some(&pending));
+    assert_eq!(recovered.text(Body), "未確定");
+    assert!(recovered.submit(Body, Close, &op()).unwrap().is_none());
+    let receipt = db.receipt(operation.as_str()).unwrap();
+    assert_eq!(recovered.acknowledge(&receipt).unwrap().after, "First edit");
+    assert!(recovered.submit(Body, Blur, &op()).unwrap().is_none());
+    recovered.input(Body, "Second edit", false, 200).unwrap();
+    journal.save(&recovered).unwrap();
+    drop(journal);
+
+    let journal = DraftJournal::open(&journal_path, incarnation, issue).unwrap();
+    let mut recovered = journal.load(10).unwrap().unwrap();
+    assert!(
+        recovered
+            .submit(Body, Pause(2009), &op())
+            .unwrap()
+            .is_none()
+    );
+    let next = recovered.submit(Body, Pause(2010), &op()).unwrap().unwrap();
+    assert_eq!(next["expected"], receipt["revision"]);
+    let mut bytes = std::fs::read(&journal_path).unwrap();
+    bytes[35] ^= 1;
+    std::fs::write(&journal_path, &bytes).unwrap();
+    assert_eq!(journal.save(&recovered).unwrap_err().code(), "storage");
+    assert_eq!(std::fs::read(&journal_path).unwrap(), bytes);
 }
 
 #[test]

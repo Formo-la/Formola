@@ -17,6 +17,7 @@
 
 mod continuity;
 mod database;
+mod draft;
 mod grants;
 mod pages;
 mod sync;
@@ -25,6 +26,7 @@ mod tests;
 mod transfer;
 
 use database as sql;
+pub use draft::DraftJournal;
 pub use formola_core::METHODS;
 use formola_core::{Context, State, is_write, valid_id};
 use rusqlite::{Connection, TransactionBehavior, params};
@@ -267,12 +269,7 @@ impl Workspace {
         })
     }
     pub fn capabilities(&mut self) -> Result<Value> {
-        self.read(|db,s|{
-            let id=&self.identity;
-            let rights=if s.owner(){json!(["read","write","owner"])}else{json!(["read","write"])};
-            Ok(json!({"workspace":id.workspace,"incarnation":id.incarnation,"changeCursor":s.cursor(pages::history_len(db)?),
-                "operations":METHODS,"rights":rights,"person":id.person,"device":id.device}))
-        })
+        self.read(|db, s| Ok(s.local_capabilities(pages::history_len(db)?)))
     }
 
     pub fn can_delegate(&mut self) -> Result<bool> {

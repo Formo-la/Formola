@@ -9,7 +9,7 @@ use super::{
     *,
 };
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
-use formola_core::{Context, DomainEvent, State};
+use formola_core::{DomainEvent, State};
 use formola_store::Workspace;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -69,14 +69,15 @@ mod state_bytes {
         v: &State,
         s: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        let bytes = serde_json::to_vec(v).map_err(serde::ser::Error::custom)?;
+        let bytes = Zeroizing::new(serde_json::to_vec(v).map_err(serde::ser::Error::custom)?);
         s.serialize_bytes(&bytes)
     }
     pub fn deserialize<'de, D: serde::Deserializer<'de>>(
         d: D,
     ) -> std::result::Result<State, D::Error> {
         let b: serde_bytes::ByteBuf = Deserialize::deserialize(d)?;
-        serde_json::from_slice(&b).map_err(serde::de::Error::custom)
+        let bytes = Zeroizing::new(b.into_vec());
+        serde_json::from_slice(&bytes).map_err(serde::de::Error::custom)
     }
 }
 impl Record {
@@ -225,6 +226,7 @@ impl Anchor {
 pub struct Device {
     protector: Box<dyn Protector>,
     version: u64,
+    anchor_digest: Option<Hash>,
 }
 impl Device {
     pub(crate) fn new(protector: Box<dyn Protector>) -> Result<Self> {
@@ -234,6 +236,7 @@ impl Device {
         Ok(Self {
             protector,
             version: 0,
+            anchor_digest: None,
         })
     }
     /// Resume only from an exact independently anchored ciphertext, including after a crash.
@@ -242,6 +245,7 @@ impl Device {
         let mut d = Self {
             protector,
             version: 0,
+            anchor_digest: None,
         };
         d.load(workspace)?;
         Ok(d)
@@ -249,13 +253,15 @@ impl Device {
     pub fn into_protector(self) -> Box<dyn Protector> {
         self.protector
     }
-    fn persist(&mut self, anchor: &Anchor) -> Result<()> {
-        let b = Zeroizing::new(encode(anchor)?);
-        self.protector.replace(&b)
+    fn persist(&mut self, anchor: &Anchor) -> Result<Hash> {
+        let bytes = Zeroizing::new(encode(anchor)?);
+        self.protector.replace(&bytes)?;
+        Ok(hash(&bytes))
     }
     pub(crate) fn load(&mut self, w: &Workspace) -> Result<Record> {
         let (version, data) = w.sync_record()?;
-        let anchor: Anchor = decode(&self.protector.read()?.ok_or(Error::Continuity)?)?;
+        let encoded = self.protector.read()?.ok_or(Error::Continuity)?;
+        let anchor: Anchor = decode(&encoded)?;
         let r = anchor.open(version, data)?;
         if r.base.workspace() != w.workspace()
             || r.base.device() != w.device()
@@ -265,6 +271,7 @@ impl Device {
             return Err(Error::Continuity);
         }
         self.version = version;
+        self.anchor_digest = Some(hash(&encoded));
         Ok(r)
     }
     /// The next anchor becomes authoritative before the DB commit. A crash in the
@@ -290,16 +297,24 @@ impl Device {
         store: impl FnOnce(&mut Workspace, u64, &[u8]) -> std::result::Result<u64, formola_store::Error>,
     ) -> Result<()> {
         let old = self.protector.read()?;
+        if old.as_ref().map(|bytes| hash(bytes)) != self.anchor_digest {
+            return Err(Error::Continuity);
+        }
         let (anchor, sealed) = Anchor::seal(r, self.version.checked_add(1).ok_or(Error::Limit)?)?;
-        self.persist(&anchor)?;
+        let digest = self.persist(&anchor)?;
         match store(w, self.version, &sealed) {
             Ok(n) if n == anchor.version => {
                 self.version = n;
+                self.anchor_digest = Some(digest);
                 Ok(())
             }
             Err(e) if !e.unknown() => {
                 if let Some(prior) = old {
                     // Only a definite transaction rejection can re-enable the original anchor.
+                    let current = self.protector.read()?.ok_or(Error::Continuity)?;
+                    if hash(&current) != digest {
+                        return Err(Error::Continuity);
+                    }
                     self.protector.replace(&prior)?;
                 }
                 Err(e.into())
@@ -308,10 +323,14 @@ impl Device {
         }
     }
     pub(crate) fn install(&mut self, path: &std::path::Path, r: &Record) -> Result<Workspace> {
+        if self.version != 0 || self.protector.read()?.is_some() {
+            return Err(Error::Continuity);
+        }
         let (a, sealed) = Anchor::seal(r, 1)?;
-        self.persist(&a)?;
+        let digest = self.persist(&a)?;
         let joined = Workspace::join(path, r.base.clone(), &sealed)?;
         self.version = 1;
+        self.anchor_digest = Some(digest);
         Ok(joined)
     }
     pub(crate) fn flush(&mut self, w: &mut Workspace, r: &Record) -> Result<()> {
@@ -325,19 +344,8 @@ impl Device {
         events: &[DomainEvent],
         now: u64,
     ) -> Result<()> {
-        if events.is_empty() && !acked.is_empty() {
-            return self.write(w, r, |w, version, sealed| {
-                w.sync_ack(version, sealed, acked)
-            });
-        }
-        self.commit(w, r, acked, |s| {
-            for event in events {
-                s.replay(
-                    &Context::local(&id(), now).authenticated(event.actor(), event.device()),
-                    event,
-                )?;
-            }
-            Ok(())
+        self.write(w, r, |w, version, sealed| {
+            w.sync_replay(version, sealed, acked, events, now)
         })
     }
     pub fn pause(&mut self, w: &mut Workspace, paused: bool) -> Result<()> {

@@ -1,7 +1,14 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Batch, type Engine, history_length, verified } from "../gen/formola_web.js";
+import {
+  Batch,
+  BrowserList,
+  type Engine,
+  history_length,
+  select_keys,
+  verified,
+} from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
 
@@ -9,6 +16,15 @@ const databaseName = "formola-local";
 const version = 2;
 const registry = "workspaces";
 const records = "records";
+const editorDatabase = "formola-editor";
+const drafts = "drafts";
+export const draftLimit = 4 * 1024 * 1024;
+const draftCount = 8;
+
+export const draftKey = Schema.Tuple([uuid, uuid, uuid, uuid]);
+export type DraftKey = typeof draftKey.Type;
+export type DraftCopy = { revision: string; bytes: Uint8Array };
+type DraftChange = { expected: string | null; next: DraftCopy | null };
 
 const headerShape = Schema.Struct({
   workspace: uuid,
@@ -62,7 +78,7 @@ function storageFailure(reason: unknown): HostError {
   return failure("storage");
 }
 
-function open(factory: IDBFactory | undefined, cache: Projection) {
+function open(factory: IDBFactory | undefined, cache: Projection, editor: boolean) {
   return Effect.callback<IDBDatabase, HostError>((resume, signal) => {
     if (!factory) {
       resume(Effect.fail(failure("unavailable")));
@@ -74,7 +90,7 @@ function open(factory: IDBFactory | undefined, cache: Projection) {
     }
     let request: IDBOpenDBRequest;
     try {
-      request = factory.open(databaseName, version);
+      request = editor ? factory.open(editorDatabase, 1) : factory.open(databaseName, version);
     } catch (e) {
       resume(Effect.fail(storageFailure(e)));
       return;
@@ -87,6 +103,10 @@ function open(factory: IDBFactory | undefined, cache: Projection) {
     request.onupgradeneeded = (event) => {
       if (abandoned || signal.aborted) {
         request.transaction?.abort();
+        return;
+      }
+      if (editor) {
+        if (event.oldVersion === 0) request.result.createObjectStore(drafts, { keyPath: "key" });
         return;
       }
       // The key paths are unchanged. Refuse v1 writers after this point,
@@ -127,13 +147,14 @@ function transaction<A>(
   until: number,
   write: boolean,
   start: (driver: Driver<A>) => void,
+  stores: string[],
 ) {
   return Effect.callback<A, HostError>((resume, signal) => {
     let tx: IDBTransaction;
     try {
       tx = write
-        ? db.transaction([registry, records], "readwrite", { durability: "strict" })
-        : db.transaction([registry, records], "readonly");
+        ? db.transaction(stores, "readwrite", { durability: "strict" })
+        : db.transaction(stores, "readonly");
     } catch (reason) {
       resume(Effect.fail(storageFailure(reason)));
       return;
@@ -200,19 +221,26 @@ function use<A>(
   until: number,
   write: boolean,
   start: (driver: Driver<A>) => void,
+  editor = false,
 ) {
   return Effect.scoped(
     Effect.gen(function* () {
       const host = yield* Platform;
       const resource = yield* Effect.acquireRelease(
-        open(host.database, cache),
+        open(host.database, cache, editor),
         (db, exit) =>
           Effect.sync(() => {
             if (Exit.isFailure(exit)) cache.disconnect(db);
           }),
         { interruptible: true },
       );
-      return yield* transaction(resource, until, write, start);
+      return yield* transaction(
+        resource,
+        until,
+        write,
+        start,
+        editor ? [drafts] : [registry, records],
+      );
     }),
   );
 }
@@ -231,6 +259,59 @@ export function list(cache: Projection, until: number, cursor?: string) {
         queue({ items, next: read.result.length > 50 ? (items.at(-1)?.workspace ?? null) : null });
       });
     },
+  );
+}
+
+const draftShape = Schema.Struct({
+  key: draftKey,
+  revision: uuid,
+  bytes: Schema.Uint8Array,
+});
+
+// Editor checkpoints are private bytes, not workspace authority. Compare
+// the journal revision inside the transaction before replacing or discarding.
+export function draft(cache: Projection, key: DraftKey, until: number, change?: DraftChange) {
+  return use<DraftCopy | null>(
+    cache,
+    until,
+    change !== undefined,
+    ({ tx, guard, queue }) => {
+      const store = tx.objectStore(drafts);
+      const lookup = store.get([...key]);
+      lookup.onsuccess = guard(() => {
+        const value: unknown = lookup.result;
+        let prior: DraftCopy | null = null;
+        if (value !== undefined) {
+          if (
+            !Schema.is(draftShape)(value) ||
+            value.key.some((part, i) => part !== key[i]) ||
+            value.bytes.byteLength === 0 ||
+            value.bytes.byteLength > draftLimit
+          )
+            throw failure("storage");
+          prior = { revision: value.revision, bytes: value.bytes };
+        }
+        if (!change) {
+          queue(prior);
+          return;
+        }
+        if (change.expected !== (prior?.revision ?? null)) throw failure("stale");
+        const next = change.next;
+        if (!next) {
+          if (prior) store.delete([...key]);
+        } else if (prior) {
+          store.put({ key, ...next });
+        } else {
+          const count = store.count();
+          count.onsuccess = guard(() => {
+            if (count.result >= draftCount) throw failure("limit");
+            store.add({ key, ...next });
+          });
+        }
+        queue(next);
+      });
+    },
+    true,
   );
 }
 
@@ -271,6 +352,7 @@ function row(value: unknown, workspace: string, format: Header["format"]) {
 // generation read inside each transaction is the only permission to reuse it.
 export class Projection {
   private current?: { token: string; engine: Engine } | undefined;
+  private compact?: { token: string; view: BrowserList } | undefined;
   private disposed = false;
   connection?: IDBDatabase | undefined;
   disconnect(db: IDBDatabase) {
@@ -286,15 +368,33 @@ export class Projection {
     return undefined;
   }
   retain(token: string, engine: Engine) {
-    this.current?.engine.free();
+    this.clear();
     if (this.disposed) engine.free();
     else this.current = { token, engine };
+  }
+  takeList(token: string) {
+    const hit = this.compact;
+    this.compact = undefined;
+    if (!hit) return undefined;
+    if (hit.token === token) return hit.view;
+    hit.view.free();
+    return undefined;
+  }
+  retainList(token: string, view: BrowserList) {
+    this.clear();
+    if (this.disposed) view.free();
+    else this.compact = { token, view };
+  }
+  clear() {
+    this.current?.engine.free();
+    this.current = undefined;
+    this.compact?.view.free();
+    this.compact = undefined;
   }
   close() {
     this.disposed = true;
     if (this.connection) this.disconnect(this.connection);
-    this.current?.engine.free();
-    this.current = undefined;
+    this.clear();
   }
 }
 
@@ -363,6 +463,8 @@ export type Job<A> = {
   token: string | undefined;
   verify?: boolean;
   browse?: boolean;
+  request?: Uint8Array;
+  page?: ((raw: string) => A) | undefined;
   until: number;
   cache: Projection;
   create?: { incarnation: string; make: () => Engine };
@@ -375,12 +477,20 @@ export function execute<A>(job: Job<A>) {
   const { workspace, cache, create } = job;
   return use<A>(cache, job.until, job.token !== undefined, (d) => {
     let engine: Engine | undefined;
+    let listView: BrowserList | undefined;
+    let listToken: string | undefined;
     let batch: Batch | undefined;
     let token: string | undefined;
     d.dispose((committed) => {
       batch?.free();
+      if (listView && committed && listToken) cache.retainList(listToken, listView);
+      else listView?.free();
       if (engine && committed && token) {
-        cache.retain(token, engine);
+        if (engine.reusable()) cache.retain(token, engine);
+        else {
+          engine.free();
+          if (token === job.token) cache.clear();
+        }
         if (token === job.token) {
           try {
             const channel = new BroadcastChannel("formola:refresh");
@@ -450,77 +560,202 @@ export function execute<A>(job: Job<A>) {
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
       const store = d.tx.objectStore(records);
-      const browse = job.browse && h.format === version;
-      const hit = cache.take(h.generation);
-      if (hit && (job.verify || h.format === 1 || (!browse && hit.partial()))) hit.free();
-      else if (hit) engine = hit;
-      // Recheck physical existence in the same transaction even when this
-      // client has the generation or needs only a subset of its records.
-      if (engine || browse) {
-        const stored = store.count(IDBKeyRange.bound([workspace], [workspace, []]));
-        stored.onsuccess = d.guard(() => {
-          if (stored.result !== h.count) throw failure("storage");
-          if (engine) ready(engine, h);
-        });
-        if (engine) return;
-      }
-      // Only the issue, local and person keys lie in this lexical range.
-      // The shared Rust projection owns filtering, plans, counts and cursors.
-      const from = browse ? [workspace, "issue"] : [workspace];
-      const to = browse ? [workspace, "person", []] : [workspace, []];
-      const history = browse
-        ? store.openCursor(
-            IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]),
-            "prev",
-          )
-        : undefined;
-      batch = new Batch();
-      let count = 0;
-      let bytes = 0;
-      const page = (after?: string[]) => {
-        const range = IDBKeyRange.bound(after ?? from, to, !!after);
-        const get = store.getAll(range, 128);
-        get.onsuccess = d.guard(() => {
-          let last: string[] | undefined;
-          const loading = batch;
-          if (!loading) throw failure("storage");
-          for (const entry of get.result) {
-            const item = row(entry, workspace, h.format);
-            bytes += item.data.byteLength;
-            if (++count > h.count || bytes > h.bytes) throw failure("storage");
-            wasm(() =>
-              item.digest
-                ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
-                : loading.push(item.kind, item.id, item.data),
-            );
-            last = [workspace, item.kind, item.id];
-          }
-          if (get.result.length === 128) {
-            page(last);
-            return;
-          }
-          if (!history && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
-          let changes = 0;
-          // History pages are keyed by their last logical position. Verify
-          // the tail before deriving a cursor, including a single-row delta.
-          if (history?.result) {
-            const tail = row(history.result.value, workspace, h.format);
-            const digest = tail.digest;
-            if (tail.kind !== "history" || !digest) throw failure("storage");
-            changes = wasm(() => history_length(workspace, tail.id, tail.data, digest));
-          }
-          batch = undefined;
-          ready(
-            wasm(() =>
-              history
-                ? loading.browse(workspace, h.incarnation, h.head, changes)
-                : loading.hydrate(workspace, h.incarnation, h.head),
-            ),
-            h,
-          );
-        });
+      const whole = IDBKeyRange.bound([workspace], [workspace, []]);
+      const storageCount = () => store.count(whole);
+      const historyTail = () =>
+        store.openCursor(
+          IDBKeyRange.bound([workspace, "history"], [workspace, "history", []]),
+          "prev",
+        );
+      const historySize = (tail: IDBCursorWithValue | null) => {
+        if (!tail) return 0;
+        const item = row(tail.value, workspace, h.format);
+        const digest = item.digest;
+        if (item.kind !== "history" || !digest) throw failure("storage");
+        return wasm(() => history_length(workspace, item.id, item.data, digest));
       };
-      page();
+      const packet = h.format === version ? job.request : undefined;
+      if (packet) {
+        const keys = wasm(() => select_keys(packet));
+        if (keys.length) {
+          const loading = new Batch();
+          batch = loading;
+          let remaining = keys.length / 2 + 2;
+          let changes = 0;
+          const loaded = () => {
+            if (--remaining === 0) {
+              batch = undefined;
+              ready(
+                wasm(() => loading.select(workspace, h.incarnation, h.head, changes, packet)),
+                h,
+              );
+            }
+          };
+          const stored = storageCount();
+          stored.onsuccess = d.guard(() => {
+            if (stored.result !== h.count) throw failure("storage");
+            loaded();
+          });
+          const tail = historyTail();
+          tail.onsuccess = d.guard(() => {
+            changes = historySize(tail.result);
+            loaded();
+          });
+          for (let i = 0; i < keys.length; i += 2) {
+            const kind = keys[i];
+            const id = keys[i + 1];
+            if (!kind || !id) throw failure("internal");
+            const lookup = store.get([workspace, kind, id]);
+            lookup.onsuccess = d.guard(() => {
+              if (lookup.result !== undefined) {
+                const item = row(lookup.result, workspace, h.format);
+                const digest = item.digest;
+                if (item.kind !== kind || item.id !== id || !digest) throw failure("storage");
+                wasm(() => loading.push_verified(workspace, kind, id, item.data, digest));
+              }
+              loaded();
+            });
+          }
+          return;
+        }
+      }
+      const hydrate = () => {
+        const browse = job.browse && h.format === version;
+        const hit = cache.take(h.generation);
+        if (hit && (job.verify || h.format === 1 || (!browse && hit.partial()))) hit.free();
+        else if (hit) engine = hit;
+        // Recheck physical existence in the same transaction even when this
+        // client has the generation or needs only a subset of its records.
+        if (engine || browse) {
+          const stored = storageCount();
+          stored.onsuccess = d.guard(() => {
+            if (stored.result !== h.count) throw failure("storage");
+            if (engine) ready(engine, h);
+          });
+          if (engine) return;
+        }
+        // Only the issue, local and person keys lie in this lexical range.
+        // The shared Rust projection owns filtering, plans, counts and cursors.
+        const from = browse ? [workspace, "issue"] : [workspace];
+        const to = browse ? [workspace, "person", []] : [workspace, []];
+        const history = browse ? historyTail() : undefined;
+        batch = new Batch();
+        let count = 0;
+        let bytes = 0;
+        const page = (after?: string[]) => {
+          const range = IDBKeyRange.bound(after ?? from, to, !!after);
+          const get = store.getAll(range, 128);
+          get.onsuccess = d.guard(() => {
+            let last: string[] | undefined;
+            const loading = batch;
+            if (!loading) throw failure("storage");
+            for (const entry of get.result) {
+              const item = row(entry, workspace, h.format);
+              bytes += item.data.byteLength;
+              if (++count > h.count || bytes > h.bytes) throw failure("storage");
+              wasm(() =>
+                item.digest
+                  ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
+                  : loading.push(item.kind, item.id, item.data),
+              );
+              last = [workspace, item.kind, item.id];
+            }
+            if (get.result.length === 128) {
+              page(last);
+              return;
+            }
+            if (!history && (count !== h.count || bytes !== h.bytes)) throw failure("storage");
+            // The checked last physical page gives the logical cursor.
+            const changes = historySize(history?.result ?? null);
+            batch = undefined;
+            ready(
+              wasm(() =>
+                history
+                  ? loading.browse(workspace, h.incarnation, h.head, changes)
+                  : loading.hydrate(workspace, h.incarnation, h.head),
+              ),
+              h,
+            );
+          });
+        };
+        page();
+      };
+      const project = job.page;
+      if (!packet || !project || !wasm(() => BrowserList.supports(packet))) {
+        hydrate();
+        return;
+      }
+      const stored = storageCount();
+      stored.onsuccess = d.guard(() => {
+        if (stored.result !== h.count) throw failure("storage");
+      });
+      const readPage = (view: BrowserList) => {
+        if (!view.matches(h.name, h.prefix, h.sample)) throw failure("storage");
+        const ids = wasm(() => view.select(packet));
+        if (ids.length > h.count) throw failure("storage");
+        let pending = 0;
+        let offset = 0;
+        const fetchPage = () => {
+          const end = Math.min(ids.length, offset + 128);
+          while (offset < end) {
+            const id = ids[offset++];
+            if (!id) throw failure("storage");
+            pending++;
+            const get = store.get([workspace, "issue", id]);
+            get.onsuccess = d.guard(() => {
+              const item = row(get.result, workspace, h.format);
+              const digest = item.digest;
+              if (item.kind !== "issue" || item.id !== id || !digest) throw failure("storage");
+              wasm(() => view.detail(id, item.data, digest));
+              if (--pending === 0) fetchPage();
+            });
+          }
+          if (pending === 0) {
+            d.queue(project(wasm(() => view.finish())));
+            listToken = h.generation;
+          }
+        };
+        fetchPage();
+      };
+      listView = cache.takeList(h.generation);
+      if (listView) {
+        readPage(listView);
+        return;
+      }
+      // An older full projection is unnecessary once building this one.
+      cache.clear();
+      const local = store.get([workspace, "local", "0"]);
+      local.onsuccess = d.guard(() => {
+        const item = row(local.result, workspace, h.format);
+        const digest = item.digest;
+        if (item.kind !== "local" || item.id !== "0" || !digest) throw failure("storage");
+        const view = wasm(() =>
+          BrowserList.start(workspace, h.incarnation, h.head, item.data, digest),
+        );
+        listView = view;
+        const to = [workspace, "issue", []];
+        let examined = 0;
+        let bytes = 0;
+        const collect = (after?: string) => {
+          const from = after ? [workspace, "issue", after] : [workspace, "issue"];
+          const query = store.getAll(IDBKeyRange.bound(from, to, after !== undefined), 128);
+          query.onsuccess = d.guard(() => {
+            let last: string | undefined;
+            for (const value of query.result) {
+              const r = row(value, workspace, h.format);
+              const sum = r.digest;
+              bytes += r.data.byteLength;
+              if (r.kind !== "issue" || !sum || ++examined > h.count || bytes > h.bytes)
+                throw failure("storage");
+              wasm(() => view.candidate(r.id, r.data, sum));
+              last = r.id;
+            }
+            if (query.result.length === 128) collect(last);
+            else readPage(view);
+          });
+        };
+        collect();
+      });
     });
   });
 }

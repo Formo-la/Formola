@@ -205,5 +205,6 @@ def test(home):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
-        os.environ["FORMOLA_HOME"] = home
-        test(Path(home))
+        directory = Path(home).resolve()
+        os.environ["FORMOLA_HOME"] = str(directory)
+        test(directory)

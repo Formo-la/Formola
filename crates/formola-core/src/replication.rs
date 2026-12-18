@@ -60,22 +60,60 @@ impl State {
     /// Produce plaintext state for an independently protected group checkpoint.
     /// Never transmit this value without encryption and recipient authorization.
     pub fn checkpoint(&self) -> Value {
-        let mut copy = self.clone();
-        copy.events.clear();
-        copy.history.clear();
-        copy.imported_policies.clear();
-        copy.receipts.clear();
-        copy.device.clear();
-        copy.person.clear();
-        copy.incarnation.clear();
-        json!(copy)
+        self.with_checkpoint(|checkpoint| json!(checkpoint))
     }
+
+    /// Serialize the same state without making a clone or building a JSON
+    /// value tree. The caller must protect the returned plaintext.
+    pub fn encode_checkpoint(&self) -> Result<Vec<u8>> {
+        self.with_checkpoint(|checkpoint| serde_json::to_vec(&checkpoint).map_err(|_| INVALID))
+    }
+
+    fn with_checkpoint<T>(&self, encode: impl FnOnce(BorrowedState<'_>) -> T) -> T {
+        let unbound = String::new();
+        encode(BorrowedState {
+            person: &unbound,
+            device: &unbound,
+            incarnation: &unbound,
+            events: &BTreeMap::new(),
+            receipts: &BTreeMap::new(),
+            history: &Vec::new(),
+            imported_policies: &Vec::new(),
+            ..self.borrowed()
+        })
+    }
+
     /// Bind a verified private checkpoint to a local device and a fresh instance.
     pub fn join(checkpoint: &Value, device: &str, incarnation: &str) -> Result<Self> {
+        let state = UncheckedState::deserialize(checkpoint).map_err(|_| INVALID)?;
+        Self::join_state(state.into_inner(), device, incarnation)
+    }
+
+    /// Decode the checkpoint directly from verified plaintext without a
+    /// second materialization. The same binding and validation still apply.
+    pub fn join_json(checkpoint: &[u8], device: &str, incarnation: &str) -> Result<Self> {
+        let state: UncheckedState = serde_json::from_slice(checkpoint).map_err(|_| INVALID)?;
+        Self::join_state(state.into_inner(), device, incarnation)
+    }
+
+    pub fn matches_roster<'a>(
+        &self,
+        owner: &str,
+        serial: u64,
+        members: impl ExactSizeIterator<Item = (&'a str, &'a str, u64)>,
+    ) -> bool {
+        self.owner == owner
+            && self.bindings.len() == members.len()
+            && members.into_iter().all(|(device, person, writer)| {
+                self.bindings
+                    .get(device)
+                    .is_some_and(|(p, w)| p == person && *w == writer)
+            })
+            && self.ordinals.keys().all(|&writer| writer < serial)
+    }
+
+    fn join_state(mut s: State, device: &str, incarnation: &str) -> Result<Self> {
         check(valid_id(device) && valid_id(incarnation))?;
-        let mut s = serde_json::from_value::<UncheckedState>(checkpoint.clone())
-            .map_err(|_| INVALID)?
-            .into_inner();
         check(
             s.device.is_empty()
                 && s.person.is_empty()

@@ -84,6 +84,8 @@ public final class Session {
             guard caps.major == 2, caps.minor == 0, caps.workspace == workspace,
                   caps.schema.id == "urn:formola:local:2:0", caps.schema.sha256 == Self.digest,
                   caps.operations.isSuperset(of: required), canonicalUUID(caps.incarnation),
+                  canonicalUUID(caps.person), canonicalUUID(caps.device),
+                  caps.limits == .init(frameBytes: Self.frame, depth: 16, timeoutMs: 30_000, page: 100, inFlight: 1),
                   caps.rights.contains("read")
             else { throw ProcessFailure.incompatible }
             negotiated = caps

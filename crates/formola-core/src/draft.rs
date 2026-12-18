@@ -2,7 +2,11 @@
 //! caller. No timers, persistence, clipboard or implicit write dispatch.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+const MAX_INPUT: usize = 256 * 1024;
+pub const MAX_CHECKPOINT: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Field {
     Title,
     Body,
@@ -25,12 +29,17 @@ pub enum Trigger {
     Pause(u64),
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Input {
     text: String,
     composing: bool,
+    #[serde(skip)]
     edited_at: u64,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Submission {
     field: Field,
     input: Input,
@@ -73,6 +82,19 @@ pub struct Draft {
     group: Option<EditGroup>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    version: u8,
+    incarnation: String,
+    issue: String,
+    revision: String,
+    confirmed: [String; 2],
+    disputed: [bool; 2],
+    queued: [Option<Input>; 2],
+    sent: Option<Submission>,
+}
+
 impl Draft {
     /// Pass verified issue.get data from this incarnation.
     pub fn open(incarnation: Incarnation, row: &Value) -> Result<Self> {
@@ -94,6 +116,84 @@ impl Draft {
         })
     }
 
+    /// Encode local editor state after every input and before sending an
+    /// operation. This contains draft text and is private to the trusted host.
+    pub fn checkpoint(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(&Saved {
+            version: 1,
+            incarnation: self.incarnation.as_str().into(),
+            issue: self.issue.as_str().into(),
+            revision: self.revision.as_str().into(),
+            confirmed: self.confirmed.clone(),
+            disputed: self.disputed,
+            queued: self.queued.clone(),
+            sent: self.sent.clone(),
+        })
+        .map_err(|_| INVALID)?;
+        if bytes.len() > MAX_CHECKPOINT {
+            return Err(LIMIT);
+        }
+        Ok(bytes)
+    }
+
+    /// Restore the original revision and exact pending intent. A new
+    /// monotonic clock starts the pause timer over. No write is issued.
+    pub fn restore(
+        bytes: &[u8],
+        incarnation: Incarnation,
+        issue: IssueId,
+        now: u64,
+    ) -> Result<Self> {
+        if bytes.len() > MAX_CHECKPOINT {
+            return Err(LIMIT);
+        }
+        let mut checkpoint: Saved = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
+        if checkpoint.version != 1 {
+            return Err(Error("incompatible"));
+        }
+        if checkpoint.incarnation != incarnation.as_str() || checkpoint.issue != issue.as_str() {
+            return Err(STALE);
+        }
+        title(&checkpoint.confirmed[0], 240)?;
+        check(body(&checkpoint.confirmed[1])? == checkpoint.confirmed[1])?;
+        let revision = Revision::parse(&checkpoint.revision)?;
+        if let Some(sent) = &mut checkpoint.sent {
+            let name = sent.field.key();
+            let index = sent.field as usize;
+            let op = OperationId::parse(text(&sent.params, "op")?)?;
+            let value = validated_input(sent.field, &sent.input.text)?;
+            check(
+                !sent.input.composing
+                    && !checkpoint.disputed[index]
+                    && value != checkpoint.confirmed[index]
+                    && sent.params
+                        == json!({"issue":issue.as_str(),"incarnation":incarnation.as_str(),
+                        "op":op.as_str(),"expected":revision.as_str(),"patch":{name:value}}),
+            )?;
+            sent.input.edited_at = now;
+        }
+        for input in checkpoint.queued.iter_mut().flatten() {
+            if input.text.len() > MAX_INPUT {
+                return Err(LIMIT);
+            }
+            input.edited_at = now;
+        }
+        Ok(Self {
+            incarnation,
+            issue,
+            revision,
+            confirmed: checkpoint.confirmed,
+            disputed: checkpoint.disputed,
+            queued: checkpoint.queued,
+            sent: checkpoint.sent,
+            group: None,
+        })
+    }
+
+    pub fn matches(&self, incarnation: &Incarnation, issue: &IssueId) -> bool {
+        &self.incarnation == incarnation && &self.issue == issue
+    }
+
     /// Retain invalid drafts too. On limit, the caller still owns the input.
     pub fn input(
         &mut self,
@@ -102,7 +202,7 @@ impl Draft {
         composing: bool,
         edited_at: u64,
     ) -> Result<()> {
-        if text.len() > 256 * 1024 {
+        if text.len() > MAX_INPUT {
             return Err(LIMIT);
         }
         self.queued[field as usize] = Some(Input {
@@ -162,13 +262,7 @@ impl Draft {
         if self.disputed[i] {
             return Err(CONFLICT);
         }
-        let value = match field {
-            Field::Title => {
-                title(&draft.text, 240)?;
-                draft.text.clone()
-            }
-            Field::Body => body(&draft.text)?,
-        };
+        let value = validated_input(field, &draft.text)?;
         let input = self.queued[i].take().ok_or(INVALID)?;
         if value == self.confirmed[i] {
             return Ok(None);
@@ -244,5 +338,15 @@ impl Draft {
             incarnation: self.incarnation.clone(),
             revision,
         }))
+    }
+}
+
+fn validated_input(field: Field, input: &str) -> Result<String> {
+    match field {
+        Field::Title => {
+            title(input, 240)?;
+            Ok(input.into())
+        }
+        Field::Body => body(input),
     }
 }

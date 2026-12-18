@@ -20,7 +20,7 @@ impl Change {
             r.fields
                 .get(k)
                 .into_iter()
-                .flatten()
+                .flat_map(|tags| tags.iter())
                 .filter(|(_, old)| k != "life" || *old == "live" || v == "deleted" || !r.live())
                 .map(|(op, _)| op.clone())
                 .collect(),
