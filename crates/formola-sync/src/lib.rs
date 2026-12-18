@@ -56,7 +56,8 @@ fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
     Ok(b)
 }
 fn decode<T: serde::de::DeserializeOwned>(mut b: &[u8]) -> Result<T> {
-    let v = ciborium::from_reader(&mut b).map_err(|_| Error::Invalid)?;
+    let v =
+        ciborium::de::from_reader_with_recursion_limit(&mut b, 32).map_err(|_| Error::Invalid)?;
     if !b.is_empty() {
         return Err(Error::Invalid);
     }

@@ -45,6 +45,7 @@ fn download(
     let mut frames = vec![];
     let mut size = 0;
     let mut count = None;
+    let mut seen = std::collections::BTreeSet::new();
     let (op, ticket) = match proof {
         ReadAccess::Device => ("checkpoint", None),
         ReadAccess::OperatorTicket(t) => ("recovery", Some(t)),
@@ -66,6 +67,7 @@ fn download(
             reply.at.r#gen == g
                 && reply.index == Some(frames.len())
                 && !reply.frames.is_empty()
+                && reply.frames.iter().all(|frame| seen.insert(frame.id))
                 && count.is_none_or(|n| n == total),
         )?;
         count = Some(total);
@@ -83,6 +85,7 @@ fn download(
     }
 }
 struct Verified {
+    profile: stream::Profile,
     info: Archive,
     descriptor: Hash,
     cursor: Head,
@@ -108,10 +111,11 @@ fn verify(
     let manifest: Manifest = decode(&bytes)?;
     let (info, descriptor, plain) = Archive::decrypt(scope, &manifest.key, pieces)?;
     check(info.r#gen == g && manifest.digest == descriptor)?;
-    let (members, serial, base) = restore(&plain, Some(device), incarnation)?;
+    let (profile, members, serial, base) = restore(&plain, Some(device), incarnation)?;
     check(members[0].pin == scope.owner)?;
     session.verify_roster(scope.owner, members.iter().map(|m| m.pin).collect())?;
     Ok(Verified {
+        profile,
         info,
         descriptor,
         cursor,
@@ -141,7 +145,8 @@ impl Joiner {
                 .join(scope.handle, g, scope.owner, &welcome.data)?;
         let v = verify(&scope, &mut session, g, &frames, &self.hello.device, &id())?;
         check(
-            v.info.prior == self.offer.at
+            v.profile == self.offer.profile
+                && v.info.prior == self.offer.at
                 && v.members[0].slot == self.offer.slot
                 && v.members[0].alias == self.offer.alias,
         )?;
@@ -155,6 +160,7 @@ impl Joiner {
                 && m.stamp.is_none()
         }))?;
         let r = Record {
+            profile: v.profile,
             trash: Default::default(),
             scope,
             keys,
@@ -243,7 +249,7 @@ impl RecoveryKit {
         }
         let frames: Vec<Frame> = decode(bytes)?;
         let (info, plain) = self.open(&frames)?;
-        let (members, _, state) = restore(&plain, None, &id())?;
+        let (_, members, _, state) = restore(&plain, None, &id())?;
         check(members[0].pin == self.scope.owner)?;
         Ok(Recovery {
             generation: info.r#gen,
@@ -350,16 +356,17 @@ impl Device {
             if Instant::now() >= deadline {
                 return Ok(Outcome::More);
             }
-            let frames = r.pending.as_ref().ok_or(Error::Continuity)?.frames.clone();
+            let frames = &r.pending.as_ref().ok_or(Error::Continuity)?.frames;
             let h = json!({"gen":g,"head":r.at.head,"prev":hex::encode(r.at.prev)});
-            let reply = relay.send(&r.access, "append", h, &frames, None)?;
+            let reply = relay.send(&r.access, "append", h, frames, None)?;
             calls += 1;
             check(
-                reply.at == stream::end(r.at, &frames)?
+                reply.at == stream::end(r.at, frames)?
                     && reply.headers == frames.iter().map(Frame::metadata).collect::<Vec<_>>(),
             )?;
-            let (acked, events) = r.receive(&frames, &queue, now)?;
-            self.reduce(w, &r, &acked, &events, now)?;
+            let acked = r.acknowledge(reply.at, &queue, now)?;
+            self.reduce(w, &r, &acked, &[], now)?;
+            requested |= reply.cut_requested;
             observed = Some(reply.at);
         }
     }
@@ -419,6 +426,7 @@ impl Device {
         )?;
         check(
             expected == Some((v.info.prior, v.info.cut))
+                && v.profile == r.profile
                 && v.base.workspace() == r.base.workspace()
                 && v.serial >= r.serial,
         )?;
@@ -462,7 +470,7 @@ impl Device {
             if next.stamp.as_ref() != Some(&p.stamp) {
                 return Err(Error::Continuity);
             }
-            p.verify(&queue)?;
+            p.verify(r.profile, &queue)?;
             acked = p.ops.clone();
         }
         if w.sync_pending()? != queue.len() as u64 || queue.len() < acked.len() {

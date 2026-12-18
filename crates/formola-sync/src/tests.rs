@@ -32,6 +32,7 @@ fn initial() -> Head {
 fn handshake() -> Result<(Pairing, Pairing)> {
     let (_, _, kit) = scope()?;
     let mut owner = Pairing::invite(Offer {
+        profile: stream::Profile::Packed,
         scope: kit.scope.clone(),
         at: initial(),
         slot: random()?,
@@ -76,6 +77,7 @@ fn compare_requires_both_approvals() -> Result<()> {
 fn pinned_tls_rejects_different_owner_and_replay() -> Result<()> {
     let (_, _, kit) = scope()?;
     let offer = Offer {
+        profile: stream::Profile::Packed,
         scope: kit.scope.clone(),
         at: initial(),
         slot: random()?,
@@ -118,10 +120,18 @@ fn owner_and_peer_restart_then_revoke() -> Result<()> {
     b = peer.load(handle, 2, &bytes)?;
     assert_eq!(b.open(&sealed, &[1])?, (pin, b"sentinel-private".to_vec()));
     assert!(b.open(&sealed, &[1]).is_err());
-    let _missing = a.seal(b"offline delivery", vec![3])?;
+    let missing = a.seal(b"offline delivery", vec![3])?;
+    let second = a.seal(b"later", vec![4])?;
+    b.open(&second, &[4])?;
+    // A successful receive must not retain skipped application keys on disk.
+    b = peer.load(handle, 2, &b.save()?)?;
+    assert!(b.open(&missing, &[3]).is_err());
+    let unseen = a.seal(b"old epoch", vec![5])?;
     let (commit, _) = a.propose(Rotation::Refresh, vec![2])?;
     a.accept()?;
     b.advance(&commit, &[2], pin)?;
+    b = peer.load(handle, 3, &b.save()?)?;
+    assert!(b.open(&unseen, &[5]).is_err());
     let msg = b.seal(b"member", vec![3])?;
     assert_eq!(a.open(&msg, &[3])?.0, member);
     let (remove, _) = a.propose(Rotation::Remove(member), vec![4])?;
@@ -164,6 +174,9 @@ fn one_file_dual_recipient_and_independent_floor() -> Result<()> {
         }
         assert!(kit.open(&bad.1).is_err())
     }
+    let mut duplicate = frames.clone();
+    duplicate[0].id = duplicate[1].id;
+    assert!(kit.open(&duplicate).is_err());
     let old = signer.receipt(&kit.scope, &kit.floor)?;
     let floor = Floor {
         r#gen: 2,

@@ -29,7 +29,8 @@ pub enum Delivery {
 }
 /// Pin one synthetic account service for the entire object lifetime. Reject redirects,
 /// never log headers or bodies, enforce a deadline, cap replies before allocation at
-/// 32 KiB and report cancellation after dispatch as Indeterminate. Time is UNIX seconds.
+/// 32 KiB (24 × 33 KiB for the bounded mailbox transcript) and report cancellation
+/// after dispatch as Indeterminate. Time is UNIX seconds.
 pub trait Boundary {
     fn now(&self) -> u64;
     fn post(
@@ -37,7 +38,19 @@ pub trait Boundary {
         req: Request<'_>,
         cancel: &dyn Fn() -> bool,
     ) -> std::result::Result<Response, Delivery>;
+    /// Forward both the request session and this device Authorization header
+    /// exclusively to the synthetic account service's invitation route.
+    fn invite(
+        &mut self,
+        _req: Request<'_>,
+        _authorization: &str,
+        _cancel: &dyn Fn() -> bool,
+    ) -> std::result::Result<Response, Delivery> {
+        Err(Delivery::NotSent)
+    }
 }
+mod mailbox;
+pub(crate) use mailbox::Binding;
 const INIT: &str = "x-formola-initiator";
 const SESSION: &str = "x-formola-session";
 const URL: &str = "https://github.com/login/device";
@@ -49,8 +62,24 @@ fn exchange(
     body: impl Serialize,
     cancel: Cancel<'_>,
 ) -> Result<Response> {
+    post(b, path, credential, None, body, cancel)
+}
+fn post(
+    b: &mut impl Boundary,
+    path: &'static str,
+    credential: Option<(&'static str, &str)>,
+    authorization: Option<&str>,
+    body: impl Serialize,
+    cancel: Cancel<'_>,
+) -> Result<Response> {
     let body = Zeroizing::new(serde_json::to_vec(&body).map_err(|_| Error::Invalid)?);
-    if body.len() > 32768 {
+    let request_limit = if path == "/v1/send" { 33 * 1024 } else { 32768 };
+    let reply_limit = if path == "/v1/receive" {
+        24 * 33 * 1024
+    } else {
+        32768
+    };
+    if body.len() > request_limit {
         return Err(Error::Limit);
     }
     if cancel() {
@@ -62,13 +91,18 @@ fn exchange(
         credential,
         body: &body,
     };
-    let reply = b.post(request, cancel).map_err(|e| match e {
+    let reply = match (path, authorization) {
+        ("/v1/invite", Some(auth)) => b.invite(request, auth, cancel),
+        ("/v1/invite", None) | (_, Some(_)) => return Err(Error::Authentication),
+        (_, None) => b.post(request, cancel),
+    }
+    .map_err(|e| match e {
         Delivery::NotSent => Error::Offline,
         Delivery::CancelledBeforeSend => Error::Cancelled,
         Delivery::Indeterminate => Error::Unknown,
     })?;
     match reply.status {
-        200 | 202 if reply.body.len() <= 32768 => Ok(reply),
+        200 | 202 if reply.body.len() <= reply_limit => Ok(reply),
         400 => Err(Error::Invalid),
         401 | 403 => Err(Error::Authentication),
         409 => Err(Error::Conflict),
@@ -129,6 +163,17 @@ struct Cancelled {
 struct SignedOut {
     #[serde(rename = "signedOut")]
     signed_out: bool,
+}
+/// Query the anonymous admission hint before starting enrollment. A positive
+/// result cannot reserve capacity or grant access to an existing workspace.
+pub fn capacity(boundary: &mut impl Boundary, cancel: Cancel<'_>) -> Result<bool> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Capacity {
+        available: bool,
+    }
+    let response = exchange(boundary, "/v1/capacity", None, json!({}), cancel)?;
+    Ok(parse::<Capacity>(&response, 200)?.available)
 }
 pub struct DeviceFlow<B> {
     boundary: B,
@@ -202,6 +247,7 @@ impl<B: Boundary> DeviceFlow<B> {
                 json!({"transaction":self.challenge.transaction}),
                 cancel,
             )?;
+            expires(self.boundary.now(), self.challenge.expires, 900)?;
             if r.status == 202 {
                 let p: Pending = parse(&r, 202)?;
                 check(p.pending && (self.challenge.interval..=905).contains(&p.interval))?;
@@ -234,7 +280,8 @@ impl<B: Boundary> DeviceFlow<B> {
     pub fn confirm(mut self, reviewed: &str, cancel: Cancel<'_>) -> Result<Hosted<B>> {
         let p = self.profile.as_ref().ok_or(Error::Waiting)?;
         check(reviewed == p.account)?;
-        expires(self.boundary.now(), self.challenge.expires, 900)?;
+        let confirmed_at = self.boundary.now();
+        expires(confirmed_at, self.challenge.expires, 900)?;
         let r = exchange(
             &mut self.boundary,
             "/v1/confirm",
@@ -242,6 +289,10 @@ impl<B: Boundary> DeviceFlow<B> {
             json!({"transaction":self.challenge.transaction,"account":reviewed}),
             cancel,
         )?;
+        // A late response can leave a remote session. Never return it for use.
+        if self.boundary.now() >= self.challenge.expires {
+            return Err(Error::Unknown);
+        }
         let grant: Granted = parse(&r, 200)?;
         unhex::<16>(&grant.account)?;
         unhex::<32>(&grant.session)?;
@@ -251,6 +302,7 @@ impl<B: Boundary> DeviceFlow<B> {
             boundary: self.boundary,
             relay: self.relay,
             grant,
+            confirmed_at,
             reservation: None,
         })
     }
@@ -312,6 +364,7 @@ pub struct Hosted<B> {
     boundary: B,
     relay: Relay,
     grant: Granted,
+    confirmed_at: u64,
     reservation: Option<Attempt>,
 }
 impl<B: Boundary> Hosted<B> {
@@ -363,6 +416,15 @@ impl<B: Boundary> Hosted<B> {
         w: &Workspace,
         cancel: Cancel<'_>,
     ) -> Result<(Enrollment, RecoveryKit)> {
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        if w.sync_record()?.0 != 0 {
+            return Err(Error::Conflict);
+        }
+        if w.state()?.is_sample() {
+            return Err(Error::Domain("denied"));
+        }
         if self.reservation.is_none() {
             self.reservation = Some(Attempt {
                 op: hex::encode(random::<16>()?),
@@ -408,6 +470,9 @@ impl<B: Boundary> Hosted<B> {
         let r = d.load(w)?;
         r.destination(self.relay()?)?;
         r.owner()?;
+        if r.paused {
+            return Err(Error::Paused);
+        }
         check(r.stage.is_some() && r.at.r#gen == 1 && r.floor.r#gen == 0)?;
         Ok((hex::encode(r.access.handle), hex::encode(r.access.slot)))
     }
@@ -452,11 +517,24 @@ impl<B: Boundary> Hosted<B> {
             cancel,
         )?;
         check(p.handle == expected_handle)?;
-        device.join_hosted(code, &self.relay, &p.handle, &p.alias)
+        let mut pairing = device.join_hosted(code, &self.relay, &p.handle, &p.alias)?;
+        pairing.directory = Some(Binding::new(&self.grant.session, unhex(&p.alias)?));
+        Ok(pairing)
+    }
+    fn recovery_relay(&self) -> Result<&Relay> {
+        if self
+            .boundary
+            .now()
+            .checked_sub(self.confirmed_at)
+            .is_none_or(|age| age >= 300)
+        {
+            return Err(Error::Expired);
+        }
+        self.relay()
     }
     /// A candidate only. Retrieve the signed archive under this pin and inspect it.
     pub fn recovery_info(&mut self, kit: &RecoveryKit, cancel: Cancel<'_>) -> Result<u32> {
-        check(kit.scope.origin == self.relay()?.origin())?;
+        check(kit.scope.origin == self.recovery_relay()?.origin())?;
         let g: Generation =
             self.call("/v1/recovery-info", json!({"handle":kit.handle()}), cancel)?;
         check(g.r#gen > 0 && g.r#gen >= kit.floor())?;
@@ -470,7 +548,18 @@ impl<B: Boundary> Hosted<B> {
         generation: u32,
         cancel: Cancel<'_>,
     ) -> Result<Vec<u8>> {
-        kit.hosted_archive(self.relay()?, generation, cancel)
+        kit.hosted_archive(self.recovery_relay()?, generation, cancel)
+    }
+    /// Unlink this enrolled device first. A failed session invalidation leaves
+    /// the local queue intact and the runner disabled.
+    pub fn sign_out_device(
+        mut self,
+        workspace: &mut Workspace,
+        device: &mut Device,
+        cancel: Cancel<'_>,
+    ) -> Result<()> {
+        device.sign_out(workspace, &mut self.relay)?;
+        self.sign_out(cancel)
     }
     /// Always discards this local account capability. Device unlink is separate.
     pub fn sign_out(mut self, cancel: Cancel<'_>) -> Result<()> {

@@ -1,9 +1,10 @@
 //! Owner cut protocol. A pending Commit, an accepted Commit, and a sealed archive
 //! have independent durable boundaries. Only the exact stored bytes can cross them.
 use super::{
-    device::{Member, Record},
+    device::{Member, Record, Trash},
     mls::{Keys, Rotation},
     recovery::{Archive, Floor, Scope, Signer},
+    stream::Profile,
     wire::{Access, Frame, Head, Kind},
     *,
 };
@@ -86,8 +87,13 @@ pub(crate) fn manifest_head(g: u32) -> Head {
     }
 }
 fn snapshot(r: &Record) -> Result<Zeroizing<Vec<u8>>> {
-    let state = serde_json::to_vec(&r.base.checkpoint()).map_err(|_| Error::Invalid)?;
-    let data = encode(&(2u8, &r.roster, r.serial, serde_bytes::Bytes::new(&state)))?;
+    let state =
+        Zeroizing::new(serde_json::to_vec(&r.base.checkpoint()).map_err(|_| Error::Invalid)?);
+    let json = serde_bytes::Bytes::new(&state);
+    let data = match r.profile {
+        Profile::Legacy => encode(&(2u8, &r.roster, r.serial, json))?,
+        Profile::Packed => encode(&(3u8, &r.roster, r.serial, json, &r.trash))?,
+    };
     if data.len() + FRAME * 3 > ARCHIVE {
         return Err(Error::Limit);
     }
@@ -97,12 +103,25 @@ pub(crate) fn restore(
     bytes: &[u8],
     device: Option<&str>,
     incarnation: &str,
-) -> Result<(Vec<Member>, u64, State)> {
-    let (schema, members, serial, json): (u8, Vec<Member>, u64, serde_bytes::ByteBuf) =
-        decode(bytes)?;
-    if schema != 2 {
-        return Err(Error::Incompatible);
-    }
+) -> Result<(Profile, Vec<Member>, u64, State)> {
+    let (profile, members, serial, json, trash) = match bytes {
+        [0x84, 2, ..] => {
+            let (_, roster, serial, json): (u8, Vec<Member>, u64, serde_bytes::ByteBuf) =
+                decode(bytes)?;
+            (Profile::Legacy, roster, serial, json, None)
+        }
+        [0x85, 3, ..] => {
+            let (_, roster, serial, json, trash): (
+                u8,
+                Vec<Member>,
+                u64,
+                serde_bytes::ByteBuf,
+                Trash,
+            ) = decode(bytes)?;
+            (Profile::Packed, roster, serial, json, Some(trash))
+        }
+        _ => return Err(Error::Incompatible),
+    };
     check((1..=8).contains(&members.len()) && members[0].writer == 0)?;
     for (i, m) in members.iter().enumerate() {
         check(
@@ -116,14 +135,27 @@ pub(crate) fn restore(
                 }),
         )?;
     }
-    let s = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
-    let state = State::join(&s, device.unwrap_or(&members[0].device), incarnation)?;
+    let s: Value = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
+    // The domain and MLS roster must agree for every device, not only this reader.
     check(
-        members
-            .iter()
-            .any(|m| m.device == state.device() && m.person == state.person()),
+        s["owner"] == members[0].device
+            && s["bindings"]
+                .as_object()
+                .is_some_and(|b| b.len() == members.len())
+            && members.iter().all(|m| {
+                s["bindings"][&m.device] == json!([m.person, m.writer])
+                    && m.stamp.as_ref().is_none_or(stream::Stamp::valid)
+            })
+            && s["ordinals"].as_object().is_some_and(|o| {
+                o.keys()
+                    .all(|k| k.parse::<u64>().is_ok_and(|id| id < serial))
+            }),
     )?;
-    Ok((members, serial, state))
+    let state = State::join(&s, device.unwrap_or(&members[0].device), incarnation)?;
+    if let Some(ledger) = trash {
+        check(ledger.keys().eq(state.deleted_ops().iter()))?;
+    }
+    Ok((profile, members, serial, state))
 }
 fn archive(r: &mut Record) -> Result<()> {
     let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
@@ -226,6 +258,7 @@ impl Enrollment {
             stamp: None,
         };
         let mut record = Record {
+            profile: Profile::Packed,
             trash: Default::default(),
             scope,
             access,
@@ -335,7 +368,8 @@ fn proposal(
             }
             let (offer, hello) = (&pair.offer, &pair.hello);
             check(
-                offer.scope == r.scope
+                offer.profile == r.profile
+                    && offer.scope == r.scope
                     && offer.at == r.at
                     && offer.slot == r.access.slot
                     && offer.alias == r.roster[0].alias
@@ -545,11 +579,27 @@ impl Device {
         stage.commit = None;
         let edit = std::mem::replace(&mut stage.edit, Edit::None);
         let seconds = stage.seconds;
-        let eligible = std::mem::take(&mut stage.eligible);
+        let mut eligible = std::mem::take(&mut stage.eligible);
+        // A local restore can race an already prepared cut. Recheck the overlay
+        // and fence a later write at the same transaction that installs the cut.
+        let checked_head = if eligible.is_empty() {
+            None
+        } else {
+            let head = w.state()?.head();
+            if w.sync_pending()? != 0 {
+                eligible.clear();
+                None
+            } else {
+                Some(head)
+            }
+        };
         r.base.purge_checkpoint(&eligible)?;
         edit.apply(&r.roster, &mut r.base)?;
         r.observe_deletions(seconds);
         self.commit(w, r, &[], |s| {
+            if checked_head.is_some_and(|head| head != s.head()) {
+                return Err(formola_core::Error::stale());
+            }
             s.purge_checkpoint(&eligible)?;
             edit.apply(&r.roster, s)
         })
@@ -683,5 +733,70 @@ impl Record {
             .as_ref()
             .and_then(|s| s.before.as_ref())
             .map_or(&self.roster, |b| &b.roster)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_roster_bindings_and_recovery_ledger_are_checked() -> Result<()> {
+        let dir = tempfile::tempdir().unwrap();
+        let w = Workspace::create(&dir.path().join("scope.db"), "Synthetic")?;
+        let relay = Relay::loopback(1234);
+        let (enroll, _) = Enrollment::prepare(&w, &relay, None, 10)?;
+        let mut r = enroll.record;
+        let mut guest = Member {
+            pin: random()?,
+            slot: random()?,
+            alias: random()?,
+            digest: random()?,
+            person: id(),
+            device: id(),
+            writer: 1,
+            stamp: None,
+        };
+        r.base.bind(&guest.person, &guest.device, "Test", 1)?;
+        r.roster.push(guest.clone());
+        r.serial = 2;
+        let new = snapshot(&r)?;
+        let (format, _, _, _) = restore(&new, None, &id())?;
+        assert!(format == Profile::Packed);
+        assert!(decode::<(u8, Vec<Member>, u64, serde_bytes::ByteBuf)>(&new).is_err());
+        assert!(decode::<Record>(&encode(&(2u8, &r))?).is_err());
+        r.profile = Profile::Legacy;
+        let old = snapshot(&r)?;
+        assert!(restore(&old, None, &id())?.0.legacy());
+        assert!(decode::<Record>(&encode(&r)?)?.profile.legacy());
+        for profile in [Profile::Legacy, Profile::Packed] {
+            r.profile = profile;
+            r.roster[1].person = r.roster[0].person.clone();
+            assert!(matches!(
+                restore(&snapshot(&r)?, None, &id()),
+                Err(Error::Authentication)
+            ));
+            r.roster[1] = guest.clone();
+            r.roster.swap(0, 1);
+            assert!(restore(&snapshot(&r)?, None, &id()).is_err());
+            r.roster.swap(0, 1);
+            r.roster.pop();
+            assert!(restore(&snapshot(&r)?, None, &id()).is_err());
+            r.roster.push(guest.clone());
+        }
+        r.trash.insert(id(), 10);
+        assert!(matches!(
+            restore(&snapshot(&r)?, None, &id()),
+            Err(Error::Authentication)
+        ));
+        guest.writer = 2;
+        r.roster[1] = guest;
+        r.trash.clear();
+        r.serial = 3;
+        assert!(matches!(
+            restore(&snapshot(&r)?, None, &id()),
+            Err(Error::Authentication)
+        ));
+        Ok(())
     }
 }

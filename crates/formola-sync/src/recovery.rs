@@ -226,9 +226,12 @@ impl Archive {
                 && parts.len() <= 510,
         )?;
         let mut buf = vec![];
+        let mut seen = std::collections::BTreeSet::from([descriptor.id]);
         for ((id, size, digest), part) in info.parts.iter().zip(parts) {
             check(
                 part.kind == Some(Kind::Archive)
+                    && (1..=FRAME).contains(&part.data.len())
+                    && seen.insert(part.id)
                     && *id == part.id
                     && *size as usize == part.data.len()
                     && hash(&part.data) == *digest,
@@ -263,7 +266,12 @@ impl RecoveryKit {
         }
         let kit: Self = decode(bytes)?;
         check(
-            kit.floor.r#gen != 0 && kit.version != 0 && kit.secret.parse::<pq::Identity>().is_ok(),
+            kit.floor.r#gen != 0
+                && kit.version != 0
+                && kit.scope.verifier.len() == 65
+                && kit.scope.verifier[0] == 4
+                && kit.secret.parse::<pq::Identity>().is_ok()
+                && kit.export()?.as_slice() == bytes,
         )?;
         Ok(kit)
     }

@@ -409,7 +409,8 @@ impl Relay {
             .map_err(|_| Error::Unknown)?;
         if status != 200 {
             return Err(match status {
-                401 | 403 => Error::Revoked,
+                401 => Error::Authentication,
+                403 => Error::Revoked,
                 404 if op != "receive" => Error::Continuity,
                 409 => Error::Conflict,
                 413 => Error::Limit,

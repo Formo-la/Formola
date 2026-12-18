@@ -78,6 +78,8 @@ impl ServerCertVerifier for Pin {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Offer {
+    #[serde(default, skip_serializing_if = "stream::Profile::legacy")]
+    pub profile: stream::Profile,
     pub scope: Scope,
     pub at: Head,
     pub slot: Id,
@@ -118,9 +120,10 @@ pub struct Comparison {
     pub member_alias: Id,
 }
 pub struct Pairing {
+    pub(crate) directory: Option<accounts::Binding>,
     tls: Connection,
     pin: Hash,
-    offer: Option<Offer>,
+    pub(crate) offer: Option<Offer>,
     hello: Option<Hello>,
     join: Option<(Access, mls::Candidate)>,
     deadline: Instant,
@@ -129,13 +132,14 @@ pub struct Pairing {
     other: bool,
     read: Vec<u8>,
     count: u8,
-    failed: bool,
-    opened: bool,
+    pub(crate) failed: bool,
+    pub(crate) opened: bool,
 }
 const MAX: usize = 16384;
 impl Pairing {
     fn init(tls: Connection, pin: Hash) -> Self {
         Self {
+            directory: None,
             tls,
             pin,
             offer: None,
@@ -239,7 +243,7 @@ impl Pairing {
         side.join = Some((access, candidate));
         Ok(side)
     }
-    fn live(&self) -> Result<()> {
+    pub(crate) fn live(&self) -> Result<()> {
         if self.failed {
             return Err(Error::Cancelled);
         }
@@ -343,6 +347,9 @@ impl Pairing {
         check(offer.scope.origin == hello.origin && hello.slot != offer.slot)?;
         if let Some((auth, _)) = &self.join {
             check(auth.handle == [0; 32] || auth.handle == offer.scope.handle)?;
+        }
+        if let Some(link) = &self.directory {
+            check(hello.alias == link.alias)?;
         }
         let pin = mls::package_pin(&hello.package)?;
         check(pin != offer.scope.owner)?;
@@ -471,7 +478,7 @@ impl Device {
         r.active(relay)?;
         r.owner()?;
         invitation.live()?;
-        check(!invitation.opened && invitation.join.is_none())?;
+        check(!invitation.opened && invitation.directory.is_none() && invitation.join.is_none())?;
         invitation.opened = true;
         let offer = invitation.offer.as_ref().ok_or(Error::Invalid)?;
         check(offer.scope == r.scope && offer.at == r.at && offer.slot == r.access.slot)?;

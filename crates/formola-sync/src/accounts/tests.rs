@@ -12,7 +12,9 @@ struct Directory {
     body: Vec<u8>,
     lose: &'static str,
     stale: bool,
+    late_reply: bool,
     calls: usize,
+    messages: Vec<Value>,
 }
 impl Boundary for Directory {
     fn now(&self) -> u64 {
@@ -28,7 +30,7 @@ impl Boundary for Directory {
         let handle = "ee".repeat(32);
         let alias = "aa".repeat(16);
         match r.path {
-            "/v1/device" => assert!(r.credential.is_none()),
+            "/v1/device" | "/v1/capacity" => assert!(r.credential.is_none()),
             "/v1/poll" | "/v1/confirm" | "/v1/cancel" => {
                 let (key, val) = r.credential.unwrap();
                 assert!(
@@ -43,6 +45,10 @@ impl Boundary for Directory {
         }
         let mut status = 200;
         let data = match r.path {
+            "/v1/capacity" => {
+                assert_eq!(body, json!({}));
+                json!({"available":false})
+            }
             "/v1/device" => {
                 self.proof = body["initiator"].as_str().unwrap().into();
                 assert!(body == json!({"initiator":self.proof}) && self.proof.len() == 64);
@@ -100,6 +106,9 @@ impl Boundary for Directory {
             }
             _ => panic!("unexpected account endpoint"),
         };
+        if self.late_reply {
+            self.time = 301;
+        }
         if self.lose == r.path {
             return Err(Delivery::Indeterminate);
         }
@@ -168,5 +177,94 @@ fn cancellation_lost_confirmation_and_identity_substitution() -> Result<()> {
     let mut h = profile()?.confirm("123", &|| false)?;
     h.boundary.lose = "/v1/signout";
     assert_eq!(h.sign_out(&|| false), Err(Error::Unknown));
+    Ok(())
+}
+
+#[test]
+fn reject_ineligible_reservations_before_any_remote_call() -> Result<()> {
+    let mut h = profile()?.confirm("123", &|| false)?;
+    let tmp = tempfile::tempdir().unwrap();
+    let sample = Workspace::sample(&tmp.path().join("sample.db"))?;
+    let calls = h.boundary.calls;
+    assert!(matches!(
+        h.reserve(&sample, &|| false),
+        Err(Error::Domain("denied"))
+    ));
+    assert_eq!(h.boundary.calls, calls);
+    assert!(h.reservation.is_none());
+    let mut w = Workspace::create(&tmp.path().join("test.db"), "Synthetic")?;
+    let (enroll, kit) = Enrollment::prepare(&w, h.relay()?, None, 10)?;
+    let _device = enroll.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
+    assert!(matches!(h.reserve(&w, &|| false), Err(Error::Conflict)));
+    assert_eq!(h.boundary.calls, calls);
+    assert!(h.reservation.is_none());
+    Ok(())
+}
+
+#[test]
+fn identity_reply_after_expiry_stays_unconfirmed() -> Result<()> {
+    let mut f = DeviceFlow::start(Directory::default(), 1234, &|| false)?;
+    f.boundary.time = 1;
+    assert!(matches!(f.poll(&|| false), Err(Error::Waiting)));
+    f.boundary.time = 299;
+    f.boundary.late_reply = true;
+    assert!(matches!(f.poll(&|| false), Err(Error::Expired)));
+    assert!(f.profile.is_none());
+    let mut f = profile()?;
+    f.boundary.late_reply = true;
+    assert!(matches!(f.confirm("123", &|| false), Err(Error::Unknown)));
+    Ok(())
+}
+
+#[test]
+fn fresh_recovery_and_offline_device_sign_out() -> Result<()> {
+    let mut h = profile()?.confirm("123", &|| false)?;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut w = Workspace::create(&tmp.path().join("device.db"), "Synthetic")?;
+    let (enroll, kit) = Enrollment::prepare(&w, h.relay()?, None, 10)?;
+    let mut device =
+        enroll.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
+    let calls = h.boundary.calls;
+    h.boundary.time += 300;
+    assert_eq!(h.recovery_info(&kit, &|| false), Err(Error::Expired));
+    assert_eq!(h.retrieve(&kit, 1, &|| false), Err(Error::Expired));
+    assert_eq!(h.boundary.calls, calls);
+    h.boundary.lose = "/v1/signout";
+    assert_eq!(
+        h.sign_out_device(&mut w, &mut device, &|| false),
+        Err(Error::Unknown)
+    );
+    let mut device = Device::resume(&w, device.into_protector())?;
+    assert!(device.status(&w, 400)?.unlinked);
+    assert_eq!(
+        device.sync(&mut w, &Relay::loopback(1234), 400, true, &|| false),
+        Err(Error::Authentication)
+    );
+    Ok(())
+}
+
+#[test]
+fn anonymous_capacity_and_changed_mailbox_prefix() -> Result<()> {
+    let mut directory = Directory::default();
+    assert!(!capacity(&mut directory, &|| false)?);
+    let mut h = profile()?.confirm("123", &|| false)?;
+    let code = data_encoding::BASE32_NOPAD.encode(&[7; 32]);
+    let mut p = h.pair(
+        &"ee".repeat(32),
+        &Pairing::reference(&code)?,
+        &code,
+        &|| false,
+    )?;
+    h.advance_pairing(&mut p, &|| false)?;
+    assert_eq!(h.boundary.messages.len(), 1);
+    assert_eq!(h.advance_pairing(&mut p, &|| false), Err(Error::Waiting));
+    h.boundary.messages[0]["payload"] = "00".into();
+    assert_eq!(
+        h.advance_pairing(&mut p, &|| false),
+        Err(Error::Authentication)
+    );
+    assert_eq!(p.exchange(&[]), Err(Error::Cancelled));
+    h.abort_pairing(p, &|| false)?;
+    assert!(h.boundary.messages.is_empty());
     Ok(())
 }

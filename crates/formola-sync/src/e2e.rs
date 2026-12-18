@@ -200,7 +200,18 @@ fn loopback_replication() -> Result<()> {
     let issue2 = new(&mut b, "Indivisible upload")?;
     let expected = get(&mut b, &issue2)?;
     b.call("comment.create",&json!({"incarnation":b.incarnation(),"issue":issue2,"op":id(),"comment":id(),"body":"Grouped action","expected":expected["revision"]}),&||false)?;
-    // Lose the entire response. The relay accepted three frames in one append.
+    // Force a three-frame packed append. A bad final frame must also
+    // block the grouped command at the start of the same lost response.
+    for i in 0..30 {
+        b.call(
+            "issue.create",
+            &json!({
+                "incarnation": b.incarnation(), "op": id(), "issue": id(),
+                "fields":{"title":format!("Queued {i}"), "body":"x".repeat(8192)}
+            }),
+            &|| false,
+        )?;
+    }
     let mut r = guest.load(&b)?;
     r.reserve(&b.sync_outbox()?)?;
     guest.flush(&mut b, &r)?;
@@ -317,6 +328,7 @@ fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
     assert_eq!(hex::encode(member.alias), alias);
     assert_eq!(hash(&state.access.bearer), member.digest);
     let mut invitation = Pairing::invite(pairing::Offer {
+        profile: state.profile,
         scope: state.scope,
         at: state.at,
         slot: member.slot,
@@ -467,5 +479,53 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
     kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
     assert_eq!(kit.floor(), 2);
     assert_eq!(owner.head(&w)?, (2, 0));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, relay) = Server::start(dir.path());
+    let mut w = Workspace::create(&dir.path().join("trash.db"), "Private")?;
+    let issue = new(&mut w, "Preserve this issue")?;
+    let (prepare, mut kit) = Enrollment::prepare(&w, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &prepare.handle());
+    let mut owner = prepare.confirm(&mut w, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut w, &relay, Some(&ticket), None, &|| false)?)?;
+    let trash = |w: &mut Workspace, action: &str| -> Result<()> {
+        let prev = w.query(
+            "issue.deletePreview",
+            &json!({"issue":issue,"action":action}),
+            &|| false,
+        )?;
+        let current = get(w, &issue)?;
+        w.call(
+            &format!("issue.{action}"),
+            &json!({
+                "incarnation":w.incarnation(),"op":id(),"issue":issue,
+                "expected":current["revision"],"observed":current["observed"],
+                "viewSequence":prev["viewSequence"],"scopeDigest":prev["scopeDigest"]
+            }),
+            &|| false,
+        )?;
+        Ok(())
+    };
+    trash(&mut w, "delete")?;
+    current(&mut owner, &mut w, &relay)?;
+    let deadline = 30 + 2_592_000;
+    assert_eq!(owner.status(&w, deadline - 1)?.eligible_trash, 0);
+    assert_eq!(owner.status(&w, deadline)?.eligible_trash, 1);
+    owner.prepare(&mut w, &relay, Change::Refresh, deadline, false)?;
+    trash(&mut w, "restore")?;
+    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    assert_eq!(w.sync_pending()?, 1);
+    assert!(matches!(
+        owner.sync(&mut w, &relay, deadline + 1, false, &|| false)?,
+        Outcome::Current { .. }
+    ));
+    assert_eq!(w.sync_pending()?, 0);
+    assert_eq!(get(&mut w, &issue)?["title"], "Preserve this issue");
+    assert_eq!(owner.status(&w, deadline + 1)?.eligible_trash, 0);
     Ok(())
 }

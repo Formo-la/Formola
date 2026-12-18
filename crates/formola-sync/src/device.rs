@@ -4,7 +4,7 @@ use super::{
     checkpoint::Stage,
     mls::{Keys, Session},
     recovery::{Floor, Scope, Signer},
-    stream::{Pending, Stamp},
+    stream::{Pending, Profile, Stamp},
     wire::{Access, Head},
     *,
 };
@@ -27,6 +27,8 @@ pub(crate) struct Member {
 pub(crate) type Trash = std::collections::BTreeMap<String, u64>;
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
+    #[serde(skip)]
+    pub profile: Profile,
     pub trash: Trash,
     pub scope: Scope,
     pub access: Access,
@@ -179,7 +181,11 @@ impl Anchor {
             key: random()?,
             nonce: random()?,
         };
-        let mut data = Zeroizing::new(encode(record)?);
+        // Old readers require a Record map and cannot silently write a new group.
+        let mut data = Zeroizing::new(match record.profile {
+            Profile::Legacy => encode(record)?,
+            Profile::Packed => encode(&(2u8, record))?,
+        });
         a.cipher()?
             .seal_in_place_append_tag(Nonce::assume_unique_for_key(a.nonce), a.aad(), &mut *data)
             .map_err(|_| Error::Crypto)?;
@@ -202,7 +208,16 @@ impl Anchor {
                 &mut body,
             )
             .map_err(|_| Error::Continuity)?;
-        decode(b)
+        if b.first() == Some(&0x82) {
+            let (version, mut record): (u8, Record) = decode(b)?;
+            if version != 2 {
+                return Err(Error::Incompatible);
+            }
+            record.profile = Profile::Packed;
+            Ok(record)
+        } else {
+            decode(b)
+        }
     }
 }
 
@@ -349,6 +364,7 @@ impl Device {
         }
         let me = r.member(r.scope.owner)?;
         Pairing::invite(pairing::Offer {
+            profile: r.profile,
             scope: r.scope.clone(),
             at: r.at,
             slot: me.slot,
