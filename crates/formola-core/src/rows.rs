@@ -613,7 +613,7 @@ impl State {
         }
         self.prefix = proposed;
         self.issued = 0;
-        self.validate_record(&self.settings, "workspace")?;
+        self.validate_record(&self.settings, "workspace", None)?;
         self.imported_policies.push(json!({
             "workspace":self.settings.id,
             "publishing":self.settings.fields.get("publishing"),
@@ -662,6 +662,7 @@ impl State {
 /// graph edges, never the body, event or receipt collection. No State escapes.
 pub struct Audit {
     state: State,
+    issue_keys: BTreeMap<String, String>,
     current: Option<Record>,
     previous: Option<(u64, u64)>,
     ordinal: usize,
@@ -679,9 +680,14 @@ impl Audit {
     }
     /// Local metadata, people and retired keys precede the reference pass.
     pub fn new(rows: Vec<StorageRow>) -> Result<Self> {
+        check(
+            rows.iter()
+                .all(|r| matches!(r.kind.as_str(), "local" | "person" | "retired")),
+        )?;
         let state = State::decode_rows(rows)?;
         Ok(Self {
             state,
+            issue_keys: BTreeMap::new(),
             current: None,
             previous: None,
             ordinal: 0,
@@ -689,16 +695,18 @@ impl Audit {
     }
     pub fn reference(&mut self, row: StorageRow) -> Result<()> {
         let mut r: Record = row.decode()?;
-        r.fields.clear();
-        let map = match row.kind.as_str() {
-            "issue" => &mut self.state.issues,
-            "comment" => &mut self.state.comments,
-            _ => return Err(INVALID),
-        };
-        check(map.insert(row.id, r).is_none())
+        check(row.id == r.id)?;
+        match row.kind.as_str() {
+            "issue" => check(self.issue_keys.insert(row.id, r.key).is_none()),
+            "comment" => {
+                r.fields.clear();
+                check(self.state.comments.insert(row.id, r).is_none())
+            }
+            _ => Err(INVALID),
+        }
     }
     pub fn references_complete(&self) -> Result<()> {
-        self.state.validate_structure(true)
+        self.state.validate_structure(Some(&self.issue_keys))
     }
     /// Call for every row, with history in primary-key order. Issue projections
     /// are borrowed only for the current row.
@@ -709,7 +717,10 @@ impl Audit {
             "issue" | "comment" => {
                 let r: Record = row.decode()?;
                 check(row.id == r.id)?;
-                s.validate_record(&r, &row.kind)?;
+                if row.kind == "issue" {
+                    check(self.issue_keys.get(&row.id) == Some(&r.key))?;
+                }
+                s.validate_record(&r, &row.kind, Some(&self.issue_keys))?;
                 if row.kind == "issue" {
                     return Ok(Some(State::project(self.current.insert(r))?));
                 }
@@ -717,7 +728,7 @@ impl Audit {
             "history" => {
                 check(row.id == format!("{:020}", self.ordinal))?;
                 s.history.push(row.decode()?);
-                s.validate_history(&mut self.previous)?;
+                s.validate_history(&mut self.previous, Some(&self.issue_keys))?;
                 s.history.clear();
                 self.ordinal += 1;
             }

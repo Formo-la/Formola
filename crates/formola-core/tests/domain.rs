@@ -1217,3 +1217,124 @@ fn comment_replay_cannot_inject_an_issue_key() {
     deliver(&mut peer, &valid, 712).unwrap();
     peer.validate().unwrap();
 }
+
+#[test]
+fn compact_verification_matches_full_issue_checks() {
+    use formola_core::rows::Audit;
+    let mut s = fresh();
+    create(&mut s, 10);
+    create(&mut s, 11);
+    place(&mut s, 11, 51, 10, "0").unwrap();
+    let revision = issue(&s, 11)["revision"].clone();
+    apply(
+        &mut s,
+        "comment.create",
+        310,
+        json!({"issue":id(11),"expected":revision,"comment":id(20),"body":"review"}),
+    )
+    .unwrap();
+    assert!(Audit::new(s.snapshot().unwrap()).is_err());
+    for fault in [
+        "valid",
+        "key",
+        "binding",
+        "retired",
+        "person",
+        "absent",
+        "history",
+        "reply",
+        "comment history",
+        "retired issue",
+        "retired comment",
+    ] {
+        let fixture = || {
+            let mut rows = s.snapshot().unwrap();
+            let issue = rows.iter_mut().find(|r| r.id == id(10)).unwrap();
+            let mut data: Value = serde_json::from_slice(&issue.data).unwrap();
+            match fault {
+                "key" => data["key"] = json!("COR-2"),
+                "binding" => data["id"] = json!(id(12)),
+                "person" => {
+                    issue.id = id(2);
+                    data["id"] = json!(issue.id);
+                }
+                _ => {}
+            }
+            issue.data = serde_json::to_vec(&data).unwrap();
+            match fault {
+                "retired" => rows.push(formola_core::StorageRow {
+                    kind: "retired".into(),
+                    id: id(10),
+                    data: br#""""#.to_vec(),
+                }),
+                "absent" => rows.retain(|r| r.id != id(10) && r.kind != "history"),
+                "reply" => {
+                    let row = rows.iter_mut().find(|r| r.kind == "comment").unwrap();
+                    let mut value: Value = serde_json::from_slice(&row.data).unwrap();
+                    value["reply_to"] = json!(id(20));
+                    row.data = serde_json::to_vec(&value).unwrap();
+                }
+                "comment history" => {
+                    let row = rows.iter_mut().rev().find(|r| r.kind == "history").unwrap();
+                    let mut value: Value = serde_json::from_slice(&row.data).unwrap();
+                    assert_eq!(value["kind"], "comment");
+                    value["issue"] = json!(id(10));
+                    row.data = serde_json::to_vec(&value).unwrap();
+                }
+                "retired issue" => {
+                    rows.push(formola_core::StorageRow {
+                        kind: "retired".into(),
+                        id: id(50),
+                        data: br#""OLD-1""#.to_vec(),
+                    });
+                    let row = rows.iter_mut().rev().find(|r| r.kind == "history").unwrap();
+                    let mut value: Value = serde_json::from_slice(&row.data).unwrap();
+                    assert_eq!(value["kind"], "comment");
+                    value["target"] = json!(id(50));
+                    row.data = serde_json::to_vec(&value).unwrap();
+                }
+                "history" | "retired comment" => {
+                    if fault == "retired comment" {
+                        rows.push(formola_core::StorageRow {
+                            kind: "retired".into(),
+                            id: id(50),
+                            data: br#""""#.to_vec(),
+                        });
+                    }
+                    let row = rows.iter_mut().find(|r| r.kind == "history").unwrap();
+                    let mut value: Value = serde_json::from_slice(&row.data).unwrap();
+                    value["issue"] = json!(id(50));
+                    value["target"] = json!(id(50));
+                    row.data = serde_json::to_vec(&value).unwrap();
+                }
+                _ => {}
+            }
+            rows
+        };
+        let stream = || -> Result<(), Error> {
+            let mut audit = Audit::new(
+                fixture()
+                    .into_iter()
+                    .filter(|r| matches!(r.kind.as_str(), "person" | "local" | "retired"))
+                    .collect(),
+            )?;
+            for row in fixture()
+                .into_iter()
+                .filter(|r| matches!(r.kind.as_str(), "issue" | "comment"))
+            {
+                audit.reference(row)?;
+            }
+            audit.references_complete()?;
+            for row in fixture() {
+                audit.inspect(&row)?;
+            }
+            Ok(())
+        };
+        assert_eq!(
+            State::hydrate(fixture()).is_ok(),
+            fault == "valid",
+            "{fault}"
+        );
+        assert_eq!(stream().is_ok(), fault == "valid", "{fault}");
+    }
+}

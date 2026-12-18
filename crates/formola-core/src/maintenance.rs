@@ -3,11 +3,28 @@ use super::*;
 impl State {
     /// Verify local or imported material before exposing it to clients.
     pub fn validate(&self) -> Result<()> {
-        self.validate_structure(false)?;
-        self.validate_history(&mut None)?;
+        self.validate_structure(None)?;
+        self.validate_history(&mut None, None)?;
         self.validate_ops()
     }
-    pub(super) fn validate_structure(&self, references_only: bool) -> Result<()> {
+    // A retired issue still reserves its key. A retired comment never has one.
+    pub(super) fn retired_issue(&self, id: &str) -> bool {
+        self.retired
+            .get(id)
+            .is_some_and(|marker| !marker.key().is_empty())
+    }
+    fn has_issue(&self, id: &str, audited: Option<&BTreeMap<String, String>>) -> bool {
+        match audited {
+            Some(keys) => keys.contains_key(id),
+            None => self.issues.contains_key(id),
+        }
+    }
+    pub(super) fn validate_structure(
+        &self,
+        audited: Option<&BTreeMap<String, String>>,
+    ) -> Result<()> {
+        // A streaming audit checks issues in a second pass. Never mix indexes.
+        check(audited.is_none() || self.issues.is_empty())?;
         check(
             [
                 &self.workspace,
@@ -57,13 +74,14 @@ impl State {
             check(self.ordinals.is_empty())?;
         }
         self.authorize(&Context::local("", 0))?;
-        self.validate_record(&self.settings, "workspace")?;
+        self.validate_record(&self.settings, "workspace", audited)?;
         check(self.retired.values().all(|r| r.valid_at(self.head)))?;
         let mut keys = BTreeSet::new();
         for (id, key) in self
             .issues
             .iter()
             .map(|(i, r)| (i, &r.key))
+            .chain(audited.into_iter().flatten())
             .chain(self.retired.iter().map(|(id, v)| (id, v.key())))
         {
             check(valid_id(id))?;
@@ -94,8 +112,8 @@ impl State {
             let mut legacy_threads = BTreeMap::new();
             for (id, r) in records {
                 check(id == &r.id && !self.retired.contains_key(id))?;
-                if !references_only || kind == "person" {
-                    self.validate_record(r, kind)?;
+                if audited.is_none() || kind == "person" {
+                    self.validate_record(r, kind, audited)?;
                 }
                 if kind == "comment" && r.created_sequence == 0 && r.reply_to.is_some() {
                     // Legacy rows without creation positions cannot prove order.
@@ -111,9 +129,13 @@ impl State {
                 }
             }
         }
+        if let Some(keys) = audited {
+            check(keys.keys().all(|id| !self.retired.contains_key(id)))?;
+        }
         for id in self
             .issues
             .keys()
+            .chain(audited.into_iter().flat_map(BTreeMap::keys))
             .chain(self.comments.keys())
             .chain(self.retired.keys())
         {
@@ -121,7 +143,7 @@ impl State {
         }
         check(
             !self.people.contains_key(&self.workspace)
-                && self.comments.keys().all(|id| !self.issues.contains_key(id)),
+                && self.comments.keys().all(|id| !self.has_issue(id, audited)),
         )?;
         Ok(())
     }
@@ -168,7 +190,11 @@ impl State {
             .is_some_and(|next| ordinal < *next)
     }
 
-    pub(super) fn validate_history(&self, previous: &mut Option<(u64, u64)>) -> Result<()> {
+    pub(super) fn validate_history(
+        &self,
+        previous: &mut Option<(u64, u64)>,
+        audited: Option<&BTreeMap<String, String>>,
+    ) -> Result<()> {
         for h in &self.history {
             closed(
                 h,
@@ -215,17 +241,19 @@ impl State {
                 "issue" => {
                     check(
                         h["issue"] == target
-                            && (self.issues.contains_key(target)
-                                || self.retired.contains_key(target)),
+                            && (self.has_issue(target, audited) || self.retired_issue(target)),
                     )?;
                     "title body priority status due cycle labels assignee placement life github"
                 }
                 "comment" => {
                     let parent = id(h, "issue")?;
                     check(
-                        (self.issues.contains_key(parent) || self.retired.contains_key(parent))
+                        (self.has_issue(parent, audited) || self.retired_issue(parent))
                             && (self.comments.get(target).is_some_and(|r| r.issue == parent)
-                                || self.retired.contains_key(target)),
+                                || self
+                                    .retired
+                                    .get(target)
+                                    .is_some_and(|marker| marker.key().is_empty())),
                     )?;
                     "content life"
                 }
@@ -247,7 +275,12 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn validate_record(&self, r: &Record, kind: &str) -> Result<()> {
+    pub(super) fn validate_record(
+        &self,
+        r: &Record,
+        kind: &str,
+        audited: Option<&BTreeMap<String, String>>,
+    ) -> Result<()> {
         check(
             valid_id(&r.id)
                 && valid_id(&r.revision)
@@ -267,7 +300,7 @@ impl State {
         )?;
         if kind == "comment" {
             check(
-                self.issues.contains_key(&r.issue)
+                self.has_issue(&r.issue, audited)
                     && self.people.contains_key(&r.author)
                     && matches!(r.source.as_str(), "person" | "command" | "agent")
                     && (!r.live() || r.fields.contains_key("content")),
@@ -310,8 +343,8 @@ impl State {
                         {
                             check(
                                 parent != r.id
-                                    && (self.issues.contains_key(parent)
-                                        || self.retired.contains_key(parent)),
+                                    && (self.has_issue(parent, audited)
+                                        || self.retired_issue(parent)),
                             )?;
                         }
                     }

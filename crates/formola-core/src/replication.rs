@@ -416,7 +416,7 @@ impl State {
                                     && v["parent"].as_str().is_none_or(|p| {
                                         p != c.id
                                             && (self.issues.contains_key(p)
-                                                || self.retired.contains_key(p))
+                                                || self.retired_issue(p))
                                     }),
                             )?;
                         }
