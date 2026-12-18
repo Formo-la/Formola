@@ -206,6 +206,7 @@ mod flat;
 use flat::Flat;
 mod maintenance;
 mod read;
+mod undo;
 pub use read::{CountMemo, Segment, Selection, Window};
 mod replication;
 mod values;

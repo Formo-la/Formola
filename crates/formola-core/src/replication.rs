@@ -133,7 +133,11 @@ impl State {
         Ok(())
     }
 
-    pub(super) fn reduce(&mut self, ctx: &Context, e: DomainEvent) -> Result<Value> {
+    pub(super) fn reduce(
+        &mut self,
+        ctx: &Context,
+        e: DomainEvent,
+    ) -> Result<serde_json::Map<String, Value>> {
         let sequence = self
             .head
             .checked_add(1)
@@ -272,6 +276,9 @@ impl State {
                 return Err(EXHAUSTED);
             }
         }
+        let Value::Object(receipt) = receipt else {
+            return Err(INVALID);
+        };
         // All checks precede the first mutation.
         self.dirty.clear();
         self.head = sequence;

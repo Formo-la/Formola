@@ -1509,3 +1509,124 @@ fn ordered_windows_recheck_filters_authority_continuations_and_writes() {
     );
     assert_eq!(query(&s, "issue.list", json!({}))["counts"]["total"], 121);
 }
+
+fn undo(s: &State, group: &[(usize, usize, usize)]) -> Value {
+    let items = group
+        .iter()
+        .map(|(i, original, op)| json!({"issue":id(*i),"original":id(*original),"op":id(*op)}))
+        .collect::<Vec<_>>();
+    s.prepare_undo(
+        &ctx(0),
+        &json!({"incarnation":s.incarnation(),"items":items}),
+    )
+    .unwrap()
+}
+
+fn submit_inverse(s: &mut State, item: &Value, rev: usize) -> Result<Value, Error> {
+    let c = &item["command"];
+    s.apply(&ctx(rev), c["method"].as_str().unwrap(), &c["params"])
+}
+
+#[test]
+fn one_undo_tracks_confirmed_unknown_and_racing_items_separately() {
+    let mut s = fresh();
+    for i in 10..=13 {
+        create(&mut s, i);
+    }
+    update(
+        &mut s,
+        10,
+        201,
+        json!({"status":"done","labels":["scope"],"priority":"urgent","assignee":id(2)}),
+    )
+    .unwrap();
+    update(&mut s, 11, 202, json!({"priority":"medium"})).unwrap();
+    update(&mut s, 12, 203, json!({"labels":["needs review"]})).unwrap();
+    update(&mut s, 12, 204, json!({"body":"new version"})).unwrap();
+    let head = s.head();
+    let mut s = State::hydrate(s.snapshot().unwrap()).unwrap();
+    let plan = undo(
+        &s,
+        &[
+            (10, 201, 301),
+            (11, 202, 302),
+            (12, 203, 303),
+            (13, 205, 304),
+        ],
+    );
+    assert_eq!(s.head(), head);
+    let items = &plan["items"];
+    assert_eq!(
+        items[0]["command"]["params"]["patch"],
+        json!({"status":"todo","priority":"none","assignee":null,"labels":[]})
+    );
+    assert_eq!(items[2]["error"], "stale");
+    assert_eq!(items[3]["error"], "unknown");
+    assert!(items[2].get("command").is_none());
+    update(&mut s, 11, 209, json!({"priority":"high"})).unwrap();
+    let receipt = submit_inverse(&mut s, &items[0], 301).unwrap();
+    assert_eq!(receipt, submit_inverse(&mut s, &items[0], 401).unwrap());
+    assert_eq!(
+        submit_inverse(&mut s, &items[1], 302).unwrap_err().code(),
+        "stale"
+    );
+    assert_eq!(issue(&s, 11)["priority"], "high");
+    assert_eq!(issue(&s, 10)["status"], "todo");
+    assert_eq!(issue(&s, 12)["body"], "new version");
+    assert_eq!(s.head(), head + 2);
+    assert_eq!(
+        undo(&s, &[(10, 201, 301)])["items"][0]["error"],
+        "op_reused"
+    );
+
+    let item = json!({"issue":id(10),"original":id(201),"op":id(301)});
+    let request = json!({"incarnation":s.incarnation(),"items":[item]});
+    assert_eq!(
+        s.prepare_undo(&Context::delegated("", 0), &request)
+            .unwrap_err()
+            .code(),
+        "denied"
+    );
+    assert_eq!(
+        s.prepare_undo(&ctx(0).read_only(), &request)
+            .unwrap_err()
+            .code(),
+        "read_only"
+    );
+    for bad in [
+        json!({"incarnation":s.incarnation(),"items":[item,item]}),
+        json!({"incarnation":s.incarnation(),"items":[item],"command":{}}),
+        json!({"incarnation":s.incarnation(),"items":[{"issue":id(10),"original":id(201),"op":id(201)}]}),
+        json!({"incarnation":id(88),"items":[item]}),
+    ] {
+        assert!(s.prepare_undo(&ctx(0), &bad).is_err());
+    }
+}
+
+#[test]
+fn undo_verifies_the_whole_deletion_group_and_rechecks_intervening_edits() {
+    let mut s = fresh();
+    for i in 10..=13 {
+        create(&mut s, i);
+    }
+    place(&mut s, 11, 501, 10, "0").unwrap();
+    let delete = scope(&s, 10, "delete");
+    apply(&mut s, "issue.delete", 502, delete).unwrap();
+    let first = undo(&s, &[(10, 502, 503)]);
+    assert_eq!(first["items"][0]["command"]["method"], "issue.restore");
+    update(&mut s, 13, 504, json!({"priority":"low"})).unwrap();
+    assert_eq!(
+        submit_inverse(&mut s, &first["items"][0], 503)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    let fresh = undo(&s, &[(10, 502, 503)]);
+    submit_inverse(&mut s, &fresh["items"][0], 503).unwrap();
+    assert_eq!(issue(&s, 11)["life"], "live");
+    let reverse = undo(&s, &[(10, 503, 505)]);
+    assert_eq!(reverse["items"][0]["command"]["method"], "issue.delete");
+    update(&mut s, 11, 506, json!({"title":"intervening child"})).unwrap();
+    assert_eq!(undo(&s, &[(10, 503, 505)])["items"][0]["error"], "stale");
+    assert_eq!(issue(&s, 11)["title"], "intervening child");
+}

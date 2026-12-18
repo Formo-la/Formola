@@ -140,11 +140,11 @@ impl State {
                 actor: self.person.clone(),
                 source: ctx.source.clone(),
                 fingerprint: fp,
-                value: Flat::from_object(receipt.as_object().ok_or(INVALID)?),
+                value: Flat::from_object(&receipt),
             },
         );
         self.dirty.insert(("receipt".into(), op.into()));
-        Ok(receipt)
+        Ok(Value::Object(receipt))
     }
 
     fn creation(&self, p: &Value, e: &mut DomainEvent) -> Result<Change> {
@@ -241,7 +241,7 @@ impl State {
         Ok(c)
     }
 
-    fn update_issue(&self, p: &Value, r: &Record, github: bool) -> Result<Change> {
+    pub(super) fn update_issue(&self, p: &Value, r: &Record, github: bool) -> Result<Change> {
         closed(p, "issue expected patch observed op incarnation")?;
         r.expect(p, "expected")?;
         let fields = &p["patch"];
@@ -558,7 +558,7 @@ impl State {
         }
         Ok((rows, hex::encode(h.finalize())))
     }
-    fn trash(&self, p: &Value, r: &Record, method: &str) -> Result<Vec<Change>> {
+    pub(super) fn trash(&self, p: &Value, r: &Record, method: &str) -> Result<Vec<Change>> {
         closed(
             p,
             "op incarnation issue expected viewSequence scopeDigest action observed",

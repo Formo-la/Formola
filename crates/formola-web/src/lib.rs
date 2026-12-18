@@ -6,6 +6,8 @@
 //! `hydrate` with arbitrary records. Use `import_jsonl` instead.
 #![forbid(unsafe_code)]
 
+mod bridge;
+
 use formola_core::{Context, METHODS, Segment, State, StorageRow, is_write};
 use formola_protocol as protocol;
 use serde_json::{Value, json};
