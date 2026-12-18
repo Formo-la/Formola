@@ -614,6 +614,7 @@ impl State {
         issued: u64,
         keys: BTreeSet<String>,
     ) -> Result<Self> {
+        check(valid_prefix(prefix))?;
         let proposed = format!("{}{suffix}", &prefix[..3]);
         if suffix.len() != 12 || !valid_prefix(&proposed) || proposed == prefix {
             return Err(INVALID);
