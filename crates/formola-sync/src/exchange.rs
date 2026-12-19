@@ -388,6 +388,9 @@ impl Device {
         cancel: &dyn Fn() -> bool,
     ) -> Result<()> {
         let _lock = w.sync_lease()?;
+        // Bind review to the last local revision before any network I/O.
+        // A racing writer during download needs a fresh recipient review.
+        let current = w.sync_head()?;
         let mut r = self.load(w)?;
         r.active(relay)?;
         let old = r.at.r#gen;
@@ -469,7 +472,6 @@ impl Device {
                 && next.writer == me.writer
                 && next.digest == me.digest,
         )?;
-        let current = w.sync_head()?;
         let queue = w.sync_outbox()?;
         let mut acked = vec![];
         if next.stamp != me.stamp {

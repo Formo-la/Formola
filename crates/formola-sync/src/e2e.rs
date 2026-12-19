@@ -263,12 +263,33 @@ fn loopback_replication() -> Result<()> {
         guest.adopt(&mut b, &relay, 3, false, &|| false),
         Err(Error::Review)
     );
+    // A second handle appends after the review boundary but before
+    // download. Do not share that work with the newly approved group.
+    let other = Workspace::open(&dir.path().join("b.db"), b.workspace())?;
+    let writer = std::cell::RefCell::new(Some(other));
+    let late = std::cell::Cell::new(None);
+    let previous = guest.head(&b)?;
+    // The previous 32-event lost receipt still belongs to the queue until
+    // a successful cut proves that exact prefix was already accepted.
+    assert_eq!(b.sync_pending()?, 32 + 65);
+    assert_eq!(
+        guest.adopt(&mut b, &relay, 3, true, &|| {
+            if let Some(mut w) = writer.borrow_mut().take() {
+                late.set(Some(new(&mut w, "After review").unwrap()));
+            }
+            false
+        }),
+        Err(Error::Domain("stale"))
+    );
+    assert_eq!(guest.head(&b)?, previous);
+    assert_eq!(b.sync_pending()?, 32 + 66);
     guest.adopt(&mut b, &relay, 3, true, &|| false)?;
-    assert_eq!(b.sync_pending()?, 65);
+    assert_eq!(b.sync_pending()?, 66);
     current(&mut guest, &mut b, &relay)?;
     current(&mut owner, &mut a, &relay)?;
     assert_eq!(get(&mut a, &pending)?["title"], "Queued across checkpoint");
     assert_eq!(get(&mut a, &tail)?["title"], "Beyond one reservation");
+    assert_eq!(get(&mut a, &late.take().unwrap())?["title"], "After review");
     owner.verify_accepted(&a)?;
     guest.verify_accepted(&b)?;
     assert!(b.sync_outbox()?.is_empty());
