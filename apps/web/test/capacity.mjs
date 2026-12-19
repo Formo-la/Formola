@@ -42,17 +42,24 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const url = `http://127.0.0.1:${server.address().port}/open`;
-const browser = await chromium.launch({
+const profile = process.env.CAPACITY_TEMP_PROFILE;
+const launch = {
   timeout: 90000,
   executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium",
-});
+};
+const viewport = { width: 1280, height: 800 };
+const browser = profile ? undefined : await chromium.launch(launch);
+const persistent = () => chromium.launchPersistentContext(profile, { ...launch, viewport });
+let ctx = browser ? await browser.newContext({ viewport }) : await persistent();
 const size = Number(process.argv[3]);
 assert([100, 10000, 100000].includes(size));
 const staged = process.argv[4] === "archive";
-const results = { size, staged, version: browser.version(), assets, profiles: [] };
+const results = { size, staged, assets, persistent: !!profile, restarts: 0 };
 try {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const page = await ctx.newPage();
+  let page = ctx.pages()[0] ?? (await ctx.newPage());
+  const session = await ctx.newCDPSession(page);
+  results.version = (await session.send("Browser.getVersion")).product;
+  await session.detach();
   await page.goto(url);
   results.blankStart = Date.now();
   await new Promise((resolve) => setTimeout(resolve, 1800));
@@ -138,6 +145,13 @@ try {
     await ctx.setOffline(true);
     results.samples = [];
     for (let i = 0; i < 3; i++) {
+      if (profile) {
+        await ctx.close();
+        ctx = await persistent();
+        await ctx.setOffline(true);
+        page = ctx.pages()[0] ?? (await ctx.newPage());
+        results.restarts++;
+      }
       const started = Date.now();
       const t = performance.now();
       await page.goto(url);
@@ -310,7 +324,10 @@ try {
               times.checkedReviews = true;
             }
             const usage = await client.storage();
-            if (usage.ok) times.usage = usage.value.usage;
+            if (usage.ok) {
+              times.usage = usage.value.usage;
+              times.persistent = usage.value.persistent;
+            }
           }
           client.close();
           return times;
@@ -369,7 +386,8 @@ try {
   )
     process.exitCode = 1;
 } finally {
-  await browser.close();
+  if (browser) await browser.close();
+  else await ctx.close();
   if (server.listening) server.close();
   server.closeAllConnections();
 }

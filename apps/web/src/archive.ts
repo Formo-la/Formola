@@ -48,7 +48,7 @@ type Fresh = {
   suffix: string;
 };
 type Stage = { fresh: Fresh; bytes: number; count: number; generation: string };
-type Mode = { stage: Stage } | { repair: true } | { export: true };
+type Mode = { stage: Stage } | { repair: true } | { export: true; bounded?: true };
 
 function reset(db: IDBDatabase, workspace?: string) {
   return transaction<void>(
@@ -220,7 +220,7 @@ export function boundedExport(cache: Projection, workspace: string) {
       token: undefined,
       until: performance.now() + 30_000,
       verify: true,
-      sealedExport: (d, h) => audit(d, cache, workspace, { export: true }, h),
+      sealedExport: (d, h) => audit(d, cache, workspace, { export: true, bounded: true }, h),
       decide: (engine) => new Blob([engine.export_jsonl() as Uint8Array<ArrayBuffer>]),
     });
     if (!(result instanceof Blob)) return yield* failure("internal");
@@ -289,7 +289,10 @@ function audit(
   let first: Batch | undefined = new Batch();
   let inspect: Inspection | undefined;
   const chunks: Blob[] = [];
+  let emitted = 0;
   const emit = (buffer: Uint8Array) => {
+    emitted += buffer.length;
+    if ("export" in mode && mode.bounded && emitted > transferLimit) throw failure("limit");
     if (buffer.length) chunks.push(new Blob([buffer as Uint8Array<ArrayBuffer>]));
   };
   d.dispose((ok) => {

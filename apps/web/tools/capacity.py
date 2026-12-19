@@ -1,9 +1,11 @@
 """Run the independent Chromium capacity consumer from apps/web on Linux."""
 import argparse
 import json
+import os
 from pathlib import Path
 import statistics
 import subprocess
+import tempfile
 import time
 
 import psutil
@@ -14,12 +16,23 @@ def main():
     args.add_argument("input", type=Path)
     args.add_argument("size", choices=[100, 10000, 100000], type=int)
     args.add_argument("--archive", action="store_true")
+    args.add_argument("--profile", action="store_true",
+                      help="Use a fresh on-disk profile and restart Chromium before each offline return")
     opts = args.parse_args()
+    with tempfile.TemporaryDirectory() as folder:
+        measure(opts, Path(folder))
+
+
+def measure(opts, folder):
     command = ["node", "test/capacity.mjs", str(opts.input.resolve()), str(opts.size)]
     if opts.archive:
         command.append("archive")
     samples = []
-    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+    env = os.environ.copy()
+    env.pop("CAPACITY_TEMP_PROFILE", None)
+    if opts.profile:
+        env["CAPACITY_TEMP_PROFILE"] = str(folder)
+    with subprocess.Popen(command, stdout=subprocess.PIPE, env=env) as process:
         root = psutil.Process(process.pid)
         # Drain stdout at exit. The harness emits just one record. Large
         # timing arrays must not block the child on a full pipe.
@@ -47,6 +60,9 @@ def main():
     if not data:
         raise SystemExit("Consumer exited before recording results")
     result = json.loads(data)
+    if opts.profile:
+        result["idb_disk_bytes"] = sum(p.stat().st_size for p in
+            (folder / "Default" / "IndexedDB").rglob("*") if p.is_file())
     baseline = [p for a, b, _, p, _ in samples
                 if result["blankStart"] <= a and b <= result["blankEnd"]]
     tree = {"columns": ["start_ms", "end_ms", "descendants", "pss_bytes", "rss_bytes"],
@@ -56,6 +72,7 @@ def main():
         tree.update({"baseline": blank, "peak_delta": max(r[3] for r in samples) - blank})
     print(json.dumps({"client": result, "process_tree": tree}, separators=(",", ":")))
     if (process.returncode or not baseline or not result.get("originClosed")
+            or (opts.profile and (result.get("restarts") != 3 or not result["idb_disk_bytes"]))
             or result.get("unserved") != 0
             or [s.get("before") for s in result["samples"]] != ["none", "urgent", "high"]):
         raise SystemExit("Incomplete offline or memory evidence")

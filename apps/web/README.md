@@ -143,6 +143,14 @@ An explicit `history` review can reconstruct witnessed typing groups after
 discard. The local group archive retains identifiers rather than copied text.
 Private checkpoints never enter a portable export.
 
+After reopening, use `editDraft` with a v1 `read`. If a pending update
+remains, pass `{action:"reconcile", incarnation, issue, generation, op}`
+to `commitDraft(client, workspace, input)`. Use the returned generation and
+the pending operation UUID. No request is sent. An absent receipt keeps
+the intent. After explicit review, use `action:"retry"` with those same
+identifiers to submit the stored intent. A stale identity requires a new
+read. Neither caller text nor an alternate operation is accepted on retry.
+
 `copyPreview(workspace,{issue,expected,viewSequence})` returns text and flags
 for local review. A positive `historyLimit` up to 100 explicitly requests
 the broader AI preview. No output is copied or transmitted automatically.
@@ -272,6 +280,24 @@ update. Never clear IndexedDB as a cache repair. Browser-delivered code still
 depends on trust in its serving origin. Signed delivery, actual production
 headers, device keys, Safari, phones, visual behavior and enrollment remain
 separate gates.
+
+## Offline capacity consumer
+
+Build the synthetic document with `npm test`. Generate the fixed seed
+with `cargo run --locked --release -p formola-core --example corpus -- 10000 archive > /tmp/formola-m.jsonl`
+from the repository root in a disposable environment.
+From `apps/web` run `python3 tools/capacity.py /tmp/formola-m.jsonl 10000 --archive --profile`
+with the same Python environment as the test lanes and local Chromium.
+Use 100 or 100000 at both steps for S or L. The wrapper runs Chromium in
+a temporary directory and restarts the browser for three offline returns.
+The server is closed for all three. The caller captures one JSON object on
+stdout. Keep stderr and the exit code. Without `--profile`, all navigations
+share a disposable nonpersistent browser context. Omit `--archive` only
+for the legacy small-buffer consumer. The host records process-tree PSS
+and RSS, plus a paired blank baseline. The profile's IndexedDB bytes
+include obsolete files still present after closing Chromium. Treat these
+as observations of this build, with separate checks for OS durability,
+browser eviction, transport and rendering.
 
 ## Verify cost without a release claim
 

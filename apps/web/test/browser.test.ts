@@ -1499,6 +1499,26 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         });
         const ack = { action: "acknowledge", op: submit.op, generation: armed.generation };
         expect(yield* draft(page, ack)).toMatchObject({ ok: false, error: { code: "absent" } });
+        const recover = (
+          action: "reconcile" | "retry",
+          generation: string | null,
+          op = submit.op,
+        ) =>
+          Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, review }) =>
+                window.adapter.commitDraft(window.client, workspace, review),
+              {
+                workspace,
+                review: { issue, incarnation, action, op, generation: generation ?? "" },
+              },
+            ),
+          );
+        expect(unwrap(yield* recover("reconcile", armed.generation))).toEqual(armed);
+        expect(yield* recover("retry", armed.generation, crypto.randomUUID())).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
         const lookup = { v: 2, id: "a", method: "issue.get", params: { issue } };
         expect(unwrap(yield* send(other, workspace, lookup)).result.title).toBe("Synthetic");
         const receipt = unwrap(
@@ -1515,7 +1535,11 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         yield* visit(page, origin);
         expect(unwrap(yield* draft(page, read))).toEqual(later);
         expect(yield* draft(page, ack)).toMatchObject({ ok: false, error: { code: "stale" } });
-        const confirmed = unwrap(yield* draft(page, { ...ack, generation: later.generation }));
+        expect(yield* recover("retry", armed.generation)).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
+        const confirmed = unwrap(yield* recover("reconcile", later.generation));
         expect(confirmed.draft).toMatchObject({
           base: receipt.result.revision,
           pending: null,
@@ -1584,6 +1608,27 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
           }),
         );
         expect(raw.result.items).toHaveLength(3);
+        const another = unwrap(
+          yield* draft(page, {
+            ...entry,
+            session: crypto.randomUUID(),
+            composing: false,
+            base: committed.draft?.base,
+            text: "Retry once",
+          }),
+        );
+        const op = crypto.randomUUID();
+        const checkpoint = unwrap(
+          yield* draft(page, { ...submit, op, generation: another.generation }),
+        );
+        yield* visit(page, origin);
+        const resumed = unwrap(yield* recover("retry", checkpoint.generation, op));
+        expect(resumed.draft?.pending).toBeNull();
+        expect(unwrap(yield* send(other, workspace, lookup)).result.title).toBe("Retry once");
+        expect(yield* recover("retry", checkpoint.generation, op)).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
       }),
     90_000,
   );

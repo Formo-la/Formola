@@ -253,24 +253,52 @@ const trigger = Schema.Struct({
 });
 export type DraftTrigger = typeof trigger.Type;
 
-// Only a new operation armed by this call may dispatch. A racing edit can
+const recovery = Schema.Struct({
+  incarnation: uuid,
+  issue: uuid,
+  generation: uuid,
+  op: uuid,
+  action: Schema.Literals(["reconcile", "retry"]),
+});
+export type DraftRecovery = typeof recovery.Type;
+
+// Only a new operation armed by this call or an explicitly reviewed
+// pending operation may dispatch. A racing edit can
 // advance the checkpoint generation during dispatch. Leave that generation
 // intact and reconcile the same op instead of clearing the newer text.
 export function commit(
-  input: DraftTrigger,
+  input: DraftTrigger | DraftRecovery,
   edit: (bytes: Uint8Array, cancel: AbortSignal) => Promise<Result<DraftView>>,
   request: (bytes: Uint8Array, cancel: AbortSignal) => Promise<Result<Reply>>,
 ) {
   return Effect.gen(function* () {
-    const params = yield* strict(trigger, input);
+    const params = yield* strict(Schema.Union([trigger, recovery]), input);
     const { crypto } = yield* Platform;
-    const op = crypto.randomUUID();
+    const op = "action" in params ? params.op : crypto.randomUUID();
     const encode = (value: object) => new TextEncoder().encode(JSON.stringify(value));
-    const first = yield* Effect.promise((signal) =>
-      edit(encode({ v: 1, ...params, action: "submit", op }), signal),
-    );
+    const key = { v: 1, issue: params.issue, incarnation: params.incarnation };
+    const command =
+      "action" in params ? { ...key, action: "read" } : { v: 1, ...params, action: "submit", op };
+    const first = yield* Effect.promise((signal) => edit(encode(command), signal));
     if (!first.ok) return yield* new HostError(first.error);
     const pending = first.value.draft?.pending;
+    if ("action" in params) {
+      if (first.value.generation !== params.generation || pending?.op !== op)
+        return yield* failure("stale");
+      // A lookup cannot send a mutation. An absent receipt leaves the
+      // checkpoint intact, even when another tab may still be committing.
+      if (params.action === "reconcile") {
+        const ack = yield* Effect.promise((signal) =>
+          edit(
+            encode({ ...key, action: "acknowledge", generation: params.generation, op }),
+            signal,
+          ),
+        );
+        if (ack.ok) return ack.value;
+        if (ack.error.code === "absent" && ack.error.outcome === "unchanged") return first.value;
+        return yield* new HostError(ack.error);
+      }
+    }
     if (!pending || pending.op !== op) return first.value;
     const result = yield* Effect.promise((signal) =>
       request(encode({ v: 2, id: "draft", method: "issue.update", params: pending }), signal),

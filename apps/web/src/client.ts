@@ -23,13 +23,13 @@ import {
   uuid,
 } from "./boundary";
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
-import { commit, type DraftTrigger, type DraftView, draft } from "./drafts";
+import { commit, type DraftRecovery, type DraftTrigger, type DraftView, draft } from "./drafts";
 import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
 
 export { schemaDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
 export type { Workspace } from "./database";
-export type { DraftTrigger, DraftView } from "./drafts";
+export type { DraftRecovery, DraftTrigger, DraftView } from "./drafts";
 export type { Appearance, AppearanceChange, StoredAppearance } from "./preferences";
 
 const services = Layer.merge(platform, noLogs);
@@ -253,11 +253,12 @@ export function editDraft(
     : run<DraftView>(Effect.fail(failure("denied")), signal);
 }
 
-/** Explicit commit trigger with receipt reconciliation. No timer or implicit retry. */
+/** A new trigger arms a fresh intent. Reconcile checks the exact reviewed
+ * checkpoint without dispatch. Retry sends only its stored operation. */
 export async function commitDraft(
   client: Client,
   workspace: string,
-  trigger: DraftTrigger,
+  trigger: DraftTrigger | DraftRecovery,
   signal?: AbortSignal,
 ) {
   const task = commit(
