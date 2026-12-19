@@ -332,6 +332,28 @@ fn draft_history_proves_a_long_group_before_counting_visible_entries() {
         data: r.data.clone(),
     };
     let previous = |before: usize| Ok(changes[..before.min(changes.len())].last().map(row));
+    // A valid-looking event under the selected operation is insufficient
+    // when the last value differs from the actual surviving issue tag.
+    for (field, substitute) in [
+        ("title", json!("Changed after acceptance")),
+        ("life", json!("deleted")),
+        ("priority", json!("urgent")),
+    ] {
+        let raw = segment
+            .draft_history(&context, &history, Some(&checkpoint), previous, |tag| {
+                let mut event = row(events.get(tag).unwrap());
+                if tag == op {
+                    let mut body: Value = serde_json::from_slice(&event.data).unwrap();
+                    body["changes"][0]["values"][field] = substitute.clone();
+                    event.data = serde_json::to_vec(&body).unwrap();
+                }
+                Ok(Some(event))
+            })
+            .unwrap();
+        assert_eq!(raw["history"]["items"][0]["op"], op);
+        assert!(raw["history"]["items"][0].get("group").is_none());
+        assert_eq!(raw["history"]["truncated"], true);
+    }
     let missing = &changes[50];
     let missing: Value = serde_json::from_slice(&missing.data).unwrap();
     let raw = segment

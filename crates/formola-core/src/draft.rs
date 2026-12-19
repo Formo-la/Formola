@@ -765,12 +765,13 @@ impl State {
     // one entry at a time, even for a long run of adjacent edits.
     fn witnessed_group<'a>(
         &self,
-        issue: &str,
+        record: &Record,
         last: usize,
         range: &Value,
         journal: &mut Journal<'a>,
         mut h: Cow<'a, History>,
     ) -> Result<Option<(usize, Value)>> {
+        let issue = record.id.as_str();
         let key = text(range, "field")?;
         let first = decimal(range, "firstSequence")?;
         let end = decimal(range, "sequence")?;
@@ -806,6 +807,19 @@ impl State {
             let Some(value) = change.values.get(key).and_then(Value::as_str) else {
                 return Ok(None);
             };
+            // Only a single text update can belong to this range. Old
+            // candidates can have been superseded. If the tag survives,
+            // its value must still agree with the stored event.
+            let survivor = record.fields.get(key).and_then(|tags| tags.get(&h.op));
+            if change.key != record.key
+                || change.values.len() != 2
+                || change.values.get("life").and_then(Value::as_str) != Some("live")
+                || survivor.is_some_and(|v| v != value)
+                || (h.revision == record.revision
+                    && (record.sequence != sequence || survivor.is_none()))
+            {
+                return Ok(None);
+            }
             if sequence == end {
                 group["after"] = json!(value);
             }
@@ -821,7 +835,7 @@ impl State {
                     let Some(stored) = source
                         .changes
                         .iter()
-                        .find(|c| c.kind == "issue" && c.id == issue)
+                        .find(|c| c.kind == "issue" && c.id == issue && c.key == record.key)
                         .and_then(|c| c.values.get(key))
                         .and_then(Value::as_str)
                     else {
@@ -932,7 +946,7 @@ impl State {
             position = last;
             if let Some(range) = ranges.iter().find(|v| v["op"] == h.op)
                 && let Some((first, group)) =
-                    self.witnessed_group(issue, last, range, &mut journal, h)?
+                    self.witnessed_group(record, last, range, &mut journal, h)?
             {
                 position = first;
                 let len = group.to_string().len();
