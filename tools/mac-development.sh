@@ -27,6 +27,8 @@ cp "$bin/Formola" "$app/Contents/MacOS/Formola"
 cp target/release/formola "$app/Contents/Helpers/formola"
 cp apps/mac/Sources/FormolaInterface/Fonts/*.ttf apps/mac/Sources/FormolaInterface/Fonts/OFL-*.txt \
    "$app/Contents/Resources/Fonts/"
+# Sign the helper first: signing rewrites the binary, and the app records the final bytes.
+codesign --force --sign - "$app/Contents/Helpers/formola"
 helper_sha=$(shasum -a 256 "$app/Contents/Helpers/formola" | cut -d' ' -f1)
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -63,7 +65,6 @@ Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
 TEXT
 
 # Ad-hoc signatures only. They let macOS run the arm64 code; they are not an identity.
-codesign --force --sign - "$app/Contents/Helpers/formola"
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose=1 "$app"
 
