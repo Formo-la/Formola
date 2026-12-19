@@ -41,8 +41,8 @@ enum Launch {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                      attributes: [.posixPermissions: 0o700])
         }
-        let canonicalHome = home.resolvingSymlinksInPath()
-        let canonicalProfile = profile.resolvingSymlinksInPath()
+        let canonicalHome = canonical(home)
+        let canonicalProfile = canonical(profile)
         #if DEBUG
         // Development builds only: a locally built helper. Release builds can't compile this path.
         if let helper = environment["FORMOLA_DEVELOPMENT_HELPER"] {

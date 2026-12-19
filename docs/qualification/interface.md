@@ -27,7 +27,9 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 
 ## Verified
 
-Nothing verified yet in this assignment.
+- Linux x86_64, Swift 6.1.2, helper from `cargo build --locked -p formola-cli` at the branch head. `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter ModelTests` ran 9 journeys against the real helper with 0 failures: first run, sample and reopen, segments as engine queries, tools with Undo and restart persistence, stale rejection, create, delete and restore, a draft surviving a restart then saving, Escape, a comment and journal reconciliation of a committed and a lost write.
+- The first real runs found two interface defects, now fixed: overlapping refreshes dropped the newer list, and a recovered draft marked unchanged fields as unsaved. Snapshots now apply by view sequence.
+- `python3 tools/check.py` and `python3 tools/audit.py` pass. Fonts are fetched by `tools/fonts.py` from the SUR-04 pin and verified by size and SHA-256, because the audit admits no binary files.
 
 ## Decisions
 
@@ -41,8 +43,23 @@ None.
 
 ## Missing systems support
 
-Record each capability the interface keeps unavailable because the engine or helper does not supply it. Owner: systems.
+Each item below stays visible and unavailable in the interface, with its reason. Owner: systems.
+
+| Interface need | Observed gap | Interface state |
+| --- | --- | --- |
+| Start work creates a branch, Connect GitHub | `github.*` methods are reserved, not advertised by the local helper | Start work sets In progress and assigns you; branch creation is explained as unavailable |
+| Agent | `session.*` methods are reserved, not advertised | Agent opens a sheet that says it isn't available. Nothing is sent |
+| Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
+| Sync, join, add a device | Replica availability stays disabled | First run and Settings explain sync isn't available |
+| Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
+| Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
+| Duplicate | No operation defines what a copy carries | Disabled in More |
+| Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |
+| Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
+| Signed helper | Release builds need the distribution team constant (W11) | A release build says it can't verify its helper and opens no data. Debug builds accept `FORMOLA_DEVELOPMENT_HELPER` only |
 
 ## Remaining
 
-Implement the shell, verify it on macOS hardware or a macOS runner, record gate R evidence and keep this record current.
+- Interface: conflict review with `issue.alternatives` and `issue.resolve`, plan editing with `plan.move`, comment edit, delete and +1, Trash recovery dates from the list rows, Properties drawer, Quick capture shortcut, window restoration and Open in new window.
+- Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
+- Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.

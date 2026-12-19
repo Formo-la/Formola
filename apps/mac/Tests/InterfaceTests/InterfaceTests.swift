@@ -23,7 +23,7 @@ final class InterfaceTests: XCTestCase {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
-        root = root.resolvingSymlinksInPath()
+        root = canonical(root)
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.regular)
         Typeface.register()

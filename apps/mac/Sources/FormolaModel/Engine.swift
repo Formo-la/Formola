@@ -75,5 +75,13 @@ struct UncheckedBox<T>: @unchecked Sendable {
 
 public func newID() -> String { UUID().uuidString.lowercased() }
 
+/// The real path the helper requires. Foundation's `resolvingSymlinksInPath` drops
+/// `/private` on macOS, which leaves a non-canonical home the helper refuses.
+public func canonical(_ url: URL) -> URL {
+    guard let resolved = realpath(url.path, nil) else { return url }
+    defer { free(resolved) }
+    return URL(fileURLWithPath: String(cString: resolved), isDirectory: url.hasDirectoryPath)
+}
+
 /// Milliseconds since the Unix epoch, as the draft contract expects.
 func nowMilliseconds() -> UInt64 { UInt64(Date().timeIntervalSince1970 * 1000) }

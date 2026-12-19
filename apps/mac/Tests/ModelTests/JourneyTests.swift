@@ -20,7 +20,7 @@ final class JourneyTests: XCTestCase {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
         }
-        root = root.resolvingSymlinksInPath()
+        root = canonical(root)
     }
 
     override func tearDown() async throws {
