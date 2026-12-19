@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
 //! Offline encrypted replica and deterministic relay codec. Never enroll live data.
+#[cfg(unix)]
+mod custody;
+#[cfg(unix)]
+pub use custody::ChannelProtector;
 mod mls;
 mod pairing;
 mod recovery;
