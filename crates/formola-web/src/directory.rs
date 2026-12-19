@@ -155,7 +155,7 @@ impl From<formola_core::rows::IndexedIssue<'_>> for Item {
     fn from(r: formola_core::rows::IndexedIssue<'_>) -> Self {
         Self {
             key: r.key.into(),
-            group: None,
+            group: r.group.map(String::from),
             comments: Vec::new(),
             history: Vec::new(),
             sequence: r.sequence,
@@ -301,11 +301,6 @@ impl Directory {
                 }
                 .map_err(code)?;
                 let mut updated: Item = item.into();
-                updated.group = match &engine.0 {
-                    View::Complete(s) => s.deletion_group(id),
-                    View::Browse(s, ..) => s.deletion_group(id),
-                }
-                .map(String::from);
                 self.index.change(id, &updated, false, false)?;
                 if let Some(old) = old {
                     updated.comments = old.comments;
@@ -330,12 +325,7 @@ impl Directory {
                     View::Browse(s, ..) => s.comment_issue(&row.id),
                 }
                 .ok_or("storage")?;
-                let item = self.items.get_mut(owner).ok_or("storage")?;
-                if let Err(pos) = item.comments.binary_search(&row.id) {
-                    self.index.add_comment(&row.id, owner, item)?;
-                    item.comments.insert(pos, row.id.clone());
-                    self.dirty[shard(owner)] = true;
-                }
+                self.comment(owner, &row.id)?;
             } else if row.kind == "history" {
                 let end = history_end(&row.id)?;
                 let len = row.data.split(|b| *b == b'\n').count();
@@ -351,14 +341,8 @@ impl Directory {
                             s.history_issue(pos.checked_sub(origin).ok_or("storage")?)
                         }
                     };
-                    if let Some(id) = owner
-                        && let Some(item) = self.items.get_mut(id)
-                    {
-                        self.dirty[shard(id)] = true;
-                        if item.history.len() == 101 {
-                            item.history.remove(0);
-                        }
-                        item.history.push((end, (pos - first) as u8));
+                    if let Some(id) = owner {
+                        self.track(id, end, (pos - first) as u8);
                     }
                 }
             }
@@ -670,6 +654,68 @@ impl Default for Directory {
 }
 
 impl Directory {
+    fn comment(&mut self, owner: &str, comment: &str) -> Result<()> {
+        let item = self.items.get_mut(owner).ok_or("storage")?;
+        if let Err(pos) = item.comments.binary_search_by(|s| s.as_str().cmp(comment)) {
+            self.index.add_comment(comment, owner, item)?;
+            item.comments.insert(pos, comment.to_owned());
+            self.dirty[shard(owner)] = true;
+        }
+        Ok(())
+    }
+
+    fn track(&mut self, id: &str, end: usize, pos: u8) {
+        // History may refer to a retired issue. There is no live page for it.
+        if let Some(item) = self.items.get_mut(id) {
+            self.dirty[shard(id)] = true;
+            if item.history.len() == 101 {
+                item.history.remove(0);
+            }
+            item.history.push((end, pos));
+        }
+    }
+
+    /// Populate a new directory as Audit inspects issues, then comments,
+    /// then ordered history. Discard it if *any* part of the audit fails.
+    pub(crate) fn archive_push(
+        &mut self,
+        row: &StorageRow,
+        issue: Option<formola_core::rows::IndexedIssue<'_>>,
+        offset: Option<(u64, u8)>,
+    ) -> std::result::Result<(), formola_core::Error> {
+        let invalid = formola_core::Error::storage_error;
+        match (row.kind.as_str(), issue, offset) {
+            ("issue", Some(projection), None) => {
+                if self.items.len() >= MAX_ROWS {
+                    return Err(invalid());
+                }
+                let item = Item::from(projection);
+                self.index
+                    .change(&row.id, &item, false, false)
+                    .map_err(|_| invalid())?;
+                if self.items.insert(row.id.clone(), item).is_some() {
+                    return Err(invalid());
+                }
+            }
+            ("comment", None, None) => {
+                let id = row.directory_owner()?.ok_or_else(invalid)?;
+                self.comment(&id, &row.id).map_err(|_| invalid())?;
+            }
+            ("history", None, Some((end, i))) => {
+                let end = usize::try_from(end).map_err(|_| invalid())?;
+                if usize::from(i) >= HISTORY_PAGE || usize::from(i) >= end {
+                    return Err(invalid());
+                }
+                if let Some(id) = row.directory_owner()? {
+                    self.track(&id, end, i);
+                }
+            }
+            ("local" | "person" | "retired" | "event" | "receipt", None, None) => {}
+            _ => return Err(invalid()),
+        }
+        Ok(())
+    }
+
     fn window(&mut self, q: Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
         // The core has already checked authorization, filters and cursor.
         let view = self.index.select(&mut self.combined, &q, p)?;
@@ -1251,6 +1297,35 @@ mod tests {
         let mut builder = Directory::new();
         builder.update(&full, &rows).unwrap();
         let chunks = builder.changes().unwrap();
+        let mut archive = Directory::new();
+        for kind in ["issue", "comment", "history"] {
+            for row in rows.rows.iter().filter(|r| r.kind == kind) {
+                if kind == "history" {
+                    let end = history_end(&row.id).unwrap();
+                    let lines = row.data.split(|b| *b == b'\n');
+                    let first = end - lines.clone().count();
+                    for (i, data) in lines.enumerate() {
+                        let logical = StorageRow {
+                            kind: kind.into(),
+                            id: format!("{:020}", first + i),
+                            data: data.to_vec(),
+                        };
+                        archive
+                            .archive_push(&logical, None, Some((end as u64, i as u8)))
+                            .unwrap();
+                    }
+                } else {
+                    let issue = (kind == "issue")
+                        .then(|| full.complete().unwrap().indexed_issue(&row.id).unwrap());
+                    archive.archive_push(row, issue, None).unwrap();
+                }
+            }
+        }
+        archive.changes().unwrap();
+        assert_eq!(
+            archive.root(&ws, &id(5), &full.head()),
+            builder.root(&ws, &id(5), &full.head())
+        );
         // Streaming the large bodies must leave each physical record and
         // every generation-bound index shard byte-for-byte unchanged.
         let mut deferred = full.write_batch(true).unwrap();
