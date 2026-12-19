@@ -213,7 +213,8 @@ export function transaction<A>(
       }
     };
     tx.onerror = (event) => {
-      if (event.target instanceof IDBRequest) underlying = event.target.error;
+      if (event.target instanceof IDBRequest && (!underlying || underlying.name === "AbortError"))
+        underlying = event.target.error;
     };
     tx.onabort = () => finish(false, error ?? Effect.fail(storageFailure(underlying ?? tx.error)));
     tx.oncomplete = () => {
@@ -602,7 +603,7 @@ export function execute<A>(job: Job<A>) {
         directory = index;
         // A compact, ordered manifest is the durable index. Its root is bound
         // to this generation. Cache images only supply bytes at a checked
-        // address. Never decode unknown bytes before verification or reuse
+        // address. Never use a decoded page before verification or reuse
         // a prior generation on an abort.
         const manifest = () => {
           if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
@@ -755,6 +756,35 @@ export function execute<A>(job: Job<A>) {
             });
             return;
           }
+          const assignments = (after?: string) => {
+            const input = store.getAll(
+              IDBKeyRange.bound(
+                after ? [workspace, "issue", after] : [workspace, "issue"],
+                [workspace, "issue", []],
+                after !== undefined,
+              ),
+              128,
+            );
+            input.onsuccess = d.guard(() => {
+              if (!input.result.length) throw failure("storage");
+              const values = new Batch();
+              let last: string | undefined;
+              try {
+                for (const record of input.result) {
+                  const r = row(record, workspace, h.format);
+                  const digest = r.digest;
+                  if (!digest || r.kind !== "issue") throw failure("storage");
+                  last = r.id;
+                  wasm(() => values.push_verified(workspace, r.kind, r.id, r.data, digest));
+                }
+              } catch (e) {
+                values.free();
+                throw e;
+              }
+              if (wasm(() => index.assignments(loading, values))) return finish();
+              assignments(last);
+            });
+          };
           let next = 0;
           const group = () => {
             if (next) wasm(() => index.reduce(loading));
@@ -765,11 +795,12 @@ export function execute<A>(job: Job<A>) {
               pending++;
               get.onsuccess = d.guard(() => {
                 if (get.result !== undefined) push(get.result);
-                else if (kind === "issue" && index.required(id)) throw failure("storage");
+                else if (index.required(kind, id)) throw failure("storage");
                 if (--pending === 0) group();
               });
             }
             if (pending) return;
+            if (index.needs_assignments()) return assignments();
             if (!follow) return finish();
             follow = false;
             const more = wasm(() => index.witnesses(loading));

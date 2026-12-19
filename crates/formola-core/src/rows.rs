@@ -1012,6 +1012,13 @@ impl Maintenance {
     }
 }
 impl StorageRow {
+    /// A calendar edit must preserve every assignment including non-displayed alternatives.
+    pub fn cycle_witness(&self) -> Result<(u64, bool)> {
+        check(self.kind == "issue")?;
+        let record: Record = self.decode()?;
+        check(record.id == self.id)?;
+        Ok((record.sequence, record.assigned_cycle()))
+    }
     pub fn project<T>(&self, consume: impl FnOnce(IndexedIssue<'_>) -> T) -> Result<T> {
         check(self.kind == "issue")?;
         let r: Record = self.decode()?;

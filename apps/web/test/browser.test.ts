@@ -123,6 +123,69 @@ const createPayload = (incarnation: string) => ({
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
   it.effect(
+    "calendar changes use the first surviving witness even in Trash",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Calendar" })),
+          ),
+        );
+        const create = createPayload(incarnation);
+        const { issue } = create.params;
+        const row = unwrap(yield* send(page, workspace, create)).result;
+        const edit = (method: string, expected: unknown, patch: object) =>
+          send(page, workspace, {
+            v: 2,
+            id: "edit",
+            method,
+            params: { incarnation, op: crypto.randomUUID(), expected, ...patch },
+          });
+        const calendar = (anchor: string) =>
+          Effect.gen(function* () {
+            const settings = unwrap(
+              yield* send(page, workspace, {
+                v: 2,
+                id: "status",
+                method: "workspace.settings",
+                params: {},
+              }),
+            ).result;
+            return yield* edit("workspace.update", settings.revision, {
+              patch: { cycles: { enabled: true, anchor, length: 14 } },
+            });
+          });
+        unwrap(yield* calendar("2028-02-18"));
+        const assigned = unwrap(
+          yield* edit("issue.update", row.revision, { issue, patch: { cycle: 1 } }),
+        ).result;
+        const review = unwrap(
+          yield* send(page, workspace, {
+            v: 2,
+            id: "review",
+            method: "issue.deletePreview",
+            params: { issue, action: "delete" },
+          }),
+        ).result;
+        unwrap(
+          yield* edit("issue.delete", assigned.revision, {
+            issue,
+            scopeDigest: review.scopeDigest,
+            viewSequence: assigned.sequence,
+          }),
+        );
+        yield* visit(page, origin);
+        expect(yield* calendar("2028-02-19")).toMatchObject({
+          ok: false,
+          error: { code: "conflict" },
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
     "staged archive restores exact bytes, rejects a damaged tail, and repairs only reproducible directory images",
     () =>
       Effect.gen(function* () {

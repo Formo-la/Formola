@@ -195,11 +195,7 @@ impl State {
                     && (old["anchor"] != v["anchor"] || old["length"] != v["length"])
                     // Preserve the dates of every surviving assignment, including
                     // one hidden by a concurrently authored unplanned choice.
-                    && self.issues.values().any(|i| {
-                        i.fields.get("cycle").is_some_and(|tags| {
-                            tags.values().any(|cycle| !cycle.is_null())
-                        })
-                    })
+                    && self.issues.values().any(Record::assigned_cycle)
                 {
                     return Err(CONFLICT);
                 }
@@ -321,5 +317,13 @@ pub(super) fn github_patch(patch: &Value) -> Result<()> {
         Some(v) if v == "review" || v == "done" => check(patch.get("assignee").is_none()),
         None => check(patch.get("assignee").is_none()),
         _ => Err(DENIED),
+    }
+}
+
+impl Record {
+    pub(super) fn assigned_cycle(&self) -> bool {
+        self.fields
+            .get("cycle")
+            .is_some_and(|tags| tags.values().any(|cycle| !cycle.is_null()))
     }
 }

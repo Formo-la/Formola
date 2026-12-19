@@ -470,6 +470,17 @@ impl Directory {
             | "people.list"
             | "person.alternatives"
             | "person.update" => {}
+            "workspace.update" => {
+                if p["patch"].get("cycles").is_some() {
+                    if let Some((id, _)) = self.items.iter().find(|(_, i)| i.cycle.is_some()) {
+                        keys.insert(("issue", id.as_str()));
+                    } else if !self.items.is_empty() {
+                        // A hidden competing assignment can block changing the calendar.
+                        // Check one bounded group at a time until the first witness.
+                        plan.cycle_scan = Some(0);
+                    }
+                }
+            }
             "changes.list" => {
                 plan.history = Some(header(local)?.page(m, p).map_err(code)?);
             }
@@ -516,6 +527,40 @@ impl Directory {
         self.paths(&mut keys, issues);
         let encoded = Self::encode(&keys)?;
         self.stage(plan, encoded)
+    }
+
+    pub fn needs_assignments(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|p| p.cycle_scan.is_some())
+    }
+
+    pub fn assignments(&mut self, batch: &mut Batch, page: Batch) -> Result<bool> {
+        let plan = self.pending.as_mut().ok_or("storage")?;
+        let seen = plan.cycle_scan.as_mut().ok_or("storage")?;
+        for row in page.rows {
+            let (sequence, assigned) = row.cycle_witness().map_err(|_| "storage")?;
+            Self::check_issue(&self.items, &row.id, sequence)?;
+            if plan
+                .last_assignment
+                .as_ref()
+                .is_some_and(|last| last >= &row.id)
+            {
+                return Err("storage".into());
+            }
+            *seen += 1;
+            if assigned {
+                batch.push(row.kind, row.id, row.data)?;
+                plan.cycle_scan = None;
+                return Ok(true);
+            }
+            plan.last_assignment = Some(row.id);
+        }
+        if *seen == self.items.len() {
+            plan.cycle_scan = None;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn required(&self, kind: &str, id: &str) -> bool {
@@ -567,6 +612,9 @@ impl Directory {
     pub fn open(&mut self, mut batch: Batch, history: usize) -> Result<Engine> {
         self.reduce(&mut batch)?;
         let mut plan = self.pending.take().ok_or("storage")?;
+        if plan.cycle_scan.is_some() {
+            return Err("storage".into());
+        }
         if let Some(count) = &plan.count {
             let w = plan.window.as_mut().ok_or("storage")?;
             if count.seen != w.ids.len() {
@@ -834,6 +882,8 @@ pub(super) struct Plan {
     pub request: Vec<u8>,
     window: Option<Window>,
     count: Option<Count>,
+    cycle_scan: Option<usize>,
+    last_assignment: Option<String>,
     seek: Option<(Resume, Vec<Rc<Entry>>)>,
     history: Option<(usize, usize)>,
     detail: Vec<(usize, u8)>,
