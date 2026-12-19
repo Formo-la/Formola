@@ -200,6 +200,7 @@ pub struct Directory {
     bytes: usize,
     loaded: usize,
     index: Index,
+    archive: bool,
     combined: Intersection,
     list_seek: Resume,
     count_seek: Resume,
@@ -214,6 +215,7 @@ impl Directory {
     }
 
     pub fn load(&mut self, bytes: &[u8]) -> Result<()> {
+        self.live_index()?;
         self.bytes = self.bytes.checked_add(bytes.len()).ok_or("storage")?;
         if self.loaded >= SHARDS || self.bytes > MAX_BYTES {
             return Err("storage".into());
@@ -274,6 +276,7 @@ impl Directory {
     /// Complete and unplanned fallback reads must contain the entire issue
     /// set. Planned segments were already checked before their handle escaped.
     pub fn verify_engine(&self, engine: &Engine) -> Result<()> {
+        self.live_index()?;
         match &engine.0 {
             View::Browse(_, _, Some(_)) => Ok(()),
             View::Browse(s, _, None) => self.check_loaded(s.issue_sequences(), true),
@@ -282,6 +285,7 @@ impl Directory {
     }
 
     pub fn update(&mut self, engine: &Engine, batch: &Batch) -> Result<()> {
+        self.live_index()?;
         self.list_seek = Resume::default();
         self.count_seek = Resume::default();
         self.combined = Intersection::default();
@@ -356,6 +360,10 @@ impl Directory {
     /// without walking the other buckets after a local edit.
     pub fn changes(&mut self) -> Result<Batch> {
         let mut changed = Batch::new();
+        if self.archive {
+            self.archive_pages(Some(&mut changed))?;
+            return Ok(changed);
+        }
         for key in 0..SHARDS {
             if self.dirty[key] {
                 let page = self
@@ -375,6 +383,7 @@ impl Directory {
     /// Return a bounded set of primary keys or request the complete codec.
     /// The host only transports rows. It cannot interpret the command.
     pub fn prepare(&mut self, local: &Batch, bytes: &[u8]) -> Result<Option<String>> {
+        self.live_index()?;
         self.pending = None;
         let r = protocol::decode(bytes)
             .and_then(protocol::request)
@@ -701,6 +710,7 @@ impl Default for Directory {
             bytes: 0,
             loaded: 0,
             index: Index::default(),
+            archive: false,
             combined: Intersection::default(),
             list_seek: Resume::default(),
             count_seek: Resume::default(),
@@ -713,9 +723,11 @@ impl Directory {
     fn comment(&mut self, owner: &str, comment: &str) -> Result<()> {
         let item = self.items.get_mut(owner).ok_or("storage")?;
         if let Err(pos) = item.comments.binary_search_by(|s| s.as_str().cmp(comment)) {
-            self.index.add_comment(comment, owner, item)?;
+            if !self.archive {
+                self.index.add_comment(comment, owner, item)?;
+                self.dirty[shard(owner)] = true;
+            }
             item.comments.insert(pos, comment.to_owned());
-            self.dirty[shard(owner)] = true;
         }
         Ok(())
     }
@@ -723,12 +735,62 @@ impl Directory {
     fn track(&mut self, id: &str, end: usize, pos: u8) {
         // History may refer to a retired issue. There is no live page for it.
         if let Some(item) = self.items.get_mut(id) {
-            self.dirty[shard(id)] = true;
+            if !self.archive {
+                self.dirty[shard(id)] = true;
+            }
             if item.history.len() == 101 {
                 item.history.remove(0);
             }
             item.history.push((end, pos));
         }
+    }
+
+    /// A staging handle emits complete, ordered directory images only.
+    /// Never let it serve queries or accept a delta as a live generation.
+    pub(crate) fn archive() -> Self {
+        Self {
+            archive: true,
+            ..Self::default()
+        }
+    }
+
+    fn live_index(&self) -> Result<()> {
+        if self.archive {
+            return Err("storage".into());
+        }
+        Ok(())
+    }
+
+    /// The checked issue map already has canonical ID order. Partition
+    /// borrowed references once, without building a query index. Export
+    /// discards each page immediately after hashing its serialized bytes.
+    pub(crate) fn archive_pages(&mut self, mut output: Option<&mut Batch>) -> Result<()> {
+        if !self.archive {
+            return Err("storage".into());
+        }
+        if !self.dirty.contains(&true) {
+            return Ok(());
+        }
+        let mut pages: [Vec<_>; SHARDS] = std::array::from_fn(|_| Vec::new());
+        for (id, item) in &self.items {
+            pages[shard(id)].push((id.as_str(), item));
+        }
+        let mut size = 0usize;
+        for (key, page) in pages.into_iter().enumerate() {
+            let mut bytes = serde_json::to_vec(&page).map_err(|_| "storage")?;
+            size = size
+                .checked_add(bytes.len())
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or("storage")?;
+            self.digests[key] = Sha256::digest(&bytes).into();
+            if let Some(changed) = &mut output {
+                // Do not retain spare serializer capacity for all 64 shards.
+                bytes.shrink_to_fit();
+                changed.push("directory".into(), format!("{key:02}"), bytes)?;
+            }
+        }
+        self.dirty.fill(false);
+        Ok(())
     }
 
     /// Populate a new directory as Audit inspects issues, then comments,
@@ -740,15 +802,15 @@ impl Directory {
         offset: Option<(u64, u8)>,
     ) -> std::result::Result<(), formola_core::Error> {
         let invalid = formola_core::Error::storage_error;
+        if !self.archive || !self.dirty[0] {
+            return Err(invalid());
+        }
         match (row.kind.as_str(), issue, offset) {
             ("issue", Some(projection), None) => {
                 if self.items.len() >= MAX_ROWS {
                     return Err(invalid());
                 }
                 let item = Item::from(projection);
-                self.index
-                    .change(&row.id, &item, false, false)
-                    .map_err(|_| invalid())?;
                 if self.items.insert(row.id.clone(), item).is_some() {
                     return Err(invalid());
                 }
@@ -1539,7 +1601,7 @@ mod tests {
         let mut builder = Directory::new();
         builder.update(&full, &rows).unwrap();
         let chunks = builder.changes().unwrap();
-        let mut archive = Directory::new();
+        let mut archive = Directory::archive();
         for kind in ["issue", "comment", "history"] {
             for row in rows.rows.iter().filter(|r| r.kind == kind) {
                 if kind == "history" {
@@ -1563,7 +1625,26 @@ mod tests {
                 }
             }
         }
-        archive.changes().unwrap();
+        assert!(archive.verify_engine(&full).is_err());
+        assert!(
+            archive
+                .prepare(&rows, &packet("issue.count", &json!({})))
+                .is_err()
+        );
+        assert!((0..SHARDS).all(|n| archive.index.bucket(n).next().is_none()));
+        archive.archive_pages(None).unwrap();
+        assert!(archive.witnesses.iter().all(Option::is_none));
+        assert_eq!(
+            archive.root(&ws, &id(5), &full.head()),
+            builder.root(&ws, &id(5), &full.head())
+        );
+        assert!(archive.changes().unwrap().rows.is_empty());
+        archive.rewrite();
+        let out = archive.changes().unwrap();
+        assert_eq!(out.rows.len(), chunks.rows.len());
+        for (a, b) in out.rows.iter().zip(&chunks.rows) {
+            assert_eq!((&a.id, &a.data), (&b.id, &b.data));
+        }
         assert_eq!(
             archive.root(&ws, &id(5), &full.head()),
             builder.root(&ws, &id(5), &full.head())

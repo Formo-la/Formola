@@ -103,7 +103,7 @@ impl Inspection {
         Ok(Self {
             audit: Audit::new(meta.rows).map_err(code)?,
             writer,
-            directory: Directory::new(),
+            directory: Directory::archive(),
         })
     }
 
@@ -160,10 +160,12 @@ impl Inspection {
 
     pub fn finish(mut self, generation: &str, seal: &[u8]) -> Result<Vec<u8>> {
         let (workspace, _, _, _, head) = self.audit.binding();
-        drop(self.directory.changes()?);
+        let workspace = workspace.to_owned();
+        drop(self.audit);
+        self.directory.archive_pages(None)?;
         if self
             .directory
-            .root(workspace, generation, &head.to_string())?
+            .root(&workspace, generation, &head.to_string())?
             != seal
         {
             return Err("storage".into());

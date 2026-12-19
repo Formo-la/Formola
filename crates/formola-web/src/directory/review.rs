@@ -24,6 +24,7 @@ impl Directory {
     }
 
     pub fn review(&mut self, local: &Batch, kind: &str, request: &[u8]) -> Result<Option<String>> {
+        self.live_index()?;
         self.pending = None;
         let mut plan = Plan::default();
         let mut keys = BTreeSet::new();
