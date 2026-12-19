@@ -11,8 +11,38 @@ use super::{
 use formola_core::State;
 use formola_store::Workspace;
 use serde_json::{Value, json};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+// A 32 MiB cut spans at least 64 pages. An active transfer may start
+// partway through a 60-call slot window and cross two minute boundaries.
+// Retry only an explicitly throttled page, once, after the full delay.
+// Surface long waits, repeat throttles and unknown outcomes to the host.
+pub(crate) fn transfer_page<T>(
+    waits: &mut u8,
+    cancel: &dyn Fn() -> bool,
+    mut send: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    if cancel() {
+        return Err(Error::Cancelled);
+    }
+    match send() {
+        Err(Error::Throttled(seconds @ 1..=60)) if *waits < 2 => {
+            *waits += 1;
+            let until = Instant::now() + Duration::from_secs(seconds);
+            loop {
+                if cancel() {
+                    return Err(Error::Cancelled);
+                }
+                let Some(left) = until.checked_duration_since(Instant::now()) else {
+                    return send();
+                };
+                std::thread::sleep(left.min(Duration::from_millis(100)));
+            }
+        }
+        other => other,
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 enum Edit {
@@ -717,10 +747,8 @@ impl Device {
         if head.at.r#gen != g {
             check(head.pending == Some(cut.clone()) && head.at.r#gen == g - 1)?;
             let mut index = 0;
+            let mut waits = 0;
             while index < stage.frames.len() {
-                if cancel() {
-                    return Err(Error::Cancelled);
-                }
                 let mut end = index;
                 let mut size = 0;
                 for frame in stage.frames[index..].iter().take(64) {
@@ -733,13 +761,15 @@ impl Device {
                 if end == index {
                     return Err(Error::Limit);
                 }
-                let reply = relay.send(
-                    &r.access,
-                    "stage",
-                    json!({"gen":g,"cut":cut,"index":index}),
-                    &stage.frames[index..end],
-                    None,
-                )?;
+                let reply = transfer_page(&mut waits, cancel, || {
+                    relay.send(
+                        &r.access,
+                        "stage",
+                        json!({"gen":g,"cut":cut,"index":index}),
+                        &stage.frames[index..end],
+                        None,
+                    )
+                })?;
                 check(reply.pending.as_deref() == Some(&cut))?;
                 index = end;
             }
@@ -802,6 +832,55 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_short_explicit_throttles_can_resume_a_checkpoint_page() {
+        let mut waits = 0;
+        for fault in [Error::Unknown, Error::Offline, Error::Throttled(61)] {
+            let mut calls = 0;
+            assert_eq!(
+                transfer_page(&mut waits, &|| false, || {
+                    calls += 1;
+                    Err::<(), _>(fault)
+                }),
+                Err(fault)
+            );
+            assert_eq!((waits, calls), (0, 1));
+        }
+        // Cancellation during a server-requested delay prevents redispatch.
+        let sent = std::cell::Cell::new(false);
+        assert_eq!(
+            transfer_page(&mut waits, &|| sent.get(), || {
+                assert!(!sent.replace(true));
+                Err::<(), _>(Error::Throttled(60))
+            }),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(waits, 1);
+        waits = 2;
+        assert_eq!(
+            transfer_page(&mut waits, &|| false, || Err::<(), _>(Error::Throttled(1))),
+            Err(Error::Throttled(1))
+        );
+    }
+
+    #[test]
+    #[ignore = "Uses a real one-second foreground retry delay"]
+    fn wait_before_retrying_the_same_page_once() {
+        let mut waits = 0;
+        let mut calls = 0;
+        let start = Instant::now();
+        let reply = transfer_page(&mut waits, &|| false, || {
+            calls += 1;
+            if calls == 1 {
+                Err(Error::Throttled(1))
+            } else {
+                Ok(7)
+            }
+        });
+        assert_eq!((reply, waits, calls), (Ok(7), 1, 2));
+        assert!(start.elapsed() >= Duration::from_secs(1));
+    }
 
     #[test]
     fn all_roster_bindings_and_recovery_ledger_are_checked() -> Result<()> {

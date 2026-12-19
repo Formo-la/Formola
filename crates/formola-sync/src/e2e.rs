@@ -333,6 +333,14 @@ fn loopback_replication() -> Result<()> {
     ));
     assert_eq!(wire::TRAFFIC.get(), [0; 4]);
     checkpoint::RESTORES.set(0);
+    // This checkpoint fits one page. A cancellation during its read must
+    // prevent hydration even though no further page is needed.
+    assert!(matches!(
+        kit.retrieve_view(&relay, 3, &ticket, &|| wire::TRAFFIC.get()[1] != 0),
+        Err(Error::Cancelled)
+    ));
+    assert!(wire::TRAFFIC.get()[1] > 0);
+    assert_eq!(checkpoint::RESTORES.get(), 0);
     let view = kit.retrieve_view(&relay, 3, &ticket, &|| false)?;
     assert_eq!(checkpoint::RESTORES.get(), 1);
     assert_eq!(

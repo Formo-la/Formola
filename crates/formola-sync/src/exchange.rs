@@ -1,7 +1,7 @@
 //! Application-facing exchange. Keep ordinary traffic bounded and require
 //! explicit checkpoint trust whenever crossing an epoch boundary.
 use super::{
-    checkpoint::{manifest_head, restore},
+    checkpoint::{manifest_head, restore, transfer_page},
     device::{Accepted, Record},
     mls::Session,
     recovery::{Archive, Floor, Manifest, Scope},
@@ -64,17 +64,17 @@ fn download(
         ReadAccess::OperatorTicket(t) => ("recovery", Some(t)),
         ReadAccess::OwnerSession => ("recovery", None),
     };
+    let mut waits = 0;
     loop {
-        if cancel() {
-            return Err(Error::Cancelled);
-        }
-        let reply = relay.send(
-            access,
-            op,
-            json!({"gen":g,"index":frames.len()}),
-            &[],
-            ticket,
-        )?;
+        let reply = transfer_page(&mut waits, cancel, || {
+            relay.send(
+                access,
+                op,
+                json!({"gen":g,"index":frames.len()}),
+                &[],
+                ticket,
+            )
+        })?;
         let total = reply.total.ok_or(Error::Invalid)?;
         check(
             reply.at.r#gen == g
@@ -93,6 +93,9 @@ fn download(
         }
         frames.extend(reply.frames);
         if frames.len() == total {
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
             return Ok(frames);
         }
     }
@@ -198,6 +201,9 @@ impl Joiner {
             unlinked: false,
             retired: false,
         };
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
         let mut d = Device::new(protector)?;
         let w = d.install(path, &mut r, v.base)?;
         Ok((d, w))
