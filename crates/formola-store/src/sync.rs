@@ -1,7 +1,7 @@
 //! Compare-and-swap for the separate trusted sync adapter. No key material
 //! or cryptographic processing enters ordinary domain decisions.
 use super::*;
-use formola_core::DomainEvent;
+use formola_core::{DomainEvent, Segment};
 use rusqlite::OptionalExtension;
 
 const MAX_SEALED: usize = 128 * 1024 * 1024;
@@ -155,7 +155,7 @@ impl Workspace {
     /// Publish an authenticated sender acknowledgment with no incoming
     /// decisions. Concurrent local writers can append but cannot alter this
     /// prefix. Version, order, removal, sealed state and generation commit
-    /// together. Enrollment and inbound changes still require sync_apply.
+    /// together. Enrollment and inbound changes require their own domain checks.
     pub fn sync_ack(&mut self, expected: u64, sealed: &[u8], acked: &[String]) -> Result<u64> {
         if expected == 0 {
             return Err(Error::stale());
@@ -186,6 +186,92 @@ impl Workspace {
         sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
+        Ok(next)
+    }
+
+    /// Read the checked revision for a subsequent compare-and-swap. No
+    /// unrelated entity, receipt or historical operation is materialized.
+    pub fn sync_head(&self) -> Result<u64> {
+        self.read(|_, h| Ok(h.head()))
+    }
+
+    /// Install a page already authenticated by the sync host. Like sync_apply,
+    /// validate against one snapshot and fence all decisions at the write.
+    /// Do not enqueue remote edits as locally issued operations.
+    pub fn sync_replay(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        contexts: &[Context],
+        events: &[DomainEvent],
+    ) -> Result<u64> {
+        if expected == 0 {
+            return Err(Error::stale());
+        }
+        if acked.len() > 64 || events.len() > 64 {
+            return Err(Error::limit());
+        }
+        check_sealed(sealed)?;
+        self.check_file()?;
+        let next = expected
+            .checked_add(1)
+            .filter(|n| *n <= i64::MAX as u64)
+            .ok_or_else(Error::limit)?;
+        let tx = self.conn.transaction()?;
+        let generation = self.identity.check(&tx)?;
+        if version(&tx)? != expected {
+            return Err(Error::stale());
+        }
+        pages::header(&tx)?;
+        let mut roots = pages::base(&tx)?;
+        pages::people(&tx, &mut roots)?;
+        let page = Segment::replay_page(
+            roots,
+            contexts,
+            events,
+            pages::history_len(&tx)?,
+            |kind, id| {
+                pages::lookup(&tx, kind, id).map_err(|_| formola_core::Error::storage_error())
+            },
+        )?;
+        tx.commit()?;
+        let Some((segment, delta, _)) = page else {
+            // Global dependencies need a complete, fresh snapshot. The
+            // sealed version and outbox prefix are still checked atomically.
+            return self.sync_apply(expected, sealed, acked, |state| {
+                for (ctx, e) in contexts.iter().zip(events) {
+                    state.replay(ctx, e)?;
+                }
+                Ok(())
+            });
+        };
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if self.identity.check(&tx)? != generation || version(&tx)? != expected {
+            return Err(Error::stale());
+        }
+        sql::consistent(&tx)?;
+        remove_prefix(&tx, acked)?;
+        sql::save(
+            &tx,
+            segment.head(),
+            delta,
+            |id| Ok(segment.indexed_issue(id)?),
+            true,
+        )?;
+        if tx.execute(
+            "UPDATE sync_record SET version=?,sealed=? WHERE id=1 AND version=?",
+            params![next, sealed, expected],
+        )? != 1
+        {
+            return Err(Error::stale());
+        }
+        sql::clean(&tx)?;
+        sql::commit(tx)?;
+        self.identity.floor.publish(generation + 1)?;
+        self.name = segment.name().into();
         Ok(next)
     }
 

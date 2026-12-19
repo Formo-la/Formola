@@ -1,7 +1,7 @@
 //! Owner cut protocol. A pending Commit, an accepted Commit, and a sealed archive
 //! have independent durable boundaries. Only the exact stored bytes can cross them.
 use super::{
-    device::{Member, Record, Trash},
+    device::{Accepted, Member, Record, Trash, observe},
     mls::{Keys, Rotation},
     recovery::{Archive, Floor, Scope, Signer},
     stream::Profile,
@@ -87,8 +87,10 @@ pub(crate) fn manifest_head(g: u32) -> Head {
     }
 }
 fn snapshot(r: &Record) -> Result<Zeroizing<Vec<u8>>> {
-    let state =
-        Zeroizing::new(serde_json::to_vec(&r.base.checkpoint()).map_err(|_| Error::Invalid)?);
+    snapshot_state(r, &r.base.checkpoint_state()?)
+}
+fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
+    let state = Zeroizing::new(serde_json::to_vec(&base.checkpoint()).map_err(|_| Error::Invalid)?);
     let json = serde_bytes::Bytes::new(&state);
     let data = match r.profile {
         Profile::Legacy => encode(&(2u8, &r.roster, r.serial, json))?,
@@ -257,9 +259,11 @@ impl Enrollment {
             digest: hash(&access.bearer),
             stamp: None,
         };
+        let mut trash = Trash::new();
+        observe(&mut trash, &base, seconds);
         let mut record = Record {
             profile: Profile::Packed,
-            trash: Default::default(),
+            trash,
             scope,
             access,
             keys,
@@ -273,7 +277,7 @@ impl Enrollment {
             roster: vec![owner],
             serial: 1,
             seconds,
-            base,
+            base: Accepted::new(base)?,
             pending: None,
             stage: Some(Stage::new(manifest_head(0), seconds)?),
             skipped: 0,
@@ -282,7 +286,6 @@ impl Enrollment {
             unlinked: false,
             retired: false,
         };
-        record.observe_deletions(seconds);
         archive(&mut record)?;
         let digest = record
             .stage
@@ -305,17 +308,18 @@ impl Enrollment {
         let _lock = w.sync_lease()?;
         let r = self.record;
         check_saved(&r, &RecoveryKit::import(saved)?)?;
+        let h = r.base.header()?;
         check(
-            w.incarnation() == r.base.incarnation()
-                && w.device() == r.base.device()
-                && w.workspace() == r.base.workspace(),
+            w.incarnation() == h.incarnation()
+                && w.device() == h.device()
+                && w.workspace() == h.workspace(),
         )?;
         let mut d = Device::new(protector)?;
         d.commit(w, &r, &[], |s| {
-            if s.head() != r.base.head() {
+            if s.head() != h.head() {
                 return Err(formola_core::Error::stale());
             }
-            s.bind(r.base.person(), r.base.device(), "Owner", 0)
+            s.bind(h.person(), h.device(), "Owner", 0)
         })?;
         Ok(d)
     }
@@ -406,14 +410,14 @@ fn proposal(
             Rotation::Add(&hello.package)
         }
     };
-    let active = r.base.clone();
+    let mut preview = r.base.checkpoint_state()?;
     if !overlay {
         stage.eligible = r.eligible(seconds);
     }
-    r.base.purge_checkpoint(&stage.eligible)?;
-    stage.edit.apply(&r.roster, &mut r.base)?;
-    snapshot(r)?;
-    r.base = active;
+    preview.purge_checkpoint(&stage.eligible)?;
+    stage.edit.apply(&r.roster, &mut preview)?;
+    snapshot_state(r, &preview)?;
+    drop(preview);
     let (data, welcome) = session.propose(intent, r.at.aad(r.scope.handle, 3, stage.cut, 0, 1))?;
     if data.len() > FRAME || welcome.as_ref().is_some_and(|w| w.len() > FRAME) {
         return Err(Error::Limit);
@@ -585,7 +589,7 @@ impl Device {
         let checked_head = if eligible.is_empty() {
             None
         } else {
-            let head = w.state()?.head();
+            let head = w.sync_head()?;
             if w.sync_pending()? != 0 {
                 eligible.clear();
                 None
@@ -593,9 +597,12 @@ impl Device {
                 Some(head)
             }
         };
-        r.base.purge_checkpoint(&eligible)?;
-        edit.apply(&r.roster, &mut r.base)?;
-        r.observe_deletions(seconds);
+        let mut base = r.base.state()?;
+        base.purge_checkpoint(&eligible)?;
+        edit.apply(&r.roster, &mut base)?;
+        base.validate()?;
+        observe(&mut r.trash, &base, seconds);
+        r.base = Accepted::new(base)?;
         self.commit(w, r, &[], |s| {
             if checked_head.is_some_and(|head| head != s.head()) {
                 return Err(formola_core::Error::stale());
@@ -757,7 +764,9 @@ mod tests {
             writer: 1,
             stamp: None,
         };
-        r.base.bind(&guest.person, &guest.device, "Test", 1)?;
+        let mut base = r.base.state()?;
+        base.bind(&guest.person, &guest.device, "Test", 1)?;
+        r.base = Accepted::new(base)?;
         r.roster.push(guest.clone());
         r.serial = 2;
         let new = snapshot(&r)?;

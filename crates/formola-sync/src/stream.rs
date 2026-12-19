@@ -5,7 +5,9 @@ use crate::{
     wire::{Frame, Head},
     *,
 };
-use formola_core::{Context, DomainEvent, State};
+use formola_core::DomainEvent;
+#[cfg(test)]
+use formola_core::{Context, State};
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -206,19 +208,6 @@ pub(crate) fn end(mut at: Head, frames: &[Frame]) -> Result<Head> {
     }
     Ok(at)
 }
-fn apply(
-    state: &mut State,
-    person: &str,
-    device: &str,
-    events: &[DomainEvent],
-    now: u64,
-) -> Result<()> {
-    for e in events {
-        check(e.actor() == person && e.device() == device && e.workspace() == state.workspace())?;
-        state.replay(&Context::local(&id(), now).authenticated(person, device), e)?;
-    }
-    Ok(())
-}
 // Leave ample space for the stamp, CBOR lengths and MLS framing. Count
 // ciphertexts (ratchet steps), independently of logical entity sequences.
 fn batches(profile: Profile, mut parts: &[Vec<u8>]) -> Vec<&[Vec<u8>]> {
@@ -395,10 +384,15 @@ impl Record {
             .iter_mut()
             .find(|m| m.pin == me)
             .ok_or(Error::Authentication)?;
-        apply(&mut self.base, &member.person, &member.device, events, now)?;
+        self.base.apply(
+            &member.person,
+            &member.device,
+            events,
+            now,
+            self.signer.as_ref().map(|_| &mut self.trash),
+        )?;
         member.stamp = Some(p.stamp);
         self.at = new;
-        self.observe_deletions(now);
         Ok(p.ops)
     }
     /// Verify a complete atomic page before applying anything. Discard this transient
@@ -445,7 +439,13 @@ impl Record {
         let (expected, parts) = next(&member.stamp, parts, stamp.id)?;
         check(stamp == expected)?;
         let events = combine(self.profile, &parts)?;
-        apply(&mut self.base, &member.person, &member.device, &events, now)?;
+        self.base.apply(
+            &member.person,
+            &member.device,
+            &events,
+            now,
+            self.signer.as_ref().map(|_| &mut self.trash),
+        )?;
         member.stamp = Some(stamp);
         self.snapshot = session.save()?.into();
         self.at = at;
@@ -462,7 +462,6 @@ impl Record {
             }
             p.frames.clear();
         }
-        self.observe_deletions(now);
         Ok((vec![], events))
     }
 }
@@ -702,7 +701,7 @@ mod tests {
             roster: members,
             serial: 2,
             seconds: 42,
-            base,
+            base: crate::device::Accepted::new(base)?,
             pending: None,
             stage: None,
             skipped: 0,
@@ -734,7 +733,7 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(r.at.head as usize, frame_count);
         assert!(r.roster[0].stamp == Some(stamp));
-        assert_eq!(r.base.deleted_ops(), vec![op]);
+        assert_eq!(r.base.state()?.deleted_ops(), vec![op]);
         assert!(r.receive(&frames, &[], 42).is_err());
         Ok(())
     }

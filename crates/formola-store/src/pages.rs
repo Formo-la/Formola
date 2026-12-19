@@ -22,10 +22,10 @@ pub(super) fn lookup(db: &Connection, kind: &str, id: &str) -> Result<Option<Sto
     let mut rows = stmt.query([kind, id])?;
     rows.next()?.map(record).transpose()
 }
-fn base(db: &Connection) -> Result<Vec<StorageRow>> {
+pub(super) fn base(db: &Connection) -> Result<Vec<StorageRow>> {
     Ok(vec![lookup(db, "local", "0")?.ok_or_else(Error::storage)?])
 }
-fn people(db: &Connection, rows: &mut Vec<StorageRow>) -> Result<()> {
+pub(super) fn people(db: &Connection, rows: &mut Vec<StorageRow>) -> Result<()> {
     let mut s = db.prepare_cached("SELECT * FROM records WHERE kind='person'")?;
     let mut r = s.query([])?;
     while let Some(row) = r.next()? {

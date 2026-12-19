@@ -1,5 +1,6 @@
 //! Shared reducer for validated local intents and authenticated replica events.
 use super::*;
+mod segment;
 
 impl DomainEvent {
     pub fn workspace(&self) -> &str {
@@ -13,6 +14,72 @@ impl DomainEvent {
     }
     pub fn op(&self) -> &str {
         &self.op
+    }
+}
+
+// Borrow only the authoritative records needed on the other side. History,
+// receipts and imported policies never enter a group checkpoint. The local
+// accepted base retains device identity and event evidence for replay.
+#[derive(Serialize)]
+struct Projection<'a> {
+    workspace: &'a str,
+    name: &'a str,
+    person: &'a str,
+    device: &'a str,
+    incarnation: &'a str,
+    prefix: &'a str,
+    issued: u64,
+    head: u64,
+    sample: bool,
+    settings: &'a Record,
+    imported_policies: [(); 0],
+    bindings: &'a BTreeMap<String, (String, u64)>,
+    owner: &'a str,
+    shared: bool,
+    ordinals: &'a BTreeMap<u64, u64>,
+    people: &'a BTreeMap<String, Record>,
+    issues: &'a BTreeMap<String, Record>,
+    comments: &'a BTreeMap<String, Record>,
+    retired: &'a BTreeMap<String, Retirement>,
+    receipts: BTreeMap<String, ()>,
+    events: BTreeMap<String, ()>,
+    history: [(); 0],
+}
+impl State {
+    fn projection(&self) -> Projection<'_> {
+        Projection {
+            workspace: &self.workspace,
+            name: &self.name,
+            person: "",
+            device: "",
+            incarnation: "",
+            prefix: &self.prefix,
+            issued: self.issued,
+            head: self.head,
+            sample: self.sample,
+            settings: &self.settings,
+            imported_policies: [],
+            bindings: &self.bindings,
+            owner: &self.owner,
+            shared: self.shared,
+            ordinals: &self.ordinals,
+            people: &self.people,
+            issues: &self.issues,
+            comments: &self.comments,
+            retired: &self.retired,
+            receipts: BTreeMap::new(),
+            events: BTreeMap::new(),
+            history: [],
+        }
+    }
+
+    /// Local sealed replica control only. Never export as a checkpoint or
+    /// install over local authority. Omits history, receipts and local policy.
+    pub fn into_accepted_rows(mut self) -> Result<Vec<StorageRow>> {
+        self.receipts.clear();
+        self.history.clear();
+        self.imported_policies.clear();
+        self.snapshot()
     }
 }
 
@@ -60,20 +127,12 @@ impl State {
     /// Produce plaintext state for an independently protected group checkpoint.
     /// Never transmit this value without encryption and recipient authorization.
     pub fn checkpoint(&self) -> Value {
-        let mut copy = self.clone();
-        copy.events.clear();
-        copy.history.clear();
-        copy.imported_policies.clear();
-        copy.receipts.clear();
-        copy.device.clear();
-        copy.person.clear();
-        copy.incarnation.clear();
-        json!(copy)
+        json!(self.projection())
     }
     /// Bind a verified private checkpoint to a local device and a fresh instance.
     pub fn join(checkpoint: &Value, device: &str, incarnation: &str) -> Result<Self> {
         check(valid_id(device) && valid_id(incarnation))?;
-        let mut s = serde_json::from_value::<UncheckedState>(checkpoint.clone())
+        let mut s = UncheckedState::deserialize(checkpoint)
             .map_err(|_| INVALID)?
             .into_inner();
         check(
@@ -343,6 +402,26 @@ impl State {
 }
 
 impl State {
+    // A concurrent local event may already have consumed a checkpoint
+    // seed. Its validated observation is evidence even when the producer
+    // predates the cut. Match the exact entity and field in both cases.
+    fn historical_witness(&self, c: &Change, field: &str, tag: &String) -> bool {
+        let target = |ch: &Change| ch.kind == c.kind && ch.id == c.id;
+        self.events.get(tag).is_some_and(|e| {
+            e.changes
+                .iter()
+                .any(|ch| target(ch) && ch.values.contains_key(field))
+        }) || self.events.values().any(|e| {
+            e.changes.iter().any(|ch| {
+                target(ch)
+                    && ch
+                        .observed
+                        .get(field)
+                        .is_some_and(|tags| tags.contains(tag))
+            })
+        })
+    }
+
     /// Authenticate first, then validate actual changed fields and observations.
     fn verify_event(&self, e: &DomainEvent) -> Result<()> {
         e.verify_shape()?;
@@ -385,14 +464,14 @@ impl State {
                         )?;
                     }
                     check(tags.windows(2).all(|pair| pair[0] < pair[1]))?;
-                    check(tags.len()<=512&&tags.iter().all(|tag|valid_id(tag)&&(
-         r.fields.get(k).is_some_and(|v|v.contains_key(tag))
-         // A concurrent local event may already have consumed a seed
-         // candidate. Its exact validated field observation is evidence
-         // even when the creating event predates the current cut.
-         || self.events.values().any(|ev|ev.changes.iter().any(|ch|ch.kind==c.kind&&ch.id==c.id&&ch.observed.get(k).is_some_and(|tags|tags.contains(tag))))
-         || self.events.get(tag).is_some_and(|ev|ev.changes.iter().any(|ch|ch.kind==c.kind&&ch.id==c.id&&ch.values.contains_key(k)))
-       )))?;
+                    check(
+                        tags.len() <= 512
+                            && tags.iter().all(|tag| {
+                                valid_id(tag)
+                                    && (r.fields.get(k).is_some_and(|v| v.contains_key(tag))
+                                        || self.historical_witness(c, k, tag))
+                            }),
+                    )?;
                 }
             }
             match c.kind.as_str() {

@@ -10,6 +10,8 @@ use super::{
 };
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use formola_core::{Context, DomainEvent, State};
+mod accepted;
+pub(crate) use accepted::{Accepted, observe};
 use formola_store::Workspace;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -41,8 +43,8 @@ pub(crate) struct Record {
     pub roster: Vec<Member>,
     pub serial: u64,
     pub seconds: u64,
-    #[serde(with = "state_bytes")]
-    pub base: State,
+    #[serde(with = "accepted")]
+    pub base: Accepted,
     pub pending: Option<Pending>,
     pub stage: Option<Stage>,
     pub skipped: usize,
@@ -63,37 +65,7 @@ mod secret_bytes {
         Ok(Zeroizing::new(b.into_vec()))
     }
 }
-mod state_bytes {
-    use super::*;
-    pub fn serialize<S: serde::Serializer>(
-        v: &State,
-        s: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        let bytes = serde_json::to_vec(v).map_err(serde::ser::Error::custom)?;
-        s.serialize_bytes(&bytes)
-    }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> std::result::Result<State, D::Error> {
-        let b: serde_bytes::ByteBuf = Deserialize::deserialize(d)?;
-        serde_json::from_slice(&b).map_err(serde::de::Error::custom)
-    }
-}
 impl Record {
-    pub fn observe_deletions(&mut self, now: u64) {
-        if self.signer.is_none() {
-            return;
-        }
-        let active = self
-            .base
-            .deleted_ops()
-            .into_iter()
-            .collect::<std::collections::BTreeSet<_>>();
-        self.trash.retain(|op, _| active.contains(op));
-        for op in active {
-            self.trash.entry(op).or_insert(now);
-        }
-    }
     pub fn eligible(&self, now: u64) -> Vec<String> {
         self.trash
             .iter()
@@ -257,10 +229,11 @@ impl Device {
         let (version, data) = w.sync_record()?;
         let anchor: Anchor = decode(&self.protector.read()?.ok_or(Error::Continuity)?)?;
         let r = anchor.open(version, data)?;
-        if r.base.workspace() != w.workspace()
-            || r.base.device() != w.device()
-            || r.base.incarnation() != w.incarnation()
-            || r.base.person() != w.person()
+        let h = r.base.header()?;
+        if h.workspace() != w.workspace()
+            || h.device() != w.device()
+            || h.incarnation() != w.incarnation()
+            || h.person() != w.person()
         {
             return Err(Error::Continuity);
         }
@@ -307,10 +280,15 @@ impl Device {
             _ => Err(Error::Continuity),
         }
     }
-    pub(crate) fn install(&mut self, path: &std::path::Path, r: &Record) -> Result<Workspace> {
+    pub(crate) fn install(
+        &mut self,
+        path: &std::path::Path,
+        r: &Record,
+        base: State,
+    ) -> Result<Workspace> {
         let (a, sealed) = Anchor::seal(r, 1)?;
         self.persist(&a)?;
-        let joined = Workspace::join(path, r.base.clone(), &sealed)?;
+        let joined = Workspace::join(path, base, &sealed)?;
         self.version = 1;
         Ok(joined)
     }
@@ -325,19 +303,17 @@ impl Device {
         events: &[DomainEvent],
         now: u64,
     ) -> Result<()> {
-        if events.is_empty() && !acked.is_empty() {
+        if events.is_empty() {
             return self.write(w, r, |w, version, sealed| {
                 w.sync_ack(version, sealed, acked)
             });
         }
-        self.commit(w, r, acked, |s| {
-            for event in events {
-                s.replay(
-                    &Context::local(&id(), now).authenticated(event.actor(), event.device()),
-                    event,
-                )?;
-            }
-            Ok(())
+        let contexts = events
+            .iter()
+            .map(|event| Context::local(&id(), now).authenticated(event.actor(), event.device()))
+            .collect::<Vec<_>>();
+        self.write(w, r, |w, version, sealed| {
+            w.sync_replay(version, sealed, acked, &contexts, events)
         })
     }
     pub fn pause(&mut self, w: &mut Workspace, paused: bool) -> Result<()> {

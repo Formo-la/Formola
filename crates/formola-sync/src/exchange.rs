@@ -2,7 +2,7 @@
 //! explicit checkpoint trust whenever crossing an epoch boundary.
 use super::{
     checkpoint::{manifest_head, restore},
-    device::Record,
+    device::{Accepted, Record},
     mls::Session,
     recovery::{Archive, Floor, Manifest, Scope},
     wire::{Access, Frame, Head, Kind},
@@ -172,7 +172,7 @@ impl Joiner {
                 r#gen: g,
                 digest: v.descriptor,
             },
-            base: v.base,
+            base: Accepted::joined(&v.base)?,
             roster: v.members,
             serial: v.serial,
             seconds: v.info.seconds,
@@ -185,7 +185,7 @@ impl Joiner {
             retired: false,
         };
         let mut d = Device::new(protector)?;
-        let w = d.install(path, &r)?;
+        let w = d.install(path, &r, v.base)?;
         Ok((d, w))
     }
 }
@@ -421,13 +421,13 @@ impl Device {
             &mut session,
             g,
             &frames,
-            r.base.device(),
-            r.base.incarnation(),
+            w.device(),
+            w.incarnation(),
         )?;
         check(
             expected == Some((v.info.prior, v.info.cut))
                 && v.profile == r.profile
-                && v.base.workspace() == r.base.workspace()
+                && v.base.workspace() == w.workspace()
                 && v.serial >= r.serial,
         )?;
         if g - old == 1 {
@@ -462,7 +462,7 @@ impl Device {
                 && next.writer == me.writer
                 && next.digest == me.digest,
         )?;
-        let current = w.state()?;
+        let current = w.sync_head()?;
         let queue = w.sync_outbox()?;
         let mut acked = vec![];
         if next.stamp != me.stamp {
@@ -476,7 +476,8 @@ impl Device {
         if w.sync_pending()? != queue.len() as u64 || queue.len() < acked.len() {
             return Err(Error::Review);
         }
-        let mut local = v.base.clone();
+        let accepted = Accepted::joined(&v.base)?;
+        let mut local = v.base;
         for event in &queue[acked.len()..] {
             if !reviewed {
                 return Err(Error::Review);
@@ -498,14 +499,14 @@ impl Device {
         };
         r.at = v.cursor;
         r.seconds = v.info.seconds;
-        r.base = v.base;
+        r.base = accepted;
         r.serial = v.serial;
         r.roster = v.members;
         r.snapshot = session.save()?.into();
         r.skipped = 0;
         r.skipped_handshakes = 0;
         self.commit(w, &r, &acked, |s| {
-            if s.head() != current.head() {
+            if s.head() != current {
                 return Err(formola_core::Error::stale());
             }
             s.adopt(local, &id())?;

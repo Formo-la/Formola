@@ -926,7 +926,7 @@ pub struct Window {
 
 /// A checked local storage host supplies one transaction's dependency closure.
 /// A segment cannot be exported, installed, joined or converted into a State.
-pub struct Segment(State);
+pub struct Segment(pub(super) State);
 impl Segment {
     pub fn read(rows: Vec<StorageRow>) -> Result<Self> {
         Ok(Self(State::decode_rows(rows)?))

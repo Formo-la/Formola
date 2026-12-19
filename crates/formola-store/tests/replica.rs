@@ -1,0 +1,270 @@
+use formola_core::{Context, DomainEvent, State};
+use formola_store::Workspace;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+fn pair() -> (State, State) {
+    let (person, device, peer) = (id(), id(), id());
+    let mut s = State::new(&id(), "Replica", &person, &device, &id()).unwrap();
+    s.bind(&person, &device, "Owner", 0).unwrap();
+    s.bind(&id(), &peer, "Peer", 1).unwrap();
+    let t = State::join(&s.checkpoint(), &peer, &id()).unwrap();
+    (s, t)
+}
+fn author(s: &mut State, method: &str, mut p: Value) -> (Value, DomainEvent) {
+    let op = id();
+    p["op"] = json!(op);
+    p["incarnation"] = json!(s.incarnation());
+    let receipt = s.apply(&Context::local(&id(), 42), method, &p).unwrap();
+    (receipt, s.event(&op).unwrap())
+}
+fn context(e: &DomainEvent) -> Context {
+    Context::local(&id(), 42).authenticated(e.actor(), e.device())
+}
+fn equal(w: &Workspace, state: &State) {
+    assert_eq!(
+        serde_json::to_vec(&w.state().unwrap()).unwrap(),
+        serde_json::to_vec(state).unwrap()
+    );
+}
+
+#[test]
+fn mixed_page_equivalent_to_full_reducer_even_after_local_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut sender, recipient) = pair();
+    let mut w = Workspace::join(&dir.path().join("db"), recipient, b"seed").unwrap();
+    let request =
+        json!({"issue":id(),"op":id(),"incarnation":w.incarnation(),"fields":{"title":"Local"}});
+    let local = w.execute("issue.create", &request, &|| false).unwrap();
+    let mut expected = w.state().unwrap();
+    let issue = id();
+    let (one, create) = author(
+        &mut sender,
+        "issue.create",
+        json!({"issue":issue,"fields":{"title":"Subject"}}),
+    );
+    let (two, update) = author(
+        &mut sender,
+        "issue.update",
+        json!({"issue":issue,"expected":one["revision"],"patch":{"title":"Revised","status":"done"}}),
+    );
+    let comment = id();
+    let (three, post) = author(
+        &mut sender,
+        "comment.create",
+        json!({"issue":issue,"comment":comment,"expected":two["revision"],"body":"Some text"}),
+    );
+    let (_, reply) = author(
+        &mut sender,
+        "comment.create",
+        json!({"issue":issue,"comment":id(),"expected":three["revision"],"body":"Reply","replyTo":comment}),
+    );
+    let events = [create, update, post, reply];
+    let contexts = events.iter().map(context).collect::<Vec<_>>();
+    for (ctx, e) in contexts.iter().zip(&events) {
+        expected.replay(ctx, e).unwrap();
+    }
+    assert_eq!(
+        w.sync_replay(1, b"accepted", &[], &contexts, &events)
+            .unwrap(),
+        2
+    );
+    equal(&w, &expected);
+    // Delivery retry changes neither history nor the local queue.
+    assert_eq!(
+        w.sync_replay(2, b"retried", &[], &contexts, &events)
+            .unwrap(),
+        3
+    );
+    assert_eq!(w.sync_head().unwrap(), expected.head());
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    assert_eq!(
+        w.execute("issue.create", &request, &|| false).unwrap(),
+        local
+    );
+    equal(&w, &expected);
+    w.verify().unwrap();
+}
+
+#[test]
+fn later_failure_rolls_back_entire_page_and_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut sender, recipient) = pair();
+    let mut w = Workspace::join(&dir.path().join("db"), recipient, b"seed").unwrap();
+    let op = id();
+    w.execute(
+        "issue.create",
+        &json!({"op":op,"incarnation":w.incarnation(),"issue":id(),"fields":{"title":"Queued"}}),
+        &|| false,
+    )
+    .unwrap();
+    let before = w.state().unwrap();
+    let (one, a) = author(
+        &mut sender,
+        "issue.create",
+        json!({"issue":id(),"fields":{"title":"First"}}),
+    );
+    let (_, b) = author(
+        &mut sender,
+        "issue.update",
+        json!({"issue":one["issue"],"expected":one["revision"],"patch":{"title":"Second"}}),
+    );
+    let ctx = [context(&a), context(&b)];
+    let wrong = [
+        context(&a),
+        Context::local(&id(), 42).authenticated(&id(), b.device()),
+    ];
+    let mut forged = json!(b);
+    forged["op"] = json!(a.op());
+    let reused: DomainEvent = serde_json::from_value(forged).unwrap();
+    let ack = std::slice::from_ref(&op);
+    assert!(
+        w.sync_replay(1, b"bad", ack, &ctx, &[a.clone(), reused])
+            .is_err()
+    );
+    let events = [a, b];
+    assert!(w.sync_replay(1, b"bad", ack, &wrong, &events).is_err());
+    assert!(w.sync_replay(2, b"stale", ack, &ctx, &events).is_err());
+    assert!(
+        w.sync_replay(1, b"bad", &[op.clone(), id()], &ctx, &events)
+            .is_err()
+    );
+    assert!(w.sync_replay(1, b"bad", ack, &ctx[..1], &events).is_err());
+    assert_eq!(w.sync_record().unwrap(), (1, b"seed".to_vec()));
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    equal(&w, &before);
+    assert_eq!(w.sync_replay(1, b"ok", ack, &ctx, &events).unwrap(), 2);
+    assert_eq!(w.sync_pending().unwrap(), 0);
+    w.verify().unwrap();
+}
+
+#[test]
+fn concurrent_consumed_seed_uses_complete_event_evidence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut sender, mut recipient) = pair();
+    let issue = id();
+    let (_, create) = author(
+        &mut sender,
+        "issue.create",
+        json!({"issue":issue,"fields":{"title":"Base"}}),
+    );
+    recipient.replay(&context(&create), &create).unwrap();
+    // Rejoin removes all events. The only surviving evidence of the seed
+    // after a concurrent write is the field observation in the local event.
+    let recipient = State::join(&sender.checkpoint(), recipient.device(), &id()).unwrap();
+    let mut w = Workspace::join(&dir.path().join("db"), recipient, b"seed").unwrap();
+    let req = json!({"issue":issue});
+    let local = w.query("issue.get", &req, &|| false).unwrap();
+    w.execute("issue.update",&json!({"op":id(),"issue":issue,"incarnation":w.incarnation(),"expected":local["revision"],"patch":{"title":"From local"}}),&|| false).unwrap();
+    let remote = sender
+        .query(&Context::local(&id(), 42), "issue.get", &req)
+        .unwrap();
+    let (_, event) = author(
+        &mut sender,
+        "issue.update",
+        json!({"issue":issue,"expected":remote["revision"],"patch":{"title":"From remote"}}),
+    );
+    let mut expected = w.state().unwrap();
+    let ctx = context(&event);
+    expected.replay(&ctx, &event).unwrap();
+    w.sync_replay(1, b"done", &[], &[ctx], &[event]).unwrap();
+    equal(&w, &expected);
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    w.verify().unwrap();
+}
+
+#[test]
+fn ordinary_page_has_no_dependency_on_unrelated_records_or_history() {
+    use formola_core::Segment;
+    let (mut sender, mut recipient) = pair();
+    let unrelated = id();
+    author(
+        &mut recipient,
+        "issue.create",
+        json!({"issue":unrelated,"fields":{"title":"Do not touch"}}),
+    );
+    let issue = id();
+    let (first, create) = author(
+        &mut sender,
+        "issue.create",
+        json!({"issue":issue,"fields":{"title":"First"}}),
+    );
+    let (_, update) = author(
+        &mut sender,
+        "issue.update",
+        json!({"issue":issue,"expected":first["revision"],"patch":{"title":"New"}}),
+    );
+    let contexts = [context(&create), context(&update)];
+    let events = [create, update];
+    let roots = recipient
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .filter(|row| matches!(row.kind.as_str(), "local" | "person"))
+        .collect();
+    let mut lookups = 0usize;
+    let (segment, rows, _) = Segment::replay_page(roots, &contexts, &events, 1, |kind, key| {
+        assert_ne!(key, unrelated);
+        assert!(matches!(kind, "issue" | "comment" | "retired" | "event"));
+        lookups += 1;
+        Ok(None)
+    })
+    .unwrap()
+    .expect("dependency-scoped replay");
+    assert!(lookups <= 5);
+    assert_eq!(segment.head(), 3);
+    assert_eq!(rows.iter().filter(|r| r.kind == "issue").count(), 1);
+    assert_eq!(rows.iter().filter(|r| r.kind == "event").count(), 2);
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.kind == "history")
+            .map(|r| r.id.as_str())
+            .collect::<Vec<_>>(),
+        ["00000000000000000001", "00000000000000000002"]
+    );
+    assert!(
+        rows.iter()
+            .all(|r| r.kind != "receipt" && r.id != unrelated)
+    );
+}
+
+#[test]
+fn status_keeps_manual_choice_when_concurrent_tag_was_from_github() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut receiver, guest) = pair();
+    let issue = id();
+    let (created, _) = author(
+        &mut receiver,
+        "issue.create",
+        json!({"issue":issue,"fields":{"title":"Review"}}),
+    );
+    let mut sender = State::join(&receiver.checkpoint(), guest.device(), &id()).unwrap();
+    let pr = json!({"id":"1","number":"482","state":"open","sha":"0".repeat(40),"draft":true,"additions":10,"deletions":0,"checks":{"total":3,"passed":2,"failed":0}});
+    let observation = json!({"repository":"12","branch":"topic/rep-1","base":"main","sha":"0".repeat(40),"events":["opened"],"pullRequests":[pr],"checked":100});
+    let external = json!({"op":id(),"issue":issue,"incarnation":receiver.incarnation(),"expected":created["revision"],"patch":{"status":"review","github":observation}});
+    receiver
+        .apply(&Context::github(&id(), 100), "issue.update", &external)
+        .unwrap();
+    let request = json!({"issue":issue});
+    let initial = sender
+        .query(&Context::local(&id(), 100), "issue.get", &request)
+        .unwrap();
+    let (_, manual) = author(
+        &mut sender,
+        "issue.update",
+        json!({"issue":issue,"expected":initial["revision"],"patch":{"status":"progress"}}),
+    );
+    let mut w = Workspace::join(&dir.path().join("db"), receiver.clone(), b"seed").unwrap();
+    let ctx = context(&manual);
+    receiver.replay(&ctx, &manual).unwrap();
+    w.sync_replay(1, b"ok", &[], &[ctx], &[manual]).unwrap();
+    equal(&w, &receiver);
+    let item = w.query("issue.get", &request, &|| false).unwrap();
+    assert_eq!(item["status"], "progress");
+    assert_eq!(item["conflicts"], json!([]));
+    assert_eq!(item["github"], observation);
+    w.verify().unwrap();
+}
