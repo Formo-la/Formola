@@ -349,12 +349,21 @@ export function pack(
       size += next.data.length;
       i++;
     }
-    const req = store.add({
-      workspace,
-      kind: "base",
-      id: input[i - 1]?.id,
-      items: input.slice(start, i),
+    // Structured clone preserves shared backing. Avoid allocating two
+    // independent ArrayBuffers per issue on every page read. The typed
+    // views and per-row verification are identical to individual reads.
+    const bytes = new Uint8Array(size + 32 * (i - start));
+    let at = 0;
+    const items = input.slice(start, i).map(({ id, data, digest }) => {
+      bytes.set(digest, at);
+      const hash = bytes.subarray(at, at + 32);
+      at += 32;
+      bytes.set(data, at);
+      const body = bytes.subarray(at, at + data.length);
+      at += data.length;
+      return { workspace, kind: "issue", id, digest: hash, data: body };
     });
+    const req = store.add({ workspace, kind: "base", id: input[i - 1]?.id, items });
     if (completed) req.onsuccess = completed;
     count++;
   }

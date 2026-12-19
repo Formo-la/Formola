@@ -205,7 +205,7 @@ export function restore(cache: Projection, input: Blob, allocate: (crypto: Crypt
             consumed = true;
             decoder.finish();
           });
-          if (result instanceof Blob) return yield* failure("internal");
+          if (result instanceof Blob || Array.isArray(result)) return yield* failure("internal");
           return result;
         }).pipe(Effect.onError(() => reset(db).pipe(Effect.ignore)));
       }),
@@ -220,19 +220,21 @@ export function archive(cache: Projection, workspace: string, repair: boolean | 
       yield* strict(uuid, workspace);
       const host = yield* Platform;
       const db = yield* open(host.database, cache);
-      return yield* scan(
+      const result = yield* scan(
         db,
         cache,
         workspace,
         repair ? { repair: true, compact: repair === "compact" } : { export: true },
         performance.now() + maintenanceMs,
       );
+      if (Array.isArray(result)) return yield* failure("internal");
+      return result;
     }),
     maintenanceMs,
   );
 }
 
-type Output = Blob | Workspace;
+type Output = Blob | Workspace | Uint8Array<ArrayBuffer>[];
 
 // Both export contracts verify the same generation seal against physical
 // records. Only a legacy unsealed workspace needs full-state hydration.
@@ -341,10 +343,11 @@ export function writeArchive(cache: Projection, workspace: string, target: FileS
         let part = yield* scan(db, cache, workspace, { export: true, transfer }, until);
         let size = 0;
         for (;;) {
-          if (!(part instanceof Blob)) return yield* failure("internal");
-          const bytes = part;
-          yield* Effect.tryPromise({ try: () => writer.write(bytes), catch: storageFailure });
-          size += bytes.size;
+          if (!Array.isArray(part)) return yield* failure("internal");
+          for (const bytes of part) {
+            yield* Effect.tryPromise({ try: () => writer.write(bytes), catch: storageFailure });
+            size += bytes.byteLength;
+          }
           const resume = transfer.resume;
           if (!resume) break;
           transfer.resume = undefined;
@@ -389,13 +392,18 @@ function audit(
   let first: Batch | undefined = new Batch();
   let inspect: Inspection | undefined;
   const chunks: Blob[] = [];
+  // Wasm-bindgen already copied these into owned ArrayBuffers. File
+  // output must not pin another set of browser-process Blob allocations.
+  const buffers: Uint8Array<ArrayBuffer>[] = [];
   let buffered = 0;
   let emitted = 0;
   const emit = (buffer: Uint8Array) => {
     buffered += buffer.length;
     emitted += buffer.length;
     if ("export" in mode && mode.bounded && emitted > transferLimit) throw failure("limit");
-    if (buffer.length) chunks.push(new Blob([buffer as Uint8Array<ArrayBuffer>]));
+    if (!buffer.length) return;
+    if (transfer) buffers.push(buffer as Uint8Array<ArrayBuffer>);
+    else chunks.push(new Blob([buffer as Uint8Array<ArrayBuffer>]));
   };
   const release = () => {
     meta?.free();
@@ -452,7 +460,7 @@ function audit(
             visit(last);
           });
         };
-        driver.queue(new Blob(chunks.splice(0)));
+        driver.queue(buffers.splice(0));
         return;
       }
       if (kind === "issue" && (h.packed || compact)) {
@@ -501,7 +509,7 @@ function audit(
         });
         return;
       }
-      const limit = one ? 1 : kind === "history" ? 16 : 128;
+      const limit = one ? 1 : kind === "history" ? 4 : 128;
       const req = driver.tx
         .objectStore(records)
         .getAll(
@@ -583,13 +591,12 @@ function audit(
               );
               inspect = undefined;
               emit(wasm(() => cursor.finish(h.generation, seal)));
-              const result = new Blob(chunks, { type: "application/x-ndjson" });
-              if (!transfer) driver.queue(result);
+              if (!transfer) driver.queue(new Blob(chunks, { type: "application/x-ndjson" }));
               else {
                 const count = driver.tx.objectStore(records).count(range(workspace));
                 count.onsuccess = driver.guard(() => {
                   if (count.result !== h.count) throw failure("storage");
-                  driver.queue(result);
+                  driver.queue(buffers.splice(0));
                 });
               }
               return;
