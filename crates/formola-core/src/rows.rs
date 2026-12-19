@@ -528,39 +528,54 @@ impl State {
         if bytes.len() > MAX_TRANSFER {
             return Err(LIMIT);
         }
-        Self::read_jsonl(bytes, workspace, person, device, incarnation, suffix)
+        Self::import_chunks([Ok(bytes)], workspace, person, device, incarnation, suffix)
     }
 
     /// Stream untrusted portable input. Bound a line before decoding, hash
     /// exactly the validated source bytes and expose nothing until EOF.
-    pub fn read_jsonl(
-        mut source: impl std::io::BufRead,
+    /// Supply nonempty, consecutive chunks or a terminal transport error.
+    pub fn import_chunks<B: AsRef<[u8]>>(
+        source: impl IntoIterator<Item = Result<B>>,
         workspace: &str,
         person: &str,
         device: &str,
         incarnation: &str,
         suffix: &str,
     ) -> Result<Self> {
-        use std::io::{BufRead, Read};
-        let mut size = 0_usize;
+        let mut chunks = source.into_iter();
+        let mut current = chunks.next().transpose()?;
+        let mut offset = 0;
+        let mut size = 0usize;
         let mut line = Vec::new();
         let mut digest = Sha256::new();
         let mut next = || -> Result<(Value, bool)> {
             line.clear();
-            let n = source
-                .by_ref()
-                .take((MAX_LINE + 1) as u64)
-                .read_until(b'\n', &mut line)
-                .map_err(|_| Error::storage_error())?;
-            size += n;
-            if size > MAX_TRANSFER {
-                return Err(LIMIT);
+            loop {
+                let bytes = current.as_ref().ok_or(INVALID)?.as_ref();
+                if bytes.is_empty() {
+                    return Err(INVALID);
+                }
+                let left = &bytes[offset..];
+                let part = left
+                    .split_inclusive(|b| *b == b'\n')
+                    .next()
+                    .ok_or(INVALID)?;
+                if part.len() > MAX_LINE - line.len() || part.len() > MAX_TRANSFER - size {
+                    return Err(LIMIT);
+                }
+                line.extend_from_slice(part);
+                size += part.len();
+                offset += part.len();
+                if offset == bytes.len() {
+                    current = chunks.next().transpose()?;
+                    offset = 0;
+                }
+                if line.last() == Some(&b'\n') {
+                    break;
+                }
             }
             let value = read_line(&line)?;
-            let last = source
-                .fill_buf()
-                .map_err(|_| Error::storage_error())?
-                .is_empty();
+            let last = current.is_none();
             if !last {
                 digest.update(&line);
             }

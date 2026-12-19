@@ -700,8 +700,8 @@ fn import_validates_before_exposing_records() {
     // Split JSON, UTF-8 and newlines anywhere. A missing LF, extra row,
     // transport failure or line over the private bound must abort the fork.
     let restore = |b: &[u8]| {
-        State::read_jsonl(
-            std::io::BufReader::with_capacity(7, b),
+        State::import_chunks(
+            b.chunks(7).map(Ok),
             &id(20),
             &id(21),
             &id(22),
@@ -716,15 +716,12 @@ fn import_validates_before_exposing_records() {
     assert!(restore(&bytes[..bytes.len() - 1]).is_err());
     assert!(restore(&[&bytes[..], b"{}\n"].concat()).is_err());
     assert_eq!(restore(&vec![b'a'; 262145]).err().unwrap().code(), "limit");
-    struct Failed;
-    impl std::io::Read for Failed {
-        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
-            Err(std::io::ErrorKind::Other.into())
-        }
-    }
-    let failed = std::io::BufReader::new(std::io::Read::chain(&bytes[..], Failed));
+    let failed = [
+        Ok(bytes.as_slice()),
+        Err(formola_core::Error::storage_error()),
+    ];
     assert_eq!(
-        State::read_jsonl(failed, &id(20), &id(21), &id(22), &id(23), "0123456789AB")
+        State::import_chunks(failed, &id(20), &id(21), &id(22), &id(23), "0123456789AB")
             .err()
             .unwrap()
             .code(),
