@@ -1314,6 +1314,106 @@ mod tests {
         assert!(d.required("history", "00000000000000000001"));
     }
     #[test]
+    fn calendar_assignment_requires_a_complete_scan_or_a_verified_witness() {
+        fn apply(s: &mut State, m: &str, op: usize, mut p: Value) {
+            p["op"] = json!(id(op));
+            p["incarnation"] = json!(s.incarnation());
+            s.apply(&Context::local(&id(op + 1000), 100), m, &p)
+                .unwrap();
+        }
+        let get = |s: &State, m: &str, p: Value| s.query(&Context::local("", 0), m, &p).unwrap();
+        let mut owner = State::new(&id(1), "Fixture", &id(2), &id(3), &id(4)).unwrap();
+        for n in [10, 11] {
+            apply(
+                &mut owner,
+                "issue.create",
+                n + 100,
+                json!({"issue":id(n),"fields":{"title":"Test"}}),
+            );
+        }
+        owner.bind(&id(2), &id(3), "Me", 0).unwrap();
+        owner.bind(&id(5), &id(6), "Peer", 1).unwrap();
+        let mut peer = State::join(&owner.checkpoint(), &id(6), &id(7)).unwrap();
+        let previous = get(&owner, "workspace.settings", json!({}));
+        apply(
+            &mut owner,
+            "workspace.update",
+            60,
+            json!({"expected":previous["revision"],"patch":{"cycles":{"enabled":true,"anchor":"2028-02-18","length":14}}}),
+        );
+        let change = |s: &mut State, op, cycle: Value| {
+            let row = get(s, "issue.get", json!({"issue":id(11)}));
+            apply(
+                s,
+                "issue.update",
+                op,
+                json!({"issue":id(11),"expected":row["revision"],"patch":{"cycle":cycle}}),
+            );
+        };
+        change(&mut owner, 61, json!(1));
+        let deliver = |from: &State, to: &mut State, op| {
+            let event = from.event(&id(op)).unwrap();
+            to.replay(
+                &Context::local(&id(op + 1100), 100).authenticated(event.actor(), event.device()),
+                &event,
+            )
+            .unwrap();
+        };
+        for op in [60, 61] {
+            deliver(&owner, &mut peer, op);
+        }
+        change(&mut owner, 62, json!(2));
+        change(&mut peer, 63, Value::Null);
+        deliver(&peer, &mut owner, 63);
+        let displayed = get(&owner, "issue.get", json!({"issue":id(11)}));
+        assert_eq!(displayed["cycle"], Value::Null);
+        assert_eq!(displayed["conflicts"], json!(["cycle"]));
+        let settings = get(&owner, "workspace.settings", json!({}));
+        let command = packet(
+            "workspace.update",
+            &json!({"op":id(64),"incarnation":id(4),"expected":settings["revision"],"patch":{"cycles":{"enabled":false,"anchor":null,"length":14}}}),
+        );
+        let mut full = Engine(View::Complete(owner));
+        let source = full.batch(true).unwrap();
+        let mut d = Directory::new();
+        d.update(&full, &source).unwrap();
+        let copy = |kind: &str, n: usize| {
+            let mut out = Batch::new();
+            for row in &source.rows {
+                if (kind == "issue" && row.kind == kind && row.id == id(n))
+                    || (kind == "base" && matches!(row.kind.as_str(), "person" | "local"))
+                {
+                    out.push(row.kind.clone(), row.id.clone(), row.data.clone())
+                        .unwrap();
+                }
+            }
+            out
+        };
+        for attempt in 0..3 {
+            let mut batch = copy("base", 0);
+            d.prepare(&batch, &command).unwrap().unwrap();
+            assert!(d.needs_assignments());
+            assert!(!d.assignments(&mut batch, copy("issue", 10)).unwrap());
+            if attempt == 0 {
+                assert_eq!(d.open(batch, 0).err().as_deref(), Some("storage"));
+            } else if attempt == 1 {
+                assert_eq!(
+                    d.assignments(&mut batch, copy("issue", 10)).unwrap_err(),
+                    "storage"
+                );
+            } else {
+                assert!(d.assignments(&mut batch, copy("issue", 11)).unwrap());
+                assert!(!d.needs_assignments());
+                assert_eq!(batch.rows.iter().filter(|r| r.kind == "issue").count(), 1);
+                let mut projected = d.open(batch, 0).unwrap();
+                let complete = full.execute(&command, &id(1064), 100);
+                assert_eq!(complete.as_deref(), Err(&String::from("conflict")));
+                assert_eq!(projected.execute(&command, &id(1064), 100), complete);
+            }
+        }
+    }
+
+    #[test]
     fn exact_and_digest_witnesses_reject_old_bytes_when_a_shard_changes_size() {
         let mut d = Directory::new();
         for n in [CACHE_PAGE, CACHE_PAGE + 1, CACHE_PAGE - 1] {
