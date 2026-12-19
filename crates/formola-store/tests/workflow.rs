@@ -393,3 +393,123 @@ fn reviewed_undo_matches_full_history_across_updates_and_recovery_groups() {
     );
     db.verify().unwrap();
 }
+
+#[test]
+fn typed_embedding_preserves_atomicity_and_exact_reconciliation() {
+    use formola_core::{Command, Query, Status};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.db");
+    let mut db = Workspace::create(&path, "Typed").unwrap();
+    let workspace = db.workspace().to_owned();
+    let mut other = Workspace::open(&path, &workspace).unwrap();
+    let inc = Incarnation::parse(db.incarnation()).unwrap();
+    let issue = IssueId::parse(&id()).unwrap();
+    let create = Command::create(&inc, &op(), &issue, "Probe").unwrap();
+    db.execute_command(&create, &|| false).unwrap();
+    let q = Query::issue(issue);
+    assert_eq!(
+        other.read_issue(&q, &|| true).err().unwrap().code(),
+        "cancelled"
+    );
+    let read = other.read_issue(&q, &|| false).unwrap();
+    let original = op();
+    let write = Command::set_status(&inc, &original, &read, Status::Progress);
+    let stale = Command::set_status(&inc, &op(), &read, Status::Canceled);
+    let clash = Command::set_status(&inc, &original, &read, Status::Done);
+    let n = db.generation().unwrap();
+    assert_eq!(
+        db.execute_command(&write, &|| true).unwrap_err().code(),
+        "cancelled"
+    );
+    assert_eq!(db.generation().unwrap(), n);
+    assert_eq!(
+        other.receipt(original.as_str()).unwrap_err().code(),
+        "absent"
+    );
+    let receipt = db.execute_command(&write, &|| false).unwrap();
+    drop(db);
+    let mut db = Workspace::open(&path, &workspace).unwrap();
+    assert_eq!(
+        other.execute_command(&stale, &|| false).unwrap_err().code(),
+        "stale"
+    );
+    assert_eq!(
+        other.execute_command(&clash, &|| false).unwrap_err().code(),
+        "op_reused"
+    );
+    assert_eq!(other.receipt(original.as_str()).unwrap(), receipt);
+    assert_eq!(db.execute_command(&write, &|| false).unwrap(), receipt);
+    assert_eq!(db.generation().unwrap(), n + 1);
+    assert_eq!(
+        other.read_issue(&q, &|| false).unwrap().status(),
+        Status::Progress
+    );
+}
+
+#[test]
+fn streaming_transfer_matches_v2_bytes_and_never_publishes_partial_results() {
+    use std::{cell::Cell, fs};
+    let dir = tempfile::tempdir().unwrap();
+    let original = dir.path().join("first.db");
+    let export = dir.path().join("portable.jsonl");
+    let restored = dir.path().join("fresh.db");
+    let mut db = Workspace::create(&original, "Portable").unwrap();
+    let created = create(
+        &mut db,
+        json!({"title":"Issue","body":"混合 עברית\nA\u{301}"}),
+    );
+    let expected = db.state().unwrap().export_jsonl().unwrap();
+    let checks = Cell::new(0);
+    db.export_archive_cancellable(&export, &|| {
+        checks.set(checks.get() + 1);
+        false
+    })
+    .unwrap();
+    assert!(checks.get() > 3);
+    assert_eq!(fs::read(&export).unwrap(), expected);
+    let mut fork = Workspace::import_archive(&restored, &export).unwrap();
+    assert_ne!(fork.workspace(), db.workspace());
+    let latest = get(&mut fork, created["issue"].as_str().unwrap());
+    assert_eq!(latest["body"], "混合 עברית\nA\u{301}");
+    assert_ne!(latest["revision"], created["revision"]);
+    assert_eq!(
+        fork.receipt(created["op"].as_str().unwrap())
+            .unwrap_err()
+            .code(),
+        "absent"
+    );
+    fork.verify().unwrap();
+    let never = dir.path().join("never");
+    for at in [1, checks.get() / 2, checks.get() - 1, checks.get()] {
+        let count = Cell::new(0);
+        let err = db
+            .export_cancellable(&never, &|| {
+                count.set(count.get() + 1);
+                count.get() == at
+            })
+            .unwrap_err();
+        assert_eq!(err.code(), "cancelled");
+        assert!(!never.exists());
+    }
+    let mut corrupt = expected;
+    corrupt.pop();
+    for content in [corrupt, vec![b'a'; formola_core::rows::MAX_LINE + 1]] {
+        fs::write(&export, content).unwrap();
+        assert!(Workspace::import_archive(&never, &export).is_err());
+        assert!(!never.exists());
+        assert!(!dir.path().join("never.floor").exists());
+    }
+    let too_large = fs::File::create(&export).unwrap();
+    too_large
+        .set_len(formola_core::rows::MAX_ARCHIVE as u64 + 1)
+        .unwrap();
+    assert_eq!(
+        Workspace::import_archive(&never, &export)
+            .err()
+            .unwrap()
+            .code(),
+        "limit"
+    );
+    assert!(!never.exists());
+    db.verify().unwrap();
+}

@@ -1,6 +1,7 @@
 //! DATA-09. Keep one instance per issue and editing session in a trusted
 //! caller. Hosts can persist a private checkpoint. No timers, I/O or dispatch.
 use super::*;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Field {
@@ -687,62 +688,172 @@ pub fn settled_draft(
     Ok(Draft::recover(bytes, &row, owner, issue)?.0.settled())
 }
 
+// Both hosts use the same reverse cursor. Use absolute append positions so
+// filtering by issue cannot stitch together nonadjacent transactions. A
+// failed witness can resume immediately before the proposed end of a group.
+type Previous<'a> = dyn FnMut(&str, usize) -> Result<Option<(usize, Cow<'a, History>)>> + 'a;
+type Event<'a> = dyn FnMut(&str) -> Result<Option<Cow<'a, DomainEvent>>> + 'a;
+struct Journal<'a> {
+    previous: &'a mut Previous<'a>,
+    event: &'a mut Event<'a>,
+}
+
+impl Segment {
+    /// Review draft history from a single checked snapshot. Supply metadata
+    /// and the issue in this segment. Return the last history row of this
+    /// issue strictly before the supplied *absolute* row number (initially
+    /// usize::MAX), or None at the start. Return original events by op.
+    /// Check row digests before returning data. Do not convert I/O failures
+    /// to absent witnesses. Neither callback may change the snapshot.
+    pub fn draft_history(
+        &self,
+        context: &Context,
+        command: &Value,
+        checkpoint: Option<&[u8]>,
+        mut previous: impl FnMut(usize) -> Result<Option<StorageRow>>,
+        mut event: impl FnMut(&str) -> Result<Option<StorageRow>>,
+    ) -> Result<Value> {
+        let corrupt = Error::storage_error();
+        self.0.review(
+            context,
+            command,
+            checkpoint,
+            Journal {
+                previous: &mut |issue, before| {
+                    let Some(r) = previous(before)? else {
+                        return Ok(None);
+                    };
+                    let i: usize = r.id.parse().map_err(|_| corrupt)?;
+                    let h: History = serde_json::from_slice(&r.data).map_err(|_| corrupt)?;
+                    if r.kind != "history"
+                        || i >= before
+                        || r.id != format!("{i:020}")
+                        || h.issue.as_deref() != Some(issue)
+                        || !valid_id(&h.op)
+                        || !valid_id(&h.revision)
+                        || !h
+                            .sequence
+                            .parse::<u64>()
+                            .is_ok_and(|n| (1..=self.0.head).contains(&n))
+                    {
+                        return Err(corrupt);
+                    }
+                    Ok(Some((i, Cow::Owned(h))))
+                },
+                event: &mut |op| {
+                    let Some(r) = event(op)? else { return Ok(None) };
+                    let e: DomainEvent = serde_json::from_slice(&r.data).map_err(|_| corrupt)?;
+                    if r.kind != "event"
+                        || r.id != op
+                        || e.op != op
+                        || e.workspace != self.0.workspace
+                        || e.version != 2
+                        || !is_write(&e.method)
+                    {
+                        return Err(corrupt);
+                    }
+                    Ok(Some(Cow::Owned(e)))
+                },
+            },
+        )
+    }
+}
+
 impl State {
     // A private range is a hint about editing intent only. Recheck every
-    // position against the local history and original device's events. An
-    // uncertain or pruned witness cannot supply text for display or undo.
-    fn witnessed_group(&self, issue: &str, last: usize, range: &Value) -> Option<(usize, Value)> {
-        let key = range["field"].as_str()?;
-        let sequence = decimal(range, "firstSequence").ok()?;
-        let width = decimal(range, "sequence").ok()?.checked_sub(sequence)?;
-        let first = last.checked_sub(usize::try_from(width).ok()?)?;
-        if self.history[first].op != range["firstOp"] || self.history[last].op != range["op"] {
-            return None;
-        }
-        for (offset, h) in self.history[first..=last].iter().enumerate() {
-            let e = self.events.get(&h.op)?;
+    // position against local history and the original device's events. Hold
+    // one entry at a time, even for a long run of adjacent edits.
+    fn witnessed_group<'a>(
+        &self,
+        issue: &str,
+        last: usize,
+        range: &Value,
+        journal: &mut Journal<'a>,
+        mut h: Cow<'a, History>,
+    ) -> Result<Option<(usize, Value)>> {
+        let key = text(range, "field")?;
+        let first = decimal(range, "firstSequence")?;
+        let end = decimal(range, "sequence")?;
+        let mut position = last;
+        let mut group = range.clone();
+        for sequence in (first..=end).rev() {
             if h.kind != "issue"
                 || h.target != issue
                 || h.issue.as_deref() != Some(issue)
                 || h.actor != self.person
                 || h.source != "person"
                 || h.ordinal != "0"
-                || h.changed != [key]
-                || h.sequence != sequence.checked_add(offset as u64)?.to_string()
-                || e.actor != self.person
+                || h.changed.as_ref() != [key]
+                || h.sequence != sequence.to_string()
+                || (sequence == first && h.op != range["firstOp"])
+            {
+                return Ok(None);
+            }
+            let Some(e) = (journal.event)(&h.op)? else {
+                return Ok(None);
+            };
+            if e.actor != self.person
                 || e.device != self.device
                 || e.source != "person"
                 || e.method != "issue.update"
                 || e.changes.len() != 1
                 || e.changes[0].id != issue
                 || e.changes[0].kind != "issue"
-                || e.changes[0].values.get(key).is_none()
             {
-                return None;
+                return Ok(None);
             }
-        }
-        let start = self.events.get(&self.history[first].op)?.changes.first()?;
-        let end = self.events.get(&self.history[last].op)?.changes.first()?;
-        let mut before = None;
-        for tag in start.observed.get(key)? {
-            let stored = self
-                .events
-                .get(tag)?
-                .changes
-                .iter()
-                .find(|c| c.kind == "issue" && c.id == issue)?
-                .values
-                .get(key)?
-                .as_str()?;
-            if before.is_some_and(|v| v != stored) {
-                return None;
+            let change = &e.changes[0];
+            let Some(value) = change.values.get(key).and_then(Value::as_str) else {
+                return Ok(None);
+            };
+            if sequence == end {
+                group["after"] = json!(value);
             }
-            before = Some(stored);
+            if sequence == first {
+                let Some(tags) = change.observed.get(key) else {
+                    return Ok(None);
+                };
+                let mut before = None;
+                for tag in tags {
+                    let Some(source) = (journal.event)(tag)? else {
+                        return Ok(None);
+                    };
+                    let Some(stored) = source
+                        .changes
+                        .iter()
+                        .find(|c| c.kind == "issue" && c.id == issue)
+                        .and_then(|c| c.values.get(key))
+                        .and_then(Value::as_str)
+                    else {
+                        return Ok(None);
+                    };
+                    if before.as_deref().is_some_and(|v| v != stored) {
+                        return Ok(None);
+                    }
+                    before.get_or_insert_with(|| stored.to_owned());
+                }
+                let Some(before) = before else {
+                    return Ok(None);
+                };
+                group["before"] = Value::String(before);
+                return Ok(Some((position, group)));
+            }
+            let Some((prev, entry)) = (journal.previous)(issue, position)? else {
+                return Ok(None);
+            };
+            if prev + 1 != position {
+                return Ok(None);
+            }
+            if !change
+                .observed
+                .get(key)
+                .is_some_and(|tags| tags.as_ref() == [entry.op.as_str()])
+            {
+                return Ok(None);
+            }
+            (position, h) = (prev, entry);
         }
-        let mut group = range.clone();
-        group["before"] = json!(before?);
-        group["after"] = json!(end.values.get(key)?.as_str()?);
-        Some((first, group))
+        Ok(None)
     }
 
     /// Local person-only display projection. No cursor, receipt or append
@@ -753,6 +864,28 @@ impl State {
         context: &Context,
         command: &Value,
         checkpoint: Option<&[u8]>,
+    ) -> Result<Value> {
+        self.review(
+            context,
+            command,
+            checkpoint,
+            Journal {
+                previous: &mut |issue, before| {
+                    Ok(self
+                        .previous_change(issue, before)
+                        .map(|i| (i, Cow::Borrowed(&self.history[i]))))
+                },
+                event: &mut |op| Ok(self.events.get(op).map(Cow::Borrowed)),
+            },
+        )
+    }
+
+    fn review(
+        &self,
+        context: &Context,
+        command: &Value,
+        checkpoint: Option<&[u8]>,
+        mut journal: Journal<'_>,
     ) -> Result<Value> {
         self.authorize(context)?;
         if context.source != "person" {
@@ -765,6 +898,9 @@ impl State {
         }
         let issue = id(command, "issue")?;
         let record = self.issues.get(issue).ok_or(ABSENT)?;
+        if record.id != issue || record.sequence > self.head || !valid_id(&record.revision) {
+            return Err(Error::storage_error());
+        }
         if !record.live() || record.deleted() {
             return Err(ABSENT);
         }
@@ -785,31 +921,28 @@ impl State {
         };
         let mut items = Vec::new();
         let mut truncated = false;
-        let mut position = self.history.len();
+        let mut position = usize::MAX;
         let mut text_bytes = 0;
-        while let Some(last) = self.history[..position]
-            .iter()
-            .rposition(|h| h.issue.as_deref() == Some(issue))
-        {
+        while let Some((last, h)) = (journal.previous)(issue, position)? {
             if items.len() == 100 {
                 truncated = true;
                 break;
             }
-            let h = &self.history[last];
-            let mut item = json!(h);
+            let mut item = json!(h.as_ref());
             position = last;
             if let Some(range) = ranges.iter().find(|v| v["op"] == h.op)
-                && let Some((first, group)) = self.witnessed_group(issue, last, range)
+                && let Some((first, group)) =
+                    self.witnessed_group(issue, last, range, &mut journal, h)?
             {
                 position = first;
                 let len = group.to_string().len();
-                item["group"] = if selected.map_or(text_bytes + len <= 128 * 1024, |op| op == h.op)
-                {
-                    text_bytes += len;
-                    group
-                } else {
-                    range.clone()
-                };
+                item["group"] =
+                    if selected.map_or(text_bytes + len <= 128 * 1024, |op| op == item["op"]) {
+                        text_bytes += len;
+                        group
+                    } else {
+                        range.clone()
+                    };
             }
             items.push(item);
         }

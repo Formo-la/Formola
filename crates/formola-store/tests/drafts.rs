@@ -257,3 +257,187 @@ fn damaged_or_linked_checkpoint_cannot_be_replaced_or_disclosed() {
     assert_eq!(db.edit_draft(&input).unwrap_err().code(), "denied");
     assert_eq!(fs::read(&unrelated).unwrap(), b"untouched");
 }
+
+#[test]
+fn draft_history_proves_a_long_group_before_counting_visible_entries() {
+    use formola_core::{Context, Error, Segment, StorageRow};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut db = Workspace::create(&path, "History").unwrap();
+    let (mut history, mut input) = setup(&mut db);
+    history["action"] = json!("history");
+    input["composing"] = json!(false);
+    let mut op = String::new();
+    for i in 0..105 {
+        input["text"] = json!(format!("Update {i}"));
+        let view = db.edit_draft(&input).unwrap();
+        op = id();
+        let send = with(
+            &history,
+            &view["generation"],
+            json!({"action":"submit","field":"title","trigger":"blur","now":"42","op":op}),
+        );
+        let pending = db.edit_draft(&send).unwrap();
+        db.execute("issue.update", &pending["draft"]["pending"], &|| false)
+            .unwrap();
+        let confirmed = db
+            .edit_draft(&with(
+                &history,
+                &pending["generation"],
+                json!({"action":"acknowledge","op":op}),
+            ))
+            .unwrap();
+        input["generation"] = confirmed["generation"].clone();
+        input["base"] = confirmed["draft"]["base"].clone();
+    }
+    let before = db.generation().unwrap();
+    let view = db.edit_draft(&history).unwrap();
+    assert_eq!(db.generation().unwrap(), before);
+    let items = &view["history"]["items"];
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[0]["group"]["before"], "Original");
+    assert_eq!(items[0]["group"]["after"], "Update 104");
+    assert_eq!(view["history"]["truncated"], false);
+    let checkpoint = fs::read(
+        dir.path()
+            .join(format!(".drafts-{}", db.incarnation()))
+            .join(history["issue"].as_str().unwrap()),
+    )
+    .unwrap();
+    let state = db.state().unwrap();
+    let context = Context::local("", 0);
+    assert_eq!(
+        state
+            .draft_history(&context, &history, Some(&checkpoint))
+            .unwrap(),
+        view
+    );
+    let mut changes = Vec::new();
+    let mut events = std::collections::BTreeMap::new();
+    let mut rows = Vec::new();
+    for r in state.snapshot().unwrap() {
+        match r.kind.as_str() {
+            "history" => changes.push(r),
+            "event" => {
+                events.insert(r.id.clone(), r);
+            }
+            "issue" | "local" => rows.push(r),
+            _ => {}
+        }
+    }
+    let segment = Segment::read(rows).unwrap();
+    let row = |r: &StorageRow| StorageRow {
+        kind: r.kind.clone(),
+        id: r.id.clone(),
+        data: r.data.clone(),
+    };
+    let previous = |before: usize| Ok(changes[..before.min(changes.len())].last().map(row));
+    let missing = &changes[50];
+    let missing: Value = serde_json::from_slice(&missing.data).unwrap();
+    let raw = segment
+        .draft_history(&context, &history, Some(&checkpoint), previous, |tag| {
+            Ok(if tag == missing["op"] {
+                None
+            } else {
+                events.get(tag).map(row)
+            })
+        })
+        .unwrap();
+    assert_eq!(raw["history"]["items"].as_array().unwrap().len(), 100);
+    assert_eq!(raw["history"]["items"][0]["op"], op);
+    assert!(raw["history"]["items"][0].get("group").is_none());
+    assert_eq!(raw["history"]["truncated"], true);
+    assert_eq!(
+        segment
+            .draft_history(&context, &history, Some(&checkpoint), previous, |_| Err(
+                Error::storage_error()
+            ))
+            .unwrap_err()
+            .code(),
+        "storage"
+    );
+    assert_eq!(
+        segment
+            .draft_history(
+                &context,
+                &history,
+                Some(&checkpoint),
+                |_| Ok(Some(row(&changes[105]))),
+                |tag| Ok(events.get(tag).map(row))
+            )
+            .unwrap_err()
+            .code(),
+        "storage"
+    );
+}
+
+#[test]
+fn dispatch_from_recovery_preserves_unknown_identity_across_close_and_new_text() {
+    use formola_core::{IssueId, OperationId};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("resume.db");
+    let mut db = Workspace::create(&path, "Resume").unwrap();
+    let workspace = db.workspace().to_owned();
+    let (read, mut input) = setup(&mut db);
+    let target = IssueId::parse(read["issue"].as_str().unwrap()).unwrap();
+    input["composing"] = json!(false);
+    let first = db.edit_draft(&input).unwrap();
+    let op = OperationId::parse(&id()).unwrap();
+    let submitted=db.edit_draft(&with(&read,&first["generation"],json!({"action":"submit","op":op.as_str(),"field":"title","trigger":"close","now":"42"}))).unwrap();
+    let active = submitted["generation"].as_str().unwrap();
+    assert_eq!(
+        db.commit_pending(&target, active, &op, &|| true)
+            .unwrap_err()
+            .code(),
+        "cancelled"
+    );
+    assert_eq!(
+        db.commit_pending(
+            &target,
+            active,
+            &OperationId::parse(&id()).unwrap(),
+            &|| false
+        )
+        .unwrap_err()
+        .code(),
+        "stale"
+    );
+    assert_eq!(db.edit_draft(&read).unwrap(), submitted);
+    // A helper can end between the authority commit and private acknowledgment.
+    let receipt = db
+        .execute("issue.update", &submitted["draft"]["pending"], &|| false)
+        .unwrap();
+    let committed = db.generation().unwrap();
+    drop(db);
+    let mut db = Workspace::open(&path, &workspace).unwrap();
+    input["generation"] = json!(active);
+    input["text"] = json!("Later input");
+    let newer = db.edit_draft(&input).unwrap();
+    assert_eq!(
+        db.commit_pending(&target, active, &op, &|| false)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    let confirmed = db
+        .commit_pending(&target, newer["generation"].as_str().unwrap(), &op, &|| {
+            false
+        })
+        .unwrap();
+    assert_eq!(db.generation().unwrap(), committed);
+    assert_eq!(confirmed.receipt, receipt);
+    let view = confirmed.recovery.unwrap();
+    assert_eq!(view["draft"]["title"], "Later input");
+    assert_eq!(view["draft"]["base"], receipt["revision"]);
+    assert!(view["draft"]["pending"].is_null());
+    let op = OperationId::parse(&id()).unwrap();
+    let next=db.edit_draft(&with(&read,&view["generation"],json!({"action":"submit","op":op.as_str(),"field":"title","trigger":"close","now":"43"}))).unwrap();
+    let outcome = db
+        .commit_pending(&target, next["generation"].as_str().unwrap(), &op, &|| {
+            false
+        })
+        .unwrap();
+    assert_eq!(outcome.receipt["durability"], "local");
+    assert_eq!(outcome.recovery.unwrap()["draft"]["settled"], true);
+    assert_eq!(db.generation().unwrap(), committed + 1);
+}

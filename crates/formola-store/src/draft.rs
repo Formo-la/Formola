@@ -5,6 +5,8 @@ use formola_core::draft::{self, Evidence};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 
+const PREVIOUS_CHANGE: &str = "SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')=? AND id<? ORDER BY id DESC LIMIT 1";
+
 pub(super) fn directory(path: &Path, incarnation: &str) -> Result<PathBuf> {
     let directory = sql::parent(path).join(format!(".drafts-{incarnation}"));
     let mut builder = fs::DirBuilder::new();
@@ -74,7 +76,59 @@ fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
     transfer::flush_dir(path).map_err(|e| Error { unknown: true, ..e })
 }
 
+/// A confirmed local write and the independent outcome of acknowledging
+/// it in private recovery. An acknowledgment error cannot undo the write.
+/// Reread the checkpoint and reconcile by op before sending another edit.
+#[derive(Debug)]
+pub struct DraftCommit {
+    pub receipt: Value,
+    pub recovery: Result<Value>,
+}
+
+struct DraftScope {
+    owner: Value,
+    directory: PathBuf,
+    _lease: File,
+}
+
 impl Workspace {
+    /// Dispatch the exact stored command, including after a lost response.
+    /// The checked generation and operation must both match. A failure
+    /// leaves the submission pending, even on cancellation. Use a fresh
+    /// read and explicit rejection only after proving non-commit.
+    pub fn commit_pending(
+        &mut self,
+        issue: &formola_core::IssueId,
+        generation: &str,
+        op: &formola_core::OperationId,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<DraftCommit> {
+        check_cancel(cancel)?;
+        if !valid_id(generation) {
+            return Err(Error::invalid());
+        }
+        let scope = self.draft_scope()?;
+        let issue = issue.as_str();
+        let mut request =
+            json!({"v":1,"issue":issue,"incarnation":self.incarnation(),"action":"read"});
+        let view = self.locked_draft(&scope, issue, &request)?;
+        if view["generation"] != generation {
+            return Err(Error::stale());
+        }
+        let pending = &view["draft"]["pending"];
+        if pending["op"] != op.as_str() {
+            return Err(Error::stale());
+        }
+        // Keep the private lease across the authority transaction. Concurrent
+        // rejection or discard cannot invalidate this checked submission.
+        let receipt = self.execute("issue.update", pending, cancel)?;
+        request["action"] = json!("acknowledge");
+        request["op"] = json!(op.as_str());
+        request["generation"] = json!(generation);
+        let recovery = self.locked_draft(&scope, issue, &request);
+        Ok(DraftCommit { receipt, recovery })
+    }
+
     /// Trusted local host only. A successful call confirms only the private
     /// recovery state. Submit the returned pending command separately, then
     /// acknowledge the actual durable workspace receipt.
@@ -86,14 +140,28 @@ impl Workspace {
         if request["incarnation"] != self.incarnation() {
             return Err(Error::stale());
         }
+        let scope = self.draft_scope()?;
+        self.locked_draft(&scope, issue, request)
+    }
+
+    fn draft_scope(&self) -> Result<DraftScope> {
         let owner = self.read(|_, s| {
             Ok(
                 json!({"workspace":s.workspace(),"incarnation":s.incarnation(),
-                                           "person":s.person(),"device":s.device()}),
+                      "person":s.person(),"device":s.device()}),
             )
         })?;
         let directory = directory(&self.path, self.incarnation())?;
-        let _lock = sql::lease(&directory, true, ".lock")?;
+        let lease = sql::lease(&directory, true, ".lock")?;
+        Ok(DraftScope {
+            owner,
+            directory,
+            _lease: lease,
+        })
+    }
+
+    fn locked_draft(&mut self, scope: &DraftScope, issue: &str, request: &Value) -> Result<Value> {
+        let directory = &scope.directory;
         let path = directory.join(issue);
         let archive = directory.join(format!("group-{issue}"));
         let active = load(&path)?;
@@ -105,26 +173,63 @@ impl Workspace {
             active
         };
         if request["action"] == "history" {
-            return self.inspect_state(|state| {
-                Ok(state.draft_history(&Context::local("", 0), request, previous.as_deref())?)
-            });
+            let (result, name) = self.read(|db, h| {
+                let mut rows = pages::base(db)?;
+                if let Some(row) = pages::lookup(db, "issue", issue)? {
+                    rows.push(row);
+                }
+                let s = formola_core::Segment::read(rows).map_err(|_| Error::storage())?;
+                // The issue_history index supports seek and rewind. Read at
+                // most 101 visible entries plus their actual group proofs.
+                let mut stmt = db.prepare_cached(PREVIOUS_CHANGE)?;
+                let mut previous_row = |before: usize| -> Result<Option<formola_core::StorageRow>> {
+                    let mut cursor = stmt.query(params![issue, format!("{before:020}")])?;
+                    cursor.next()?.map(pages::record).transpose()
+                };
+                let failure = std::cell::Cell::new(None);
+                let failed = |error| {
+                    failure.set(Some(error));
+                    formola_core::Error::storage_error()
+                };
+                let result = s
+                    .draft_history(
+                        &Context::local("", 0),
+                        request,
+                        previous.as_deref(),
+                        |before| previous_row(before).map_err(failed),
+                        |op| pages::lookup(db, "event", op).map_err(failed),
+                    )
+                    .map_err(|e| failure.get().unwrap_or_else(|| Error::from(e)))?;
+                Ok((result, h.name().to_owned()))
+            })?;
+            self.name = name;
+            return Ok(result);
         }
-        let detail = if request["action"] == "input" && create {
-            self.query("issue.get", &json!({"issue":issue}), &|| false)?
-        } else {
-            Value::Null
-        };
-        // Serialize the absence check with concurrent workspace writers.
-        // Keep the reservation through the durable checkpoint replacement.
-        // The transaction never mutates authority or advances its floor.
+        // Serialize the first revision check and operation reconciliation
+        // with workspace writers through durable checkpoint replacement.
+        // The reservation never mutates authority or advances its floor.
+        let first = request["action"] == "input" && create;
         let op = request["op"].as_str().filter(|x| valid_id(x));
-        let reserved = if op.is_some() {
+        let mut detail = Value::Null;
+        let reserved = if first || op.is_some() {
             self.check_file()?;
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.identity.check(&tx)?;
-            pages::header(&tx)?;
+            let header = pages::header(&tx)?;
+            if first {
+                detail = pages::query(
+                    &tx,
+                    &header,
+                    &Context::local("", 0),
+                    "issue.get",
+                    &json!({"issue":issue}),
+                    &|| false,
+                    &self.seek,
+                )?;
+                self.name = header.name().to_owned();
+            }
             Some(tx)
         } else {
             None
@@ -138,7 +243,7 @@ impl Workspace {
             previous.as_deref(),
             &random(),
             Evidence {
-                owner: &owner,
+                owner: &scope.owner,
                 issue: &detail,
                 receipt: receipt.as_ref().map(|r| r.data.as_slice()),
             },
@@ -160,4 +265,33 @@ impl Workspace {
         }
         Ok(view)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn history_cursor_seeks_by_issue_and_absolute_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Workspace::create(&dir.path().join("scoped.db"), "Scoped").unwrap();
+    let mut explain = db
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {PREVIOUS_CHANGE}"))
+        .unwrap();
+    let plan = explain
+        .query_map(params![random(), "00000000000000010000"], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step.contains("SEARCH")
+            && step.contains("issue_history")
+            && step.contains("id<?")),
+        "{plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+        "{plan:?}"
+    );
 }

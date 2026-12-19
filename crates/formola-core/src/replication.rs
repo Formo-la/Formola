@@ -357,7 +357,7 @@ impl State {
             };
             self.history.push(History {
                 actor: e.actor.clone(),
-                changed: changed(c),
+                changed: changed(c).into_boxed_slice(),
                 issue: issue.cloned(),
                 kind: c.kind.clone(),
                 op: e.op.clone(),
@@ -771,7 +771,7 @@ impl State {
         incoming.settings.sequence = next;
         history.push(History {
             actor: self.person.clone(),
-            changed: vec!["checkpoint".into()],
+            changed: Box::new(["checkpoint".into()]),
             issue: None,
             kind: "workspace".into(),
             op: marker,

@@ -18,6 +18,7 @@
 mod continuity;
 mod database;
 mod draft;
+pub use draft::DraftCommit;
 mod grants;
 mod pages;
 mod sample;

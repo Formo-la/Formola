@@ -59,6 +59,9 @@ pub struct Issue {
     status: Status,
     title: String,
     key: String,
+    provisional: bool,
+    live: bool,
+    deleted: bool,
 }
 impl Issue {
     pub fn id(&self) -> &IssueId {
@@ -76,6 +79,18 @@ impl Issue {
     pub fn key(&self) -> &str {
         &self.key
     }
+    /// True if the displayed title, status or life has competing values.
+    /// Compare alternatives through local v2 before resolving a conflict.
+    pub fn provisional(&self) -> bool {
+        self.provisional
+    }
+    /// Live and deleted can both be true for a disputed deletion.
+    pub fn live(&self) -> bool {
+        self.live
+    }
+    pub fn deleted(&self) -> bool {
+        self.deleted
+    }
 }
 
 /// A typed issue lookup by immutable ID.
@@ -83,6 +98,10 @@ pub struct Query(IssueId);
 impl Query {
     pub fn issue(id: IssueId) -> Self {
         Self(id)
+    }
+    /// Address of the issue in the host's snapshot.
+    pub fn issue_id(&self) -> &IssueId {
+        &self.0
     }
     pub fn method(&self) -> &'static str {
         "issue.get"
@@ -140,24 +159,11 @@ impl Decision {
         &self.0
     }
 }
-impl Query {
-    fn project(&self, v: Value) -> Result<Issue> {
-        Ok(Issue {
-            id: self.0.clone(),
-            revision: Revision::parse(text(&v, "revision")?)?,
-            status: Status::parse(text(&v, "status")?)?,
-            title: text(&v, "title")?.to_owned(),
-            key: text(&v, "key")?.to_owned(),
-        })
-    }
-}
-
 impl Segment {
-    /// Typed lookup against the trusted host's checked dependency set.
-    /// Use the same snapshot and complete plan closure as for issue.get.
+    /// Typed lookup against a checked snapshot of the local metadata and
+    /// target issue. No plan, discussion, or history projection is requested.
     pub fn read_issue(&self, ctx: &Context, q: &Query) -> Result<Issue> {
-        // issue.get has no history cursor.
-        q.project(self.query(ctx, q.method(), &q.parameters(), 0)?)
+        self.0.read(ctx, q)
     }
 
     /// Consume one transaction's complete local dependency set. The host
@@ -180,7 +186,26 @@ impl Segment {
 impl State {
     /// Read the current projection after checking the supplied local binding.
     pub fn read(&self, ctx: &Context, q: &Query) -> Result<Issue> {
-        q.project(self.query(ctx, q.method(), &q.parameters())?)
+        self.authorize(ctx)?;
+        if ctx.source != "person" {
+            return Err(DENIED);
+        }
+        let row = self.issues.get(q.issue_id().as_str()).ok_or(ABSENT)?;
+        if row.id != q.issue_id().as_str() || row.sequence > self.head {
+            return Err(Error::storage_error());
+        }
+        // Use the same candidate projection as the v2 summary. No body,
+        // plan or JSON tree is needed for these five typed fields.
+        Ok(Issue {
+            id: q.issue_id().clone(),
+            revision: Revision::parse(&row.revision)?,
+            status: Status::parse(row.value("status").as_str().ok_or(INVALID)?)?,
+            title: row.value("title").as_str().ok_or(INVALID)?.to_owned(),
+            key: row.key.clone(),
+            provisional: ["title", "status", "life"].iter().any(|k| row.disputed(k)),
+            live: row.live(),
+            deleted: row.deleted(),
+        })
     }
     /// Apply atomically to this in-memory state. Errors leave it unchanged.
     pub fn decide(&mut self, ctx: &Context, command: &Command) -> Result<Decision> {

@@ -109,11 +109,7 @@ impl State {
                 }
             }
             result.text.push_str("\n## Recent changes\n");
-            let history = self
-                .history
-                .iter()
-                .rev()
-                .filter(|h| h.issue.as_ref() == Some(&r.id));
+            let history = self.recent_changes(&r.id);
             for (index, event) in history.enumerate() {
                 if index == usize::from(history_limit) {
                     result.history_truncated = true;

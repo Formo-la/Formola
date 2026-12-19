@@ -166,14 +166,43 @@ impl State {
                 && change.kind == "issue"
                 && change.id == issue,
         )?;
+        // A valid receipt and an independently well-formed event are
+        // insufficient if the two describe different commits. Bind the
+        // inverse to the local writer, the actual changed fields and their
+        // surviving postimages. Missing witnesses require explicit review.
+        if event.device != self.device
+            || after["sequence"] != record.sequence.to_string()
+            || after["key"] != record.key
+        {
+            return Err(CONFLICT);
+        }
+        let witnessed = |change: &Change, row: &Record| {
+            change.kind == "issue"
+                && change.id == row.id
+                && change.key == row.key
+                && change.values.iter().all(|(field, value)| {
+                    row.fields.get(field).and_then(|tags| tags.get(original)) == Some(value)
+                })
+        };
         let mut params = json!({"op":op, "issue":issue, "incarnation":self.incarnation, "expected":record.revision});
         let method = match event.method.as_str() {
             "issue.update" => {
-                if event.changes.len() != 1 || !record.live() || record.deleted() {
+                let fields = change
+                    .values
+                    .keys()
+                    .filter(|k| *k != "life")
+                    .collect::<Vec<_>>();
+                if event.changes.len() != 1
+                    || !record.live()
+                    || record.deleted()
+                    || !witnessed(change, record)
+                    || change.values.get("life") != Some(&json!("live"))
+                    || after["changed"] != json!(fields)
+                {
                     return Err(CONFLICT);
                 }
                 let mut patch = json!({});
-                for field in change.values.keys().filter(|k| *k != "life") {
+                for field in fields {
                     let witnesses = change.observed.get(field).ok_or(CONFLICT)?;
                     // A checkpoint or purge may have removed the preimage.
                     // Reversing a resolved conflict would invent a winner.
@@ -210,8 +239,11 @@ impl State {
                 let mut remaining = event
                     .changes
                     .iter()
-                    .map(|c| c.id.as_str())
-                    .collect::<BTreeSet<_>>();
+                    .map(|c| (c.id.as_str(), c))
+                    .collect::<BTreeMap<_, _>>();
+                if remaining.len() != event.changes.len() || after["changed"] != json!(["life"]) {
+                    return Err(CONFLICT);
+                }
                 // A new child, independently changed sibling, different
                 // cascade or intervening discussion needs a new review.
                 for (kind, row) in members {
@@ -221,12 +253,18 @@ impl State {
                         } else {
                             derive_id(&record.revision, &row.id)
                         };
-                        if !remaining.remove(row.id.as_str())
-                            || row.revision != expected
+                        let effect = remaining.remove(row.id.as_str()).ok_or(STALE)?;
+                        if row.revision != expected
                             || row.disputed("life")
                             || row.sequence != record.sequence
                         {
                             return Err(STALE);
+                        }
+                        if effect.values.len() != 1
+                            || !effect.values.contains_key("life")
+                            || !witnessed(effect, row)
+                        {
+                            return Err(CONFLICT);
                         }
                     } else if row.sequence > record.sequence {
                         return Err(STALE);

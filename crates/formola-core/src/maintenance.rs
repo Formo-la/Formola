@@ -217,7 +217,7 @@ impl State {
             if let Some(status) = &h.status {
                 check(
                     kind == "issue"
-                        && h.changed == ["status"]
+                        && h.changed.as_ref() == ["status"]
                         && (status == "todo" || status == "done"),
                 )?;
             }

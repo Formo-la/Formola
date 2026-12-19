@@ -656,13 +656,7 @@ impl State {
             "issue.history" => {
                 closed(p, "issue key limit cursor")?;
                 let r = self.issue_ref(p)?;
-                let changes = self
-                    .history
-                    .iter()
-                    .rev()
-                    .filter(|h| h.issue.as_ref() == Some(&r.id))
-                    .take(100)
-                    .collect::<Vec<_>>();
+                let changes = self.recent_changes(&r.id).take(100).collect::<Vec<_>>();
                 self.page(method, p, changes.len(), |i| json!(changes[i]))?
             }
             "comment.list" => self.discussion(p)?,
@@ -784,7 +778,53 @@ struct Ordered {
     counts: [usize; 6],
 }
 #[derive(Default)]
-pub(super) struct ListMemo(std::sync::Mutex<Option<Ordered>>);
+pub(super) struct ListMemo(
+    std::sync::Mutex<Option<Ordered>>,
+    std::sync::Mutex<Timeline>,
+);
+
+// History is append-only in a live State. Store positions, never the
+// projected rows or text. The index starts empty on clone or hydration.
+// Checked host windows of at most 101 rows need no additional index.
+#[derive(Default)]
+struct Timeline {
+    indexed: usize,
+    positions: BTreeMap<uuid::Uuid, Vec<usize>>,
+}
+
+impl State {
+    pub(super) fn previous_change(&self, issue: &str, before: usize) -> Option<usize> {
+        let end = before.min(self.history.len());
+        if self.history.len() > 101
+            && let Ok(id) = uuid::Uuid::parse_str(issue)
+            && let Ok(mut timeline) = self.list_memo.1.lock()
+        {
+            for (i, h) in self.history.iter().enumerate().skip(timeline.indexed) {
+                if let Some(id) = h.issue.as_ref().and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                    timeline.positions.entry(id).or_default().push(i);
+                }
+            }
+            timeline.indexed = self.history.len();
+            let indices = timeline.positions.get(&id)?;
+            let i = indices.partition_point(|n| *n < end).checked_sub(1)?;
+            return Some(indices[i]);
+        }
+        self.history[..end]
+            .iter()
+            .rposition(|h| h.issue.as_deref() == Some(issue))
+    }
+
+    pub(super) fn recent_changes<'a>(
+        &'a self,
+        issue: &'a str,
+    ) -> impl Iterator<Item = &'a History> {
+        let mut before = self.history.len();
+        std::iter::from_fn(move || {
+            before = self.previous_change(issue, before)?;
+            Some(&self.history[before])
+        })
+    }
+}
 impl Clone for ListMemo {
     fn clone(&self) -> Self {
         Self::default()

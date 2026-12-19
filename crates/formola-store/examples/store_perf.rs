@@ -10,9 +10,10 @@ use std::time::Instant;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn reference(i: u32, slot: u8) -> String {
-    format!("00000041-0000-4000-800{slot}-{i:012x}")
-}
+#[path = "support/seed.rs"]
+mod seed;
+use seed::reference;
+
 fn size(path: &Path, extension: &str) -> u64 {
     let mut name = path.as_os_str().to_owned();
     name.push(extension);
@@ -76,22 +77,7 @@ fn main() -> Result<()> {
     let started = Instant::now();
     let mut max_wal = 0;
     for i in 1..=count {
-        let issue = reference(i, 0);
-        let title = format!("{:_<64}", format!("Synthetic issue 41/{i}"));
-        let body = format!(
-            "{:_<512}",
-            if i % 100 == 0 { "needle41" } else { "content" }
-        );
-        let label = |j: u32| format!("label-{:02}", (i + 41 + j) % 20);
-        let fields = json!({"title":title,"body":"a".repeat(512),"labels":[label(0)]});
-        let edits = [
-            json!({"body":body}),
-            if i % 5 == 0 {
-                json!({"status":"done"})
-            } else {
-                json!({"labels":[label(1)]})
-            },
-        ];
+        let (issue, fields, edits) = seed::issue(i);
         // Hash the deterministic fixture only. Workspace identity, timestamps
         // and platform-generated revisions vary between independent runs.
         hash.update(serde_json::to_vec(&json!([issue, fields, edits]))?);

@@ -667,6 +667,38 @@ pub(super) fn purge(db: &Connection, now: u64) -> Result<usize> {
 }
 
 impl Workspace {
+    /// Read an immutable issue projection in one checked snapshot. This
+    /// handle opens no service. Use a separate handle for another thread.
+    pub fn read_issue(
+        &mut self,
+        query: &formola_core::Query,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<formola_core::Issue> {
+        check_cancel(cancel)?;
+        let (issue, name) = self.read(|db, header| {
+            let mut rows = base(db)?;
+            if let Some(row) = lookup(db, "issue", query.issue_id().as_str())? {
+                rows.push(row);
+            }
+            let issue = decode(rows)?.read_issue(&Context::local("", 0), query)?;
+            Ok((issue, header.name().to_owned()))
+        })?;
+        self.name = name;
+        check_cancel(cancel)?;
+        Ok(issue)
+    }
+
+    /// Commit a typed local decision with the ordinary durability, replay
+    /// and cancellation rules. Save the command before calling this method.
+    /// For unknown outcomes reconcile by operation ID or retry it unchanged.
+    pub fn execute_command(
+        &mut self,
+        command: &formola_core::Command,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Value> {
+        self.execute(command.method(), command.parameters(), cancel)
+    }
+
     /// Return text for local review. The host does not touch the clipboard.
     pub fn copy_preview(&self, request: &Value) -> Result<Value> {
         use formola_core::{IssueId, Revision, preview::CopyMode};

@@ -366,6 +366,15 @@ fn replay_conflicts_partial_resolution_and_replay_protection() {
     assert_eq!(left["priority"], "high");
     assert_eq!(left["due"], "2027-01-01");
     assert_eq!(left["conflicts"], json!(["title"]));
+    let q = formola_core::Query::issue(formola_core::IssueId::parse(&id(10)).unwrap());
+    let narrow = a.read(&ctx(0), &q).unwrap();
+    assert_eq!(narrow.title(), left["title"]);
+    assert_eq!(narrow.revision().as_str(), left["revision"]);
+    assert!(narrow.provisional() && narrow.live() && !narrow.deleted());
+    assert_eq!(
+        a.read(&Context::delegated("", 0), &q).err().unwrap().code(),
+        "denied"
+    );
     let alt = query(
         &a,
         "issue.alternatives",
@@ -441,6 +450,9 @@ fn concurrent_edit_survives_delete_and_expiry_deferred() {
     assert_eq!(recovery["eligibleAfter"], Value::Null);
     assert_eq!(r["life"], "live");
     assert_eq!(r["conflicts"], json!(["life"]));
+    let q = formola_core::Query::issue(formola_core::IssueId::parse(&id(10)).unwrap());
+    let narrow = a.read(&ctx(0), &q).unwrap();
+    assert!(narrow.provisional() && narrow.live() && narrow.deleted());
     assert!(a.purge(u64::MAX).is_err());
     assert!(b.purge_checkpoint(&[id(250)]).is_err());
     assert_eq!(a.purge_checkpoint(&[id(250)]).unwrap(), 0);
@@ -1805,4 +1817,69 @@ fn staged_archive_matches_portable_contract_and_rejects_partial_transfers() {
     let first = lines().next().unwrap();
     duplicate.line(first).unwrap();
     assert!(duplicate.line(first).is_err());
+}
+
+#[test]
+fn indexed_history_follows_appends_and_hydration_without_copying_old_positions() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    create(&mut s, 11);
+    for i in 0..130 {
+        update(
+            &mut s,
+            10,
+            500 + i,
+            json!({"title":format!("Revision {i}")}),
+        )
+        .unwrap();
+    }
+    let recent =
+        |state: &State, n| query(state, "issue.history", json!({"issue":id(n),"limit":100}));
+    let history = recent(&s, 10);
+    assert_eq!(history["items"].as_array().unwrap().len(), 100);
+    assert_eq!(history["items"][0]["op"], id(629));
+    assert_eq!(history["items"][99]["op"], id(530));
+    let copy = s.clone();
+    let bytes = serde_json::to_vec(&s).unwrap();
+    update(&mut s, 11, 630, json!({"body":"Appended"})).unwrap();
+    assert_eq!(recent(&s, 11)["items"][0]["op"], id(630));
+    assert_eq!(recent(&s, 10), history);
+    let rebuilt: State = serde_json::from_slice(&bytes).unwrap();
+    for old in [copy, rebuilt] {
+        assert_eq!(recent(&old, 11)["items"].as_array().unwrap().len(), 1);
+        assert_eq!(recent(&old, 10), history);
+        assert_eq!(serde_json::to_vec(&old).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn conditional_inverse_rejects_swapped_device_or_postimage() {
+    let mut s = fresh();
+    create(&mut s, 10);
+    update(&mut s, 10, 201, json!({"title":"Local"})).unwrap();
+    let request = json!({"incarnation":s.incarnation(),"items":[{"issue":id(10),"original":id(201),"op":id(501)}]});
+    for mode in ["device", "postimage", "sequence", "baseline"] {
+        let mut rows = s.snapshot().unwrap();
+        for r in rows.iter_mut().filter(|r| r.id == id(201)) {
+            let mut v: Value = serde_json::from_slice(&r.data).unwrap();
+            match (mode, r.kind.as_str()) {
+                ("device", "event") => v["device"] = json!(id(33)),
+                ("postimage", "event") => v["changes"][0]["values"]["title"] = json!("Different"),
+                ("sequence", "receipt") => v["value"]["sequence"] = json!("5"),
+                _ => continue,
+            }
+            r.data = serde_json::to_vec(&v).unwrap();
+        }
+        let projected = formola_core::Segment::read(rows)
+            .unwrap()
+            .prepare_undo(&ctx(0), &request)
+            .unwrap();
+        let result = &projected["items"][0];
+        if mode == "baseline" {
+            assert_eq!(result["command"]["params"]["patch"]["title"], "Issue 10");
+        } else {
+            assert_eq!(result["error"], "conflict");
+            assert!(result.get("command").is_none());
+        }
+    }
 }

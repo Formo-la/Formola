@@ -101,7 +101,7 @@ impl State {
             version: 2,
             method: method.into(),
             ordinal: None,
-            changes: vec![],
+            changes: Box::default(),
         };
         let changes = match method {
             "issue.create" => vec![self.creation(p, &mut event)?],
@@ -132,7 +132,7 @@ impl State {
                 }
             }
         };
-        event.changes = changes;
+        event.changes = changes.into_boxed_slice();
         let receipt = self.reduce(ctx, event)?;
         self.receipts.insert(
             op.into(),

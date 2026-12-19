@@ -148,7 +148,7 @@ impl Receipt {
 #[serde(deny_unknown_fields)]
 struct History {
     actor: String,
-    changed: Vec<String>,
+    changed: Box<[String]>,
     issue: Option<String>,
     kind: String,
     op: String,
@@ -180,7 +180,7 @@ pub struct DomainEvent {
     version: u8,
     method: String,
     ordinal: Option<u64>,
-    changes: Vec<Change>,
+    changes: Box<[Change]>,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -191,7 +191,7 @@ struct Change {
     issue: String,
     reply_to: Option<String>,
     values: Flat<Value>,
-    observed: Flat<Vec<String>>,
+    observed: Flat<Box<[String]>>,
 }
 
 pub mod draft;
