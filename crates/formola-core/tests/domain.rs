@@ -703,6 +703,34 @@ fn bounded_search_continuation_and_mixed_language_limits() {
     assert_eq!(issue(&s, 110)["body"].as_str().unwrap().len(), 8192);
 }
 #[test]
+fn metadata_matches_legacy_local_and_shared_bytes() {
+    use sha2::{Digest, Sha256};
+    let local = fresh();
+    let mut shared = State::import_jsonl(
+        &local.export_jsonl().unwrap(),
+        &id(20),
+        &id(21),
+        &id(22),
+        &id(23),
+        "0123456789AB",
+    )
+    .unwrap();
+    shared.bind(&id(21), &id(22), "Me", 0).unwrap();
+    let mut digest = Sha256::new();
+    for state in [local, shared] {
+        let header = state.delta().unwrap().remove(0);
+        assert_eq!(header.kind, "local");
+        assert_eq!(header.id, "0");
+        digest.update(header.data);
+    }
+    // Consecutive local rows from af33b6b, including an inert policy.
+    assert_eq!(
+        hex::encode(digest.finalize()),
+        "ca279fb052161f9fc847124a073290a2eb21904dcef25d2352e988e8a3249a31"
+    );
+}
+
+#[test]
 fn both_import_paths_reject_reusing_the_source_workspace_as_a_fresh_identity() {
     let bytes = fresh().export_jsonl().unwrap();
     let suffix = "0123456789AB";

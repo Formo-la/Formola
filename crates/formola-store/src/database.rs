@@ -402,14 +402,14 @@ impl Identity {
     }
 }
 
-pub(super) fn checksum(kind: &str, id: &str, bytes: &[u8]) -> Vec<u8> {
+pub(super) fn checksum(kind: &str, id: &str, bytes: &[u8]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(kind.as_bytes());
     hash.update([0]);
     hash.update(id.as_bytes());
     hash.update([0]);
     hash.update(bytes);
-    hash.finalize().to_vec()
+    hash.finalize().into()
 }
 
 pub(crate) fn load(db: &Connection) -> Result<State> {

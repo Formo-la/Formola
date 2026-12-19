@@ -34,9 +34,25 @@ impl StorageRow {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Local {
+// A mutation always writes this row. Keep the legacy field order and
+// defaults in one place. Serialize by reference, decode into owned fields.
+macro_rules! local_fields {
+    ($( $(#[$meta:meta])* $name:ident : $ty:ty, )*) => {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Local { $( $(#[$meta])* $name: $ty, )* }
+
+        impl State {
+            fn metadata(&self) -> Result<StorageRow> {
+                #[derive(Serialize)]
+                struct HeaderRef<'a> { $( $name: &'a $ty, )* }
+                let row = HeaderRef { $( $name: &self.$name, )* };
+                StorageRow::encoded("local", "0", Some(&row))
+            }
+        }
+    };
+}
+local_fields! {
     workspace: String,
     name: String,
     person: String,
@@ -97,27 +113,6 @@ impl State {
                 .map(|v| v.as_str().ok_or(INVALID))
                 .collect::<Result<_>>()?,
         })
-    }
-
-    fn metadata(&self) -> Result<StorageRow> {
-        let local = Local {
-            workspace: self.workspace.clone(),
-            name: self.name.clone(),
-            person: self.person.clone(),
-            device: self.device.clone(),
-            incarnation: self.incarnation.clone(),
-            prefix: self.prefix.clone(),
-            issued: self.issued,
-            head: self.head,
-            sample: self.sample,
-            settings: self.settings.clone(),
-            bindings: self.bindings.clone(),
-            owner: self.owner.clone(),
-            shared: self.shared,
-            ordinals: self.ordinals.clone(),
-            imported_policies: self.imported_policies.clone(),
-        };
-        StorageRow::encoded("local", "0", Some(&local))
     }
 
     /// Capture a consistent state. Keep rows with their original metadata.

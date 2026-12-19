@@ -361,7 +361,7 @@ impl Workspace {
             return Err(Error::invalid());
         }
         check_cancel(cancel)?;
-        let c = Context::local(&random(), clock()?);
+        let c = Context::local("", 0);
         let (mut value, name) = self.read(|db, h| {
             if let Some(required) = generation
                 && view::generation(db)? != required
@@ -453,7 +453,6 @@ impl Workspace {
             Source::Grant(g) if g.command => Context::command(&revision, now),
             Source::Grant(_) => Context::delegated(&revision, now),
         };
-        sql::consistent(&tx)?;
         // Approval may predate enrollment. Check permission and debit in the
         // *same* immediate transaction as the effect, including for proposals
         // which become ordinary person edits only on a separate human review.
@@ -474,6 +473,8 @@ impl Workspace {
                 None
             }
         } else {
+            // Mediated requests already checked this in pages::header.
+            sql::consistent(&tx)?;
             None
         };
         let command = delegated.as_ref().map_or(p, |(_, _, args)| args);

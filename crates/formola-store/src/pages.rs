@@ -17,7 +17,7 @@ pub(super) fn record(row: &rusqlite::Row<'_>) -> Result<StorageRow> {
         id: row.get(1)?,
         data: row.get(2)?,
     };
-    if row.get::<_, Vec<u8>>(3)? != sql::checksum(&r.kind, &r.id, &r.data) {
+    if row.get_ref(3)?.as_blob().ok() != Some(sql::checksum(&r.kind, &r.id, &r.data).as_slice()) {
         return Err(Error::storage());
     }
     Ok(r)
@@ -558,12 +558,17 @@ pub(super) fn query(
     cancel: &dyn Fn() -> bool,
     hint: &Hint,
 ) -> Result<Value> {
+    // The caller already verified this header within the same snapshot.
+    // These methods either need no other rows or select their own closure.
+    match method {
+        "issue.list" | "issue.count" => return list(db, h, c, method, p, cancel, hint),
+        "workspace.status" => return Ok(h.query(c, method, p, history_len(db)?)?),
+        "workspace.settings" => return Ok(h.query(c, method, p, 0)?),
+        _ => {}
+    }
     let mut rows = base(db)?;
     let mut len = 0;
     match method {
-        "issue.list" | "issue.count" => return list(db, h, c, method, p, cancel, hint),
-        "workspace.status" => len = history_len(db)?,
-        "workspace.settings" => {}
         "people.list" | "person.alternatives" => people(db, &mut rows)?,
         "operation.get" => {
             if let Some(id) = p["op"].as_str()
@@ -843,6 +848,39 @@ fn history(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, limit: u8) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_queries_reuse_the_verified_row_and_reject_damage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Workspace::create(&dir.path().join("header.db"), "Core").unwrap();
+        let reads = [
+            "workspace.status",
+            "workspace.settings",
+            "issue.count",
+            "issue.list",
+        ]
+        .map(|method| {
+            RECORD_READS.set(0);
+            db.query(method, &json!({}), &|| false).unwrap();
+            RECORD_READS.get()
+        });
+        assert_eq!(reads, [1; 4]);
+        db.conn
+            .execute(
+                "UPDATE records SET checksum=zeroblob(32) WHERE kind='local'",
+                [],
+            )
+            .unwrap();
+        // Isolate the row check from the independent consistency marker.
+        sql::clean(&db.conn).unwrap();
+        assert_eq!(
+            db.query("issue.count", &json!({}), &|| false)
+                .unwrap_err()
+                .code(),
+            "storage"
+        );
+        assert!(db.suspect.get());
+    }
 
     #[test]
     fn undo_reads_only_the_target_and_verified_operation_dependencies() {
