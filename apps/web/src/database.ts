@@ -392,6 +392,7 @@ export type Job<A> = {
   remove?: { incarnation: string; head: string };
   browse?: boolean;
   packet?: Uint8Array;
+  review?: "copy" | "undo";
   until: number;
   cache: Projection;
   create?: { incarnation: string; engine: Engine };
@@ -623,14 +624,17 @@ export function execute<A>(job: Job<A>) {
             );
             return;
           }
-          const encoded = wasm(() => index.prepare(loading, packet));
+          const encoded = wasm(() =>
+            job.review ? index.review(loading, job.review, packet) : index.prepare(loading, packet),
+          );
           if (encoded === undefined) {
             loading.free();
             batch = undefined;
             load(!!browse, false);
             return;
           }
-          const keys: [string, string][] = JSON.parse(encoded);
+          let keys: [string, string][] = JSON.parse(encoded);
+          let follow = job.review === "undo";
           const len = changes();
           const finish = () => {
             batch = undefined;
@@ -669,7 +673,19 @@ export function execute<A>(job: Job<A>) {
                 if (--pending === 0) group();
               });
             }
-            if (!pending) finish();
+            if (pending) return;
+            if (!follow) return finish();
+            follow = false;
+            const more = wasm(() => index.witnesses(loading));
+            if (more === undefined) {
+              loading.free();
+              batch = undefined;
+              load(false, false);
+              return;
+            }
+            keys = JSON.parse(more);
+            next = 0;
+            group();
           };
           group();
         };

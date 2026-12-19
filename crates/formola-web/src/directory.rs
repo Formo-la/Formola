@@ -8,6 +8,79 @@ use std::{
     rc::Rc,
 };
 
+mod review;
+pub(super) use review::Review;
+
+fn header(local: &Batch) -> Result<Segment> {
+    let row = local
+        .rows
+        .iter()
+        .find(|row| row.kind == "local")
+        .ok_or("storage")?;
+    Segment::read(vec![StorageRow {
+        kind: row.kind.clone(),
+        id: row.id.clone(),
+        data: row.data.clone(),
+    }])
+    .map_err(|_| String::from("storage"))
+}
+
+impl Directory {
+    fn scope<'a>(&'a self, id: &'a str, restore: bool, descendants: bool) -> BTreeSet<&'a str> {
+        let mut scope = BTreeSet::from([id]);
+        if restore {
+            if let Some(group) = self.items.get(id).and_then(|r| r.group.as_ref()) {
+                scope.extend(
+                    self.items
+                        .iter()
+                        .filter(|(_, r)| r.group.as_ref() == Some(group))
+                        .map(|(k, _)| k.as_str()),
+                );
+            }
+        } else if descendants {
+            let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+            for (child, item) in &self.items {
+                if let Some(parent) = item.parent.as_deref() {
+                    children.entry(parent).or_default().push(child)
+                }
+            }
+            let mut queue = vec![id];
+            while let Some(parent) = queue.pop() {
+                for child in children.remove(parent).unwrap_or_default() {
+                    if scope.insert(child) {
+                        queue.push(child)
+                    }
+                }
+            }
+        }
+
+        scope
+    }
+    fn paths<'a>(&'a self, keys: &mut BTreeSet<(&'static str, &'a str)>, mut issues: Vec<&'a str>) {
+        while let Some(id) = issues.pop() {
+            if keys.insert(("issue", id))
+                && let Some(item) = self.items.get(id)
+            {
+                issues.extend(item.parent.as_deref());
+            }
+        }
+    }
+    fn stage(&mut self, plan: Plan, encoded: Option<String>) -> Result<Option<String>> {
+        if encoded.is_some() {
+            self.pending = Some(plan);
+        }
+        Ok(encoded)
+    }
+    fn encode(keys: &BTreeSet<(&str, &str)>) -> Result<Option<String>> {
+        if keys.len() > 1024 {
+            return Ok(None);
+        }
+        let encoded = serde_json::to_string(keys).map_err(|_| "storage")?;
+
+        Ok(Some(encoded))
+    }
+}
+
 const SHARDS: usize = 64;
 type DigestBytes = [u8; 32];
 // Only the private derived cache uses positional fields. Keep semantic
@@ -210,7 +283,7 @@ impl Directory {
                         && let Some(item) = self.items.get_mut(id)
                     {
                         self.dirty[shard(id)] = true;
-                        if item.history.len() == 100 {
+                        if item.history.len() == 101 {
                             item.history.remove(0);
                         }
                         item.history.push((end, (pos - first) as u8));
@@ -253,11 +326,7 @@ impl Directory {
         let p = &r.params;
         let mut plan = Plan {
             request: bytes.to_owned(),
-            window: None,
-            count: None,
-            delta: Default::default(),
-            history: None,
-            detail: Vec::new(),
+            ..Default::default()
         };
         let mut keys = BTreeSet::new();
         let mut issues = Vec::new();
@@ -268,22 +337,9 @@ impl Directory {
             keys.insert(("receipt", op));
             keys.insert(("event", op));
         }
-        let header = || {
-            let row = local
-                .rows
-                .iter()
-                .find(|row| row.kind == "local")
-                .ok_or("storage")?;
-            Segment::read(vec![StorageRow {
-                kind: row.kind.clone(),
-                id: row.id.clone(),
-                data: row.data.clone(),
-            }])
-            .map_err(|_| "storage")
-        };
         match m {
             "issue.list" | "issue.count" => {
-                let q = header()?
+                let q = header(local)?
                     .selection(&Context::local("", 0), m, p)
                     .map_err(code)?;
                 let window = self.window(q, m, p, &mut plan)?;
@@ -347,32 +403,7 @@ impl Directory {
                     ) {
                         let restore = m == "issue.restore"
                             || (m == "issue.deletePreview" && p["action"] == "restore");
-                        let mut scope = BTreeSet::from([id]);
-                        if restore {
-                            if let Some(group) = self.items.get(id).and_then(|r| r.group.as_ref()) {
-                                scope.extend(
-                                    self.items
-                                        .iter()
-                                        .filter(|(_, r)| r.group.as_ref() == Some(group))
-                                        .map(|(k, _)| k.as_str()),
-                                );
-                            }
-                        } else if m != "comment.list" {
-                            let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-                            for (child, item) in &self.items {
-                                if let Some(parent) = item.parent.as_deref() {
-                                    children.entry(parent).or_default().push(child)
-                                }
-                            }
-                            let mut queue = vec![id];
-                            while let Some(parent) = queue.pop() {
-                                for child in children.remove(parent).unwrap_or_default() {
-                                    if scope.insert(child) {
-                                        queue.push(child)
-                                    }
-                                }
-                            }
-                        }
+                        let scope = self.scope(id, restore, m != "comment.list");
                         for member in scope {
                             issues.push(member);
                             if let Some(item) = self.items.get(member) {
@@ -397,7 +428,7 @@ impl Directory {
             | "person.alternatives"
             | "person.update" => {}
             "changes.list" => {
-                plan.history = Some(header()?.page(m, p).map_err(code)?);
+                plan.history = Some(header(local)?.page(m, p).map_err(code)?);
             }
             "issue.create" | "issue.update" | "issue.resolve" | "plan.move" | "comment.create"
             | "comment.update" | "comment.delete" | "comment.restore" | "comment.react" => {
@@ -439,19 +470,9 @@ impl Directory {
             }
             _ => return Ok(None),
         }
-        while let Some(id) = issues.pop() {
-            if keys.insert(("issue", id))
-                && let Some(item) = self.items.get(id)
-            {
-                issues.extend(item.parent.as_deref());
-            }
-        }
-        if keys.len() > 1024 {
-            return Ok(None);
-        }
-        let encoded = serde_json::to_string(&keys).map_err(|_| "storage")?;
-        self.pending = Some(plan);
-        Ok(Some(encoded))
+        self.paths(&mut keys, issues);
+        let encoded = Self::encode(&keys)?;
+        self.stage(plan, encoded)
     }
 
     pub fn required(&self, id: &str) -> bool {
@@ -689,7 +710,9 @@ struct Count {
     last: String,
 }
 
+#[derive(Default)]
 pub(super) struct Plan {
+    pub review: Option<Review>,
     pub request: Vec<u8>,
     window: Option<Window>,
     count: Option<Count>,

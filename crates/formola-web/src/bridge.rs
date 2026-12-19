@@ -1,6 +1,7 @@
 //! Explicit trusted-host previews. These return reviewable text and commands.
 //! No clipboard, network, automatic action or durable receipt.
 use super::*;
+use crate::directory::Review;
 use formola_core::{IssueId, Revision, preview::CopyMode};
 
 #[wasm_bindgen]
@@ -33,16 +34,14 @@ impl Engine {
             },
             _ => return Err("invalid".into()),
         };
-        let preview = self
-            .complete()?
-            .copy_preview(
-                &Context::local("", 0),
-                &IssueId::parse(issue).map_err(code)?,
-                &Revision::parse(expected).map_err(code)?,
-                sequence,
-                mode,
-            )
-            .map_err(code)?;
+        let ctx = Context::local("", 0);
+        let id = IssueId::parse(issue).map_err(code)?;
+        let rev = Revision::parse(expected).map_err(code)?;
+        let preview=match &self.0{
+            View::Complete(s)=>s.copy_preview(&ctx,&id,&rev,sequence,mode),
+            View::Browse(s,_,Some(p)) if matches!(&p.review,Some(Review::Copy(target,history)) if target==issue && (*history || history_limit.is_none()))=>s.copy_preview(&ctx,&id,&rev,sequence,mode),
+            _=>return Err("read_only".into()),
+        }.map_err(code)?;
         Ok(
             json!({"text":preview.text, "provisional":preview.provisional,
             "historyTruncated":preview.history_truncated})
@@ -54,10 +53,12 @@ impl Engine {
     /// command independently under its original conditional parameters.
     pub fn prepare_undo(&self, request: &[u8]) -> Result<String> {
         let value = protocol::decode(request).map_err(|e| e.code())?;
-        let result = self
-            .complete()?
-            .prepare_undo(&Context::local("", 0), &value)
-            .map_err(code)?;
+        let ctx = Context::local("", 0);
+        let result=match &self.0{
+            View::Complete(s)=>s.prepare_undo(&ctx,&value),
+            View::Browse(s,_,Some(p)) if matches!(&p.review,Some(Review::Undo(original)) if original==request)=>s.prepare_undo(&ctx,&value),
+            _=>return Err("read_only".into()),
+        }.map_err(code)?;
         Ok(result.to_string())
     }
 }

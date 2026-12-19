@@ -74,6 +74,10 @@ const copyResult = Schema.Struct({
   provisional: Schema.Boolean,
   historyTruncated: Schema.Boolean,
 });
+const undoRequest = Schema.Struct({
+  incarnation: uuid,
+  items: Schema.Array(Schema.Struct({ issue: uuid, original: uuid, op: uuid })),
+});
 const undoResult = Schema.Struct({
   items: Schema.Array(
     Schema.Struct({
@@ -81,7 +85,10 @@ const undoResult = Schema.Struct({
       original: uuid,
       op: uuid,
       command: Schema.optionalKey(
-        Schema.Struct({ method: Schema.String, params: Schema.JsonObject }),
+        Schema.Struct({
+          method: Schema.Literals(["issue.update", "issue.delete", "issue.restore"]),
+          params: Schema.JsonObject,
+        }),
       ),
       error: Schema.optionalKey(Schema.String),
     }),
@@ -315,14 +322,20 @@ const client = (): DeviceClient => {
       return { ok: false, error: { ...installed.error, recovery: "check_registry" } };
     return installed;
   };
-  function inspect(workspace: string, decide: (engine: Engine) => string) {
+  function inspect(
+    workspace: string,
+    review: "copy" | "undo",
+    packet: Uint8Array,
+    decide: (engine: Engine) => string,
+  ) {
     return Effect.gen(function* () {
       yield* strict(uuid, workspace);
       return yield* execute({
         workspace,
         token: undefined,
         cache,
-        verify: true,
+        review,
+        packet,
         until: performance.now() + 30_000,
         decide,
       });
@@ -353,8 +366,11 @@ const client = (): DeviceClient => {
       invoke(
         Effect.gen(function* () {
           const q = yield* strict(copyInput, input);
-          const raw = yield* inspect(workspace, (engine) =>
-            engine.copy_preview(q.issue, q.expected, q.viewSequence, q.historyLimit),
+          const raw = yield* inspect(
+            workspace,
+            "copy",
+            new TextEncoder().encode(JSON.stringify(q)),
+            (engine) => engine.copy_preview(q.issue, q.expected, q.viewSequence, q.historyLimit),
           );
           return yield* strict(copyResult, JSON.parse(raw));
         }),
@@ -366,8 +382,39 @@ const client = (): DeviceClient => {
           if (!(input instanceof Uint8Array) || input.length >= 256 * 1024)
             return yield* failure("invalid");
           const bytes = new Uint8Array(input);
-          const raw = yield* inspect(workspace, (engine) => engine.prepare_undo(bytes));
-          return yield* strict(undoResult, JSON.parse(raw));
+          const raw = yield* inspect(workspace, "undo", bytes, (engine) =>
+            engine.prepare_undo(bytes),
+          );
+          // Rust first enforces the closed grammar, byte bounds and unique keys.
+          // Correlate each proposed command with the reviewed operation.
+          const request = yield* strict(
+            undoRequest,
+            JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
+          );
+          const result = yield* strict(undoResult, JSON.parse(raw));
+          if (result.items.length !== request.items.length) return yield* failure("internal");
+          for (const [index, item] of result.items.entries()) {
+            const target = request.items[index];
+            if (
+              !target ||
+              item.issue !== target.issue ||
+              item.original !== target.original ||
+              item.op !== target.op ||
+              (item.command === undefined) === (item.error === undefined)
+            )
+              return yield* failure("internal");
+            if (item.command) {
+              const p = item.command.params;
+              if (
+                p.issue !== target.issue ||
+                p.op !== target.op ||
+                p.incarnation !== request.incarnation ||
+                !Schema.is(uuid)(p.expected)
+              )
+                return yield* failure("internal");
+            }
+          }
+          return result;
         }),
         signal,
       ),
