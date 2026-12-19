@@ -890,6 +890,38 @@ fn concurrent_publication_does_not_invalidate_a_pinned_wal_read() {
     );
 }
 
+// Check the SQLite linked by the application workspace. Downstream hosts
+// choose their own compatible SQLite build when embedding the store.
+
+#[test]
+fn bundled_sqlite_options() -> rusqlite::Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    let enabled = |name: &str| {
+        db.query_row("SELECT sqlite_compileoption_used(?1)", [name], |row| {
+            row.get::<_, bool>(0)
+        })
+    };
+    for name in [
+        "DEFAULT_FOREIGN_KEYS",
+        "ENABLE_API_ARMOR",
+        "ENABLE_DBSTAT_VTAB",
+        "ENABLE_STAT4",
+        "THREADSAFE=1",
+    ] {
+        assert!(enabled(name)?, "Missing bundled option {name}");
+    }
+    for name in [
+        "ENABLE_FTS3",
+        "ENABLE_FTS3_PARENTHESIS",
+        "ENABLE_FTS5",
+        "ENABLE_RTREE",
+        "SOUNDEX",
+    ] {
+        assert!(!enabled(name)?, "Unexpected bundled option {name}");
+    }
+    Ok(())
+}
+
 #[test]
 fn sqlite_matches_domain_across_windows_and_external_writes() {
     let dir = tempdir().unwrap();

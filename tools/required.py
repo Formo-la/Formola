@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import re
 
-from cost import CLI_LIMITS, compare, partial
+from cost import CLI_LIMITS, CLI_UNITS, GRAPH_LIMITS, compare, partial
 from lane import ROOT, inputs, placement, plan, releases
 
 
@@ -35,6 +35,13 @@ def commands(rows, steps):
                 "invalid duration")
         for key in ("sampled_tree_rss", "sampled_link_rss", "link_samples"):
             require(type(row[key]) is int and row[key] >= 0, "invalid process sample")
+        if "--message-format=json-render-diagnostics" in step["command"]:
+            data = row.get("compiler", {})
+            # One extra binary exercises the independent store consumer.
+            size(data.get("artifacts"), CLI_UNITS + 1, "CLI compiler units")
+            require(data["repeated_targets"] == [], "repeated CLI target")
+            require(type(data["rebuilt"]) is int and 0 <= data["rebuilt"] <= data["artifacts"],
+                    "invalid CLI invalidation count")
         if step["command"][:2] == ["npm", "ci"] and step["cwd"] != "contracts/extensions/probes":
             size(row["installed_bytes"], 1 << 30, "PERF-05 dependencies")
         if step["command"] == ["npm", "run", "build"] and step["cwd"].startswith("services/"):
@@ -78,7 +85,13 @@ def artifact(data, commit, lock):
         require(data["fixture"]["issues"] == 100 and len(data["warm_launch_us"]) == 100,
                 "incomplete launch series")
         return "runtime"
-    require(all(data.get(k) for k in ("core", "protocol", "store", "cli")), "unknown evidence")
+    require(data.keys() == GRAPH_LIMITS.keys(), "unknown evidence")
+    for package, cap in GRAPH_LIMITS.items():
+        pairs = data[package]
+        size(len(pairs), cap, package+" dependency graph")
+        unique = sorted({(name,version) for name,version in pairs})
+        require(pairs == [list(pair) for pair in unique] and
+                any(name == "formola-"+package for name,_ in unique), "invalid graph")
     return "graph"
 
 

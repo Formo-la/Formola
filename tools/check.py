@@ -220,7 +220,7 @@ def verify(args):
     require(placement(LANES)["services"] == {"accounts","relay","publication","sync"}, "joined sync")
     require(select(["tests/stress.py"]) == {"native"}, "Linux stress-only change")
     require(select(["docs/systems/README.md"]) == set(), "docs scope")
-    for path in ["docs/genesis/budgets.md", "docs/systems/example.rs", "tests/native.pyX",
+    for path in [".cargo/config.toml", "docs/genesis/budgets.md", "docs/systems/example.rs", "tests/native.pyX",
                  "integrations/unknown/new", "apps/cli/Cargo.toml", "services/unknown.ts"]:
         require(select([path]) == LANES, "unknown or shared input")
     rejects(lambda: aggregate({"native","web"},{"native":"success"}),"missing or failed")

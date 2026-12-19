@@ -6,7 +6,10 @@ import json
 import os
 from pathlib import Path
 import subprocess as sp
+import tempfile
 import time
+
+from cost import compilation
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
@@ -129,7 +132,8 @@ def plan(group, selected, *, products=None, scheduled=False):
             names = ("core", "protocol", "store", "cli")
             lint(*names)
             cargo("test", *names)
-            cargo("build", "cli", "store", suffix=("--bin","formola","--example","independent"))
+            cargo("build", "cli", "store", suffix=("--bin","formola","--example","independent",
+                                                   "--message-format=json-render-diagnostics"))
             step("python3","tests/headless.py")
             step("python3","tests/qualification.py")
             step("python3","tests/stress.py","--debug")
@@ -252,7 +256,16 @@ def main():
             extra = {k:resolve(v) for k,v in step["extra"].items()}
             prior = len(REPORT)
             try:
-                run(*map(resolve,step["command"]), cwd=step["cwd"], expect=step["expected"], extra=extra)
+                args = list(map(resolve,step["command"]))
+                if "--message-format=json-render-diagnostics" in args:
+                    # Keep diagnostics on stderr and Cargo's absolute paths local.
+                    with tempfile.TemporaryFile() as messages:
+                        run(*args,cwd=step["cwd"],expect=step["expected"],extra=extra,stdout=messages)
+                        messages.seek(0)
+                        REPORT[-1]["compiler"] = compilation(messages)
+                        print("CLI and independent consumer", REPORT[-1]["compiler"])
+                else:
+                    run(*args, cwd=step["cwd"], expect=step["expected"], extra=extra)
             finally:
                 if len(REPORT) > prior:
                     REPORT[-1].update(command=step["command"], extra=step["extra"])

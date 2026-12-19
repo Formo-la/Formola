@@ -1,11 +1,37 @@
 """Compare unratified build and CI samples with Genesis. Preserve incomplete attempts."""
 import argparse
+from collections import Counter
 from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
 
 CLI_LIMITS = {"binary":10 << 20, "download":6 << 20, "installed":15 << 20}
+
+
+# Linux reference graphs, baseline 5000037, including build dependencies.
+# Review intentional changes together with the independent package boundaries.
+GRAPH_LIMITS = {"core":27, "protocol":15, "store":49, "cli":55}
+CLI_UNITS = 68
+# cargo check builds host code for the schema hash as well as target metadata.
+CHECK_REPEATS = {"block_buffer", "cfg_if", "cpufeatures", "crypto_common",
+                 "digest", "hybrid_array", "sha2", "typenum"}
+
+
+def compilation(messages):
+    # Paths in Cargo JSON can disclose a checkout or account. Keep counts and
+    # target names only. A package's build script is separate from its library.
+    variants = Counter()
+    rebuilt = 0
+    for line in messages:
+        record = json.loads(line)
+        if record["reason"] == "compiler-artifact":
+            rebuilt += not record["fresh"]
+            target = record["target"]
+            variants[record["package_id"], target["name"], tuple(target["kind"])] += 1
+    return dict(artifacts=variants.total(), rebuilt=rebuilt,
+                repeated_targets=sorted([name, copies] for (_, name, _), copies in variants.items()
+                                        if copies > 1))
 
 
 def compare(*, caches, seconds, allocated, peak, first=None):
@@ -28,6 +54,19 @@ def build(rows):
     for row in rows:
         if row["seconds"] > limits.get(row["case"], float("inf")):
             warnings.append("PERF-05 CLI "+row["case"])
+        # Historical rows can predate compiler accounting. Preserve their times.
+        if "artifacts" in row and row["case"] in {"clean", "fresh check", "identical",
+                                                   "identical check", "private implementation",
+                                                   "incremental check", "public protocol API and client"}:
+            case = row["case"]
+            allowed = CHECK_REPEATS if case.endswith("check") else set()
+            if (row["artifacts"] > CLI_UNITS + len(allowed)
+                    or any(name not in allowed or copies != 2 for name,copies in row["repeated_targets"])):
+                warnings.append("CLI compiler units "+case)
+            maximum = {"identical":0, "identical check":0, "private implementation":1,
+                       "incremental check":1, "public protocol API and client":2}.get(case)
+            if maximum is not None and row["rebuilt"] > maximum:
+                warnings.append("CLI invalidation "+case)
         if row["sampled_tree_rss"] > 5 << 30:
             warnings.append("PERF-05 Rust memory")
     return warnings

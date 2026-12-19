@@ -71,7 +71,7 @@ jobs:
           path: |
             ~/.cargo/registry/cache
             ~/.npm/_cacache
-          key: deps-v2-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-npm11.19.1-${{ matrix.group }}-${{ matrix.scope }}-${{ hashFiles('Cargo.lock', '**/package-lock.json', 'rust-toolchain.toml', '**/Cargo.toml') }}
+          key: deps-v2-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-npm11.19.1-${{ matrix.group }}-${{ matrix.scope }}-${{ hashFiles('.cargo/config.toml', 'Cargo.lock', '**/package-lock.json', 'rust-toolchain.toml', '**/Cargo.toml') }}
           restore-keys: |
             deps-v2-${{ github.event_name }}-${{ matrix.os }}-${{ runner.arch }}-rust1.100.1-node24.22.3-npm11.19.1-${{ matrix.group }}-
       - name: Prepare Python tools

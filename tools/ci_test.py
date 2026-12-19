@@ -8,9 +8,9 @@ import tempfile
 
 from audit import verify_downloads
 from check import LANES, rejects, require, vectors, load, LOCAL
-from cost import build, compare
+from cost import CLI_UNITS, GRAPH_LIMITS, build, compare, compilation
+from feedback import units
 from lane import inputs, placement, plan, releases
-from feedback import compilation
 from selection import matrix
 import protocol
 from required import artifact, commands, verify
@@ -121,12 +121,44 @@ def downloads():
 
 
 def compiler_reports():
-    sample = dict(reason="compiler-artifact", package_id="path+file:///private",
+    record = dict(reason="compiler-artifact", package_id="path+file:///private",
                   target=dict(name="sample",kind=["lib"]),fresh=True)
-    raw = [sample, {**sample, "fresh":False}, {**sample, "target":dict(name="sample",kind=["bin"])},
+    raw = [record, {**record, "fresh":False}, {**record, "target":dict(name="sample",kind=["bin"])},
            dict(reason="build-finished",success=True)]
     require(compilation(map(json.dumps,raw)) ==
             dict(artifacts=3, rebuilt=1, repeated_targets=[["sample",2]]), "wrong build accounting")
+
+    unit = dict(name="sample",target="build-script (run)",start=1.25,duration=4,path="/private")
+    timing = "const UNIT_DATA = "+json.dumps([unit])+"; unrelated"
+    require(units(timing) == [["sample","build-script (run)",1.25,4]], "unsafe timing output")
+    rejects(lambda: units(timing.replace("sample","/private")), "Invalid compiler timing")
+    rejects(lambda: units(""), "Review Cargo timing format")
+
+    # A new build-only dependency can grow the graph. A duplicate host
+    # variant can grow the compiler workload without changing the graph.
+    graph = {k:[["formola-"+k,"v0.1.0"]] for k in GRAPH_LIMITS}
+    artifact(graph,None,None)
+    rejects(lambda: artifact({**graph,"cli":graph["cli"]*2},None,None), "invalid graph")
+    larger = graph["cli"] + [[f"z-{i:02}", "v0.1.0"] for i in range(GRAPH_LIMITS["cli"])]
+    rejects(lambda: artifact({**graph,"cli":larger},None,None), "cli dependency graph")
+    steps = [s for s in plan("rust", {"native"}) if "independent" in s["command"]]
+    require(len(steps) == 1 and "--message-format=json-render-diagnostics" in steps[0]["command"],
+            "independent build accounting disabled")
+    row, = sample(steps)
+    row["compiler"] = dict(artifacts=CLI_UNITS+1,rebuilt=0,repeated_targets=[])
+    commands([row], steps)
+    for change, reason in [({"artifacts":CLI_UNITS+2}, "CLI compiler units"),
+                           ({"repeated_targets":[["serde_json",2]]}, "repeated CLI target"),
+                           ({"rebuilt":CLI_UNITS+2}, "invalid CLI invalidation")]:
+        bad = deepcopy(row)
+        bad["compiler"].update(change)
+        rejects(lambda: commands([bad],steps), reason)
+    example = dict(case="identical",seconds=1,sampled_tree_rss=1,artifacts=CLI_UNITS,
+                   rebuilt=0,repeated_targets=[])
+    require(not build([example]), "clean repeat should pass")
+    require(build([{**example,"rebuilt":1}]), "repeat invalidation missed")
+    require(build([{**example,"case":"fresh check","repeated_targets":[["serde_json",2]]}]),
+            "new check-time host variant missed")
 
 
 def budgets():

@@ -1,32 +1,38 @@
 """Time the CLI edit loop in isolated tracked-only copies with verified downloads."""
 import argparse
-from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess as sp
 import tempfile
 
+from cost import compilation
 from lane import REPORT, ROOT, run
 
 
-def compilation(messages):
-    # Paths in Cargo JSON can disclose a checkout or account. Keep counts and
-    # target names only. A package's build script is separate from its library.
-    variants = Counter()
-    rebuilt = 0
-    for line in messages:
-        record = json.loads(line)
-        if record["reason"] == "compiler-artifact":
-            rebuilt += not record["fresh"]
-            target = record["target"]
-            variants[record["package_id"], target["name"], tuple(target["kind"])] += 1
-    return dict(artifacts=variants.total(), rebuilt=rebuilt,
-                repeated_targets=sorted([name, copies] for (_, name, _), copies in variants.items()
-                                        if copies > 1))
+def units(report):
+    # The timing report from pinned Cargo 1.100.1 mixes unit data and local
+    # paths. Decode the data array only. Never evaluate the report as script.
+    _, separator, body = report.partition("const UNIT_DATA = ")
+    if not separator:
+        raise ValueError("Review Cargo timing format")
+    rows, _ = json.JSONDecoder().raw_decode(body.lstrip())
+    samples = []
+    for row in rows:
+        name = row["name"]
+        elapsed = [row["start"], row["duration"]]
+        if (not re.fullmatch(r"[A-Za-z0-9_-]+", name)
+                or not all(type(t) in (int,float) and 0 <= t < float("inf") for t in elapsed)):
+            raise ValueError("Invalid compiler timing")
+        target = row["target"].strip()
+        kind = target if target in ("build-script", "build-script (run)") else (
+            "check" if target.endswith("(check)") else "compile")
+        samples.append([name, kind, *elapsed])
+    return samples
 
 
 def probe(base, target, case, command, jobs, *suffix):
@@ -45,6 +51,8 @@ def probe(base, target, case, command, jobs, *suffix):
                                             - start.children_user - start.children_system, 3))
         messages.seek(0)
         REPORT[prior].update(compilation(messages))
+        report = (target/"cargo-timings/cargo-timing.html").read_text()
+        REPORT[prior]["units"] = units(report)
 
 
 def edit(file, old, new):
