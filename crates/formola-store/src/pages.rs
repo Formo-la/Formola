@@ -220,7 +220,7 @@ fn comments(db: &Connection, rows: &mut Vec<StorageRow>, id: &str) -> Result<()>
     }
     Ok(())
 }
-fn scope(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, restore: bool) -> Result<()> {
+fn scope_ids(db: &Connection, id: &str, restore: bool) -> Result<BTreeSet<String>> {
     // Include all possible descendants (also suppressed edges) or all members
     // of the original deletion group. The reducer computes the exact scope.
     let sql = if restore {
@@ -233,6 +233,10 @@ fn scope(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, restore: bool) -
         .query_map([id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<BTreeSet<_>>>()?;
     ids.insert(id.to_owned());
+    Ok(ids)
+}
+fn scope(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, restore: bool) -> Result<()> {
+    let ids = scope_ids(db, id, restore)?;
     for key in &ids {
         comments(db, rows, key)?;
     }
@@ -712,8 +716,66 @@ impl Workspace {
     /// Resolve from the authenticated local actor's receipts and original
     /// event witnesses. This call is read-only and never runs the commands.
     pub fn prepare_undo(&mut self, request: &Value) -> Result<Value> {
-        self.inspect_state(|s| Ok(s.prepare_undo(&Context::local("", 0), request)?))
+        let context = Context::local("", 0);
+        let (result, name) = self.read(|db, header| {
+            let targets = header.undo_targets(&context, request)?;
+            let rows = undo_rows(db, targets)?;
+            let value = decode(rows)?.prepare_undo(&context, request)?;
+            Ok((value, header.name().to_owned()))
+        })?;
+        self.name = name;
+        Ok(result)
     }
+}
+
+// Read the union once, including a witness used by multiple targets or a
+// requested operation. Scope rows may overlap or have common ancestors.
+fn undo_rows(db: &Connection, targets: Vec<formola_core::UndoTarget>) -> Result<Vec<StorageRow>> {
+    let mut rows = base(db)?;
+    people(db, &mut rows)?;
+    let mut wanted = BTreeSet::new();
+    let mut discussion = BTreeSet::new();
+    let mut witnesses = BTreeSet::new();
+    let mut loaded = BTreeSet::new();
+    for target in targets {
+        for op in [&target.original, &target.op] {
+            if let Some(receipt) = lookup(db, "receipt", op)? {
+                rows.push(receipt);
+            }
+            if let Some(event) = lookup(db, "event", op)? {
+                if op == &target.original {
+                    let deps = event.undo_dependencies()?;
+                    witnesses.extend(deps.events);
+                    if let Some(action) = deps.scope {
+                        discussion.extend(scope_ids(db, &target.issue, action == "restore")?);
+                    }
+                }
+                loaded.insert(op.clone());
+                rows.push(event);
+            }
+        }
+        wanted.insert(target.issue);
+    }
+    for op in witnesses.difference(&loaded) {
+        if let Some(row) = lookup(db, "event", op)? {
+            rows.push(row);
+        }
+    }
+    for member in &discussion {
+        comments(db, &mut rows, member)?;
+    }
+    wanted.extend(discussion);
+    issues(db, &mut rows, wanted.into_iter(), false)?;
+
+    if rows.len() > 2_000_000
+        || rows
+            .iter()
+            .try_fold(0usize, |n, r| n.checked_add(r.data.len()))
+            .is_none_or(|n| n > sql::MAX_STATE)
+    {
+        return Err(Error::limit());
+    }
+    Ok(rows)
 }
 
 fn history(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, limit: u8) -> Result<()> {
@@ -728,4 +790,72 @@ fn history(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, limit: u8) -> 
         rows.push(v)
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_reads_only_the_target_and_verified_operation_dependencies() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Workspace::create(&dir.path().join("bounded.db"), "Bounded").unwrap();
+        let issue = random();
+        let create = random();
+        let edit = random();
+        let inc = db.incarnation().to_owned();
+        let created = db
+            .execute(
+                "issue.create",
+                &json!({"op":create,"incarnation":inc,
+            "issue":issue,"fields":{"title":"Test"}}),
+                &|| false,
+            )
+            .unwrap();
+        db.execute(
+            "issue.update",
+            &json!({"op":edit,"incarnation":inc,"issue":issue,
+            "expected":created["revision"],"patch":{"priority":"high","status":"done"}}),
+            &|| false,
+        )
+        .unwrap();
+        for _ in 0..16 {
+            db.execute(
+                "issue.create",
+                &json!({"op":random(),"incarnation":inc,"issue":random(),
+                "fields":{"title":"Unrelated","body":"x".repeat(1024)}}),
+                &|| false,
+            )
+            .unwrap();
+        }
+        let request =
+            json!({"incarnation":inc,"items":[{"issue":issue,"original":edit,"op":random()}]});
+        let mut rows = db
+            .read(|conn, h| undo_rows(conn, h.undo_targets(&Context::local("", 0), &request)?))
+            .unwrap();
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows.iter().filter(|r| r.kind == "event").count(), 2);
+        assert_eq!(rows.iter().filter(|r| r.kind == "issue").count(), 1);
+        assert!(!rows.iter().any(|r| r.kind == "history"));
+        let event = rows
+            .iter_mut()
+            .find(|r| r.kind == "event" && r.id == edit)
+            .unwrap();
+        let deps = event.undo_dependencies().unwrap();
+        assert_eq!(deps.events, BTreeSet::from([create.clone()]));
+        event.id = random();
+        assert_eq!(event.undo_dependencies().err().unwrap().code(), "storage");
+        let result = db.prepare_undo(&request).unwrap();
+        assert_eq!(
+            result["items"][0]["command"]["params"]["patch"],
+            json!({"priority":"none","status":"todo"})
+        );
+        // A caller reusing the witness operation must still get op_reused.
+        let mut duplicate = request.clone();
+        duplicate["items"][0]["op"] = json!(create);
+        assert_eq!(
+            db.prepare_undo(&duplicate).unwrap()["items"][0]["error"],
+            "op_reused"
+        );
+    }
 }

@@ -208,6 +208,7 @@ mod maintenance;
 mod read;
 mod undo;
 pub use read::{CountMemo, Segment, Selection, Window};
+pub use undo::{UndoDependencies, UndoTarget};
 mod replication;
 mod values;
 use values::*;

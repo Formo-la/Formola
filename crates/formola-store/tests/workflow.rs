@@ -309,3 +309,87 @@ fn backup_rebuilds_data_and_leaves_identity_receipts_and_authority_behind() {
     assert_eq!(next["key"], format!("{}-1", recovered.prefix()));
     assert_eq!(get(&mut db, issue), before);
 }
+
+#[test]
+fn reviewed_undo_matches_full_history_across_updates_and_recovery_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Workspace::create(&dir.path().join("undo.sqlite"), "Plan").unwrap();
+    let root = create(&mut db, json!({"title":"Root"}));
+    let child = create(
+        &mut db,
+        json!({"title":"Child","parent":root["issue"],"rank":"0"}),
+    );
+    let person = db.person().to_owned();
+    let other = create(&mut db, json!({"title":"Other","assignee":person}));
+    let inc = db.incarnation().to_owned();
+    let edit = id();
+    db.execute(
+        "issue.update",
+        &json!({"issue":other["issue"],"expected":other["revision"],
+        "op":edit,"incarnation":inc,"patch":{"assignee":null,"priority":"urgent"}}),
+        &|| false,
+    )
+    .unwrap();
+    let preview = db
+        .query(
+            "issue.deletePreview",
+            &json!({"issue":root["issue"],"action":"delete"}),
+            &|| false,
+        )
+        .unwrap();
+    let deletion = id();
+    db.execute("issue.delete",&json!({"op":deletion,"incarnation":inc,"issue":root["issue"],
+        "expected":root["revision"],"scopeDigest":preview["scopeDigest"],"viewSequence":preview["viewSequence"]}),&|| false).unwrap();
+    let restore = id();
+    let request = json!({"incarnation":inc,"items":[
+        {"issue":root["issue"],"original":deletion,"op":restore},
+        {"issue":other["issue"],"original":edit,"op":id()},
+        {"issue":child["issue"],"original":id(),"op":id()}]});
+    let compare = |db: &mut Workspace, p: &Value| {
+        let whole = db.state().unwrap();
+        let expected = whole.prepare_undo(&Context::local("", 0), p).unwrap();
+        let actual = db.prepare_undo(p).unwrap();
+        assert_eq!(actual, expected);
+        actual
+    };
+    let plan = compare(&mut db, &request);
+    assert_eq!(plan["items"][0]["command"]["method"], "issue.restore");
+    assert_eq!(
+        plan["items"][1]["command"]["params"]["patch"]["assignee"],
+        db.person()
+    );
+    assert_eq!(plan["items"][2]["error"], "unknown");
+    db.execute(
+        "issue.restore",
+        &plan["items"][0]["command"]["params"],
+        &|| false,
+    )
+    .unwrap();
+    let undo_restore =
+        json!({"incarnation":inc,"items":[{"issue":root["issue"],"original":restore,"op":id()}]});
+    let fresh = compare(&mut db, &undo_restore);
+    assert_eq!(fresh["items"][0]["command"]["method"], "issue.delete");
+    let row = get(&mut db, child["issue"].as_str().unwrap());
+    db.execute(
+        "issue.update",
+        &json!({"issue":child["issue"],"expected":row["revision"],
+        "op":id(),"incarnation":inc,"patch":{"body":"intervening"}}),
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(
+        compare(&mut db, &undo_restore)["items"][0]["error"],
+        "stale"
+    );
+    assert_eq!(
+        db.execute(
+            "issue.delete",
+            &fresh["items"][0]["command"]["params"],
+            &|| false
+        )
+        .unwrap_err()
+        .code(),
+        "stale"
+    );
+    db.verify().unwrap();
+}

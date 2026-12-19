@@ -11,7 +11,7 @@ const EXTENSIONS: &str = include_str!("../migrations/002.sql");
 const APPLICATION: i64 = 1179603533;
 pub(crate) const VERSION: i64 = 3;
 const PAGES: &str = include_str!("../migrations/003.sql");
-const MAX_STATE: usize = 256 * 1024 * 1024;
+pub(super) const MAX_STATE: usize = 256 * 1024 * 1024;
 
 pub(crate) fn parent(path: &Path) -> &Path {
     path.parent()

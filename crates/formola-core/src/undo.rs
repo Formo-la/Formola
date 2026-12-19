@@ -3,6 +3,85 @@
 //! No preimage, authority or success flag is taken from a client.
 use super::*;
 
+/// Validated address of one conditional reversal. Neither operation is
+/// presumed present. Look up both event and receipt for both addresses.
+pub struct UndoTarget {
+    pub issue: String,
+    pub original: String,
+    pub op: String,
+}
+
+/// Additional dependencies of an original event. The scope is the inverse
+/// action for issue.deletePreview, including attached discussions.
+#[derive(Default)]
+pub struct UndoDependencies {
+    pub events: BTreeSet<String>,
+    pub scope: Option<&'static str>,
+}
+
+impl StorageRow {
+    /// Inspect only a trusted, checksum-verified original event row. A
+    /// packed receipt must be split into its logical rows first.
+    pub fn undo_dependencies(&self) -> Result<UndoDependencies> {
+        if self.kind != "event" {
+            return Err(Error::storage_error());
+        }
+        let event: DomainEvent =
+            serde_json::from_slice(&self.data).map_err(|_| Error::storage_error())?;
+        if self.id != event.op
+            || !valid_id(&event.op)
+            || event.version != 2
+            || !is_write(&event.method)
+        {
+            return Err(Error::storage_error());
+        }
+        let mut deps = UndoDependencies::default();
+        match event.method.as_str() {
+            "issue.update" => {
+                let change = event.changes.first().ok_or_else(Error::storage_error)?;
+                for (field, tags) in &change.observed {
+                    if field != "life" {
+                        if tags.len() > 512 || !tags.iter().all(|tag| valid_id(tag)) {
+                            return Err(Error::storage_error());
+                        }
+                        deps.events.extend(tags.iter().cloned());
+                    }
+                }
+            }
+            "issue.delete" => deps.scope = Some("restore"),
+            "issue.restore" => deps.scope = Some("delete"),
+            _ => {}
+        }
+        Ok(deps)
+    }
+}
+
+impl Segment {
+    /// Validate the request and local identity before requesting dependencies.
+    pub fn undo_targets(&self, context: &Context, request: &Value) -> Result<Vec<UndoTarget>> {
+        self.0.undo_targets(context, request)
+    }
+
+    /// Include metadata, people, each target issue, the requested operation
+    /// pairs and all [StorageRow::undo_dependencies] in one checked view.
+    /// As for issue.deletePreview, include the complete scope and ancestors.
+    pub fn prepare_undo(&self, context: &Context, request: &Value) -> Result<Value> {
+        self.0.validate_ops().map_err(|_| Error::storage_error())?;
+        if self
+            .0
+            .issues
+            .iter()
+            .chain(&self.0.comments)
+            .any(|(id, row)| {
+                *id != row.id || row.sequence > self.0.head || !valid_id(&row.revision)
+            })
+        {
+            return Err(Error::storage_error());
+        }
+        self.0.prepare_undo(context, request)
+    }
+}
+
 impl State {
     /// Prepare the next local commands for one Undo action. Supply the
     /// current incarnation and items with issue, original operation UUID and
@@ -10,6 +89,32 @@ impl State {
     /// again for remaining Trash groups after every committed head change.
     /// Apply commands normally and retain each independent final outcome.
     pub fn prepare_undo(&self, context: &Context, request: &Value) -> Result<Value> {
+        let items = self.undo_targets(context, request)?;
+        let mut results = Vec::with_capacity(items.len());
+        let mut size = 0;
+        for UndoTarget {
+            issue,
+            original,
+            op,
+        } in items
+        {
+            let mut result = json!({"issue":issue,"original":original,"op":op});
+            match self.inverse(&issue, &original, &op) {
+                Ok(command) => result["command"] = command,
+                Err(error) => result["error"] = json!(error.code()),
+            }
+            size += serde_json::to_vec(&result).map_err(|_| INVALID)?.len();
+            if size > 255 * 1024 {
+                return Err(LIMIT);
+            }
+            results.push(result);
+        }
+        let mut response = json!({});
+        response["items"] = Value::Array(results);
+        Ok(response)
+    }
+
+    fn undo_targets(&self, context: &Context, request: &Value) -> Result<Vec<UndoTarget>> {
         self.authorize(context)?;
         if context.source != "person" {
             return Err(DENIED);
@@ -25,28 +130,20 @@ impl State {
         check((1..=100).contains(&items.len()))?;
         let mut seen = BTreeSet::new();
         let mut operations = BTreeSet::new();
-        let mut results = Vec::with_capacity(items.len());
-        let mut size = 0;
+        let mut targets = Vec::with_capacity(items.len());
         for item in items {
             closed(item, "issue original op")?;
             let issue = id(item, "issue")?;
             let original = id(item, "original")?;
             let op = id(item, "op")?;
             check(seen.insert(issue) && operations.insert(original) && operations.insert(op))?;
-            let mut result = item.clone();
-            match self.inverse(issue, original, op) {
-                Ok(command) => result["command"] = command,
-                Err(error) => result["error"] = json!(error.code()),
-            }
-            size += serde_json::to_vec(&result).map_err(|_| INVALID)?.len();
-            if size > 255 * 1024 {
-                return Err(LIMIT);
-            }
-            results.push(result);
+            targets.push(UndoTarget {
+                issue: issue.into(),
+                original: original.into(),
+                op: op.into(),
+            });
         }
-        let mut response = json!({});
-        response["items"] = Value::Array(results);
-        Ok(response)
+        Ok(targets)
     }
 
     fn inverse(&self, issue: &str, original: &str, op: &str) -> Result<Value> {
