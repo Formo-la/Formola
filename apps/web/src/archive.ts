@@ -28,6 +28,7 @@ import {
   records,
   registry,
   row,
+  storageFailure,
   transaction,
   version,
   type Workspace,
@@ -48,7 +49,12 @@ type Fresh = {
   suffix: string;
 };
 type Stage = { fresh: Fresh; bytes: number; count: number; generation: string };
-type Mode = { stage: Stage } | { repair: true } | { export: true; bounded?: true };
+type Transfer = {
+  resume?: ((next: Driver<Output>) => void) | undefined;
+  release?: () => void;
+};
+type Mode =
+  { stage: Stage } | { repair: true } | { export: true; bounded?: true; transfer?: Transfer };
 
 function reset(db: IDBDatabase, workspace?: string) {
   return transaction<void>(
@@ -270,8 +276,72 @@ function scan(
   );
 }
 
-// Perform both passes in the same immutable snapshot. No promise crosses a
-// request turn. Neither registration nor archive bytes escape before completion.
+// A file destination stages unpublished bytes in the browser's own swap
+// file. Wait for each write before continuing at the same generation. No
+// async I/O runs inside an IndexedDB transaction. Only close publishes.
+export function writeArchive(cache: Projection, workspace: string, target: FileSystemFileHandle) {
+  return deadline(
+    Effect.scoped(
+      Effect.gen(function* () {
+        yield* strict(uuid, workspace);
+        if (
+          typeof FileSystemFileHandle === "undefined" ||
+          !(target instanceof FileSystemFileHandle)
+        )
+          return yield* failure("unavailable");
+        const host = yield* Platform;
+        const db = yield* open(host.database, cache);
+        const until = performance.now() + maintenanceMs;
+        let published = false;
+        const options = { keepExistingData: false, mode: "exclusive" as const };
+        const writer = yield* Effect.acquireRelease(
+          Effect.tryPromise({ try: () => target.createWritable(options), catch: storageFailure }),
+          (file) =>
+            published ? Effect.void : Effect.promise(() => file.abort().catch(() => undefined)),
+        );
+        const checkEmpty = Effect.gen(function* () {
+          const existing = yield* Effect.tryPromise({
+            try: () => target.getFile(),
+            catch: storageFailure,
+          });
+          if (existing.size) return yield* failure("conflict");
+        });
+        yield* checkEmpty;
+        const transfer: Transfer = {};
+        yield* Effect.addFinalizer(() => Effect.sync(() => transfer.release?.()));
+        let part = yield* scan(db, cache, workspace, { export: true, transfer }, until);
+        let size = 0;
+        for (;;) {
+          if (!(part instanceof Blob)) return yield* failure("internal");
+          const bytes = part;
+          yield* Effect.tryPromise({ try: () => writer.write(bytes), catch: storageFailure });
+          size += bytes.size;
+          const resume = transfer.resume;
+          if (!resume) break;
+          transfer.resume = undefined;
+          part = yield* transaction<Output>(db, until, false, resume, [registry, records]);
+        }
+        yield* checkEmpty;
+        yield* Effect.tryPromise({
+          try: () => writer.close(),
+          catch: () => failure("storage", true),
+        });
+        published = true;
+        const saved = yield* Effect.tryPromise({
+          try: () => target.getFile(),
+          catch: () => failure("storage", true),
+        });
+        if (saved.size !== size) return yield* failure("storage", true);
+        return size;
+      }),
+    ),
+    maintenanceMs,
+  );
+}
+
+// Registration and Blob export use one immutable snapshot. The file path
+// may yield after complete verified batches and checks identity on resume.
+// The entire export must match the original row count, byte count and seal.
 function audit(
   d: Driver<Output>,
   cache: Projection,
@@ -280,8 +350,9 @@ function audit(
   h: Header | Stage,
 ) {
   cache.invalidate();
-  const store = d.tx.objectStore(records);
-  const check = store.count(range(workspace));
+  const transfer = "export" in mode ? mode.transfer : undefined;
+  let driver = d;
+  const check = d.tx.objectStore(records).count(range(workspace));
   check.onsuccess = d.guard(() => {
     if (check.result !== h.count) throw failure("storage");
   });
@@ -289,21 +360,28 @@ function audit(
   let first: Batch | undefined = new Batch();
   let inspect: Inspection | undefined;
   const chunks: Blob[] = [];
+  let buffered = 0;
   let emitted = 0;
   const emit = (buffer: Uint8Array) => {
+    buffered += buffer.length;
     emitted += buffer.length;
     if ("export" in mode && mode.bounded && emitted > transferLimit) throw failure("limit");
     if (buffer.length) chunks.push(new Blob([buffer as Uint8Array<ArrayBuffer>]));
   };
-  d.dispose((ok) => {
+  const release = () => {
     meta?.free();
     first?.free();
     inspect?.free();
-    if (ok && !("export" in mode)) {
-      cache.invalidate();
-      notify();
-    }
-  });
+  };
+  if (transfer) transfer.release = release;
+  else
+    d.dispose((ok) => {
+      release();
+      if (ok && !("export" in mode)) {
+        cache.invalidate();
+        notify();
+      }
+    });
   let count = 0,
     bytes = 0;
   const read = (
@@ -316,16 +394,35 @@ function audit(
     const visit = (last?: string) => {
       const kind = kinds[0];
       if (!kind) return done();
+      if (transfer && buffered >= 4 * chunk) {
+        buffered = 0;
+        transfer.resume = (next) => {
+          driver = next;
+          const get = next.tx.objectStore(registry).get(workspace);
+          get.onsuccess = next.guard(() => {
+            if (
+              get.result === undefined ||
+              JSON.stringify(header(get.result)) !== JSON.stringify(h)
+            )
+              throw failure("stale");
+            visit(last);
+          });
+        };
+        driver.queue(new Blob(chunks.splice(0)));
+        return;
+      }
       const limit = one ? 1 : kind === "history" ? 16 : 128;
-      const req = store.getAll(
-        IDBKeyRange.bound(
-          last === undefined ? [workspace, kind] : [workspace, kind, last],
-          [workspace, kind, []],
-          last !== undefined,
-        ),
-        limit,
-      );
-      req.onsuccess = d.guard(() => {
+      const req = driver.tx
+        .objectStore(records)
+        .getAll(
+          IDBKeyRange.bound(
+            last === undefined ? [workspace, kind] : [workspace, kind, last],
+            [workspace, kind, []],
+            last !== undefined,
+          ),
+          limit,
+        );
+      req.onsuccess = driver.guard(() => {
         const group = initial ?? new Batch();
         let id: string | undefined;
         try {
@@ -395,7 +492,15 @@ function audit(
               );
               inspect = undefined;
               emit(wasm(() => cursor.finish(h.generation, seal)));
-              d.queue(new Blob(chunks, { type: "application/x-ndjson" }));
+              const result = new Blob(chunks, { type: "application/x-ndjson" });
+              if (!transfer) driver.queue(result);
+              else {
+                const count = driver.tx.objectStore(records).count(range(workspace));
+                count.onsuccess = driver.guard(() => {
+                  if (count.result !== h.count) throw failure("storage");
+                  driver.queue(result);
+                });
+              }
               return;
             }
             inspect = undefined;

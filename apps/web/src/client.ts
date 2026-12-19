@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import init, { can_browse, Engine, fault, requires_write } from "../gen/formola_web.js";
 import { faultCodes, integrity } from "../gen/version";
-import { archive, boundedExport, restore } from "./archive";
+import { archive, boundedExport, restore, writeArchive } from "./archive";
 import {
   classify,
   deadline,
@@ -98,6 +98,11 @@ const undoResult = Schema.Struct({
 export interface DeviceClient extends Client {
   importArchive(input: Blob, signal?: AbortSignal): Promise<Result<Workspace>>;
   exportArchive(workspace: string, signal?: AbortSignal): Promise<Result<Blob>>;
+  writeArchive(
+    workspace: string,
+    target: FileSystemFileHandle,
+    signal?: AbortSignal,
+  ): Promise<Result<number>>;
   rebuildDirectory(workspace: string, signal?: AbortSignal): Promise<Result<Workspace>>;
   removeSample(
     workspace: string,
@@ -357,6 +362,8 @@ const client = (): DeviceClient => {
         return { ok: false, error: { ...result.error, recovery: "check_registry" } };
       return result;
     },
+    writeArchive: (workspace, target, signal) =>
+      invoke(writeArchive(cache, workspace, target), signal, false),
     exportArchive: (workspace, signal) =>
       invoke(
         Effect.gen(function* () {
@@ -586,4 +593,30 @@ export function parsePrivateLink(input: string) {
     return undefined;
   const [workspace, issue] = input.slice(base.length).split("/");
   return Schema.is(uuid)(workspace) && Schema.is(uuid)(issue) ? { workspace, issue } : undefined;
+}
+
+/** Call synchronously from the trusted landing document, before opening any
+ * workspace. Even a rejected fragment must leave the current history entry. */
+export function consumePrivateLink() {
+  const input = location.href;
+  if (!input.includes("#")) return undefined;
+  // Let an inability to scrub the address stop startup.
+  history.replaceState(null, "", location.pathname);
+  return parsePrivateLink(input) ? input : undefined;
+}
+
+/** Only a normal local read can establish an actionable navigation target. */
+export async function resolvePrivateLink(client: Client, input: string, signal?: AbortSignal) {
+  const target = parsePrivateLink(input);
+  if (!target || !sessions.has(client)) return undefined;
+  const packet = new TextEncoder().encode(
+    JSON.stringify({
+      v: 2,
+      id: "link",
+      method: "issue.get",
+      params: { issue: target.issue },
+    }),
+  );
+  const result = await client.request(target.workspace, packet, signal);
+  return result.ok && result.value.result.issue === target.issue ? target : undefined;
 }

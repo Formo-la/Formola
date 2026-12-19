@@ -77,7 +77,7 @@ export function info({ workspace, name, incarnation, prefix, head, sample }: Wor
   return { workspace, name, incarnation, prefix, head, sample };
 }
 
-function storageFailure(reason: unknown): HostError {
+export function storageFailure(reason: unknown): HostError {
   if (reason instanceof DOMException) {
     switch (reason.name) {
       case "VersionError":

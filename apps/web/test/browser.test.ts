@@ -123,6 +123,49 @@ const createPayload = (incarnation: string) => ({
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
   it.effect(
+    "private landing requests omit identifiers and scrub fragments before local resolution",
+    () =>
+      Effect.gen(function* () {
+        const { page, files } = yield* launch;
+        const base = "https://app.formo.la/open";
+        const input = [base, "#", crypto.randomUUID(), "/", crypto.randomUUID()].join("");
+        const seen: string[] = [];
+        yield* Effect.promise(async () => {
+          // No request leaves this synthetic browser. Fail closed on any other asset.
+          await page.route("**/*", async (route) => {
+            const request = route.request();
+            seen.push(request.url(), request.headers().referer ?? "");
+            const name =
+              request.url() === base
+                ? "open"
+                : request.url() === "https://app.formo.la/client.js"
+                  ? "client.js"
+                  : "";
+            const body = files.get(name);
+            if (!body) return route.abort();
+            return route.fulfill({
+              body,
+              contentType: mime.get(name) ?? "text/plain",
+              headers: { "referrer-policy": "no-referrer" },
+            });
+          });
+          await page.goto(input);
+        });
+        const view = yield* Effect.promise(() =>
+          page.evaluate(() => {
+            const first = window.adapter.consumePrivateLink();
+            const clean = location.href;
+            history.replaceState(null, "", "/open#bad");
+            const second = window.adapter.consumePrivateLink();
+            return { first, clean, second, final: location.href };
+          }),
+        );
+        expect(view).toEqual({ first: input, clean: base, second: undefined, final: base });
+        expect(seen).toEqual([base, "", "https://app.formo.la/client.js", ""]);
+      }),
+    90000,
+  );
+  it.effect(
     "calendar changes use the first surviving witness even in Trash",
     () =>
       Effect.gen(function* () {
@@ -203,6 +246,20 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               throw new Error(JSON.stringify([raw.ok, exportResult.ok || exportResult.error]));
             const data = exportResult.value;
             const equal = (await data.text()) === new TextDecoder().decode(raw.value);
+            const dir = await navigator.storage.getDirectory();
+            const dest = await dir.getFileHandle("export.jsonl", { create: true });
+            const saved = await client.writeArchive(id, dest);
+            if (
+              !saved.ok ||
+              saved.value !== data.size ||
+              (await (await dest.getFile()).text()) !== (await data.text())
+            )
+              throw Error("changed staged bytes");
+            if (
+              (await client.writeArchive(id, dest)).ok ||
+              (await (await dest.getFile()).text()) !== (await data.text())
+            )
+              throw Error("existing file replaced");
             const restored = await client.importArchive(data);
             if (!restored.ok) throw new Error(`restore ${restored.error.code}`);
             const malformed = await client.importArchive(data.slice(0, -1));
@@ -674,6 +731,21 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           }, ids),
         );
         expect(links).toEqual([ids, undefined, undefined, undefined]);
+        const resolved = yield* Effect.promise(() =>
+          page.evaluate(async ({ workspace, issue }) => {
+            const open = (w: string, i: string) =>
+              window.adapter.resolvePrivateLink(
+                window.client,
+                `https://app.formo.la/open#${w}/${i}`,
+              );
+            return [
+              await open(workspace, issue),
+              await open(crypto.randomUUID(), issue),
+              await open(workspace, crypto.randomUUID()),
+            ];
+          }, ids),
+        );
+        expect(resolved).toEqual([ids, undefined, undefined]);
 
         const exported = yield* Effect.promise(() =>
           page.evaluate(async (workspace) => {

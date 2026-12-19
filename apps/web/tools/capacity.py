@@ -16,6 +16,7 @@ def main():
     args.add_argument("input", type=Path)
     args.add_argument("size", choices=[100, 10000, 100000], type=int)
     args.add_argument("--archive", action="store_true")
+    args.add_argument("--file", action="store_true", help="Use an empty transactional destination for export")
     args.add_argument("--profile", action="store_true",
                       help="Use a fresh on-disk profile and restart Chromium before each offline return")
     opts = args.parse_args()
@@ -25,8 +26,10 @@ def main():
 
 def measure(opts, folder):
     command = ["node", "test/capacity.mjs", str(opts.input.resolve()), str(opts.size)]
-    if opts.archive:
+    if opts.archive or opts.file:
         command.append("archive")
+    if opts.file:
+        command.append("file")
     samples = []
     env = os.environ.copy()
     env.pop("CAPACITY_TEMP_PROFILE", None)

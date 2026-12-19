@@ -344,30 +344,45 @@ try {
     }
     if (staged) {
       results.exportStart = Date.now();
-      results.export = await page.evaluate(async (size) => {
-        const open = await window.adapter.openClient();
-        if (!open.ok) throw Error(open.error.code);
-        const client = open.value;
-        const catalog = await client.list();
-        if (!catalog.ok) throw Error(catalog.error.code);
-        const ws = catalog.value.items[0];
-        const t = performance.now();
-        const out = await client.exportArchive(ws.workspace);
-        if (!out.ok) throw Error(`export ${out.error.code}`);
-        const blob = out.value;
-        const tail = (await blob.slice(-4096).text()).trimEnd().split("\n").at(-1);
-        const { counts } = JSON.parse(tail);
-        if (counts.history !== size * 3 + 3 + (size === 10000 ? 210 : 0) || counts.issue !== size)
-          throw Error("records lost");
-        const result = {
-          size: blob.size,
-          history: counts.history,
-          issues: counts.issue,
-          elapsed: performance.now() - t,
-        };
-        client.close();
-        return result;
-      }, size);
+      const file = process.argv[5] === "file";
+      results.file = file;
+      results.export = await page.evaluate(
+        async ({ size, file }) => {
+          const open = await window.adapter.openClient();
+          if (!open.ok) throw Error(open.error.code);
+          const client = open.value;
+          const catalog = await client.list();
+          if (!catalog.ok) throw Error(catalog.error.code);
+          const ws = catalog.value.items[0];
+          const t = performance.now();
+          let blob;
+          if (file) {
+            const dir = await navigator.storage.getDirectory();
+            const target = await dir.getFileHandle("archive.jsonl", { create: true });
+            const out = await client.writeArchive(ws.workspace, target);
+            if (!out.ok) throw Error("file export " + out.error.code);
+            blob = await target.getFile();
+            if (blob.size !== out.value) throw Error("size");
+          } else {
+            const out = await client.exportArchive(ws.workspace);
+            if (!out.ok) throw Error("export " + out.error.code);
+            blob = out.value;
+          }
+          const tail = (await blob.slice(-4096).text()).trimEnd().split("\n").at(-1);
+          const { counts } = JSON.parse(tail);
+          if (counts.history !== size * 3 + 3 + (size === 10000 ? 210 : 0) || counts.issue !== size)
+            throw Error("records lost");
+          const result = {
+            size: blob.size,
+            history: counts.history,
+            issues: counts.issue,
+            elapsed: performance.now() - t,
+          };
+          client.close();
+          return result;
+        },
+        { size, file },
+      );
     }
     results.unserved = misses;
     results.unservedByPath = requests;

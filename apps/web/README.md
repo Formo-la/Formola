@@ -120,10 +120,15 @@ if (opened.ok) {
   It cannot repair a bad record or restore a missing generation. In those
   cases preserve local storage and restore a known-good backup separately.
 - `parsePrivateLink(text)` accepts only the canonical opaque HTTPS link from
-  UX-04. The shell must capture and clear the fragment immediately, before
-  loading subresources. Do not log it. Resolve only through authorized local
-  reads. Give the same unavailable result for absent and inaccessible targets.
-  A link never starts a grant, pairing action or write.
+  UX-04. In the trusted landing document run `consumePrivateLink()` immediately
+  before client initialization. Serve this bootstrap at the constant path
+  with no redirects and `Referrer-Policy: no-referrer`. Bundle it into the
+  initial trusted code, with no external resources or request logging.
+  Failure to clear history stops startup. Keep its return value ephemeral.
+  Use `resolvePrivateLink(client, text)` for that value or a pasted link.
+  Missing and inaccessible destinations return `undefined`. Only the local
+  Rust reader can resolve a record. No URL grants authority or starts pairing.
+  History, clipboard managers and recipients can retain the identifiers.
 
 ## Device controls
 
