@@ -1,9 +1,61 @@
 //! Transport limits are separate from effect limits in the writer.
-use crate::{Error, Result, broker::Budget, mcp::Mcp};
+use crate::{
+    Error, Profile, Result,
+    broker::{PER_MINUTE, REQUESTS, now},
+    mcp::Mcp,
+};
 use serde_json::Value;
-use std::io::{BufRead, Read, Write};
+use std::{
+    collections::VecDeque,
+    io::{BufRead, Read, Write},
+    time::Duration,
+};
 
-pub(crate) fn frame(input: &mut impl BufRead, max: usize) -> Result<Option<(Value, usize)>> {
+pub(crate) struct Budget {
+    calls: usize,
+    bytes: usize,
+    history: VecDeque<Duration>,
+    profile: Profile,
+}
+impl Budget {
+    pub(crate) fn new(profile: Profile) -> Self {
+        Self {
+            calls: 0,
+            bytes: 0,
+            history: VecDeque::new(),
+            profile,
+        }
+    }
+    #[cfg(unix)]
+    pub(crate) fn receive(&mut self, input: &mut impl BufRead) -> Result<Option<Value>> {
+        let Some((v, n)) = frame(input, self.profile.frame_limit())? else {
+            return Ok(None);
+        };
+        self.debit(n, true)?;
+        Ok(Some(v))
+    }
+    fn debit(&mut self, n: usize, incoming: bool) -> Result<()> {
+        if n > self.profile.frame_limit()
+            || self.bytes.saturating_add(n) > self.profile.total_limit()
+        {
+            return Err(Error::Limit);
+        }
+        self.bytes += n;
+        if incoming {
+            let t = now();
+            self.history
+                .retain(|a| t.saturating_sub(*a) < Duration::from_secs(60));
+            if self.calls >= REQUESTS || self.history.len() >= PER_MINUTE {
+                return Err(Error::Limit);
+            }
+            self.history.push_back(t);
+            self.calls += 1;
+        }
+        Ok(())
+    }
+}
+
+fn frame(input: &mut impl BufRead, max: usize) -> Result<Option<(Value, usize)>> {
     let mut bytes = vec![];
     let n = input.take(max as u64).read_until(b'\n', &mut bytes)?;
     if n == 0 {
@@ -29,8 +81,7 @@ pub(crate) fn send(output: &mut impl Write, v: &Value, budget: &mut Budget) -> R
 pub(crate) fn discovery(input: &mut impl BufRead, output: &mut impl Write) -> Result<()> {
     let mut mcp = Mcp::default();
     let mut budget = Budget::new(crate::Profile::Assistant);
-    while let Some((v, n)) = frame(input, 32768)? {
-        budget.debit(n, true)?;
+    while let Some(v) = budget.receive(input)? {
         if let Some(r) = mcp.dispatch(&v, |_, _| Err(Error::Denied))? {
             send(output, &r, &mut budget)?;
         }
@@ -61,8 +112,8 @@ pub trait Channel {
 mod stream {
     use super::*;
     use crate::{
-        Profile, Stop,
-        broker::{dispatch, now},
+        Stop,
+        broker::{TIMEOUT, dispatch},
         wire,
     };
     use formola_store::Workspace;
@@ -75,7 +126,6 @@ mod stream {
             mpsc::{RecvTimeoutError, SyncSender, sync_channel},
         },
         thread,
-        time::Duration,
     };
 
     struct Request {
@@ -112,8 +162,6 @@ mod stream {
         Ok(None)
     }
 
-    const LIMIT: Duration = Duration::from_secs(5);
-
     // A quiet pipe can wait for the next request. Once any bytes arrive
     // its remaining chunks share one deadline with validation and dispatch.
     struct Input {
@@ -124,7 +172,7 @@ mod stream {
         fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
             let remaining = self
                 .since
-                .map(|start| LIMIT.saturating_sub(now().saturating_sub(start)));
+                .map(|start| TIMEOUT.saturating_sub(now().saturating_sub(start)));
             if remaining == Some(Duration::ZERO) {
                 return Err(std::io::ErrorKind::TimedOut.into());
             }
@@ -157,7 +205,7 @@ mod stream {
     #[test]
     fn no_response_bytes_after_expiration_or_revocation() {
         let (mut stream, mut peer) = UnixStream::pair().unwrap();
-        for (deadline, enabled) in [(now(), true), (now() + LIMIT, false)] {
+        for (deadline, enabled) in [(now(), true), (now() + TIMEOUT, false)] {
             let mut response = Output {
                 stream: &mut stream,
                 deadline,
@@ -177,7 +225,7 @@ mod stream {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         let mut reader = Input {
             stream,
-            since: Some(now().saturating_sub(LIMIT)),
+            since: Some(now().saturating_sub(TIMEOUT)),
         };
         peer.write_all(b"{}\n").unwrap();
         assert_eq!(
@@ -217,11 +265,7 @@ mod stream {
             stream,
             since: None,
         });
-        let cap = if profile == Profile::Command {
-            262144
-        } else {
-            32768
-        };
+        let cap = profile.frame_limit();
         let mut ids = std::collections::BTreeSet::new();
         loop {
             reader.get_mut().since = None;
@@ -315,7 +359,7 @@ mod stream {
                     let cancel = || {
                         stop.stopped()
                             || req.cancelled.load(Ordering::Acquire)
-                            || now().saturating_sub(req.since) >= LIMIT
+                            || now().saturating_sub(req.since) >= TIMEOUT
                     };
                     if !broker.active() {
                         break;
@@ -364,7 +408,7 @@ mod stream {
                         send(
                             &mut Output {
                                 stream: &mut stream,
-                                deadline: broker.deadline().min(req.since + LIMIT),
+                                deadline: broker.deadline().min(req.since + TIMEOUT),
                                 active: &|| broker.active(),
                             },
                             &value,
@@ -387,6 +431,23 @@ pub use stream::serve;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn frame_and_total_limits_apply_across_both_directions() {
+        use crate::Profile::*;
+        for (profile, frame, total) in [
+            (Machine, 32768, 524288),
+            (Assistant, 32768, 524288),
+            (Plugin, 262144, 524288),
+            (Command, 262144, 2097152),
+        ] {
+            let mut budget = Budget::new(profile);
+            assert_eq!(budget.debit(frame + 1, false), Err(Error::Limit));
+            for i in 0..total / frame {
+                budget.debit(frame, i % 2 == 0).unwrap();
+            }
+            assert_eq!(budget.debit(1, true), Err(Error::Limit));
+        }
+    }
     #[test]
     fn reject_noncanonical_input() {
         for text in [

@@ -535,7 +535,13 @@ print(json.dumps({"v":1,"method":"plugin.propose","items":[{"issue":item["issue"
     let edit_id = change.review().unwrap()["id"].as_str().unwrap().to_string();
     change.approve(&mut w, &edit_id).unwrap();
     assert_eq!(get(&mut w, &i)["title"], "Edit");
+    // Two legal LF frames alone fill the total budget. The hello and
+    // selection sent in the other direction must also be charged.
+    let padded = format!(
+        "import builtins\nprint = lambda s, **kw: builtins.print(s.ljust(262143), **kw)\n{body}"
+    );
     for malicious in [
+        padded,
         format!("{body}\nprint('{{}}')"),
         "print('x'*300000)".into(),
         "import sys\nsys.stderr.write('x'*40000)".into(),
@@ -717,6 +723,42 @@ fn trusted_session_controls_verify_identity_and_commit_status() {
     let stop = json!({"session":started["session"],"op":id(),"incarnation":d["incarnation"]});
     assert_eq!(s.stop(&stop).unwrap()["stopped"], true);
     assert_eq!(s.get(&started).unwrap()["stopped"], true);
+}
+#[test]
+fn selection_approval_cannot_overwrite_a_concurrent_edit_outside_the_range() {
+    let (dir, mut w, i) = issue();
+    let mut b = Preview::prepare(
+        &mut w,
+        Profile::Assistant,
+        "selection",
+        &i,
+        Disclosure {
+            selection: Some(2..6),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .approve(Duration::from_secs(30))
+    .unwrap();
+    let rev = b.snapshot()["revision"].clone();
+    let edit = json!({"expected":rev,"patch":{"selection":"slice"}});
+    b.suggest(&mut w, &edit, &|| false).unwrap();
+    let proposal = b.proposal().unwrap().review();
+    let mut other = Workspace::open(&dir.path().join("work.db"), w.workspace()).unwrap();
+    other
+        .execute(
+            "issue.update",
+            &json!({"op":id(),"incarnation":other.incarnation(),
+        "issue":i,"expected":rev,"patch":{"body":"A 🔒 newer text"}}),
+            &|| false,
+        )
+        .unwrap();
+    assert_eq!(
+        b.approve_proposal(&mut w, proposal["id"].as_str().unwrap()),
+        Err(Error::Stale)
+    );
+    assert_eq!(get(&mut w, &i)["body"], "A 🔒 newer text");
+    assert!(b.events().is_empty());
 }
 #[test]
 fn selection_edits_retain_hidden_text_and_expired_sessions_cannot_write() {

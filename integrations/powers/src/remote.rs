@@ -269,7 +269,7 @@ impl Pairing {
                     return Ok(());
                 }
                 total += n;
-                if total > 524288 {
+                if total > Profile::Machine.total_limit() {
                     return Err(Error::Limit);
                 }
                 self.current()?;
@@ -286,7 +286,7 @@ impl Pairing {
                     return Ok(());
                 }
                 total += n;
-                if total > 524288 {
+                if total > Profile::Machine.total_limit() {
                     return Err(Error::Limit);
                 }
                 tls.writer().write_all(&bytes[..n])?;
@@ -395,7 +395,7 @@ impl Client {
         self.pair.current()?;
         let mut data = serde_json::to_vec(p).map_err(deny)?;
         data.push(b'\n');
-        if data.len() > 32768 {
+        if data.len() > Profile::Machine.frame_limit() {
             return Err(Error::Limit);
         }
         self.tls.writer().write_all(&data)?;
@@ -436,7 +436,7 @@ impl Client {
                     return Err(Error::Uncertain);
                 }
                 data.extend_from_slice(&bytes[..n]);
-                if data.len() > 32768 {
+                if data.len() > Profile::Machine.frame_limit() {
                     return Err(Error::Limit);
                 }
                 if data.ends_with(b"\n") {

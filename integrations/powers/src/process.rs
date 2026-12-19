@@ -1,6 +1,12 @@
 //! Supervise reviewed local tools. Process groups control lifetime and do
 //! not sandbox an executable. The embedding host owns trust in Git and OS access.
-use crate::{Broker, Channel, Error, Profile, Result, Stop, broker::now, serve, wire};
+use crate::{
+    Broker, Channel, Error, Profile, Result, Stop,
+    broker::{TIMEOUT, now},
+    serve,
+    transport::{Budget, send},
+    wire,
+};
 use formola_store::Workspace;
 use rustix::process::{Pid, Signal, WaitIdOptions, kill_process_group, waitid};
 use serde_json::{Value, json};
@@ -371,7 +377,7 @@ pub fn command(
         let stdout = AtomicUsize::new(0);
         let channel = if plan.plain {
             (|| {
-                io.set_write_timeout(Some(Duration::from_secs(5)))?;
+                io.set_write_timeout(Some(TIMEOUT))?;
                 let mut input = serde_json::to_vec(b.snapshot()).map_err(|_| Error::Invalid)?;
                 input.push(b'\n');
                 b.unchanged(w, &|| !b.active())?;
@@ -398,16 +404,6 @@ pub fn command(
             detached_processes_possible: true,
         })
     })
-}
-
-fn packet(pipe: &mut UnixStream, v: &Value) -> Result<()> {
-    let mut data = v.to_string().into_bytes();
-    data.push(b'\n');
-    if data.len() > 262144 {
-        return Err(Error::Limit);
-    }
-    pipe.write_all(&data)?;
-    Ok(())
 }
 
 /// Keep the suggested edit inert. Bind it to the original authority and
@@ -441,11 +437,11 @@ pub fn plugin(
             || b.peer() != install.sha256
             || items
                 .iter()
-                .any(|i: &Value| i["issue"] == b.snapshot()["issue"])
+                .any(|i: &&Value| i["issue"] == b.snapshot()["issue"])
         {
             return Err(Error::Denied);
         }
-        items.push(b.snapshot().clone());
+        items.push(b.snapshot());
     }
     let dir = tempfile::tempdir()?;
     install.check()?;
@@ -476,12 +472,13 @@ pub fn plugin(
             status
         });
         let data = (|| {
-            pipe.set_read_timeout(Some(Duration::from_secs(5)))?;
-            pipe.set_write_timeout(Some(Duration::from_secs(5)))?;
+            pipe.set_read_timeout(Some(TIMEOUT))?;
+            pipe.set_write_timeout(Some(TIMEOUT))?;
             let hi = json!({"v":1,"method":"plugin.hello"});
-            packet(&mut pipe, &hi)?;
+            let mut budget = Budget::new(Profile::Plugin);
+            send(&mut pipe, &hi, &mut budget)?;
             let mut reader = std::io::BufReader::new(pipe.try_clone()?);
-            if crate::transport::frame(&mut reader, 262144)?.map(|x| x.0) != Some(hi) {
+            if budget.receive(&mut reader)? != Some(hi) {
                 return Err(Error::Incompatible);
             }
             for b in &grants {
@@ -490,13 +487,14 @@ pub fn plugin(
             if !grants.iter().all(Broker::active) {
                 return Err(Error::Denied);
             }
-            packet(
+            send(
                 &mut pipe,
                 &json!({"v":1,"method":"plugin.selection","items":items}),
+                &mut budget,
             )?;
             pipe.shutdown(Shutdown::Write)?;
-            let (reply, _) = crate::transport::frame(&mut reader, 262144)?.ok_or(Error::Invalid)?;
-            if crate::transport::frame(&mut reader, 262144)?.is_some() {
+            let reply = budget.receive(&mut reader)?.ok_or(Error::Invalid)?;
+            if budget.receive(&mut reader)?.is_some() {
                 return Err(Error::Invalid);
             }
             Ok(reply)
@@ -532,7 +530,6 @@ pub fn plugin(
             .ok_or(Error::Denied)?;
         let mut broker = grants.swap_remove(index);
         let proposed = json!({"expected":edit["expected"],"patch":edit["patch"]});
-        wire::patch(&proposed)?;
         broker.suggest(w, &proposed, &|| false)?;
         proposals.push(SuggestedChange { broker });
     }

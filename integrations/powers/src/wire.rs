@@ -121,10 +121,12 @@ pub(crate) fn request(packet: &Value, command: bool) -> Result<&str> {
 }
 
 pub(crate) fn response(id: &Value, outcome: Result<Value>) -> Value {
+    let mut reply = json!({"v":1,"id":id});
     match outcome {
-        Ok(data) => json!({"v":1,"id":id,"result":data}),
-        Err(e) => json!({"v":1,"id":id,"error":e.json()}),
+        Ok(data) => reply["result"] = data,
+        Err(e) => reply["error"] = e.json(),
     }
+    reply
 }
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -138,6 +140,16 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn response_moves_the_disclosed_content() {
+        let result = json!({"title":"a".repeat(8192)});
+        let allocation = result["title"].as_str().unwrap().as_ptr();
+        let reply = response(&json!("r"), Ok(result));
+        assert_eq!(
+            reply["result"]["title"].as_str().unwrap().as_ptr(),
+            allocation
+        );
+    }
     #[test]
     fn matches_neutral_examples() {
         let v: Value = serde_json::from_slice(include_bytes!(

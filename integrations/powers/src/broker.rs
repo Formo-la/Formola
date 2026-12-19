@@ -2,7 +2,7 @@ use crate::{Error, Result, mcp::Mcp, wire};
 use formola_store::Workspace;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeSet,
     ops::Range,
     sync::{
         Arc,
@@ -12,10 +12,14 @@ use std::{
 };
 use uuid::Uuid;
 
-const FRAME: usize = 32 * 1024;
-const MAX_BYTES: usize = 512 * 1024;
+pub(crate) const REQUESTS: usize = 100;
+pub(crate) const PER_MINUTE: usize = 30;
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const GRANT_DURATION: Duration = Duration::from_secs(900);
+pub(crate) const COMMAND_DURATION: Duration = Duration::from_secs(1800);
 pub(crate) fn machine_limits() -> Value {
-    json!({"frame":FRAME,"total":MAX_BYTES,"perMinute":30,"requests":100,"timeoutMs":5000})
+    let profile = Profile::Machine;
+    json!({"frame":profile.frame_limit(),"total":profile.total_limit(),"perMinute":PER_MINUTE,"requests":REQUESTS,"timeoutMs":TIMEOUT.as_millis()})
 }
 pub(crate) fn machine_schema() -> Value {
     json!({"id":"urn:formola:machine:v1","sha256":wire::hash(wire::SCHEMA)})
@@ -27,6 +31,29 @@ pub enum Profile {
     Assistant,
     Command,
     Plugin,
+}
+
+impl Profile {
+    pub(crate) fn frame_limit(self) -> usize {
+        match self {
+            Self::Command | Self::Plugin => 256 * 1024,
+            Self::Machine | Self::Assistant => 32 * 1024,
+        }
+    }
+    pub(crate) fn total_limit(self) -> usize {
+        if self == Self::Command {
+            2 * 1024 * 1024
+        } else {
+            512 * 1024
+        }
+    }
+    fn lifetime(self) -> Duration {
+        if self == Self::Command {
+            COMMAND_DURATION
+        } else {
+            GRANT_DURATION
+        }
+    }
 }
 
 /// Empty options disclose a title and its identifiers. An explicit UTF-8 range
@@ -43,7 +70,6 @@ pub struct Disclosure {
     pub review: bool,
 }
 
-#[derive(PartialEq, Eq)]
 struct Binding {
     workspace: String,
     incarnation: String,
@@ -82,7 +108,12 @@ impl From<formola_store::Error> for Error {
 }
 
 fn check_store(binding: &Binding, work: &mut Workspace) -> Result<()> {
-    if binding != &Binding::from(work) || !work.can_delegate()? {
+    if binding.workspace != work.workspace()
+        || binding.incarnation != work.incarnation()
+        || binding.person != work.person()
+        || binding.device != work.device()
+        || !work.can_delegate()?
+    {
         return Err(Error::Denied);
     }
     Ok(())
@@ -150,7 +181,7 @@ impl Preview {
         check_store(&binding, work)?;
         let id = json!(issue);
         wire::uuid(&id)?;
-        let row = target(work, &id, &|| false)?;
+        let mut row = target(work, &id, &|| false)?;
         wire::uuid(&row["revision"])?;
         let mut snapshot = json!({"issue":issue,"key":row["key"],"revision":row["revision"]});
         if let Some(range) = scope.selection.clone() {
@@ -161,14 +192,14 @@ impl Preview {
                 .ok_or(Error::Invalid)?;
             snapshot["selection"] = json!(text);
         } else {
-            snapshot["title"] = row["title"].clone();
+            snapshot["title"] = row["title"].take();
             for (accepted, k) in [
                 (scope.status, "status"),
                 (scope.body, "body"),
                 (scope.priority, "priority"),
             ] {
                 if accepted {
-                    snapshot[k] = row[k].clone()
+                    snapshot[k] = row[k].take()
                 }
             }
         }
@@ -183,13 +214,8 @@ impl Preview {
         if scope.plan {
             snapshot["plan"] = plan_projection(work, &id, &|| false)?;
         }
-        let encoded = snapshot.to_string();
-        let cap = if matches!(profile, Profile::Command | Profile::Plugin) {
-            262144
-        } else {
-            FRAME
-        };
-        if json!({"content":encoded}).to_string().len() + 1024 >= cap {
+        if json!({"content":snapshot.to_string()}).to_string().len() + 1024 >= profile.frame_limit()
+        {
             return Err(Error::Limit);
         }
         Ok(Self {
@@ -208,19 +234,14 @@ impl Preview {
             "reviewMoves":u8::from(self.review),"progressComments":if self.progress{3}else{0},
             "proposals":self.profile!=Profile::Machine,
             "profile":format!("{:?}",self.profile),"principal":self.binding.person,"device":self.binding.device,"incarnation":self.binding.incarnation,
-            "maxSeconds":if self.profile==Profile::Command{1800}else{900},
-            "limits":{"requests":100,"perMinute":30,"secondsPerRequest":5,"bytes":if self.profile==Profile::Command{2097152}else{524288}},
+            "maxSeconds":self.profile.lifetime().as_secs(),
+            "limits":{"requests":REQUESTS,"perMinute":PER_MINUTE,"secondsPerRequest":TIMEOUT.as_secs(),"bytes":self.profile.total_limit()},
             "warning":"The recipient can retain this text or send it elsewhere. Local tools can use your OS permissions. Members can see approved changes after sync. Public and GitHub updates need separate review."})
     }
 
     /// Only after an affirmative decision on the exact disclosure. Consumes this preview.
     pub fn approve(self, ttl: Duration) -> Result<Broker> {
-        let max = if self.profile == Profile::Command {
-            1800
-        } else {
-            900
-        };
-        if ttl < Duration::from_secs(1) || ttl > Duration::from_secs(max) {
+        if ttl < Duration::from_secs(1) || ttl > self.profile.lifetime() {
             return Err(Error::Invalid);
         }
         let start = now();
@@ -245,7 +266,7 @@ impl Preview {
             hello: false,
             journal: Vec::new(),
             pending: None,
-            receipts: BTreeMap::new(),
+            committed: BTreeSet::new(),
             proposal: None,
             draft_allowed: false,
             worktree: None,
@@ -297,43 +318,6 @@ impl Stop {
     }
     pub fn stopped(&self) -> bool {
         self.0.revoked.load(Ordering::Acquire)
-    }
-}
-
-pub(crate) struct Budget {
-    calls: u32,
-    bytes: usize,
-    history: VecDeque<Duration>,
-    command: bool,
-}
-impl Budget {
-    pub(crate) fn new(profile: Profile) -> Self {
-        Self {
-            calls: 0,
-            bytes: 0,
-            history: VecDeque::new(),
-            command: profile == Profile::Command,
-        }
-    }
-    pub(crate) fn debit(&mut self, n: usize, incoming: bool) -> Result<()> {
-        let multiplier = if self.command { 4 } else { 1 };
-        if n > FRAME * if self.command { 8 } else { 1 }
-            || self.bytes.saturating_add(n) > MAX_BYTES * multiplier
-        {
-            return Err(Error::Limit);
-        }
-        self.bytes += n;
-        if incoming {
-            let t = now();
-            self.history
-                .retain(|a| t.saturating_sub(*a) < Duration::from_secs(60));
-            if self.calls >= 100 || self.history.len() >= 30 {
-                return Err(Error::Limit);
-            }
-            self.history.push_back(t);
-            self.calls += 1;
-        }
-        Ok(())
     }
 }
 
@@ -390,7 +374,7 @@ pub struct Broker {
     hello: bool,
     journal: Vec<Value>,
     pending: Option<Pending>,
-    receipts: BTreeMap<String, Value>,
+    committed: BTreeSet<String>,
     proposal: Option<Proposal>,
     draft_allowed: bool,
     worktree: Option<(String, String)>,
@@ -468,7 +452,7 @@ impl Broker {
         }
         Ok(())
     }
-    pub(crate) fn unchanged(&self, w: &mut Workspace, cancel: &dyn Fn() -> bool) -> Result<()> {
+    pub(crate) fn unchanged(&self, w: &mut Workspace, cancel: &dyn Fn() -> bool) -> Result<Value> {
         self.check(w)?;
         let row = target(w, &self.preview.snapshot["issue"], cancel)?;
         if self.snapshot().get("plan").is_some()
@@ -479,19 +463,20 @@ impl Broker {
         if row["revision"] != self.preview.snapshot["revision"] {
             return Err(Error::Stale);
         }
-        Ok(())
+        Ok(row)
     }
     /// An explicit, separate local approval of exactly the current proposal.
     /// Reject stale suggestions even when another change was the same peer's.
     pub fn approve_proposal(&mut self, w: &mut Workspace, id: &str) -> Result<Value> {
-        self.unchanged(w, &|| !self.active())?;
+        let mut row = self.unchanged(w, &|| !self.active())?;
         if self.proposal.as_ref().is_none_or(|p| p.id != id) {
             return Err(Error::Denied);
         }
-        let proposal = self.proposal.take().ok_or(Error::Denied)?;
+        let mut proposal = self.proposal.take().ok_or(Error::Denied)?;
         let patch = if let Some(range) = &self.preview.selection {
-            let row = target(w, &proposal.issue, &|| !self.active())?;
-            let mut body = row["body"].as_str().ok_or(Error::Stale)?.to_owned();
+            let Value::String(mut body) = row["body"].take() else {
+                return Err(Error::Stale);
+            };
             if row["revision"] != proposal.params["expected"]
                 || body.get(range.clone()) != self.snapshot()["selection"].as_str()
             {
@@ -503,12 +488,15 @@ impl Broker {
                     .as_str()
                     .ok_or(Error::Denied)?,
             );
-            json!({"body":body})
+            let mut patch = json!({});
+            patch["body"] = Value::String(body);
+            patch
         } else {
-            proposal.params["patch"].clone()
+            proposal.params["patch"].take()
         };
-        let args = json!({"issue":proposal.issue,"op":proposal.id,"incarnation":self.preview.binding.incarnation,
-            "expected":proposal.params["expected"],"patch":patch});
+        let mut args = json!({"issue":proposal.issue,"op":proposal.id,"incarnation":self.preview.binding.incarnation,
+            "expected":proposal.params["expected"]});
+        args["patch"] = patch;
         let answer = w.apply_reviewed(&args, &|| !self.active())?;
         self.journal
             .push(json!({"op":proposal.id,"phase":"approved","revision":answer["revision"]}));
@@ -597,12 +585,11 @@ impl Broker {
         let revision = &receipt["revision"];
         wire::uuid(revision).map_err(|_| Error::Uncertain)?;
         let sanitized = json!({"op":op,"revision":revision,"durability":"local"});
-        if !self.receipts.contains_key(op) {
+        if self.committed.insert(op.into()) {
             self.expected = revision.clone();
             self.journal.push(
                 json!({"op":op,"phase":"committed","revision":revision,"durability":"local"}),
             );
-            self.receipts.insert(op.into(), sanitized.clone());
         }
         if self
             .pending
@@ -645,10 +632,15 @@ impl Broker {
             ),
             _ => return Err(Error::Denied),
         };
-        let digest = wire::hash(json!([method, args]).to_string().as_bytes());
+        // A normal committed write needs no second intent digest.
+        let digest = || {
+            serde_json::to_vec(&(method, &args))
+                .map(|bytes| wire::hash(&bytes))
+                .map_err(|_| Error::Uncertain)
+        };
         if let Some(pending) = self.pending.as_mut() {
-            pending.retry(op, &digest)?;
-        } else if !self.receipts.contains_key(op) && self.expected != p["expected"] {
+            pending.retry(op, &digest()?)?;
+        } else if !self.committed.contains(op) && self.expected != p["expected"] {
             return Err(Error::Stale);
         }
         match w.delegate(&self.grant, op, method, &args, &|| {
@@ -659,7 +651,7 @@ impl Broker {
                 if e.unknown() && self.pending.is_none() {
                     self.pending = Some(Pending {
                         op: op.into(),
-                        digest,
+                        digest: digest()?,
                         absent: false,
                         retried: false,
                     })
@@ -679,7 +671,7 @@ impl Broker {
         if !self.draft_allowed || self.pending.is_some() {
             return Err(Error::Denied);
         }
-        if self.receipts.contains_key(op) {
+        if self.committed.contains(op) {
             return Err(Error::OpReused);
         }
         if let Some((a, receipt)) = &self.draft {

@@ -64,7 +64,10 @@ impl Mcp {
             return Err(Error::Invalid);
         }
         let id = &msg["id"];
-        if !valid_id(id) || self.used.len() >= 100 || !self.used.insert(id.to_string()) {
+        if !valid_id(id)
+            || self.used.len() >= crate::broker::REQUESTS
+            || !self.used.insert(id.to_string())
+        {
             return Err(Error::Invalid);
         }
         if !meta(params) {

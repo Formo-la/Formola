@@ -68,12 +68,13 @@ fn connect(profile: Profile) -> Result<()> {
         return Err(Error::Denied);
     };
     let mut tx = rx.try_clone()?;
+    let limit = profile.total_limit() as u64 + 1;
     thread::spawn(move || {
-        let _ = relay(io::stdin().take(524289), &mut tx);
+        let _ = relay(io::stdin().take(limit), &mut tx);
         let _ = tx.shutdown(Shutdown::Write);
     });
     let mut output = io::stdout().lock();
-    relay((&mut rx).take(524289), &mut output)?;
+    relay((&mut rx).take(limit), &mut output)?;
     Ok(())
 }
 
@@ -183,7 +184,7 @@ fn consent(preview: Preview) -> Result<Broker> {
     if trusted_line(&mut io::stdin().lock())? != "ALLOW" {
         return Err(Error::Denied);
     }
-    preview.approve(Duration::from_secs(900))
+    preview.approve(crate::broker::GRANT_DURATION)
 }
 
 impl Terminal {
@@ -462,7 +463,7 @@ fn local_tool(
     if trusted_line(&mut io::stdin().lock())? != "ALLOW" {
         return Err(Error::Denied);
     }
-    let mut session = preview.approve(Duration::from_secs(1800))?;
+    let mut session = preview.approve(crate::broker::COMMAND_DURATION)?;
     let terminal = Terminal::watch(session.stop_handle());
     eprintln!(
         "Grant {} expires at Unix second {}. Type STOP to revoke.",
