@@ -70,3 +70,27 @@ At the baseline, 34 library tests passed. Before the final throttle parser chang
 The separate seeded append run verified all 200 bodies and both stores. Under concurrent builds and browser trials, elapsed seconds through owner / both / comparisons were 1.005 / 2.650 / 4.038 with 96,206 encrypted bytes per direction before the retry fix, then 2.072 / 3.462 / 6.071 with 96,203 bytes. The wire counts fit 96 KiB. The comparison times exceed 3 s, and the latter missed 3 s through application too. Preserve the [earlier shaped series](../closure.md#shaped-catch-up). Neither series establishes installed performance.
 
 A separate temporary Linux socketpair client followed the [existing native fixture](../../../apps/mac/Tests/SessionTests/CustodyTests.swift) for enrollment, initial publication, saved kit update and recovery. It checked the review and declined once, leaving empty staging. Approval produced a distinct workspace and incarnation with SQLite integrity OK and zero sync records. The original owner resumed unchanged. This isolated test used synthetic in-memory custody. It excludes installed Keychain behavior, physical devices, real accounts and production enrollment.
+
+## Integrated replay
+
+At [e45c95a](https://github.com/Formo-la/Formola/commit/e45c95abdd188f196e0a7063077f98c6adb7a16a) the full suite above with two build jobs, offline Cargo and disposable memory-backed storage passed 37 library tests including the S probes and five custody tests. The relay and generator were rebuilt against this checkout. The hosted services suite also passed. Six separate uninstrumented loopback trials alternated replace and append. Time through the 200 body comparisons in µs was 587738, 831215, 629247, 605345, 751719 and 542910 respectively. Head equality, accepted-state and both store integrity checks ran after the timing mark.
+
+Repeat the [delay experiment](../closure.md#shaped-catch-up) on a disposable archive of this commit. Each trial used a fresh participant and six HTTP 200 delta messages through the local simulator at 10 Mbit/s with 40 ms per leg. Discard setup packets before `delta begins` when totaling deltas. Sum the last two columns of the simulator trace and require equal counts that match the two encrypted totals. Check the preceding two against the framed totals separately. Times are cumulative µs.
+
+| Mode | First applied | Both applied | Bodies checked | Encrypted each way B | Framed up / down B | HTTP up / down B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Replace 1 | 413066 | 989377 | 1210233 | 44894 | 46445 / 46848 | 47863 / 47704 |
+| Append 1 | 473907 | 1107237 | 1303596 | 96203 | 97754 / 98157 | 99172 / 99013 |
+| Replace 2 | 453057 | 919614 | 1109698 | 44892 | 46443 / 46846 | 47861 / 47702 |
+| Append 2 | 482675 | 1020223 | 1262436 | 96207 | 97758 / 98161 | 99176 / 99017 |
+| Replace 3 | 429716 | 923817 | 1125792 | 44892 | 46443 / 46846 | 47861 / 47702 |
+| Append 3 | 489144 | 1015155 | 1175458 | 96208 | 97759 / 98162 | 99177 / 99018 |
+
+Median / worst / population SD through comparisons in seconds were 1.126 / 1.210 / 0.044 for replace and 1.262 / 1.304 / 0.053 for append. All fit 3 s and 96 KiB of encrypted bodies in this simulation. The earlier slower results stand. No rendered confirmation, production service, packet loss, TLS cost, real device keys or independent hardware was measured.
+
+| Input | SHA-256 |
+| --- | --- |
+| Instrumented test source | `aff1466a46315b0c3f5c7149a15605483d54b190892ecff32ca93af036ba4ef4` |
+| Test executable | `29047dd2cd3d87320ef01c181db869e9d65216051921b695fd9d894c9afc0d92` |
+| Relay | `e97e536fecc7caca210b1560d49d52fc602d2be6f5c19eae7dc74ddf9ed74e81` |
+| Generator | `c588716a3b83c9fbde10b0134bfc1ca666d5112f18ac39da4facc87fb953bc34` |
