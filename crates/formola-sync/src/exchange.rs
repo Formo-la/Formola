@@ -30,6 +30,19 @@ pub enum Outcome {
         generation: u32,
     },
 }
+/// A verified generation and its actual recipients, bound to the local
+/// revision whose unsent operations were replayed with their observations.
+pub struct AdoptionReview {
+    pub generation: u32,
+    pub previous: u32,
+    pub seconds: u64,
+    pub handle: String,
+    pub local_head: u64,
+    pub unsent: u64,
+    pub acknowledged: u64,
+    pub members: Vec<Binding>,
+}
+
 enum ReadAccess<'a> {
     Device,
     OperatorTicket(&'a str),
@@ -387,6 +400,25 @@ impl Device {
         reviewed: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<()> {
+        self.adopt_checked(w, relay, g, cancel, |review| {
+            if reviewed || review.unsent == 0 {
+                Ok(())
+            } else {
+                Err(Error::Review)
+            }
+        })
+    }
+
+    /// Verify and replay locally, then ask for consent before changing either
+    /// the protected slot or the database. The callback runs outside SQLite.
+    pub fn adopt_checked(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        g: u32,
+        cancel: &dyn Fn() -> bool,
+        approve: impl FnOnce(&AdoptionReview) -> Result<()>,
+    ) -> Result<()> {
         let _lock = w.sync_lease()?;
         // Bind review to the last local revision before any network I/O.
         // A racing writer during download needs a fresh recipient review.
@@ -482,7 +514,7 @@ impl Device {
             p.verify(r.profile, &queue)?;
             acked = p.ops.clone();
         }
-        if queue.len() < acked.len() || (!reviewed && w.sync_pending()? != acked.len() as u64) {
+        if queue.len() < acked.len() {
             return Err(Error::Review);
         }
         let accepted = Accepted::joined(&v.base)?;
@@ -490,7 +522,9 @@ impl Device {
         // Only a reservation is limited to one wire page. Local edits
         // beyond it retain their original acceptance order across the cut.
         drop(queue);
+        let mut unsent = 0;
         w.sync_overlay(current, &acked, cancel, |event| {
+            unsent += 1;
             local.replay(
                 &Context::local(&id(), v.info.seconds).authenticated(&me.person, &me.device),
                 event,
@@ -503,6 +537,34 @@ impl Device {
                 error.into()
             }
         })?;
+        let count = acked.len() as u64;
+        if w.sync_head()? != current || w.sync_pending()? != unsent + count {
+            return Err(Error::Domain("stale"));
+        }
+        approve(&AdoptionReview {
+            generation: g,
+            previous: old,
+            seconds: v.info.seconds,
+            handle: hex::encode(r.scope.handle),
+            local_head: current,
+            unsent,
+            acknowledged: count,
+            members: v
+                .members
+                .iter()
+                .map(|m| Binding {
+                    device: m.device.clone(),
+                    person: m.person.clone(),
+                    owner: m.pin == r.scope.owner,
+                })
+                .collect(),
+        })?;
+        if cancel() {
+            return Err(Error::Cancelled);
+        }
+        if w.sync_head()? != current {
+            return Err(Error::Domain("stale"));
+        }
         if !acked.is_empty() {
             r.pending = None
         }

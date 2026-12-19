@@ -90,7 +90,7 @@ mod stream;
 mod tests;
 pub use checkpoint::{Change, Enrollment};
 pub use device::{Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector};
-pub use exchange::{Outcome, Recovery};
+pub use exchange::{AdoptionReview, Outcome, Recovery};
 pub use schedule::{Trigger, Triggers};
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()

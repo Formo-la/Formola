@@ -283,7 +283,32 @@ fn loopback_replication() -> Result<()> {
     );
     assert_eq!(guest.head(&b)?, previous);
     assert_eq!(b.sync_pending()?, 32 + 66);
-    guest.adopt(&mut b, &relay, 3, true, &|| false)?;
+    let local_head = b.sync_head()?;
+    let approve = |view: &AdoptionReview| {
+        assert_eq!((view.previous, view.generation), (2, 3));
+        assert_eq!(
+            (view.local_head, view.acknowledged, view.unsent),
+            (local_head, 32, 66)
+        );
+        assert_eq!(view.members.len(), 2);
+        assert!(
+            view.members
+                .iter()
+                .any(|m| m.owner && m.device == a.device())
+        );
+        assert_eq!(view.handle, kit.handle());
+        Ok(())
+    };
+    assert_eq!(
+        guest.adopt_checked(&mut b, &relay, 3, &|| false, |view| {
+            approve(view)?;
+            Err(Error::Review)
+        }),
+        Err(Error::Review)
+    );
+    assert_eq!(guest.head(&b)?, previous);
+    assert_eq!(b.sync_pending()?, 98);
+    guest.adopt_checked(&mut b, &relay, 3, &|| false, approve)?;
     assert_eq!(b.sync_pending()?, 66);
     current(&mut guest, &mut b, &relay)?;
     current(&mut owner, &mut a, &relay)?;

@@ -35,6 +35,13 @@ struct ReplicaStatus: Decodable {
     let progress: Progress?
 }
 
+struct AdoptionReview: Decodable {
+    let generation, previous: UInt32
+    let seconds, localHead, unsent, acknowledged: UInt64
+    let handle: String
+    let members: [ReplicaStatus.Member]
+}
+
 struct RecoveryReview: Decodable {
     let name, handle: String
     let generation: UInt32
@@ -57,7 +64,7 @@ enum ReplicaAction {
     case enroll(save: SaveKit)
     case status, pause(Bool), signOut, relink
     case sync(once: Bool)
-    case adopt(reviewedGeneration: UInt32)
+    case adopt(generation: UInt32, approve: (AdoptionReview) throws -> Bool)
     case prepare(removing: String?, rotate: SaveKit?)
     case publish(activationTicket: ReadSecret?, rotatedKit: ReadSecret?)
     case updateKit(read: ReadSecret, save: SaveKit)
@@ -71,7 +78,7 @@ enum ReplicaAction {
         case .signOut: return ["method": "signOut"]
         case .relink: return ["method": "relink"]
         case .sync(let once): return ["method": "sync", "once": once]
-        case .adopt(let generation): return ["method": "adopt", "generation": generation]
+        case .adopt(let generation, _): return ["method": "adopt", "generation": generation]
         case .prepare(let removing, let rotate):
             var data: [String: Any] = ["method": "prepare", "rotate": rotate != nil]
             if let removing { data["remove"] = removing }
@@ -83,8 +90,16 @@ enum ReplicaAction {
         }
     }
 
-    fileprivate func exchange(_ kind: UInt8, _ data: Data) throws -> Data {
+    func exchange(_ kind: UInt8, _ data: Data) throws -> Data {
         switch (self, kind, data.isEmpty) {
+        case (.adopt(let generation, let approve), 3, false):
+            let view = try JSONDecoder().decode(AdoptionReview.self, from: data)
+            guard view.generation == generation, view.previous < generation,
+                  view.members.filter({ $0.owner }).count == 1,
+                  Set(view.members.map(\.device)).count == view.members.count else {
+                throw CustodyFailure.continuity
+            }
+            return try approve(view) ? Data([1]) : Data()
         case (.enroll(let save), 2, false),
              (.prepare(_, .some(let save)), 2, false),
              (.updateKit(_, let save), 2, false):
@@ -201,13 +216,16 @@ struct ReplicaWorker {
         if case .enroll = action { fresh = true } else { fresh = false }
         let slot = try SelectedSlot(index: index(binding), installing: fresh, open: anchor)
         switch action {
-        case .status, .updateKit, .enroll, .prepare(_, .some): break
+        case .status, .updateKit, .enroll, .prepare(_, .some), .adopt: break
         default: slot.mayReplace = true
         }
         defer { session.invalidations.signal() }
         let status = try invoke(home: session.installation.home, binding: binding.material, port: port,
             action: action.description, store: slot, exchange: { kind, data in
                 let result = try action.exchange(kind, data)
+                if case .adopt = action, kind == 3, result == Data([1]) {
+                    slot.mayReplace = true
+                }
                 if kind == 2, !result.isEmpty, result == data {
                     switch action {
                     case .enroll, .prepare(_, .some): slot.mayReplace = true
@@ -216,6 +234,11 @@ struct ReplicaWorker {
                 }
                 return result
             }, as: ReplicaStatus.self)
+        if case .adopt(let generation, _) = action {
+            guard slot.mayReplace, status.publishedGeneration == generation else {
+                throw ProcessFailure.unknown(operation: nil)
+            }
+        }
         guard slot.observed, !slot.installing else { throw ProcessFailure.unknown(operation: nil) }
         return status
     }

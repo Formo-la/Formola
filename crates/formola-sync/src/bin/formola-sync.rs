@@ -294,7 +294,16 @@ fn run(req: Request, c: &mut Channel, protector: ChannelProtector) -> Result<Val
         Action::SignOut => d.sign_out(&mut w, &mut relay)?,
         Action::Relink => d.relink(&mut w, &relay)?,
         Action::Sync { once } => progress = Some(d.sync(&mut w, &relay, seconds, once, &|| false)?),
-        Action::Adopt { generation } => d.adopt(&mut w, &relay, generation, true, &|| false)?,
+        Action::Adopt { generation } => d.adopt_checked(&mut w, &relay, generation, &|| false, |v| {
+            let members = v.members.iter().map(|m| json!({"device":m.device,"person":m.person,"owner":m.owner})).collect::<Vec<_>>();
+            let review = json!({"generation":v.generation,"previous":v.previous,"seconds":v.seconds,
+                "handle":v.handle,"localHead":v.local_head,"unsent":v.unsent,
+                "acknowledged":v.acknowledged,"members":members});
+            if c.ask(CONFIRM, &encode(&review)?)?.as_slice() != [1] {
+                return Err(Error::Review);
+            }
+            Ok(())
+        })?,
         Action::Prepare { remove, rotate } => {
             let change = match remove {
                 Some(device) if valid_id(&device) => Change::Remove(device),

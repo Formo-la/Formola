@@ -40,6 +40,31 @@ private final class Slot: AnchorStore {
 }
 
 final class CustodyTests: XCTestCase {
+    func testAdoptionReviewNamesRecipientsAndUnsentWork() throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "handle": "test", "generation": 3, "previous": 2, "seconds": 41,
+            "localHead": 112, "unsent": 66, "acknowledged": 32,
+            "members": [["device": "one", "person": "test", "owner": true],
+                        ["device": "two", "person": "guest", "owner": false]]
+        ])
+        var seen = 0
+        let inspect: (AdoptionReview) -> Bool = { view in
+            XCTAssertEqual(view.unsent, 66)
+            XCTAssertEqual(view.acknowledged, 32)
+            XCTAssertEqual(view.localHead, 112)
+            XCTAssertEqual(view.members.map(\.device), ["one", "two"])
+            seen += 1
+            return seen == 2
+        }
+        let action = ReplicaAction.adopt(generation: 3, approve: inspect)
+        XCTAssertThrowsError(try ReplicaAction.adopt(generation: 4, approve: inspect).exchange(3, body))
+        XCTAssertThrowsError(try action.exchange(2, body))
+        XCTAssertThrowsError(try action.exchange(3, Data()))
+        XCTAssertEqual(try action.exchange(3, body), Data())
+        XCTAssertEqual(try action.exchange(3, body), Data([1]))
+        XCTAssertEqual(seen, 2)
+    }
+
     private let read: [UInt8] = [1, 1, 0, 0]
     private let write: [UInt8] = [1, 2, 0, 1, 9]
     private let missing: [UInt8] = [1, 1, 0, 0]
