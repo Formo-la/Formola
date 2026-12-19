@@ -784,6 +784,10 @@ impl State {
         });
         incoming.head = next;
         incoming.history = history;
+        // Adoption can prepend local entries and omit known remote ones.
+        // An incoming index cannot address the merged append positions.
+        incoming.list_memo = Default::default();
+        incoming.count_memo = Default::default();
         incoming.dirty.clear();
         incoming.validate()?;
         *self = incoming;

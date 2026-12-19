@@ -1887,3 +1887,32 @@ fn conditional_inverse_rejects_swapped_device_or_postimage() {
         }
     }
 }
+
+#[test]
+fn adopt_invalidates_incoming_absolute_history_positions() {
+    let (mut owner, mut local) = pair();
+    update(&mut local, 10, 701, json!({"title":"Local"})).unwrap();
+    deliver(&mut owner, &remote_event(&local, 701), 702).unwrap();
+    let mut incoming = State::join(&owner.checkpoint(), &id(6), &id(40)).unwrap();
+    for i in 0..102 {
+        update(
+            &mut incoming,
+            11,
+            800 + i,
+            json!({"title":format!("Following {i}")}),
+        )
+        .unwrap();
+    }
+    let recent =
+        |s: &State, issue| query(s, "issue.history", json!({"issue":id(issue),"limit":100}));
+    let mut cold = local.clone();
+    cold.adopt(incoming.clone(), &id(910)).unwrap();
+    // Warm the incoming index before the known local rows are prepended.
+    assert_eq!(recent(&incoming, 10)["items"], json!([]));
+    assert_eq!(recent(&incoming, 11)["items"][0]["op"], id(901));
+    local.adopt(incoming, &id(910)).unwrap();
+    assert_eq!(recent(&local, 10)["items"][0]["op"], id(701));
+    for issue in [10, 11] {
+        assert_eq!(recent(&local, issue), recent(&cold, issue));
+    }
+}
