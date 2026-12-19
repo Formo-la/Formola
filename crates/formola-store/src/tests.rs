@@ -578,6 +578,29 @@ fn pending_events_must_match_checked_authority_even_after_later_edits() {
     assert_eq!(w.verify().unwrap_err().code(), "storage");
 }
 
+#[cfg(unix)]
+#[test]
+fn inherited_lease_description_cannot_outlive_the_workspace_owner() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("local.db");
+    let w = Workspace::create(&path, "Core").unwrap();
+    // Model the descriptor inherited by a child before exec.
+    let inherited = w._lease.0.try_clone().unwrap();
+    assert_eq!(
+        sql::lease(&path, true, ".lease").unwrap_err().code(),
+        "busy"
+    );
+    drop(w);
+    let exclusive = sql::lease(&path, true, ".lease").unwrap();
+    drop(inherited);
+    assert_eq!(
+        sql::lease(&path, true, ".lease").unwrap_err().code(),
+        "busy"
+    );
+    drop(exclusive);
+    sql::lease(&path, true, ".lease").unwrap();
+}
+
 #[test]
 fn protected_rows_cannot_be_erased_or_reordered_by_repair() {
     for damage in [

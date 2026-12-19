@@ -81,7 +81,24 @@ fn local_directory(path: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-pub(crate) fn lease(path: &Path, exclusive: bool, purpose: &str) -> Result<File> {
+/// Release the open file description when its owner finishes. A child
+/// between fork and exec may still hold a duplicate when this file closes.
+#[derive(Debug)]
+pub(super) struct Lease(pub(super) File);
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Closing still runs on failure. Another owner must acquire the OS lock.
+        let _ = self.0.unlock();
+    }
+}
+
+pub(super) fn lease(path: &Path, exclusive: bool, purpose: &str) -> Result<Lease> {
+    locked_file(path, exclusive, purpose).map(Lease)
+}
+
+// For callers that explicitly manage release (installation and public sync).
+pub(super) fn locked_file(path: &Path, exclusive: bool, purpose: &str) -> Result<File> {
     let dir = local_directory(path)?;
     let mut name = path.file_name().ok_or_else(Error::invalid)?.to_owned();
     name.push(purpose);

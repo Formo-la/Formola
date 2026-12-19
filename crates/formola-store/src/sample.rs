@@ -4,7 +4,7 @@ use super::*;
 use std::fs;
 
 pub struct SampleRemoval {
-    _lease: File,
+    _lease: sql::Lease,
     path: PathBuf,
     anchor: Vec<u8>,
     directory: PathBuf,

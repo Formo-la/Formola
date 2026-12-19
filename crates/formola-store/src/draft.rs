@@ -96,7 +96,7 @@ impl std::fmt::Debug for DraftCommit {
 struct DraftScope {
     owner: Value,
     directory: PathBuf,
-    _lease: File,
+    _lease: sql::Lease,
 }
 
 impl Workspace {

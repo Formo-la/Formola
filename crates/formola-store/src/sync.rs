@@ -183,7 +183,7 @@ impl Workspace {
     /// Hold this exclusive lease throughout a synchronization session. Ordinary
     /// local storage calls use a separate shared lease and may continue.
     pub fn sync_lease(&self) -> Result<File> {
-        sql::lease(&self.path, true, ".sync")
+        sql::locked_file(&self.path, true, ".sync")
     }
 
     pub fn state(&self) -> Result<State> {

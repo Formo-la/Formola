@@ -148,7 +148,7 @@ fn check_cancel(cancel: &dyn Fn() -> bool) -> Result<()> {
 pub struct Workspace {
     conn: Connection,
     seek: pages::Hint,
-    _lease: File,
+    _lease: sql::Lease,
     identity: sql::Identity,
     path: PathBuf,
     name: String,
@@ -187,7 +187,7 @@ impl Workspace {
         populate: impl FnOnce(&mut Connection) -> Result<()>,
     ) -> Result<Self> {
         state.validate()?;
-        let guard = sql::lease(path, true, ".lease")?;
+        let guard = sql::locked_file(path, true, ".lease")?;
         if path.try_exists()? {
             return Err(Error::new("conflict"));
         }
