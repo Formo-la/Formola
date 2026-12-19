@@ -858,6 +858,37 @@ fn legacy_candidates_keep_tags_and_retained_status_provenance() {
 }
 
 #[test]
+fn owned_join_matches_borrowed_binding_and_validation() {
+    let (mut owner, _) = pair();
+    update(&mut owner, 10, 700, json!({"body":"Σ語"})).unwrap();
+    let good = owner.checkpoint();
+    let borrowed = State::join(&good, &id(6), &id(7)).unwrap();
+    let owned = State::join_owned(good.clone(), &id(6), &id(7)).unwrap();
+    assert!(owned == borrowed);
+    for (field, value) in [
+        ("incarnation", json!(id(4))),
+        ("owner", json!(id(6))),
+        ("sample", json!(true)),
+        ("ordinals", json!({})),
+        ("bindings", json!({})),
+        ("receipts", json!({"unknown":true})),
+        ("unexpected", json!({})),
+    ] {
+        let mut cut = good.clone();
+        cut[field] = value;
+        let error = State::join(&cut, &id(6), &id(7)).err().unwrap();
+        assert_eq!(State::join_owned(cut, &id(6), &id(7)).err(), Some(error));
+    }
+    assert_eq!(
+        State::join_owned(good, &id(777), &id(7))
+            .err()
+            .unwrap()
+            .code(),
+        "denied"
+    );
+}
+
+#[test]
 fn failed_adoption_retains_the_exact_local_history_and_receipts() {
     let (owner, mut local) = pair();
     let receipt = create(&mut local, 12);

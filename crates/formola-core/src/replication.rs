@@ -131,6 +131,20 @@ impl State {
     }
     /// Bind a verified private checkpoint to a local device and a fresh instance.
     pub fn join(checkpoint: &Value, device: &str, incarnation: &str) -> Result<Self> {
+        Self::decode_checkpoint(checkpoint, device, incarnation)
+    }
+
+    /// As [Self::join], consuming the verified checkpoint so its strings
+    /// can move into the bound replica instead of retaining both trees.
+    pub fn join_owned(checkpoint: Value, device: &str, incarnation: &str) -> Result<Self> {
+        Self::decode_checkpoint(checkpoint, device, incarnation)
+    }
+
+    fn decode_checkpoint<'de>(
+        checkpoint: impl serde::Deserializer<'de>,
+        device: &str,
+        incarnation: &str,
+    ) -> Result<Self> {
         check(valid_id(device) && valid_id(incarnation))?;
         let mut s = UncheckedState::deserialize(checkpoint)
             .map_err(|_| INVALID)?

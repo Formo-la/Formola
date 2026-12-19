@@ -3,6 +3,7 @@
 //! cargo run -p formola-core --example corpus --release -- 100
 //! Optional second argument "journeys" includes continuation and exhaustion.
 //! "adopt" times replacement by a matching shared cut, preserving local evidence.
+//! "adopt-owned" additionally consumes the checkpoint at join.
 //! "import" times a fresh disconnected import of the same synthetic workspace.
 use formola_core::{Context, Error, State};
 use serde_json::{Value, json};
@@ -75,18 +76,28 @@ fn main() -> Result<(), Error> {
     }
     let elapsed = setup.elapsed().as_micros();
     assert_eq!(state.head(), 3 * size as u64);
-    if std::env::args().nth(2).as_deref() == Some("adopt") {
+    let mode = std::env::args().nth(2);
+    if matches!(mode.as_deref(), Some("adopt" | "adopt-owned")) {
         state.bind(&id(2), &id(3), "Owner", 0)?;
-        let incoming = State::join(&state.checkpoint(), &id(3), &id(5))?;
+        let checkpoint = state.checkpoint();
+        let start = Instant::now();
+        let incoming = if mode.as_deref() == Some("adopt-owned") {
+            State::join_owned(checkpoint, &id(3), &id(5))?
+        } else {
+            let incoming = State::join(&checkpoint, &id(3), &id(5))?;
+            drop(checkpoint);
+            incoming
+        };
+        let joined = start.elapsed().as_micros();
         let start = Instant::now();
         state.adopt(incoming, &id(6))?;
         let adopted = start.elapsed().as_micros();
         assert_eq!(state.head(), 3 * size as u64 + 1);
         state.validate()?;
-        println!("adopt_us={adopted} head={}", state.head());
+        println!("join_us={joined} adopt_us={adopted} head={}", state.head());
         return Ok(());
     }
-    if std::env::args().nth(2).as_deref() == Some("import") {
+    if mode.as_deref() == Some("import") {
         let bytes = state.export_jsonl()?;
         drop(state);
         let start = Instant::now();
@@ -107,7 +118,7 @@ fn main() -> Result<(), Error> {
         );
         return Ok(());
     }
-    if std::env::args().nth(2).as_deref() == Some("archive") {
+    if mode.as_deref() == Some("archive") {
         use std::io::Write;
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         state.write_archive(|line| out.write_all(line).map_err(|_| Error::storage_error()))?;
@@ -155,7 +166,7 @@ fn main() -> Result<(), Error> {
             times[9], times[18], times[19]
         );
     }
-    if std::env::args().nth(2).as_deref() == Some("journeys") {
+    if mode.as_deref() == Some("journeys") {
         for (name, text, done, expected) in [
             ("distant", "rare41", true, (size / 100).min(50)),
             ("common", "common", false, 50),
