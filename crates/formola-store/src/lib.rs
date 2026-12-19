@@ -27,6 +27,8 @@ pub use sync::{SyncPages, SyncReader};
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod view;
+pub use view::ReadView;
 
 use database as sql;
 pub use formola_core::METHODS;
@@ -262,13 +264,7 @@ impl Workspace {
     /// A local invalidation hint for trusted brokers. Compare only within
     /// the same open handle. A generation is never an authorization credential.
     pub fn generation(&self) -> Result<u64> {
-        self.read(|db, _| {
-            Ok(
-                db.query_row("SELECT generation FROM metadata WHERE id=1", [], |r| {
-                    r.get(0)
-                })?,
-            )
-        })
+        self.read(|db, _| view::generation(db))
     }
     pub fn capabilities(&mut self) -> Result<Value> {
         self.read(|db,s|{
@@ -349,23 +345,39 @@ impl Workspace {
     /// Read a consistent snapshot. `cancel` must be a nonblocking cancellation
     /// and deadline check only. It must never reenter the database.
     pub fn query(&mut self, method: &str, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
+        let (value, name) = self.query_at(method, p, cancel, None)?;
+        self.name = name;
+        Ok(value)
+    }
+
+    fn query_at(
+        &self,
+        method: &str,
+        p: &Value,
+        cancel: &dyn Fn() -> bool,
+        generation: Option<u64>,
+    ) -> Result<(Value, String)> {
         if is_write(method) {
             return Err(Error::invalid());
         }
         check_cancel(cancel)?;
         let c = Context::local(&random(), clock()?);
         let (mut value, name) = self.read(|db, h| {
+            if let Some(required) = generation
+                && view::generation(db)? != required
+            {
+                return Err(Error::stale());
+            }
             Ok((
                 pages::query(db, h, &c, method, p, cancel, &self.seek)?,
                 h.name().to_owned(),
             ))
         })?;
-        self.name = name;
         if method == "operation.get" {
             value["durability"] = json!("local");
         }
         check_cancel(cancel)?;
-        Ok(value)
+        Ok((value, name))
     }
 
     /// Inspect a durable local receipt. A missing receipt alone does not prove
@@ -436,58 +448,66 @@ impl Workspace {
         check_cancel(cancel)?;
         let (revision, now) = (random(), clock()?);
         let ctx = match source {
-            Source::Local => Context::local(&revision, now),
+            Source::Local | Source::Reviewed => Context::local(&revision, now),
             Source::Github => Context::github(&revision, now),
             Source::Grant(g) if g.command => Context::command(&revision, now),
             Source::Grant(_) => Context::delegated(&revision, now),
         };
         sql::consistent(&tx)?;
-        if matches!(source, Source::Local)
-            && let Some((mut receipt, changed, name)) = pages::edit(&tx, &ctx, method, p)?
-        {
-            check_cancel(cancel)?;
-            sql::commit(tx)?;
-            self.identity
-                .floor
-                .publish(generation + u64::from(changed))?;
-            receipt["durability"] = json!("local");
-            self.name = name;
-            return Ok(receipt);
-        }
-        let mut s = sql::load(&tx)?;
-        let delegated = if let Source::Grant(g) = source {
-            if !s.can_delegate() || tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
+        // Approval may predate enrollment. Check permission and debit in the
+        // *same* immediate transaction as the effect, including for proposals
+        // which become ordinary person edits only on a separate human review.
+        let delegated = if !matches!(source, Source::Local) {
+            let header = pages::header(&tx)?;
+            if !header.can_delegate() || tx.prepare("SELECT 1 FROM sync_record")?.exists([])? {
                 return Err(Error::denied());
             }
-            match g.prepare(&tx, &s, method, p)? {
-                grants::Prepared::Retry(receipt) => {
-                    check_cancel(cancel)?;
-                    return Ok(receipt);
+            if let Source::Grant(g) = source {
+                match g.prepare(&tx, &header, method, p)? {
+                    grants::Prepared::Retry(receipt) => {
+                        check_cancel(cancel)?;
+                        return Ok(receipt);
+                    }
+                    grants::Prepared::Submit(mapped) => Some((g, header, mapped)),
                 }
-                grants::Prepared::Submit(mapped) => Some(mapped),
+            } else {
+                None
             }
         } else {
             None
         };
-        let command = delegated.as_ref().unwrap_or(p);
-        let head = s.head();
-        let mut receipt = s.apply(&ctx, method, command)?;
-        let generation = if s.head() != head {
-            sql::write(&tx, &s, false)?;
-            sync::enqueue(&tx, command)?;
-            generation.checked_add(1).ok_or_else(Error::limit)?
-        } else {
-            generation
+        let command = delegated.as_ref().map_or(p, |(_, _, args)| args);
+        let (mut receipt, changed, name) = match pages::edit(&tx, &ctx, source, method, command)? {
+            Some(edit) => edit,
+            None => {
+                // Only the legacy shared workspace without a sync record
+                // requires full-state validation. It cannot accept a grant.
+                if !matches!(source, Source::Local) {
+                    return Err(Error::denied());
+                }
+                let mut state = sql::load(&tx)?;
+                let head = state.head();
+                let receipt = state.apply(&ctx, method, command)?;
+                let changed = state.head() != head;
+                if changed {
+                    sql::write(&tx, &state, false)?;
+                    sync::enqueue(&tx, command)?;
+                }
+                (receipt, changed, state.name().to_owned())
+            }
         };
         receipt["durability"] = json!("local");
-        if let Source::Grant(g) = source {
-            g.record(&tx, &s, method, p, &mut receipt)?;
+        if let Some((g, header, _)) = delegated {
+            g.record(&tx, &header, method, p, &mut receipt)?;
             sql::clean(&tx)?;
         }
+        let generation = generation
+            .checked_add(u64::from(changed))
+            .ok_or_else(Error::limit)?;
         check_cancel(cancel)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation)?;
-        self.name = s.name().into();
+        self.name = name;
         Ok(receipt)
     }
 
@@ -567,6 +587,7 @@ impl Workspace {
 #[derive(Clone, Copy)]
 enum Source<'a> {
     Local,
+    Reviewed,
     Github,
     Grant(grants::Grant<'a>),
 }

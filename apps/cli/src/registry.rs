@@ -151,6 +151,7 @@ impl Registry {
             "create" => Workspace::create(&path, arg),
             "sample" => Workspace::sample(&path),
             "import" => Workspace::import(&path, Path::new(arg)),
+            "import-archive" => Workspace::import_archive(&path, Path::new(arg)),
             "restore" => Workspace::restore(&path, Path::new(arg)),
             "migrate-v1" => Workspace::migrate_v1(&path, Path::new(arg)),
             _ => return Err(invalid()),

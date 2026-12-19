@@ -6,6 +6,8 @@ Read [the access contract](../../docs/genesis/access.md), [command and plugin bo
 
 ## Foreground terminal
 
+`formola access capabilities --json` reports the compiled machine schema and limits, MCP protocol and tool hash, session and plugin major versions, and disabled remote status. This trusted build inventory works offline even before creating an installation. No request to it can inspect a supervisor or authorize access. Use `access.hello` on a separately confirmed machine pipe to learn the actual methods.
+
 Use an unlocked owner workspace and an undisputed live issue. Get their UUIDs using the trusted CLI. Samples, forks, enrolled workspaces and non-owner bindings are ineligible. Enrollment would require a fresh verified owner cut. Connect a trusted supervisor and one client from separate processes on the same account.
 
 ```sh
@@ -14,10 +16,10 @@ formola access --stdio
 ```
 
 - The supervisor needs a terminal for input and diagnostics. Check the exact projection and recipient before typing `ALLOW`. Review the actual connecting bridge process and parent independently, then type the one-time challenge to bind that pipe. A supplied peer label or session name cannot prove identity. A mismatch must end the grant. On Linux the controller checks the OS peer UID and reports its PID.
-- Default content is the title plus issue ID, key and revision. Add `--fields title,status,priority,body` to disclose those fields. Alternatively use `--selection 2..6` for only a nonblank byte span of the description with valid UTF-8 boundaries and the identifiers. The trusted display escapes untrusted content. Inspect the text itself for sensitive information.
+- Default content is the title plus issue ID, key and revision. Use `--fields title,status,priority,body` to disclose those fields. Explicit lists must contain title and no duplicates. Alternatively use `--selection 2..6` for only a nonblank byte span of the description with valid UTF-8 boundaries and the identifiers. The trusted display escapes untrusted content. Inspect the text itself for sensitive information.
 - Machine access can additionally grant `--progress` for up to three member-visible comments or `--review` for one move to In review with explicit status disclosure. No comment or status grant attaches to a selection. Require `access.hello` and compare the schema hash. Use one bounded request at a time and drain the original reply after `access.cancel`. A local commit advances only the writer's permitted revision. It invalidates the initial read projection. Reopen with fresh review for new content.
-- Type `STOP` to revoke. Terminal loss, disconnect, 15-minute expiry or restart ends access. Both directions share 512 KiB and 32 KiB frame limits including LF. Stop is independent of the 30 requests per rolling minute and 100 total. Each dispatch has a five-second deadline. A partial reply is an unknown outcome. With the grant still active, inspect `access.receipt` and retry identical intent only after confirmed nonacceptance. Afterward, use `formola access receipts --workspace "$workspace" --grant "$grant"` from the trusted side. Receipts cover committed delegated workspace operations. Independently approved edits use local operation receipts. External work needs its own readback.
-- The current terminal binds under `$XDG_RUNTIME_DIR/.formola-pipes` with a fallback to the home directory when the runtime variable is unset. The directory is private. A stale socket fails closed after a crash. Verify the supervisor is gone and ownership is correct before removing that socket. Keep the session dedicated and avoid concurrent or pooled consumers.
+- Type `STOP` to revoke. Terminal loss, disconnect, 15-minute expiry or restart ends access. Both directions share 512 KiB and 32 KiB frame limits including LF. Stop is independent of the 30 requests per rolling minute and 100 total. Each request has one five-second deadline from the first byte through its reply, including time spent waiting for confirmation. A partial reply is an unknown outcome. With the grant still active, inspect `access.receipt` and retry identical intent at most once after confirmed nonacceptance. An unresolved write blocks additional effects. After a second uncertainty, inspect the receipt and end the grant. Afterward, use `formola access receipts --workspace "$workspace" --grant "$grant"` from the trusted side. Receipts cover committed delegated workspace operations. Independently approved edits use local operation receipts. External work needs its own readback.
+- The current terminal binds under `$XDG_RUNTIME_DIR/.formola-pipes` with a fallback to the home directory when the runtime variable is unset. The directory is private. A fresh approval can reclaim a crashed listener only while holding the exclusive local lease and matching the saved socket device and inode. Unrelated sockets, active listeners, aliases and non-socket replacements fail closed. The lease contains no reusable authorization. For a legacy or unrecognized path, verify the supervisor is gone and ownership is correct before removing that socket. Keep the session dedicated and avoid concurrent or pooled consumers.
 
 ## Assistant and OpenCode
 
@@ -29,7 +31,7 @@ The [isolated probe](../../contracts/extensions/check_opencode.sh) pins the Linu
 
 ## Local sessions and plugins
 
-A terminal reads one compact JSON object from a canonical, absolute owner-only file of at most 16 KiB. Keep it outside the repository. Supply locally reviewed values. Verify every binary, license and publisher out of band. Never accept command configuration from synced content or a project.
+A terminal reads one compact JSON object from a canonical, absolute owner-only regular file of at most 16 KiB with no links to another name. Keep it outside the repository. Supply locally reviewed values. Verify every binary, license and publisher out of band. Never accept command configuration from synced content or a project.
 
 ```sh
 formola session start --command-file "$plan" --workspace "$workspace" --issue "$issue" --peer "$recipient"

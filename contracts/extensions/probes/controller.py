@@ -97,6 +97,12 @@ def check(cli, root, idle=0):
         return json.loads(sp.run([cli, *args], input=data, check=True, env=env,
                                  timeout=30, stdout=sp.PIPE).stdout)
 
+    inventory = run("access", "capabilities", "--json")["result"]
+    assert not (root / "data").exists()
+    assert inventory["machine"]["state"] == "requires_grant"
+    assert inventory["remote"]["state"] == "disabled"
+    tools = Path(__file__).resolve().parents[1] / "tools.json"
+    assert inventory["assistant"]["toolsSha256"] == hashlib.sha256(tools.read_bytes()).hexdigest()
     workspace = run("workspace", "create", "--json", payload={"name": "Core"})["result"]
     ws = workspace["workspace"]
     issue = uid()
@@ -111,11 +117,26 @@ def check(cli, root, idle=0):
     schemas = Path(__file__).resolve().parents[2] / "machine/v1"
     responses = Draft202012Validator(json.loads((schemas / "response.json").read_bytes()))
     target = ["--workspace", ws, "--issue", issue, "--peer", "synthetic"]
+    old_grant = None
+    if not idle:
+        # Lose the process while listening. Only a separately approved
+        # supervisor may recover its own abandoned endpoint.
+        with contextlib.closing(Control(cli, env, "access", "supervise", "--mode",
+                                        "machine", *target)) as abandoned:
+            abandoned.expect(b"ALLOW")
+            abandoned.answer(b"ALLOW")
+            old_grant = abandoned.expect(rb"Grant ([a-f0-9-]{36}) expires").group(1).decode()
+            abandoned.process.kill()
+            assert abandoned.process.wait(timeout=10) != 0
+        denied = sp.run([cli,"access","--stdio"], input=b"", stdout=sp.PIPE,
+                        stderr=sp.PIPE, env=env, timeout=10)
+        assert denied.returncode != 0 and not denied.stdout
     with contextlib.closing(Control(cli, env, "access", "supervise", "--mode", "machine",
                                     *target, "--fields", "title,status", "--review")) as control:
         control.expect(b"ALLOW")
         control.answer(b"ALLOW")
         grant = control.expect(rb"Grant ([a-f0-9-]{36}) expires").group(1).decode()
+        assert old_grant != grant
         with sp.Popen([cli, "access", "--stdio"], stdin=sp.PIPE, stdout=sp.PIPE,
                       env=env) as peer:
             control.answer(control.expect(rb"Type ([0-9a-f]{6}) to bind").group(1))
@@ -128,6 +149,9 @@ def check(cli, root, idle=0):
 
             h = request("hello", {"maxMinor": 0, "required": ["access.review"]})["result"]
             assert h["issue"] == issue
+            assert h["schema"] == inventory["machine"]["schema"]
+            assert h["limits"] == inventory["machine"]["limits"]
+            assert "access.progress" not in h["methods"]
             schema = schemas / "schema.json"
             assert h["schema"]["sha256"] == hashlib.sha256(schema.read_bytes()).hexdigest()
             assert request("read", {"issue": uid()})["error"]["code"] == "invalid"
@@ -135,6 +159,10 @@ def check(cli, root, idle=0):
             op = {"op": uid(), "expected": h["revision"]}
             move = request("review", op)["result"]
             assert request("review", op)["result"] == move
+            assert request("receipt", {"op": op["op"]})["result"] == move
+            assert request("receipt", {"op": uid()})["error"]["code"] == "absent"
+            observed = request("observe", {"after":"0"})["result"]
+            assert observed["after"] == "1" and observed["events"][0]["op"] == op["op"]
             assert request("read", {})["error"]["code"] == "stale"
             assert stored()["status"] == "review"
             if idle:
@@ -152,6 +180,56 @@ def check(cli, root, idle=0):
     print("temporary foreground grant and independent receipt check passed")
     if idle:
         return
+
+    assert run("access", "receipts", "--workspace", ws, "--grant", old_grant) == []
+    with contextlib.closing(Control(cli, env, "access", "supervise", "--mode",
+                                    "assistant", *target)) as control:
+        control.expect(b"ALLOW")
+        control.answer(b"ALLOW")
+        control.expect(rb"Grant ([a-f0-9-]{36}) expires")
+        with sp.Popen([cli, "assistant", "--stdio"], stdin=sp.PIPE, stdout=sp.PIPE,
+                      env=env) as peer:
+            control.answer(control.expect(rb"Type ([0-9a-f]{6}) to bind").group(1))
+
+            def rpc(method, params):
+                return {"jsonrpc":"2.0", "id":uuid4().hex, "method":method, "params":params}
+
+            version = inventory["assistant"]["protocol"]
+            init = rpc("initialize", {"protocolVersion":version,"capabilities":{},
+                                      "clientInfo":{"name":"independent","version":"1"}})
+            assert exchange(peer, init)["result"]["protocolVersion"] == version
+            peer.stdin.write(b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+            peer.stdin.flush()
+            assert exchange(peer, rpc("tools/list", {}))["result"]["tools"] == json.loads(tools.read_bytes())
+            for approved in [False, True]:
+                call = rpc("tools/call", {"name":"issue.read","arguments":{}})
+                peer.stdin.write(json.dumps(call).encode() + b"\n")
+                peer.stdin.flush()
+                challenge = control.expect(rb"Type ([0-9a-f]{6}) to allow once").group(1)
+                control.answer(challenge if approved else b"deny")
+                assert select.select([peer.stdout], [], [], 10)[0]
+                reply = json.loads(peer.stdout.readline())["result"]
+                assert reply["isError"] != approved
+                row = json.loads(reply["content"][0]["text"])
+                if approved:
+                    assert set(row) == {"issue","key","revision","title"}
+                    assert row["title"] == "Synthetic" and row["revision"] == move["revision"]
+                else:
+                    assert row["code"] == "denied" and "Synthetic" not in str(row)
+            suggestion = {"name":"issue.propose","arguments":{"expected":row["revision"],
+                          "patch":{"title":"Assistant proposal"}}}
+            reply = exchange(peer, rpc("tools/call",suggestion))["result"]
+            assert json.loads(reply["content"][0]["text"]) == {"outcome":"proposal_only"}
+            challenge = control.expect(rb"Type APPLY ([a-f0-9-]{36})")
+            assert stored()["title"] == "Synthetic"
+            control.answer(b"APPLY " + challenge.group(1))
+            control.expect(rb"Saved locally")
+            assert stored()["title"] == "Assistant proposal" and stored()["body"] == "withheld"
+            stale = exchange(peer, rpc("tools/call", {"name":"issue.read","arguments":{}}))["result"]
+            assert stale["isError"] and json.loads(stale["content"][0]["text"])["code"] == "stale"
+            control.answer(b"STOP")
+            assert control.process.wait(timeout=10) == peer.wait(timeout=10) == 0
+    print("abandoned endpoint recovery, per-read MCP review and separately approved proposal passed")
 
     def write(name, text):
         path = root / name
@@ -199,7 +277,7 @@ open({str(marker)!r}, "w").close()
         control.expect(b"ALLOW")
         control.answer(b"ALLOW")
         challenge = control.expect(rb"Type APPLY ([a-f0-9-]{36})")
-        assert stored()["title"] == "Synthetic"
+        assert stored()["title"] == "Assistant proposal"
         control.answer(b"APPLY " + challenge.group(1))
         assert control.process.wait(timeout=15) == 0
     assert stored()["title"] == "Manually approved"

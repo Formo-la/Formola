@@ -143,7 +143,13 @@ impl Session {
                 }
                 let dir = builder.tempdir()?;
                 let path = dir.path().join("snapshot");
-                ws.export(&path)?;
+                if let Err(e) = ws.export_cancellable(&path, &|| expired() || cancelled()) {
+                    return Err(if e.code() == "cancelled" && expired() && !e.unknown() {
+                        Fault::new("timeout")
+                    } else {
+                        e.into()
+                    });
+                }
                 if expired() {
                     return Err(Fault::new("timeout"));
                 }
@@ -182,6 +188,12 @@ impl Session {
                     return Err(Fault::new("cursor_reset"));
                 }
                 let page = job.read();
+                if expired() || cancelled() {
+                    // The file cursor may already have advanced. Never return
+                    // a later ordinal as though the discarded page was sent.
+                    self.export = None;
+                    return Err(Fault::new(if expired() { "timeout" } else { "cancelled" }));
+                }
                 if !page.as_ref().is_ok_and(|value| value["done"] != true) {
                     self.export = None
                 }

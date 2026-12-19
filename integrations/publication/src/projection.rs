@@ -78,7 +78,7 @@ fn string(value: Value) -> Result<String> {
 }
 
 impl Selection {
-    fn value(&self, state: &State, r: &Value, field: &str) -> Result<Value> {
+    fn value(&self, state: &ReadView<'_>, r: &Value, field: &str) -> Result<Value> {
         let issue = r["issue"].as_str().ok_or(Error::Invalid)?;
         let selected = self.choices.get(&(issue.into(), field.into()));
         let disputed = r["conflicts"]
@@ -110,7 +110,7 @@ impl Selection {
             args["cursor"] = page["next"].clone();
         }
     }
-    fn lines(&self, state: &State, issue: &str) -> Result<Vec<Line>> {
+    fn lines(&self, state: &ReadView<'_>, issue: &str) -> Result<Vec<Line>> {
         let mut args = json!({"issue":issue,"limit":100});
         let mut lines = Vec::new();
         let mut used = 0;
@@ -150,7 +150,7 @@ impl Selection {
 
     pub(super) fn page(
         &self,
-        state: &State,
+        state: &ReadView<'_>,
         issue: &str,
         ttl: Option<Option<u8>>,
     ) -> Result<(String, String)> {

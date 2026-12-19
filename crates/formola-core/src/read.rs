@@ -1046,6 +1046,34 @@ impl Segment {
         history_len: usize,
     ) -> Result<(Value, Vec<StorageRow>)> {
         check(c.source == "person" && is_write(method))?;
+        self.edit_delta(c, method, p, history_len)
+    }
+
+    /// A trusted host supplies the same checked issue and comment dependencies
+    /// as for local edits. State::apply retains the source-specific field and
+    /// revision checks. Only the host can verify a live grant or repository fact.
+    pub fn mediated_edit(
+        &mut self,
+        c: &Context,
+        method: &str,
+        p: &Value,
+        history_len: usize,
+    ) -> Result<(Value, Vec<StorageRow>)> {
+        match (c.source.as_str(), method) {
+            ("agent" | "command", "comment.create" | "issue.update") if self.can_delegate() => {}
+            ("github", "issue.update") => {}
+            _ => return Err(DENIED),
+        }
+        self.edit_delta(c, method, p, history_len)
+    }
+
+    fn edit_delta(
+        &mut self,
+        c: &Context,
+        method: &str,
+        p: &Value,
+        history_len: usize,
+    ) -> Result<(Value, Vec<StorageRow>)> {
         let value = self.0.apply(c, method, p)?;
         let mut rows = self.0.delta()?;
         for row in &mut rows {

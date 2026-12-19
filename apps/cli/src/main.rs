@@ -130,6 +130,21 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
     if args_ref.as_slice() == ["schema"] {
         return serde_json::from_str(wire::SCHEMA).map_err(|_| Fault::new("internal"));
     }
+    if args_ref.as_slice() == ["access", "capabilities"] {
+        if !machine || selected.is_some() {
+            return Err(invalid());
+        }
+        #[cfg(feature = "powers")]
+        return Ok(formola_powers::capabilities());
+        #[cfg(not(feature = "powers"))]
+        {
+            let disabled = json!({"state":"disabled","reason":"not_compiled"});
+            return Ok(
+                json!({"machine":disabled,"assistant":disabled,"session":disabled,
+                             "plugin":disabled,"remote":disabled}),
+            );
+        }
+    }
     let registry = Registry::open()?;
     let items = args_ref.as_slice();
     match items {
@@ -168,7 +183,7 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         }
         [
             "workspace",
-            kind @ ("import" | "restore" | "migrate-v1"),
+            kind @ ("import" | "import-archive" | "restore" | "migrate-v1"),
             path,
         ] if selected.is_none() => return registry.setup(kind, path),
         _ => {}
@@ -211,6 +226,11 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         ["issue", "list", ..] => {
             json!({"v":2,"method":"issue.list","id":id,"params":filters(&mut args[2..].to_vec())?})
         }
+        ["workspace", "export-archive", path] if selected.is_some() => {
+            let mut ws = registry.workspace(selected.as_deref())?;
+            ws.export_archive_cancellable(Path::new(path), &|| cancel.load(Ordering::Acquire))?;
+            return Ok(json!({"workspace":ws.workspace(),"completed":true}));
+        }
         ["workspace", "upgrade", path] => {
             return registry.upgrade(selected.as_deref(), Path::new(path));
         }
@@ -220,7 +240,9 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
                 ["capabilities"] => return session::capabilities(&mut ws, false),
                 ["workspace", "verify"] => ws.verify()?,
                 ["workspace", "backup", path] => ws.backup(Path::new(path))?,
-                ["workspace", "export", path] => ws.export(Path::new(path))?,
+                ["workspace", "export", path] => {
+                    ws.export_cancellable(Path::new(path), &|| cancel.load(Ordering::Acquire))?
+                }
                 _ => return Err(invalid()),
             }
             return Ok(json!({"workspace":ws.workspace(),"completed":true}));
@@ -324,14 +346,19 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
+        );
+        #[cfg(all(feature = "powers", unix))]
+        println!(
+            "formola access supervise --mode machine|assistant --workspace UUID --issue UUID --peer NAME\nformola access|assistant --stdio\nformola access receipts --workspace UUID --grant UUID\nformola extension run --installation-file PATH | session start --command-file PATH"
         );
         return ExitCode::SUCCESS;
     }
     #[cfg(feature = "powers")]
-    if args
-        .first()
-        .is_some_and(|s| matches!(s.as_str(), "assistant" | "access" | "extension" | "session"))
+    if !matches!(args.as_slice(), [access, capabilities, ..] if access == "access" && capabilities == "capabilities")
+        && args
+            .first()
+            .is_some_and(|s| matches!(s.as_str(), "assistant" | "access" | "extension" | "session"))
     {
         return ExitCode::from(formola_powers::run(&args, |id| {
             Registry::open().ok()?.locate(id).ok()

@@ -6,13 +6,13 @@ use formola_store::Workspace;
 use serde_json::Value;
 use std::{
     fs,
-    io::{self, BufRead, IsTerminal, Read, Write},
+    io::{self, BufRead, IsTerminal, Read, Seek, Write},
     net::Shutdown,
     os::unix::{
-        fs::{DirBuilderExt, MetadataExt},
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt},
         net::{UnixListener, UnixStream},
     },
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{self, Receiver},
     thread,
     time::Duration,
@@ -77,10 +77,85 @@ fn connect(profile: Profile) -> Result<()> {
     Ok(())
 }
 
-struct SocketGuard(PathBuf);
+// Check opened descriptors, so validation and reading refer to the same
+// owner-only file. Refuse symlinks, special files and hard-linked aliases.
+fn private_file(path: &Path, writable: bool) -> Result<fs::File> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(writable)
+        .create(writable)
+        .mode(0o600)
+        .custom_flags(flags.bits() as i32)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file()
+        || meta.nlink() != 1
+        || meta.uid() != rustix::process::geteuid().as_raw()
+        || meta.mode() & 0o077 != 0
+    {
+        return Err(Error::Denied);
+    }
+    Ok(file)
+}
+
+fn socket_identity(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta)
+            if meta.file_type().is_socket()
+                && meta.nlink() == 1
+                && meta.uid() == rustix::process::geteuid().as_raw() =>
+        {
+            Ok(Some(format!("formola-v1 {} {}", meta.dev(), meta.ino())))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        _ => Err(Error::Denied),
+    }
+}
+
+// The lock protects admission only. A restart can reclaim a stale socket
+// created by this controller. No grant or peer identity survives a restart.
+struct SocketGuard {
+    path: PathBuf,
+    identity: String,
+    lease: fs::File,
+}
+impl SocketGuard {
+    fn bind(path: PathBuf) -> Result<(UnixListener, Self)> {
+        let lease = private_file(&path.with_extension("lease"), true)?;
+        lease.try_lock().map_err(|_| Error::Denied)?;
+        let mut previous = String::new();
+        (&lease).take(81).read_to_string(&mut previous)?;
+        if !previous.is_empty() && (previous.len() > 80 || !previous.starts_with("formola-v1 ")) {
+            return Err(Error::Denied);
+        }
+        if let Some(old) = socket_identity(&path)? {
+            if old != previous {
+                return Err(Error::Denied);
+            }
+            fs::remove_file(&path)?;
+        }
+        let listener = UnixListener::bind(&path)?;
+        let identity = socket_identity(&path)?.ok_or(Error::Denied)?;
+        let mut guard = Self {
+            path,
+            identity,
+            lease,
+        };
+        guard.lease.rewind()?;
+        guard.lease.set_len(0)?;
+        guard.lease.write_all(guard.identity.as_bytes())?;
+        guard.lease.sync_data()?;
+        Ok((listener, guard))
+    }
+}
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if socket_identity(&self.path).is_ok_and(|id| id.as_ref() == Some(&self.identity))
+            && fs::remove_file(&self.path).is_ok()
+        {
+            let _ = self.lease.set_len(0);
+        }
     }
 }
 
@@ -226,14 +301,20 @@ fn scope(
             _ => return Err(Error::Invalid),
         }
     }
+    // Explicit lists describe the entire content projection. Never add an
+    // unrequested title because the API's default projection contains it.
+    let mut title = false;
     for field in fields.unwrap_or("title").split(',') {
         match field {
-            "title" => {}
-            "status" => scope.status = true,
-            "priority" => scope.priority = true,
-            "body" => scope.body = true,
+            "title" if !title => title = true,
+            "status" if !scope.status => scope.status = true,
+            "priority" if !scope.priority => scope.priority = true,
+            "body" if !scope.body => scope.body = true,
             _ => return Err(Error::Invalid),
         }
+    }
+    if !title {
+        return Err(Error::Invalid);
     }
     Ok((
         mode.ok_or(Error::Invalid)?,
@@ -254,8 +335,7 @@ fn supervise(args: &[String], locate: impl Fn(&str) -> Option<PathBuf>) -> Resul
     let preview = Preview::prepare(&mut workspace, profile, peer, issue, scope)?;
     let broker = consent(preview)?;
     let endpoint = socket(profile, true)?;
-    let listener = UnixListener::bind(&endpoint)?;
-    let guard = SocketGuard(endpoint);
+    let (listener, guard) = SocketGuard::bind(endpoint)?;
     listener.set_nonblocking(true)?;
     let mut controller = Terminal::watch(broker.stop_handle());
     eprintln!(
@@ -309,16 +389,10 @@ fn configured(path: &str) -> Result<Value> {
     if !path.is_absolute() || path.canonicalize()? != path {
         return Err(Error::Denied);
     }
-    let meta = fs::symlink_metadata(&path)?;
-    if !meta.is_file()
-        || meta.uid() != rustix::process::geteuid().as_raw()
-        || meta.mode() & 0o077 != 0
-        || meta.len() > 16384
-    {
-        return Err(Error::Denied);
-    }
     let mut bytes = Vec::new();
-    fs::File::open(path)?.take(16385).read_to_end(&mut bytes)?;
+    private_file(&path, false)?
+        .take(16385)
+        .read_to_end(&mut bytes)?;
     if bytes.len() > 16384 {
         return Err(Error::Limit);
     }
@@ -464,5 +538,67 @@ pub fn run(args: &[String], locate: impl Fn(&str) -> Option<PathBuf>) -> i32 {
         i32::from(formola_protocol::exit_code(e.code()))
     } else {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn lease_does_not_steal_an_endpoint_or_unlink_replacements() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("agent.sock");
+        let (listener, guard) = SocketGuard::bind(path.clone()).unwrap();
+        assert!(SocketGuard::bind(path.clone()).is_err());
+        assert!(UnixStream::connect(&path).is_ok());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"unrelated").unwrap();
+        drop(listener);
+        drop(guard);
+        assert!(SocketGuard::bind(path.clone()).is_err());
+        assert_eq!(fs::read(path).unwrap(), b"unrelated");
+    }
+
+    #[test]
+    fn unmanaged_sockets_and_aliased_configuration_are_refused() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("assistant.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        assert!(SocketGuard::bind(path.clone()).is_err());
+        assert!(UnixStream::connect(path).is_ok());
+        let config = temp.path().join("config");
+        let alias = temp.path().join("alias");
+        fs::write(&config, b"{}").unwrap();
+        fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(private_file(&config, false).is_ok());
+        symlink(&config, &alias).unwrap();
+        assert!(private_file(&alias, false).is_err());
+        fs::remove_file(&alias).unwrap();
+        fs::hard_link(&config, &alias).unwrap();
+        assert!(private_file(&alias, false).is_err());
+        assert!(private_file(&config, false).is_err());
+    }
+
+    #[test]
+    fn explicit_content_does_not_expand_silently() {
+        let fields = |value: &str| {
+            let args = [
+                "--workspace",
+                "ws",
+                "--issue",
+                "issue",
+                "--peer",
+                "peer",
+                "--fields",
+                value,
+            ]
+            .map(String::from);
+            scope(&args, Some(Profile::Machine)).is_ok()
+        };
+        assert!(fields("title,status"));
+        assert!(!fields("status"));
+        assert!(!fields("title,status,status"));
     }
 }

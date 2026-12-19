@@ -14,6 +14,12 @@ use uuid::Uuid;
 
 const FRAME: usize = 32 * 1024;
 const MAX_BYTES: usize = 512 * 1024;
+pub(crate) fn machine_limits() -> Value {
+    json!({"frame":FRAME,"total":MAX_BYTES,"perMinute":30,"requests":100,"timeoutMs":5000})
+}
+pub(crate) fn machine_schema() -> Value {
+    json!({"id":"urn:formola:machine:v1","sha256":wire::hash(wire::SCHEMA)})
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {
@@ -343,6 +349,35 @@ impl Proposal {
     }
 }
 
+/// The writer is serialized. An absent receipt can only authorize one
+/// identical retry after the original transaction has returned. Keep the
+/// digest, never a second copy of the peer's progress text.
+struct Pending {
+    op: String,
+    digest: String,
+    absent: bool,
+    retried: bool,
+}
+impl Pending {
+    fn retry(&mut self, op: &str, digest: &str) -> Result<()> {
+        if self.op != op {
+            return Err(Error::Uncertain);
+        }
+        if self.digest != digest {
+            return Err(Error::OpReused);
+        }
+        if !self.absent {
+            return Err(Error::Uncertain);
+        }
+        if self.retried {
+            return Err(Error::Denied);
+        }
+        self.retried = true;
+        self.absent = false;
+        Ok(())
+    }
+}
+
 pub struct Broker {
     grant: String,
     preview: Preview,
@@ -354,7 +389,7 @@ pub struct Broker {
     stop: Stop,
     hello: bool,
     journal: Vec<Value>,
-    pending: Option<String>,
+    pending: Option<Pending>,
     receipts: BTreeMap<String, Value>,
     proposal: Option<Proposal>,
     draft_allowed: bool,
@@ -474,7 +509,7 @@ impl Broker {
         };
         let args = json!({"issue":proposal.issue,"op":proposal.id,"incarnation":self.preview.binding.incarnation,
             "expected":proposal.params["expected"],"patch":patch});
-        let answer = w.call("issue.update", &args, &|| !self.active())?;
+        let answer = w.apply_reviewed(&args, &|| !self.active())?;
         self.journal
             .push(json!({"op":proposal.id,"phase":"approved","revision":answer["revision"]}));
         Ok(answer)
@@ -536,11 +571,9 @@ impl Broker {
         }
         self.hello = true;
         let s = &self.preview.snapshot;
-        Ok(
-            json!({"minor":0,"schema":{"id":"urn:formola:machine:v1","sha256":wire::hash(wire::SCHEMA)},
-            "methods":methods,"limits":{"frame":FRAME,"total":MAX_BYTES,"perMinute":30,"requests":100,"timeoutMs":5000},
-            "expiresAt":self.until.to_string(),"issue":s["issue"],"key":s["key"],"revision":s["revision"]}),
-        )
+        Ok(json!({"minor":0,"schema":machine_schema(),
+            "methods":methods,"limits":machine_limits(),
+            "expiresAt":self.until.to_string(),"issue":s["issue"],"key":s["key"],"revision":s["revision"]}))
     }
 
     fn observe(&self, p: &Value) -> Result<Value> {
@@ -558,6 +591,9 @@ impl Broker {
     }
 
     fn record(&mut self, op: &str, receipt: &Value) -> Result<Value> {
+        if receipt["op"] != op || receipt["durability"] != "local" {
+            return Err(Error::Uncertain);
+        }
         let revision = &receipt["revision"];
         wire::uuid(revision).map_err(|_| Error::Uncertain)?;
         let sanitized = json!({"op":op,"revision":revision,"durability":"local"});
@@ -568,7 +604,11 @@ impl Broker {
             );
             self.receipts.insert(op.into(), sanitized.clone());
         }
-        if self.pending.as_deref() == Some(op) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.op == op)
+        {
             self.pending = None
         }
         Ok(sanitized)
@@ -605,10 +645,10 @@ impl Broker {
             ),
             _ => return Err(Error::Denied),
         };
-        if self.pending.as_deref().is_some_and(|pending| pending != op) {
-            return Err(Error::Uncertain);
-        }
-        if !self.receipts.contains_key(op) && self.expected != p["expected"] {
+        let digest = wire::hash(json!([method, args]).to_string().as_bytes());
+        if let Some(pending) = self.pending.as_mut() {
+            pending.retry(op, &digest)?;
+        } else if !self.receipts.contains_key(op) && self.expected != p["expected"] {
             return Err(Error::Stale);
         }
         match w.delegate(&self.grant, op, method, &args, &|| {
@@ -616,8 +656,13 @@ impl Broker {
         }) {
             Ok(r) => self.record(op, &r),
             Err(e) => {
-                if e.unknown() {
-                    self.pending = Some(op.into())
+                if e.unknown() && self.pending.is_none() {
+                    self.pending = Some(Pending {
+                        op: op.into(),
+                        digest,
+                        absent: false,
+                        retried: false,
+                    })
                 }
                 Err(e.into())
             }
@@ -702,8 +747,18 @@ impl Broker {
                 {
                     return r.clone();
                 }
-                let r = w.delegated_receipt(&self.grant, op)?;
-                self.record(op, &r)
+                match w.delegated_receipt(&self.grant, op) {
+                    Ok(r) => self.record(op, &r),
+                    Err(e) => {
+                        if e.code() == "absent"
+                            && let Some(pending) = self.pending.as_mut()
+                            && pending.op == op
+                        {
+                            pending.absent = true;
+                        }
+                        Err(e.into())
+                    }
+                }
             }
             "draftPr" if command => self.draft(w, p, controller, cancel),
             "propose" if command => self.suggest(w, p, cancel),
@@ -745,5 +800,29 @@ pub(crate) fn dispatch(
                 b.machine(w, msg, controller, cancel),
             )))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_requires_same_intent_and_confirmed_absence_before_one_retry() {
+        let mut p = Pending {
+            op: "a".into(),
+            digest: "intent".into(),
+            absent: false,
+            retried: false,
+        };
+        assert_eq!(p.retry("a", "intent"), Err(Error::Uncertain));
+        assert_eq!(p.retry("b", "intent"), Err(Error::Uncertain));
+        assert_eq!(p.retry("a", "changed"), Err(Error::OpReused));
+        p.absent = true;
+        assert_eq!(p.retry("a", "changed"), Err(Error::OpReused));
+        assert_eq!(p.retry("a", "intent"), Ok(()));
+        assert_eq!(p.retry("a", "intent"), Err(Error::Uncertain));
+        p.absent = true;
+        assert_eq!(p.retry("a", "intent"), Err(Error::Denied));
     }
 }

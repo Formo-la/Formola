@@ -9,9 +9,9 @@ pub struct Client {
     scope: String,
     journal: Journal,
 }
-struct Snapshot {
+struct Snapshot<'a> {
     generation: u64,
-    state: State,
+    state: ReadView<'a>,
     policy: String,
     enabled: bool,
     members: bool,
@@ -48,7 +48,12 @@ impl Client {
         self.journal.stop(reference)
     }
 
-    fn snapshot(&self, ws: &Workspace, auth: &VerifiedSession, now: u64) -> Result<Snapshot> {
+    fn snapshot<'a>(
+        &self,
+        ws: &'a Workspace,
+        auth: &VerifiedSession,
+        now: u64,
+    ) -> Result<Snapshot<'a>> {
         if auth.account != self.binding.account
             || auth.slot != self.binding.slot
             || auth.handle != self.binding.handle
@@ -59,13 +64,12 @@ impl Client {
         {
             return Err(Error::Denied);
         }
-        let generation = ws.generation()?;
-        let (sync_generation, sealed) = ws.sync_record()?;
-        if auth.sync_generation != sync_generation || sealed.is_empty() {
+        let state = ws.read_view()?;
+        let generation = state.generation();
+        if auth.sync_generation != state.sync_version() {
             return Err(Error::Stale);
         }
-        let state = ws.state()?;
-        if state.is_sample() || read(&state, "workspace.status", json!({}))?["sync"] == "off" {
+        if state.is_sample() || !state.shared() {
             return Err(Error::Denied);
         }
         let settings = read(&state, "workspace.settings", json!({}))?;
@@ -134,13 +138,13 @@ impl Client {
         Ok(current.policy)
     }
 
-    fn authorize(
+    fn authorize<'a>(
         &self,
-        ws: &Workspace,
+        ws: &'a Workspace,
         auth: &VerifiedSession,
         now: u64,
         action: Action,
-    ) -> Result<Snapshot> {
+    ) -> Result<Snapshot<'a>> {
         let mut current = self.snapshot(ws, auth, now)?;
         if action == Action::Withdraw {
             // Disable takes local effect immediately. An acknowledged older
@@ -206,7 +210,7 @@ impl Client {
             source: None,
             revision: None,
             count: None,
-            cursor: state.cursor(),
+            cursor: state.cursor().to_owned(),
             started: now,
             automatic: false,
             previous_expiry: prior.as_ref().and_then(|r| r.expires),

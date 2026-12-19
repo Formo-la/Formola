@@ -133,6 +133,45 @@ mod stream {
         }
     }
 
+    // One absolute deadline from the first byte through the final response.
+    // A slow reader must not receive another full timeout on each short write.
+    struct Output<'a> {
+        stream: &'a mut UnixStream,
+        deadline: Duration,
+        active: &'a dyn Fn() -> bool,
+    }
+    impl Write for Output<'_> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let remaining = self.deadline.saturating_sub(now());
+            if remaining.is_zero() || !(self.active)() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_write_timeout(Some(remaining))?;
+            self.stream.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.stream.flush()
+        }
+    }
+
+    #[test]
+    fn no_response_bytes_after_expiration_or_revocation() {
+        let (mut stream, mut peer) = UnixStream::pair().unwrap();
+        for (deadline, enabled) in [(now(), true), (now() + LIMIT, false)] {
+            let mut response = Output {
+                stream: &mut stream,
+                deadline,
+                active: &|| enabled,
+            };
+            assert_eq!(
+                response.write_all(b"discard").unwrap_err().kind(),
+                std::io::ErrorKind::TimedOut
+            );
+        }
+        drop(stream);
+        assert_eq!(peer.read(&mut [0; 8]).unwrap(), 0);
+    }
+
     #[test]
     fn partial_frame_has_one_clock_and_cancel_has_closed_fields() {
         let (stream, mut peer) = UnixStream::pair().unwrap();
@@ -232,7 +271,6 @@ mod stream {
     ) -> Result<()> {
         broker.check(w)?;
         let reader = stream.try_clone()?;
-        stream.set_write_timeout(Some(Duration::from_secs(5)))?;
         let profile = broker.profile();
         if profile == Profile::Plugin {
             return Err(Error::Denied);
@@ -324,7 +362,11 @@ mod stream {
                             return Err(Error::Denied);
                         }
                         send(
-                            &mut stream,
+                            &mut Output {
+                                stream: &mut stream,
+                                deadline: broker.deadline().min(req.since + LIMIT),
+                                active: &|| broker.active(),
+                            },
                             &value,
                             &mut *budget.lock().map_err(|_| Error::Denied)?,
                         )?;

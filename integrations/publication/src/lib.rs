@@ -1,8 +1,7 @@
 #![forbid(unsafe_code)]
 //! Client for chosen public copies. The optional HTTPS adapter is isolated
 //! from the private journal. Live network access is disabled.
-use formola_core::{Context, State};
-use formola_store::Workspace;
+use formola_store::{ReadView, Workspace};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -102,8 +101,15 @@ fn exact(v: &Value, keys: &[&str]) -> Result<()> {
             .is_some_and(|m| m.len() == keys.len() && keys.iter().all(|k| m.contains_key(*k))),
     )
 }
-fn read(s: &State, m: &str, p: Value) -> Result<Value> {
-    Ok(s.query(&Context::local("", 0), m, &p)?)
+fn read(s: &ReadView<'_>, m: &str, p: Value) -> Result<Value> {
+    s.query(m, &p, &|| false).map_err(|e| match e.code() {
+        "denied" => Error::Denied,
+        "stale" | "absent" | "cursor_reset" => Error::Stale,
+        "conflict" => Error::Conflict,
+        "limit" => Error::Limit,
+        "invalid" => Error::Invalid,
+        _ => Error::Storage,
+    })
 }
 
 /// Distinct endpoints. The host must authenticate only the two relay calls.

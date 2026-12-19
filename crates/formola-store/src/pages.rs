@@ -6,7 +6,12 @@ use formola_core::{Segment, Selection, StorageRow, Window};
 use rusqlite::{OptionalExtension, params_from_iter, types::Value as Param};
 use std::collections::BTreeSet;
 
+#[cfg(test)]
+thread_local!(pub(super) static RECORD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
 pub(super) fn record(row: &rusqlite::Row<'_>) -> Result<StorageRow> {
+    #[cfg(test)]
+    RECORD_READS.set(RECORD_READS.get() + 1);
     let r = StorageRow {
         kind: row.get(0)?,
         id: row.get(1)?,
@@ -84,6 +89,7 @@ pub(super) fn history_len(db: &Connection) -> Result<usize> {
 pub(super) fn edit(
     db: &Connection,
     c: &Context,
+    source: Source<'_>,
     method: &str,
     p: &Value,
 ) -> Result<Option<(Value, bool, String)>> {
@@ -160,7 +166,11 @@ pub(super) fn edit(
         return Ok(None);
     }
     let before = segment.head();
-    let (receipt, delta) = segment.local_edit(c, method, p, history_len(db)?)?;
+    let len = history_len(db)?;
+    let (receipt, delta) = match source {
+        Source::Local | Source::Reviewed => segment.local_edit(c, method, p, len)?,
+        Source::Grant(_) | Source::Github => segment.mediated_edit(c, method, p, len)?,
+    };
     let changed = segment.head() != before;
     if changed {
         sql::save(
