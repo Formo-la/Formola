@@ -35,11 +35,26 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     public let pullRequest: PullRequest?
     public let life: String
     public let conflicts: [Value]
+    /// Present on Trash rows only.
+    public let recovery: Recovery?
 
     public var id: String { issue }
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
     public var rank: Priority? { Priority(rawValue: priority) }
     public var needsReview: Bool { !conflicts.isEmpty }
+}
+
+/// When a deleted issue was removed and the earliest time it can be purged. The
+/// eligibility is a lower bound, never a promise of erasure.
+public struct Recovery: Decodable, Sendable, Equatable {
+    public let deletedAt: String?
+    public let eligibleAfter: String?
+    public let retentionPending: Bool
+    public let state: String
+
+    public var deleted: Date? { deletedAt.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)) }
+    public var eligible: Date? { eligibleAfter.flatMap(TimeInterval.init).map(Date.init(timeIntervalSince1970:)) }
+    public var restorable: Bool { state == "restorable" }
 }
 
 public struct Counts: Decodable, Sendable, Equatable {
@@ -85,7 +100,7 @@ public struct IssueDetail: Decodable, Sendable, Equatable {
     public var row: IssueRow {
         IssueRow(issue: issue, key: key, title: title, status: status, priority: priority, assignee: assignee,
                  due: due, labels: labels, revision: revision, parent: parent, pullRequest: pullRequest,
-                 life: life, conflicts: conflicts)
+                 life: life, conflicts: conflicts, recovery: nil)
     }
 }
 

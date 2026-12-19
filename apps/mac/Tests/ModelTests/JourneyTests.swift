@@ -132,6 +132,9 @@ final class JourneyTests: XCTestCase {
         XCTAssertNil(workspace.rows.first { $0.issue == issue })
         let trash = try await workspace.trash()
         let trashed = try XCTUnwrap(trash.first { $0.issue == issue })
+        let recovery = try XCTUnwrap(trashed.recovery)
+        XCTAssertTrue(recovery.restorable)
+        XCTAssertNotNil(recovery.deleted)
         let restored = await workspace.restore(trashed)
         XCTAssertTrue(restored)
         XCTAssertNotNil(workspace.rows.first { $0.issue == issue })
@@ -191,6 +194,31 @@ final class JourneyTests: XCTestCase {
         XCTAssertFalse(again.appearance.compact)
         let third = await launch()
         XCTAssertFalse(third.appearance.compact)
+    }
+
+    func testPlusOneAndTabsSurviveRestart() async throws {
+        let (app, workspace) = try await sample()
+        let first = try row(workspace, "COR-128")
+        let second = try row(workspace, "COR-127")
+        let document = workspace.open(first.issue)
+        await document.load()
+        workspace.open(second.issue)
+        workspace.activeDocument = first.issue
+        let comment = try XCTUnwrap(document.discussion.compactMap { entry -> Comment? in
+            if case let .comment(comment) = entry { comment } else { nil }
+        }.first)
+        await document.react(comment)
+        let after = try XCTUnwrap(document.discussion.compactMap { entry -> Comment? in
+            if case let .comment(found) = entry, found.comment == comment.comment { found } else { nil }
+        }.first)
+        XCTAssertEqual(after.plusOne.contains(try XCTUnwrap(workspace.me).person), !comment.plusOne.contains(workspace.me!.person))
+        await app.finish()
+
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace)
+        XCTAssertEqual(reopened.documents.map(\.id), [first.issue, second.issue])
+        XCTAssertEqual(reopened.activeDocument, first.issue)
+        await again.finish()
     }
 
     func testEscapeRestoresConfirmedTitle() async throws {

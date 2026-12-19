@@ -207,25 +207,44 @@ struct TrashWindow: View {
                         ForEach(rows) { row in
                             HStack(spacing: 9) {
                                 StatusMark(status: row.state)
-                                Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
-                                Text(row.title).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 7) {
+                                        Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
+                                        Text(row.title).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    }
+                                    Text(Self.recovery(row.recovery)).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                                }
                                 Spacer()
                                 Button("Restore") { Task { await restore(row) } }.buttonStyle(Secondary())
-                                    .disabled(app.workspace?.canWrite != true)
+                                    .disabled(app.workspace?.canWrite != true || row.recovery?.restorable == false)
                             }
                             .padding(.horizontal, 10)
-                            .frame(height: 38)
+                            .frame(minHeight: 44)
+                            .accessibilityElement(children: .combine)
                         }
                     }
                     .padding(.horizontal, 8)
                 }
             }
-            Text("Restoring brings back the issue with its plan and discussion.")
+            Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
         }
         .frame(minWidth: 380, minHeight: 320)
         .background(Palette.floor)
         .task(id: app.workspace?.viewSequence) { await load() }
+    }
+
+    /// The earliest purge time is a lower bound, so it is never stated as a deadline.
+    static func recovery(_ recovery: Recovery?) -> String {
+        guard let recovery else { return "" }
+        var parts: [String] = []
+        if let deleted = recovery.deleted { parts.append("Deleted \(deleted.formatted(.dateTime.month(.abbreviated).day()))") }
+        if !recovery.restorable { parts.append("Needs review before it can be restored") }
+        else if recovery.retentionPending || recovery.eligible == nil { parts.append("How long it's kept is not known yet") }
+        else if let eligible = recovery.eligible {
+            parts.append("Kept at least until \(eligible.formatted(.dateTime.month(.abbreviated).day()))")
+        }
+        return parts.joined(separator: ". ")
     }
 
     private func load() async {

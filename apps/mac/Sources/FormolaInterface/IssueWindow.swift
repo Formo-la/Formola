@@ -184,7 +184,9 @@ struct DocumentView: View {
             Text("DISCUSSION").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
             ForEach(document.discussion) { entry in
                 switch entry {
-                case .comment(let comment): CommentCard(comment: comment, author: workspace.person(comment.author))
+                case .comment(let comment):
+                    CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
+                                react: workspace.canWrite ? { Task { await document.react(comment) } } : nil)
                 case .event(let event): EventLine(event: event, actor: workspace.person(event.actor))
                 }
             }
@@ -289,6 +291,8 @@ struct FormulaLine: View {
 struct CommentCard: View {
     let comment: Comment
     let author: Person?
+    var mine: String?
+    var react: (() -> Void)?
     @Environment(\.look) private var look
 
     var body: some View {
@@ -298,14 +302,28 @@ struct CommentCard: View {
                 Text(author?.name ?? "Someone").font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
                 if comment.source != "person" { Text(comment.source).font(look.ui(12)).foregroundStyle(Palette.agent) }
                 Spacer()
-                if !comment.plusOne.isEmpty { Text("+1 \(comment.plusOne.count)").font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
             }
             Text(comment.body).font(look.ui(13.5)).foregroundStyle(Palette.ink2).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+            if react != nil || !comment.plusOne.isEmpty {
+                let added = mine.map(comment.plusOne.contains) ?? false
+                Button { react?() } label: {
+                    Text(comment.plusOne.isEmpty ? "+1" : "+1 \(comment.plusOne.count)")
+                        .font(look.ui(11.5, .medium))
+                        .foregroundStyle(added ? Palette.ink : Palette.ink3)
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background(Capsule().fill(added ? Palette.raised : .clear))
+                        .overlay(Capsule().strokeBorder(Palette.line3, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(react == nil)
+                .accessibilityLabel(added ? "Remove your +1" : "+1")
+                .accessibilityValue("\(comment.plusOne.count)")
+            }
         }
         .padding(12)
         .slab(Palette.panel, radius: 12)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 }
 

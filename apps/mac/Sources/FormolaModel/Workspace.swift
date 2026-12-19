@@ -64,19 +64,43 @@ public final class WorkspaceModel {
     public private(set) var working: Set<String> = []
     public private(set) var documents: [IssueDocument] = []
     public private(set) var viewSequence = "0"
-    public var activeDocument: String?
+    public var activeDocument: String? { didSet { if activeDocument != oldValue { saveTabs() } } }
 
     private var next: String?
     private var cursor: String?
     private var applied: (query: String, sequence: Int)?
     private var listening: Task<Void, Never>?
     private let journal: Journal
+    private let tabs: URL
 
     init(engine: Engine, registration: Registration, profile: URL) {
         self.engine = engine
         name = registration.name
         prefix = registration.prefix
         journal = Journal(directory: profile, workspace: registration.workspace)
+        tabs = profile.appendingPathComponent("tabs-\(registration.workspace).json")
+    }
+
+    /// Open issue IDs and the active tab, so they reopen next time. IDs only: no text.
+    private struct Tabs: Codable { let open: [String]; let active: String? }
+
+    private func saveTabs() {
+        let record = Tabs(open: documents.map(\.id), active: activeDocument)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        try? data.write(to: tabs, options: .atomic)
+    }
+
+    /// Reopens the previous tabs. An issue that no longer opens is left out.
+    private func restoreTabs() async {
+        guard let data = try? Data(contentsOf: tabs), let record = try? JSONDecoder().decode(Tabs.self, from: data)
+        else { return }
+        for id in record.open where !documents.contains(where: { $0.id == id }) {
+            let document = IssueDocument(id: id, workspace: self)
+            await document.load()
+            if document.detail != nil { documents.append(document) }
+        }
+        activeDocument = record.active.flatMap { id in documents.contains { $0.id == id } ? id : nil } ?? documents.first?.id
+        saveTabs()
     }
 
     // MARK: Reading
@@ -116,6 +140,7 @@ public final class WorkspaceModel {
         self.people = await people?.items ?? []
         self.settings = await settings
         await reload()
+        await restoreTabs()
         listen()
     }
 
@@ -539,6 +564,7 @@ public final class WorkspaceModel {
         let document = IssueDocument(id: issue, workspace: self)
         documents.append(document)
         activeDocument = issue
+        saveTabs()
         Task { await document.load() }
         return document
     }
@@ -548,5 +574,6 @@ public final class WorkspaceModel {
         let document = documents.remove(at: index)
         Task { await document.finish() }
         if activeDocument == issue { activeDocument = documents.last?.id }
+        saveTabs()
     }
 }

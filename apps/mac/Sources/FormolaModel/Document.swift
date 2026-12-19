@@ -307,6 +307,21 @@ public final class IssueDocument: Identifiable {
 
     // MARK: Discussion
 
+    /// Adds or removes this person's +1 on a comment.
+    public func react(_ comment: Comment) async {
+        guard let detail, let me = workspace.me else { return }
+        let op = newID()
+        let on = !comment.plusOne.contains(me.person)
+        let params = engine.write(["issue": .string(id), "expected": .string(comment.revision),
+                                   "comment": .string(comment.comment), "issueRevision": .string(detail.revision),
+                                   "plusOne": .bool(on)], op: op)
+        switch await workspace.send("comment.react", params, op: op, summary: on ? "+1 on a comment" : "Remove +1", issue: id) {
+        case .saved: await refresh()
+        case .failed(let message): workspace.show(message)
+        case .uncertain: break
+        }
+    }
+
     public func send() async {
         let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let detail, !sending else { return }
