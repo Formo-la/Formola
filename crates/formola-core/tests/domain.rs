@@ -1843,7 +1843,11 @@ fn indexed_history_follows_appends_and_hydration_without_copying_old_positions()
     let bytes = serde_json::to_vec(&s).unwrap();
     update(&mut s, 11, 630, json!({"body":"Appended"})).unwrap();
     assert_eq!(recent(&s, 11)["items"][0]["op"], id(630));
-    assert_eq!(recent(&s, 10), history);
+    // Unrelated appends advance the snapshot sequence, while the selected
+    // history and its truncation boundary remain unchanged.
+    let mut advanced = history.clone();
+    advanced["viewSequence"] = json!("133");
+    assert_eq!(recent(&s, 10), advanced);
     let rebuilt: State = serde_json::from_slice(&bytes).unwrap();
     for old in [copy, rebuilt] {
         assert_eq!(recent(&old, 11)["items"].as_array().unwrap().len(), 1);
