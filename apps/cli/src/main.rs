@@ -189,26 +189,17 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         _ => {}
     }
     let packet = match items {
-        [action @ ("copy-preview" | "prepare-undo")] if machine && selected.is_some() => {
+        [action @ ("copy-preview" | "prepare-undo" | "draft")] if machine && selected.is_some() => {
             let input = read_one()?;
             if cancel.load(Ordering::Acquire) {
                 return Err(Fault::new("cancelled"));
             }
-            let mut workspace = registry.workspace(selected.as_deref())?;
-            return Ok(if *action == "copy-preview" {
-                workspace.copy_preview(&input)?
-            } else {
-                workspace.prepare_undo(&input)?
-            });
-        }
-        ["draft"] if machine && selected.is_some() => {
-            let input = read_one()?;
-            if cancel.load(Ordering::Acquire) {
-                return Err(Fault::new("cancelled"));
-            }
-            return Ok(registry
-                .workspace(selected.as_deref())?
-                .edit_draft(&input)?);
+            return session::device(
+                &mut registry.workspace(selected.as_deref())?,
+                action,
+                &input,
+                &|| cancel.load(Ordering::Acquire),
+            );
         }
         ["request"] => {
             let packet = read_one()?;
@@ -237,7 +228,7 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         ["capabilities"] | ["workspace", "verify"] | ["workspace", "backup" | "export", _] => {
             let mut ws = registry.workspace(selected.as_deref())?;
             match items {
-                ["capabilities"] => return session::capabilities(&mut ws, false),
+                ["capabilities"] => return Ok(wire::capabilities(ws.capabilities()?)),
                 ["workspace", "verify"] => ws.verify()?,
                 ["workspace", "backup", path] => ws.backup(Path::new(path))?,
                 ["workspace", "export", path] => {
@@ -364,8 +355,8 @@ fn main() -> ExitCode {
             Registry::open().ok()?.locate(id).ok()
         }) as u8);
     }
-    if args == ["serve", "--stdio"] {
-        return ExitCode::from(session::serve());
+    if args == ["serve", "--stdio"] || args == ["serve", "--stdio", "--device-v1"] {
+        return ExitCode::from(session::serve(args.len() == 3));
     }
     let machine = flag(&mut args, "--json");
     let cancel = Arc::new(AtomicBool::new(false));

@@ -128,6 +128,15 @@ public struct Receipt: Decodable, Sendable {
     public let durability: String
 }
 
+enum DeviceAction: String { case draft, commit, copy = "copy-preview", undo = "prepare-undo" }
+
+struct DevicePacket: Encodable {
+    let device = 1
+    let id: String
+    let action: String
+    let input: [String: Value]
+}
+
 struct Packet: Encodable {
     let v = 2
     let id: String
@@ -163,7 +172,7 @@ struct Reply<R: Decodable>: Decodable {
             if let key = CodingUserInfoKey(rawValue: "formola.method"),
                let method = decoder.userInfo[key] as? String {
                 switch method {
-                case "draft":
+                case "draft", "commit":
                     guard object.contains(.generation), object.contains(.draft)
                     else { throw ProcessFailure.incompatible }
                     if try !object.decodeNil(forKey: .draft) {
@@ -181,7 +190,8 @@ struct Reply<R: Decodable>: Decodable {
                 }
             }
             result = try fields.decode(R.self, forKey: .result)
-            receipt = object.contains(.op) ? try? fields.decode(Receipt.self, forKey: .result) : nil
+            receipt = (result as? Receipt) ??
+                (object.contains(.op) ? try? fields.decode(Receipt.self, forKey: .result) : nil)
             error = nil
         } else {
             result = nil
@@ -279,7 +289,8 @@ func checkedReply<R: Decodable>(_ frame: Data, id: String?, operation: String?, 
     guard let result = reply.result else { throw ProcessFailure.incompatible }
     if let operation {
         guard let receipt = reply.receipt, receipt.op == operation, receipt.durability == "local",
-              canonicalUUID(operation), canonicalUUID(receipt.revision)
+              canonicalUUID(operation), canonicalUUID(receipt.revision),
+              method != "commit" || (result as? DraftCheckpoint)?.draft?.base == receipt.revision
         else { throw ProcessFailure.incompatible }
     }
     return result

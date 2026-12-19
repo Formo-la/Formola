@@ -112,9 +112,12 @@ extension Session {
         input["v"] = .integer(1)
         input["incarnation"] = .string(caps.incarnation)
         input["issue"] = .string(issue)
-        let result: DraftCheckpoint = try installation.once(["draft", "--workspace", caps.workspace], input: input)
+        let result: DraftCheckpoint = try device(.draft, input)
         guard result.valid(issue: issue, incarnation: caps.incarnation)
-        else { throw ProcessFailure.unknown(operation: input["op"]?.string) }
+        else {
+            close()
+            throw ProcessFailure.unknown(operation: input["op"]?.string)
+        }
         if case .history = action {
             guard let history = result.history, result.draft == nil, history.items.count <= 100,
                   history.items.allSatisfy({ $0["issue"] == .string(issue) })
@@ -140,10 +143,22 @@ extension Session {
     /// Only after explicit review of this generation and operation. A racing
     /// receipt is safe because retries always retain the exact original bytes.
     public func retryDraft(issue: String, generation: String, operation: String) throws -> DraftCheckpoint {
-        let current = try draft(issue: issue)
-        guard current.generation == generation, let pending = current.draft?.pending,
-              pending["op"] == .string(operation) else { throw ProcessFailure.invalid }
-        return try dispatch(issue: issue, token: generation, op: operation, pending: pending)
+        guard let caps = capabilities, caps.rights.contains("write"), caps.operations.contains("issue.update")
+        else { throw ProcessFailure.incompatible }
+        guard [issue, generation, operation].allSatisfy(canonicalUUID) else { throw ProcessFailure.invalid }
+        // The store checks generation and exact operation under the private
+        // lease, then dispatches the stored bytes and verifies the receipt.
+        let result: DraftCheckpoint = try device(.commit, [
+            "issue": .string(issue), "incarnation": .string(caps.incarnation),
+            "generation": .string(generation), "op": .string(operation)
+        ])
+        guard result.valid(issue: issue, incarnation: caps.incarnation), result.generation != generation,
+              result.draft?.pending == nil, result.history == nil
+        else {
+            close()
+            throw ProcessFailure.unknown(operation: operation)
+        }
+        return result
     }
 
     /// Dispatch only a freshly persisted intent. A prior pending op is returned
@@ -156,26 +171,8 @@ extension Session {
         let op = UUID().uuidString.lowercased()
         let submitted = try draft(issue: issue, .submit(generation: generation, field: field,
                                                         trigger: trigger, now: now, op: op))
-        guard let pending = submitted.draft?.pending, pending["op"] == .string(op),
+        guard submitted.draft?.pending?["op"] == .string(op),
               let token = submitted.generation else { return submitted }
-        return try dispatch(issue: issue, token: token, op: op, pending: pending)
-    }
-
-    private func dispatch(issue: String, token: String, op: String,
-                          pending: [String: Value]) throws -> DraftCheckpoint {
-        do {
-            _ = try request("issue.update", pending, as: Receipt.self)
-        } catch let failure as Failure where failure.outcome == "unchanged" {
-            // A concurrent writer may have advanced the token. Keep its text
-            // and original pending op intact if the rejection cannot be saved.
-            _ = try? draft(issue: issue, .rejected(generation: token, op: op, unchanged: failure))
-            throw failure
-        }
-        do {
-            return try draft(issue: issue, .acknowledge(generation: token, op: op))
-        } catch {
-            // Do not present an unchanged checkpoint error as a rejected edit.
-            throw ProcessFailure.unknown(operation: op)
-        }
+        return try retryDraft(issue: issue, generation: token, operation: op)
     }
 }

@@ -151,7 +151,7 @@ final class HostTests: XCTestCase {
     func testCopyAndUndoRequireReview() throws {
         let f = try Fixture()
         let record = try f.installation.create(name: "Review")
-        let session = try f.installation.connect(workspace: record.workspace)
+        let session = try f.peer("session-only").connect(workspace: record.workspace)
         defer { session.close() }
         let issue = uuid()
         let first = try f.create(session, issue)
@@ -298,6 +298,40 @@ final class HostTests: XCTestCase {
         }
     }
 
+    func testUnknownDeviceWritePreservesGeneratedOperation() throws {
+        let f = try Fixture()
+        for mode in ["unknown-draft", "unknown-commit"] {
+            let session = try f.peer(mode).connect(workspace: f.workspace)
+            try XCTAssertThrowsError(try session.commitDraft(issue: uuid(), generation: uuid(),
+                                                         field: .title, trigger: .enter, now: 1)) {
+                guard case let ProcessFailure.unknown(operation) = $0,
+                      let operation, canonicalUUID(operation) else { return XCTFail("Lost generated operation") }
+                let observed = try String(contentsOf: f.home.appendingPathComponent(mode + ".op"), encoding: .utf8)
+                XCTAssertEqual(operation, observed)
+            }
+            XCTAssertNil(session.capabilities)
+        }
+        let local = try f.peer("unknown-v2").connect(workspace: f.workspace)
+        let caps = try XCTUnwrap(local.capabilities)
+        let input: [String: Value] = ["op": .string(uuid()), "incarnation": .string(caps.incarnation),
+            "issue": .string(uuid()), "expected": .string(uuid()), "patch": .object(["title": .string("Test")])]
+        XCTAssertThrowsError(try local.request("issue.update", input, as: Receipt.self)) {
+            XCTAssertEqual(($0 as? Failure)?.outcome, "unknown")
+        }
+        XCTAssertNil(local.capabilities)
+    }
+
+    func testMismatchedDraftReceiptIsUnknown() throws {
+        let f = try Fixture()
+        let session = try f.peer("mismatched-commit").connect(workspace: f.workspace)
+        let op = uuid()
+        XCTAssertThrowsError(try session.retryDraft(issue: uuid(), generation: uuid(), operation: op)) {
+            guard case let ProcessFailure.unknown(actual) = $0 else { return XCTFail("Lost uncertain receipt") }
+            XCTAssertEqual(actual, op)
+        }
+        XCTAssertNil(session.capabilities)
+    }
+
     func testDraftRejectionKeepsLocalText() throws {
         let f = try Fixture()
         let session = try f.installation.connect(workspace: f.workspace)
@@ -323,7 +357,7 @@ final class HostTests: XCTestCase {
 
     func testDraftCrashAndConfirmation() throws {
         let f = try Fixture()
-        let session = try f.installation.connect(workspace: f.workspace)
+        let session = try f.peer("session-only").connect(workspace: f.workspace)
         let caps = try XCTUnwrap(session.capabilities)
         let issue = uuid()
         let first = try f.create(session, issue)
@@ -390,6 +424,32 @@ final class HostTests: XCTestCase {
 }
 
 extension HostTests {
+    func testDifferentReceiptRejectsIntentWithoutLosingLocalText() throws {
+        let fixture = try Fixture()
+        let owner = try fixture.installation.connect(workspace: fixture.workspace)
+        let other = try fixture.installation.connect(workspace: fixture.workspace)
+        defer { owner.close(); other.close() }
+        let issue = uuid(), op = uuid()
+        let first = try fixture.create(owner, issue)
+        let edit = try owner.draft(issue: issue, .input(generation: nil, base: first.revision,
+            field: .title, text: "Local", composing: false, editedAt: 1))
+        let armed = try owner.draft(issue: issue, .submit(generation: XCTUnwrap(edit.generation),
+            field: .title, trigger: .enter, now: 2, op: op))
+        var rival = try XCTUnwrap(armed.draft?.pending)
+        rival["patch"] = .object(["title": .string("Rival")])
+        _ = try other.request("issue.update", rival, as: Receipt.self)
+        let head = try other.status().head
+        XCTAssertThrowsError(try owner.retryDraft(issue: issue, generation: XCTUnwrap(armed.generation),
+                                                  operation: op)) {
+            XCTAssertEqual(($0 as? Failure)?.code, "op_reused")
+        }
+        let after = try owner.draft(issue: issue)
+        XCTAssertNil(after.draft?.pending)
+        XCTAssertEqual(after.draft?.title, "Local")
+        XCTAssertEqual(after.draft?.base, first.revision)
+        XCTAssertEqual(try owner.status().head, head)
+    }
+
     func testDraftRetryRacesExactCommitWithoutAnotherEffect() throws {
         let fixture = try Fixture()
         let owner = try fixture.installation.connect(workspace: fixture.workspace)
@@ -406,6 +466,12 @@ extension HostTests {
         let reopened = try fixture.installation.connect(workspace: fixture.workspace)
         defer { reopened.close() }
         XCTAssertEqual(try reopened.reconcileDraft(issue: issue).draft?.pending, pending)
+        let original = try reopened.status().head
+        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: uuid(), operation: op)) {
+            XCTAssertEqual(($0 as? Failure)?.code, "stale")
+        }
+        XCTAssertEqual(try reopened.status().head, original)
+        XCTAssertEqual(try reopened.draft(issue: issue).draft?.pending, pending)
         let other = try fixture.installation.connect(workspace: fixture.workspace)
         defer { other.close() }
         let winner = try other.request("issue.update", pending, as: Receipt.self)

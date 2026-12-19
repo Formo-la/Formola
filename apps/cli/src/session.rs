@@ -17,19 +17,85 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn capabilities(ws: &mut Workspace, stream: bool) -> Result<Value> {
+fn hello(ws: &mut Workspace, params: &Value) -> Result<Value> {
     let mut base = ws.capabilities()?;
-    if stream {
-        let methods = base["operations"]
-            .as_array_mut()
-            .ok_or(Fault::new("internal"))?;
-        for name in ["workspace.export", "job.get", "job.stop", "cancel"] {
-            if !methods.contains(&Value::from(name)) {
-                methods.push(name.into())
-            }
+    let methods = base["operations"]
+        .as_array_mut()
+        .ok_or(Fault::new("internal"))?;
+    for name in ["workspace.export", "job.get", "job.stop", "cancel"] {
+        if !methods.contains(&Value::from(name)) {
+            methods.push(name.into())
         }
     }
-    Ok(wire::capabilities(base))
+    Ok(wire::hello(base, params)?)
+}
+
+/// The CLI and the signed parent use the same trusted local operations.
+/// These are never negotiated, forwarded or accepted as local/v2 methods.
+pub fn device(
+    ws: &mut Workspace,
+    action: &str,
+    input: &Value,
+    cancel: &dyn Fn() -> bool,
+) -> Result<Value> {
+    if cancel() {
+        return Err(Fault::new("cancelled"));
+    }
+    match action {
+        "draft" => Ok(ws.edit_draft(input)?),
+        "prepare-undo" => Ok(ws.prepare_undo(input)?),
+        "copy-preview" => Ok(ws.copy_preview(input)?),
+        "commit" => {
+            if input.as_object().is_none_or(|o| o.len() != 4) {
+                return Err(invalid());
+            }
+            let field = |k: &str| input[k].as_str().ok_or_else(invalid);
+            let issue = formola_core::IssueId::parse(field("issue")?).map_err(|_| invalid())?;
+            let op = formola_core::OperationId::parse(field("op")?).map_err(|_| invalid())?;
+            let generation = field("generation")?;
+            if field("incarnation")? != ws.incarnation() {
+                return Err(Fault::new("stale"));
+            }
+            // Rust alone reads and dispatches the stored intent under the
+            // draft lease. Never accept a replacement patch from the caller.
+            let commit = match ws.commit_pending(&issue, generation, &op, cancel) {
+                Ok(commit) => commit,
+                Err(e) => {
+                    if !e.unknown()
+                        && matches!(
+                            e.code(),
+                            "stale"
+                                | "conflict"
+                                | "op_reused"
+                                | "invalid"
+                                | "absent"
+                                | "limit"
+                                | "denied"
+                                | "read_only"
+                                | "key_exhausted"
+                        )
+                    {
+                        // Clear a rejected edit only if the exact intent is
+                        // still pending and no matching receipt won the race.
+                        let mut rejected = input.clone();
+                        rejected["v"] = 1.into();
+                        rejected["action"] = "rejected".into();
+                        let _ = ws.edit_draft(&rejected);
+                    }
+                    return Err(e.into());
+                }
+            };
+            let mut view = commit.recovery.map_err(|e| Fault {
+                code: e.code(),
+                unknown: true,
+            })?;
+            let mut result = commit.receipt;
+            result["generation"] = view["generation"].take();
+            result["draft"] = view["draft"].take();
+            Ok(result)
+        }
+        _ => Err(Fault::new("unsupported")),
+    }
 }
 
 pub fn execute(
@@ -43,12 +109,15 @@ pub fn execute(
     if interrupted() {
         return Err(Fault::new(if cancel() { "cancelled" } else { "timeout" }));
     }
-    let result = ws.call(&r.method, &r.params, &interrupted);
-    match result {
-        Err(e) if e.code() == "cancelled" && Instant::now() >= deadline && !e.unknown() => {
-            Err(Fault::new("timeout"))
-        }
-        other => Ok(other?),
+    ws.call(&r.method, &r.params, &interrupted)
+        .map_err(|e| timed(e.into(), Instant::now() >= deadline))
+}
+
+fn timed(fault: Fault, expired: bool) -> Fault {
+    if expired && fault.code == "cancelled" && !fault.unknown {
+        Fault::new("timeout")
+    } else {
+        fault
     }
 }
 
@@ -102,23 +171,34 @@ impl Session {
         }
     }
     fn call(&mut self, p: &Pending) -> Result<Value> {
-        let req = &p.req;
-        let v = &req.params;
+        let timeout = match &p.req {
+            Request::Local(req) => req.timeout_ms,
+            Request::Device { .. } => wire::MAX_TIMEOUT_MS,
+        };
         let cancelled = || p.cancel.load(Ordering::Acquire);
-        let expired = || p.started.elapsed() >= Duration::from_millis(req.timeout_ms);
+        let expired = || p.started.elapsed() >= Duration::from_millis(timeout);
         if expired() {
             return Err(Fault::new("timeout"));
         }
         if cancelled() {
             return Err(Fault::new("cancelled"));
         }
+        let req = match &p.req {
+            Request::Local(req) => req,
+            Request::Device { action, input } => {
+                let ws = self.ws.as_mut().ok_or(Fault::new("incompatible"))?;
+                return device(ws, action, input, &|| expired() || cancelled())
+                    .map_err(|e| timed(e, expired()));
+            }
+        };
+        let v = &req.params;
         if self.ws.is_none() {
             if req.method != "hello" {
                 return Err(Fault::new("incompatible"));
             }
             let id = v["workspace"].as_str().ok_or_else(invalid)?;
             let mut ws = Registry::open()?.workspace(Some(id))?;
-            let hello = wire::hello(capabilities(&mut ws, true)?, v)?;
+            let hello = hello(&mut ws, v)?;
             if expired() {
                 return Err(Fault::new("timeout"));
             }
@@ -143,13 +223,8 @@ impl Session {
                 }
                 let dir = builder.tempdir()?;
                 let path = dir.path().join("snapshot");
-                if let Err(e) = ws.export_cancellable(&path, &|| expired() || cancelled()) {
-                    return Err(if e.code() == "cancelled" && expired() && !e.unknown() {
-                        Fault::new("timeout")
-                    } else {
-                        e.into()
-                    });
-                }
+                ws.export_cancellable(&path, &|| expired() || cancelled())
+                    .map_err(|e| timed(e.into(), expired()))?;
                 if expired() {
                     return Err(Fault::new("timeout"));
                 }
@@ -204,17 +279,46 @@ impl Session {
     }
 }
 
+enum Request {
+    Local(wire::Request),
+    Device { action: String, input: Value },
+}
+impl Request {
+    fn parse(mut packet: Value, device_enabled: bool) -> Result<Self> {
+        if packet.get("v").is_some() || packet.get("device").is_none() {
+            return Ok(Self::Local(wire::request(packet)?));
+        }
+        if !device_enabled {
+            return Err(Fault::new("denied"));
+        }
+        if packet["device"].as_u64() != Some(1) {
+            return Err(Fault::new("incompatible"));
+        }
+        if packet.as_object().is_none_or(|o| o.len() != 4)
+            || !wire::valid_id(&packet["id"])
+            || !packet["input"].is_object()
+        {
+            return Err(invalid());
+        }
+        let action = packet["action"].as_str().ok_or_else(invalid)?.to_owned();
+        Ok(Self::Device {
+            action,
+            input: packet["input"].take(),
+        })
+    }
+}
 struct Pending {
-    req: wire::Request,
+    id: Value,
+    req: Request,
     cancel: Arc<AtomicBool>,
     started: Instant,
 }
-type Active = Arc<Mutex<Option<(String, Arc<AtomicBool>)>>>;
+type Active = Arc<Mutex<Option<(Value, Arc<AtomicBool>)>>>;
 enum Incoming {
     Call(Pending),
     Bad(Value, Fault, bool),
 }
-fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
+fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active, device_enabled: bool) {
     let input = io::stdin();
     let mut reader = input.lock();
     let mut seen = HashSet::new();
@@ -253,21 +357,23 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
             let _ = tx.send(Incoming::Bad(id, invalid(), true));
             break;
         }
-        let req = match wire::request(packet) {
+        let req = match Request::parse(packet, device_enabled) {
             Ok(r) => r,
             Err(e) => {
-                if tx.send(Incoming::Bad(id, e.into(), false)).is_err() {
+                if tx.send(Incoming::Bad(id, e, false)).is_err() {
                     break;
                 }
                 continue;
             }
         };
-        if first && req.method != "hello" {
+        if first && !matches!(&req, Request::Local(r) if r.method == "hello") {
             let _ = tx.send(Incoming::Bad(id, Fault::new("incompatible"), true));
             break;
         }
         let Ok(mut guard) = active.lock() else { break };
-        if req.method == "cancel" {
+        if let Request::Local(req) = &req
+            && req.method == "cancel"
+        {
             if let Some((name, flag)) = guard.as_ref()
                 && req.params["requestId"] == *name
             {
@@ -281,10 +387,11 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
             break;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *guard = Some((req.id.clone(), cancel.clone()));
+        *guard = Some((id.clone(), cancel.clone()));
         drop(guard);
         if tx
             .send(Incoming::Call(Pending {
+                id,
                 req,
                 cancel,
                 started,
@@ -298,11 +405,11 @@ fn read_input(tx: mpsc::SyncSender<Incoming>, active: Active) {
 
 /// One thread reads the cancellation lane, one owns SQLite and one drains responses.
 /// Backpressure cannot hold a transaction. An unresponsive parent loses its session.
-pub fn serve() -> u8 {
+pub fn serve(device_enabled: bool) -> u8 {
     let active: Active = Arc::default();
     let (tx, rx) = mpsc::sync_channel(1);
     let reader = active.clone();
-    thread::spawn(move || read_input(tx, reader));
+    thread::spawn(move || read_input(tx, reader, device_enabled));
     let (out, receive) = mpsc::sync_channel::<Vec<u8>>(0);
     let (ack, ack_rx) = mpsc::sync_channel(0);
     thread::spawn(move || {
@@ -346,7 +453,7 @@ pub fn serve() -> u8 {
                     return 7;
                 };
                 *guard = None;
-                (p.req.id.into(), result, false)
+                (p.id, result, false)
             }
         };
         let (frame, code) = response(id, result);

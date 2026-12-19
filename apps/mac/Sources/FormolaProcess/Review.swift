@@ -28,7 +28,6 @@ extension Session {
     /// This method never reads or writes the clipboard or contacts a provider.
     public func copyPreview(issue: String, expected: String, viewSequence: String,
                             historyLimit: Int? = nil) throws -> CopyPreview {
-        guard let caps = capabilities else { throw ProcessFailure.unavailable }
         guard canonicalUUID(issue), canonicalUUID(expected), decimal(viewSequence) != nil
         else { throw ProcessFailure.invalid }
         var input: [String: Value] = ["issue": .string(issue), "expected": .string(expected),
@@ -37,7 +36,7 @@ extension Session {
             guard (1...100).contains(historyLimit) else { throw ProcessFailure.invalid }
             input["historyLimit"] = .integer(Int64(historyLimit))
         }
-        return try installation.once(["copy-preview", "--workspace", caps.workspace], input: input)
+        return try device(.copy, input)
     }
 
     /// Obtain per-issue proposals only. Review each inverse and retain its
@@ -53,7 +52,7 @@ extension Session {
                             "op": .string(intent.op)])
         }
         let input: [String: Value] = ["incarnation": .string(caps.incarnation), "items": .array(items)]
-        let result: Value = try installation.once(["prepare-undo", "--workspace", caps.workspace], input: input)
+        let result: Value = try device(.undo, input)
         guard case let .array(rows) = result["items"], rows.count == intents.count
         else { throw ProcessFailure.incompatible }
         return try zip(intents, rows).map { intent, row in

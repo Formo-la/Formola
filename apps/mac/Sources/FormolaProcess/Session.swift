@@ -38,7 +38,7 @@ public final class Session {
         guard canonicalUUID(workspace), expectedIncarnation.map(canonicalUUID) != false
         else { throw ProcessFailure.invalid }
         self.installation = installation
-        child = try Child(installation, arguments: ["serve", "--stdio"])
+        child = try Child(installation, arguments: ["serve", "--stdio", "--device-v1"])
         let required = ["issue.get", "issue.list", "operation.get", "changes.list", "workspace.status", "cancel"]
         let caps: Capabilities = try exchange("hello", [
             "workspace": .string(workspace), "maxMinor": .integer(0),
@@ -79,8 +79,16 @@ public final class Session {
         return try request("operation.get", ["op": .string(op), "incarnation": .string(incarnation)], as: Receipt.self)
     }
 
+    /// Selected at child launch only. No caller-supplied v2 method can
+    /// construct a device packet, even on the trusted parent pipe.
+    func device<R: Decodable>(_ action: DeviceAction, _ input: [String: Value]) throws -> R {
+        guard capabilities != nil else { throw ProcessFailure.unavailable }
+        return try exchange(action.rawValue, input, timeout: 30_000, cancelled: nil, device: true)
+    }
+
     private func exchange<R: Decodable>(_ method: String, _ params: [String: Value],
-                                         timeout: Int, cancelled: (@Sendable () -> Bool)?) throws -> R {
+                                         timeout: Int, cancelled: (@Sendable () -> Bool)?,
+                                         device: Bool = false) throws -> R {
         guard (1...30_000).contains(timeout) else { throw ProcessFailure.invalid }
         guard frames + (cancelled == nil ? 1 : 2) < 65_536 else {
             close()
@@ -88,10 +96,15 @@ public final class Session {
         }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(timeout))
         let id = correlation()
-        let frame = try Child.frame(Packet(id: id, method: method, params: params, timeoutMs: timeout))
+        let frame = device
+            ? try Child.frame(DevicePacket(id: id, action: method, input: params))
+            : try Child.frame(Packet(id: id, method: method, params: params, timeoutMs: timeout))
         if cancelled?() == true { throw CancellationError() }
         let operation = params["op"]?.string
-        let writing = operation != nil && method != "operation.get"
+        // A draft submission only arms local recovery. Only a workspace
+        // commit has a durable receipt or invalidates the shared projection.
+        let expected = device && method != "commit" ? nil : operation
+        let writing = expected != nil && method != "operation.get"
         do {
             try child.send(frame, deadline, cancelled: cancelled)
         } catch is CancellationError {
@@ -109,13 +122,16 @@ public final class Session {
                 try child.send(Child.frame(Packet(id: correlation(), method: "cancel",
                     params: ["requestId": .string(id)], timeoutMs: timeout)), deadline)
             }
-            let result = try checkedReply(buffer, id: id, operation: operation, method: method, as: R.self)
+            let result = try checkedReply(buffer, id: id, operation: expected, method: method, as: R.self)
             if writing { invalidations.signal() }
             return result
         } catch let failure as Failure {
             if failure.outcome == "unknown" {
                 if writing { invalidations.signal() }
                 stop(graceful: false)
+                // A failed directory sync may leave an acknowledged draft
+                // with no pending operation to reread after reconnecting.
+                if device, let operation { throw ProcessFailure.unknown(operation: operation) }
             }
             throw failure
         } catch {

@@ -244,7 +244,7 @@ public struct Installation {
             let reply = try child.receive(deadline)
             let status = try child.exitStatus(by: deadline)
             do {
-                let method = arguments.first == "draft" ? "draft" : arguments.prefix(2).joined(separator: ".")
+                let method = arguments.prefix(2).joined(separator: ".")
                 let result = try checkedReply(reply, id: nil, operation: nil, method: method, as: R.self)
                 guard status == 0 else { throw ProcessFailure.incompatible }
                 return result
