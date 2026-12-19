@@ -9,7 +9,8 @@ guard arguments.count >= 3 else {
     exit(2)
 }
 let side = arguments.count > 3 ? Int(arguments[3]) ?? 512 : 512
-let icon = NSWorkspace.shared.icon(forFile: arguments[1])
+// The system needs an absolute path; a relative one yields the generic document icon.
+let icon = NSWorkspace.shared.icon(forFile: URL(fileURLWithPath: arguments[1]).standardizedFileURL.path)
 guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8,
                                     samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
                                     bytesPerRow: 0, bitsPerPixel: 0),
