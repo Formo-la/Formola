@@ -232,7 +232,7 @@ impl Enrollment {
         alias: Option<Id>,
         seconds: u64,
     ) -> Result<(Self, RecoveryKit)> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         if w.sync_record()?.0 != 0 {
             return Err(Error::Conflict);
         }
@@ -305,7 +305,7 @@ impl Enrollment {
         saved: &[u8],
         protector: Box<dyn Protector>,
     ) -> Result<Device> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.record;
         check_saved(&r, &RecoveryKit::import(saved)?, None)?;
         let h = r.base.header()?;
@@ -462,12 +462,12 @@ fn cut_header(prior: Head, cut: &str) -> Value {
 }
 impl Device {
     pub fn head(&mut self, w: &Workspace) -> Result<(u32, u32)> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         Ok((r.floor.r#gen, r.at.head))
     }
     pub fn receipt(&mut self, w: &Workspace) -> Result<Vec<u8>> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         if r.floor.r#gen == 0 || r.stage.is_some() {
             return Err(Error::Conflict);
@@ -498,7 +498,7 @@ impl Device {
         rotate: bool,
         save: impl FnOnce(&RecoveryKit) -> Result<()>,
     ) -> Result<Option<RecoveryKit>> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         // Allow owner maintenance, especially removal, while unsent
         // work is held. Maintenance never authorizes the local overlay.
@@ -651,7 +651,7 @@ impl Device {
         rotated: Option<&[u8]>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.destination(relay)?;
         r.owner()?;
@@ -765,7 +765,7 @@ impl Device {
         r.owner()?.receipt(&r.scope, &r.floor)
     }
     pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.destination(relay)?;
         r.owner()?;

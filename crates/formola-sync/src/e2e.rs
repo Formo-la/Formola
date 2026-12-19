@@ -373,6 +373,30 @@ fn loopback_replication() -> Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn lease_release_does_not_wait_for_an_inherited_descriptor() -> Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("owner.db");
+    let w = Workspace::create(&path, "Synthetic")?;
+    let other = Workspace::open(&path, w.workspace())?;
+    // try_clone duplicates the open file description just as fork does
+    // before the unrelated child closes its descriptors at exec.
+    let interrupted = || -> Result<std::fs::File> {
+        let owner = crate::SyncLease::take(&w)?;
+        let inherited = owner.0.try_clone().unwrap();
+        assert_eq!(other.sync_lease().unwrap_err().code(), "busy");
+        Ok(inherited)
+    };
+    let inherited = interrupted()?;
+    let next = crate::SyncLease::take(&other)?;
+    drop(inherited);
+    assert_eq!(w.sync_lease().unwrap_err().code(), "busy");
+    drop(next);
+    let _owner = crate::SyncLease::take(&w)?;
+    Ok(())
+}
+
 #[test]
 fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
     let root = tempfile::tempdir().unwrap();

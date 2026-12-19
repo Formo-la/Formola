@@ -71,3 +71,18 @@ A disposable variant of `cfdeb85` probed for individual replacement keys before 
 | Sparse2 | 10.40 / 19.1 | 3.70 / 7.8 | 8.15 / 14.2 | 198.51 |
 
 Keep the simpler point reads. Both alternative medians improved for lists, but their tails straddled the control. Neither solved the 5 ms get limit or established a reliable memory improvement. The fourth published M run reproduced sub-30 ms update p95 and also exceeded 200 MiB. Do not suppress cardinality checks or skip damaged records in response to these costs.
+
+## Published build across six profiles
+
+A [second request-order comparison](runs/dispatch.md) included two additional published control profiles. Across R, R2, R3, Control and both Published columns, the same client and Wasm hashes served six independent disk profiles. Together the profiles supplied 18 process restarts, 1,200 measured triples and six sampled maxima. Warm-up operations still count toward export totals. Keep the per-profile tails above, even where a pooled result fits.
+
+| Measurement | Median | p95 | Maximum | Population SD | Target |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Update through commit, ms | 10.70 | 21.70 | 98.80 | 6.44 | 30 |
+| Get, ms | 3.70 | 7.90 | 86.50 | 4.11 | 5 |
+| First 50, ms | 9.60 | 18.10 | 94.80 | 5.54 | 20 |
+| Navigation through first result, ms | 435.15 | 599.70 | 599.70 | 59.66 | 600 before visual qualification |
+| First edit after restart, ms | 24.25 | 42.70 | 42.70 | 6.58 | 30 |
+| Peak process-tree delta, MiB | 200.87 | 204.60 | 204.60 | 2.39 | 200 peak |
+
+Earlier scheduling alone did not solve the read tail. The two variants each recorded 6.8 ms get p95. They also start storage work before the registry result is known. Keep the current ordering and the failed read and memory gates.

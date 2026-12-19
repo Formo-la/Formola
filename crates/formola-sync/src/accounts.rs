@@ -466,7 +466,7 @@ impl<B: Boundary> Hosted<B> {
         })
     }
     fn initial_device(&self, w: &Workspace, d: &mut Device) -> Result<(String, String)> {
-        let _lease = w.sync_lease()?;
+        let _lease = crate::SyncLease::take(w)?;
         let r = d.load(w)?;
         r.destination(self.relay()?)?;
         r.owner()?;

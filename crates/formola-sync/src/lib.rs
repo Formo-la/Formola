@@ -44,6 +44,27 @@ impl std::fmt::Display for Error {
     }
 }
 impl std::error::Error for Error {}
+// A single synchronous operation owns the lease until every return path
+// leaves its scope. Do not expose a file that another owner could unlock.
+struct SyncLease(std::fs::File);
+
+impl SyncLease {
+    fn take(workspace: &formola_store::Workspace) -> Result<Self> {
+        Ok(Self(workspace.sync_lease()?))
+    }
+}
+
+impl Drop for SyncLease {
+    fn drop(&mut self) {
+        // A concurrent spawn can retain the same open file description
+        // until exec. Release this description explicitly before close so
+        // prepare -> confirm does not depend on that child's scheduling.
+        // If unlocking fails, close still runs and a new owner must still
+        // acquire the OS lock. Never retry an already committed effect.
+        let _ = self.0.unlock();
+    }
+}
+
 fn hash(input: &[u8]) -> Hash {
     let mut bytes = [0; 32];
     bytes.copy_from_slice(digest(&SHA256, input).as_ref());

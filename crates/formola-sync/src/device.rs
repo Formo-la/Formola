@@ -240,7 +240,7 @@ impl Device {
     }
     /// Resume only from an exact independently anchored ciphertext, including after a crash.
     pub fn resume(workspace: &Workspace, protector: Box<dyn Protector>) -> Result<Self> {
-        let _lock = workspace.sync_lease()?;
+        let _lock = crate::SyncLease::take(workspace)?;
         let mut d = Self {
             protector,
             version: 0,
@@ -273,7 +273,7 @@ impl Device {
     /// Explicit complete check of both accepted trees and domain invariants.
     /// Ordinary replay authenticates only the pages it actually observes.
     pub fn verify_accepted(&mut self, w: &Workspace) -> Result<()> {
-        let _lease = w.sync_lease()?;
+        let _lease = crate::SyncLease::take(w)?;
         self.load(w)?.base.state(Some(w))?;
         Ok(())
     }
@@ -382,14 +382,14 @@ impl Device {
         })
     }
     pub fn pause(&mut self, w: &mut Workspace, paused: bool) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.paused = paused;
         self.flush(w, &mut r)
     }
     /// No traffic. Requires current continuity, owner authority and a verified complete base.
     pub fn invite(&mut self, w: &Workspace, person: Option<&str>, name: &str) -> Result<Pairing> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         r.owner()?;
         if r.stage.is_some()
@@ -457,7 +457,7 @@ impl Device {
         expected_generation: u32,
         expected_head: u64,
     ) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.owner()?;
         if !r.base.review
@@ -474,7 +474,7 @@ impl Device {
     }
 
     pub fn status(&mut self, w: &Workspace, now: u64) -> Result<LocalStatus> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         let members = r
             .active_roster()
@@ -513,7 +513,7 @@ impl Device {
 impl Device {
     /// Local unlink only. The account host must invalidate its session separately.
     pub fn sign_out(&mut self, w: &mut Workspace, relay: &mut Relay) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         check(r.scope.origin == relay.origin())?;
         relay.set_session(None);
@@ -523,7 +523,7 @@ impl Device {
     /// Require proof of current access for this same handle and slot. Re-linking
     /// never imports credentials or changes membership.
     pub fn relink(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         check(r.unlinked)?;
         r.unlinked = false;

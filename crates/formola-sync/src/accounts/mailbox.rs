@@ -59,7 +59,7 @@ impl<B: Boundary> Hosted<B> {
         invitation.live()?;
         let offer = invitation.offer.as_ref().ok_or(Error::Invalid)?;
         check(!invitation.opened && invitation.directory.is_none())?;
-        let _lease = w.sync_lease()?;
+        let _lease = crate::SyncLease::take(w)?;
         let r = d.load(w)?;
         r.active(self.relay()?)?;
         r.owner()?;

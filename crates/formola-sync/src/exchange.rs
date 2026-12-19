@@ -283,7 +283,7 @@ impl Device {
         once: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Outcome> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         match r.active(relay) {
             Err(Error::Paused) if once => {}
@@ -419,7 +419,7 @@ impl Device {
         cancel: &dyn Fn() -> bool,
         approve: impl FnOnce(&AdoptionReview) -> Result<()>,
     ) -> Result<()> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         // Bind review to the last local revision before any network I/O.
         // A racing writer during download needs a fresh recipient review.
         let current = w.sync_head()?;

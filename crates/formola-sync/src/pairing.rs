@@ -473,7 +473,7 @@ impl Device {
         relay: &Relay,
         invitation: &mut Pairing,
     ) -> Result<Mailbox> {
-        let _lock = w.sync_lease()?;
+        let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         r.active(relay)?;
         r.owner()?;
