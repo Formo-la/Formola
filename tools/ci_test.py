@@ -196,7 +196,10 @@ def budgets():
         require(compare(**{**timing,"caches":{mode},"seconds":limit+1}), "wrong cache class")
     require(build([dict(case="private implementation",seconds=5.001,sampled_tree_rss=1)]),
             "PERF-05 edit overrun missed")
-    install = [s for s in plan("web", {"web"}) if s["command"][:2] == ["npm","ci"]]
+    web = plan("web", {"web"})
+    require([s["command"][2] for s in web if s["command"][:2] == ["npm","run"]]
+            == ["build","check:source","test:built"], "web must test the checked build")
+    install = [s for s in web if s["command"][:2] == ["npm","ci"]]
     rows = sample(install)
     rows[0]["installed_bytes"] = 1 << 30
     commands(rows, install)

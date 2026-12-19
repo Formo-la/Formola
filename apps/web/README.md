@@ -18,10 +18,13 @@ Playwright Core does not install a browser.
 cargo test --locked -p formola-web
 cd apps/web
 npm ci --ignore-scripts --no-audit --no-fund
-npm run check
-npm test
 npm run build
+npm run check:source
+npm run test:built
 ```
+
+These three steps share one generated module in a clean checkout. After any edits,
+start again at build. Standalone `npm run check` and `npm test` refresh their own inputs.
 
 `npm run bindings` resolves the actual locked Cargo output from its artifact
 stream, invokes the version-matched generator and binds the protocol and Wasm

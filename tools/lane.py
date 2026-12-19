@@ -197,7 +197,8 @@ def plan(group, selected, *, products=None, scheduled=False):
         package()
         lint("web")
         cargo("test","web")
-        npm("apps/web","check","test")
+        # The release, type checks and offline tests must use the same bindings.
+        npm("apps/web","build","check:source","test:built")
         step("node","apps/web/test/raster.mjs")
     elif group == "mac":
         # Preserve a minimal helper build before selecting optional dependencies.
