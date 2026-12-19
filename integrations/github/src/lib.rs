@@ -2,6 +2,8 @@
 //! It must never pass a GitHub credential or this API to a delegated client.
 #![forbid(unsafe_code)]
 pub mod device;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub mod editor;
 #[cfg(feature = "https")]
 pub mod https;
 mod observe;
