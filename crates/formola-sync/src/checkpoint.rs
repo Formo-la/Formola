@@ -477,6 +477,20 @@ impl Device {
         seconds: u64,
         rotate: bool,
     ) -> Result<Option<RecoveryKit>> {
+        self.prepare_checked(w, relay, action, seconds, rotate, |_| Ok(()))
+    }
+    /// For process hosts, save and verify the new provisional kit before
+    /// committing its public recipient. Losing the worker during save must
+    /// not strand a device with an unrecoverable pending rotation.
+    pub fn prepare_checked(
+        &mut self,
+        w: &mut Workspace,
+        relay: &Relay,
+        action: Change,
+        seconds: u64,
+        rotate: bool,
+        save: impl FnOnce(&RecoveryKit) -> Result<()>,
+    ) -> Result<Option<RecoveryKit>> {
         let _lock = w.sync_lease()?;
         let mut r = self.load(w)?;
         r.active(relay)?;
@@ -503,6 +517,9 @@ impl Device {
             return Err(Error::Limit);
         }
         let kit = proposal(&mut r, action, seconds, rotate, overlay)?;
+        if let Some(kit) = &kit {
+            save(kit)?;
+        }
         self.flush(w, &r)?;
         Ok(kit)
     }
