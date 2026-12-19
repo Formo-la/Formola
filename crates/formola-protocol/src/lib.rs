@@ -227,11 +227,11 @@ pub fn hello(base: Value, params: &Value) -> Result<Value, Error> {
 
 pub fn success(id: &str, result: Value) -> Value {
     // json! serializes nested Values by reference, copying the entire reply.
-    Value::Object(Map::from_iter([
-        ("v".into(), 2.into()),
-        ("id".into(), id.into()),
-        ("result".into(), result),
-    ]))
+    let mut frame = Map::new();
+    frame.insert("v".into(), 2.into());
+    frame.insert("id".into(), id.into());
+    frame.insert("result".into(), result);
+    Value::Object(frame)
 }
 pub fn failure(id: Value, code: &str, unknown: bool) -> Value {
     let recovery = if unknown {
