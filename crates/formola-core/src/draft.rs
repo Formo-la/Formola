@@ -954,3 +954,31 @@ impl State {
         Ok(result)
     }
 }
+
+/// Conservative hints for asynchronous storage. These only schedule reads.
+/// Segment::draft_history independently validates ownership and every witness.
+#[derive(Default)]
+pub struct ReviewRanges(Vec<(u64, u64)>);
+
+impl ReviewRanges {
+    pub fn from_checkpoint(data: &[u8]) -> Result<Self> {
+        let row = Draft::checkpoint_row(data)?;
+        let mut ranges = Vec::new();
+        for r in Draft::ranges(&row)? {
+            ranges.push((decimal(&r, "firstSequence")?, decimal(&r, "sequence")?));
+        }
+        Ok(Self(ranges))
+    }
+
+    pub fn select(&self, row: &StorageRow, issue: &str) -> Result<(bool, Option<String>)> {
+        check(row.kind == "history")?;
+        let h: History = serde_json::from_slice(&row.data).map_err(|_| CORRUPT)?;
+        if h.issue.as_deref() != Some(issue) {
+            return Ok((false, None));
+        }
+        let n = h.sequence.parse::<u64>().map_err(|_| CORRUPT)?;
+        let i = self.0.partition_point(|(_, last)| *last < n);
+        let fetch = self.0.get(i).is_some_and(|(first, _)| *first <= n) && h.ordinal == "0";
+        Ok((true, fetch.then_some(h.op)))
+    }
+}

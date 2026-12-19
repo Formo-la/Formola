@@ -103,9 +103,22 @@ if (opened.ok) {
   Browser clocks cannot prove 30 continuous days across restarts. Expiry
   remains pending on that uncertainty. When storage is blocked, `preview(bytes, packet)`
   allows one read-only query and a new export without making a durable claim.
-  This adapter buffers a bounded transfer. It rejects files over 64 MiB,
-  workspaces over 100,000 physical records, 100,000 history entries or 64 MiB of encoded row data,
-  and packets over 256 KiB. It cannot assure enough memory near those limits.
+  The single-buffer transfer and materialized row set each have a 64 MiB
+  ceiling. Protocol frames keep their 256 KiB limit. Use the archive calls
+  for larger backups.
+- `exportArchive(workspace)` returns a verified plaintext `Blob`. Use
+  `importArchive(file)` with a user-selected `File` or immutable `Blob`.
+  These are the same v2 lines as the native archive. The input and output
+  each have a 1 GiB ceiling with 256 KiB lines. A workspace has separate
+  upper bounds of 1 GiB of encoded records and two million physical rows.
+  History positions count logical changes, including multiple changes in one
+  page. Quota, the 64 MiB derived directory or the current browser may limit
+  installation earlier. Keep the original on any error. Inspect the registry
+  after a lost setup reply. A transfer never resumes sync membership.
+- `rebuildDirectory(workspace)` checks all authoritative records and
+  reconstructs the projection. Replacement requires the exact prior root.
+  It cannot repair a bad record or restore a missing generation. In those
+  cases preserve local storage and restore a known-good backup separately.
 - `parsePrivateLink(text)` accepts only the canonical opaque HTTPS link from
   UX-04. The shell must capture and clear the fragment immediately, before
   loading subresources. Do not log it. Resolve only through authorized local
@@ -173,30 +186,46 @@ During import and conversion, immutable history rows share pages of at most
 Row limits include separators. Digests, derived data, private checkpoints and
 database overhead also consume quota.
 
-A transfer must have a private, stable `Uint8Array` until the call settles.
-The adapter rejects shared backing. Rust reads up to 64 KiB per chunk and
-checks canonical lines, total bounds, trailer and references before opening
-the installation transaction. The snapshot writer keeps issue keys while
-it encodes each full issue at the time of writing. Losing any page aborts
-the entire generation. The validated state still occupies linear memory.
-A large import, explicit history reconstruction or export remains a
-different workload from an ordinary indexed request.
+A one-shot transfer must have a private, stable `Uint8Array` until the
+call settles. The adapter rejects shared backing. Rust reads 64 KiB chunks.
+The complete validated state still occupies linear memory on this path.
+
+The explicit archive path uses the Web Locks API to serialize restore per
+origin. Lack of this capability returns `unavailable`. It consumes 1 MiB
+slices and writes verified rows to a fresh, unregistered workspace. An
+interruption leaves a durable marker. The next restore checks that the
+abandoned ID is absent from the registry before reclaiming its rows. One
+final strict transaction checks the trailer, catalog identity, counts,
+digests, key reservations, relationship graph and ordered history. It
+publishes the registration and derived directory together. An export
+reads a single immutable snapshot and compares its independently derived
+root before releasing output. The optional archive and repair calls have
+a 15-minute overall deadline and take an AbortSignal. Ordinary commands
+retain the negotiated timeout. Reads and writes can queue during maintenance.
 
 Rust derives 64 ordered shards containing sort and filter fields, negative
 search masks, parent and comment references, deletion groups and up to 101
 history positions per issue. The extra position distinguishes 100 entries
 from a truncated result. A generation-bound digest covers the ordered
-shard hashes. Cold hydration checks their keys and bytes. The cache retains
-one directory under the current generation. Readers recheck the physical
-record count. Writers also verify all 64 durable shard keys and bytes
-against the selected generation before reusing a warm projection. For each
-page up to 64 KiB Rust compares the exact bytes it sealed. This costs up
-to 4 MiB for the one retained directory. Larger pages use SHA-256. The
-recorded root stays unchanged. These checks scale with index bytes and
-require no second decoding of the index. Queue eight ranges of eight
-pages before the primary row requests. Check each range length, the
-entire ordered key set and the root before consuming the rows.
-Changed shards, records and header share a transaction.
+shard hashes. Format 2 origins with the prior flat directory stay readable
+and convert inside their next successful write. Each new manifest has 64
+ordered SHA-256 entries. Immutable images are keyed by workspace, shard
+and digest. A cold reader checks every page and its address before using
+the projection. The explicit client retains one authenticated-by-checksum
+generation. A writer rechecks the complete manifest and image key set,
+verifies any image it replaces and serializes only dirty buckets. All
+changes share one transaction. A missing image or changed address fails a
+warm write. Damage limited to the bytes of an unused image at its original
+address is detected on retrieval, replacement, or cold open. The image is
+disposable and is never used to resurrect a missing authoritative record.
+
+Rust maintains exact ID membership, status and facet totals, human keys,
+discussion owners, children and deletion groups. Key and recency order are
+constructed on demand and maintained across edits. The private draft history
+reader checks the current issue and checkpoint in the same transaction,
+follows recent absolute offsets and loads operation witnesses. A group
+that spans older history causes a bounded reverse read. This does not
+discard or coalesce actual operation rows.
 
 Rust plans a single packet and reduces verified primary rows. The host loads
 local identity, people, a checked history tail and up to 64 selected keys

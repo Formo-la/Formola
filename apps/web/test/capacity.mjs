@@ -142,7 +142,7 @@ try {
       const t = performance.now();
       await page.goto(url);
       const sample = await page.evaluate(
-        async ({ extended, size }) => {
+        async ({ extended, size, staged }) => {
           const stage = performance.now();
           const open = await window.adapter.openClient();
           if (!open.ok) throw Error("open");
@@ -167,8 +167,28 @@ try {
               throw Error("mismatch");
             const item = page.items[0];
             times.before = item.priority;
-            const history = await req("history", "issue.history", { issue: item.issue });
-            if (!history?.items?.length) throw Error("history");
+            let cursorBefore;
+            if (staged) {
+              const history = await req("history", "issue.history", { issue: item.issue });
+              if (!history?.items?.length) throw Error("history");
+              const projected = await window.adapter.editDraft(
+                client,
+                ws.workspace,
+                new TextEncoder().encode(
+                  JSON.stringify({
+                    v: 1,
+                    action: "history",
+                    issue: item.issue,
+                    incarnation: ws.incarnation,
+                  }),
+                ),
+              );
+              if (!projected.ok || projected.value.history.items[0].op !== history.items[0].op)
+                throw Error("draft history");
+              cursorBefore = (
+                await req("hello", "hello", { workspace: ws.workspace, maxMinor: 0, require: [] })
+              ).changeCursor;
+            }
             const second = await req("next", "issue.list", { limit: 50, cursor: page.next });
             if (second && second.items.length !== Math.min(50, (size * 4) / 5 - 50))
               throw Error("continuation");
@@ -213,6 +233,11 @@ try {
             });
             if (receipt) {
               if (receipt.op !== op || receipt.durability !== "local") throw Error("receipt");
+              if (staged) {
+                const changes = await req("tail", "changes.list", { cursor: cursorBefore });
+                if (changes?.items.length !== 1 || changes.items[0].op !== op)
+                  throw Error("history tail");
+              }
               const read = await req("verify", "issue.get", { issue: item.issue });
               if (!read || read.priority !== priority || read.revision !== receipt.revision)
                 throw Error("priority");
@@ -290,7 +315,7 @@ try {
           client.close();
           return times;
         },
-        { extended: i === 2 && size === 10000, size },
+        { extended: i === 2 && size === 10000, size, staged },
       );
       console.error("tested", sample.first, sample.edit, sample.countMs);
       results.samples.push({

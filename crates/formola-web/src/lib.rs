@@ -3,7 +3,7 @@
 //! Generated objects are owned by the trusted browser adapter. A handle is a
 //! disposable projection of one IndexedDB generation, never commit evidence.
 //! Drop it on any abort. A new origin or untrusted import must not call
-//! `hydrate` with arbitrary records. Use `import_jsonl` instead.
+//! `hydrate` with arbitrary records. Use the checked transfer methods instead.
 #![forbid(unsafe_code)]
 mod archive;
 mod draft;
@@ -369,24 +369,6 @@ impl Engine {
             .map_err(code)
     }
 
-    pub fn import_jsonl(
-        bytes: &[u8],
-        workspace: &str,
-        person: &str,
-        device: &str,
-        incarnation: &str,
-        suffix: &str,
-        now_secs: u64,
-    ) -> Result<Engine> {
-        if bytes.len() > MAX_BYTES {
-            return Err("limit".into());
-        }
-        let mut state = State::import_jsonl(bytes, workspace, person, device, incarnation, suffix)
-            .map_err(code)?;
-        state.start_import_grace(now_secs).map_err(code)?;
-        Ok(Self(View::Complete(state)))
-    }
-
     pub fn export_jsonl(&self) -> Result<Vec<u8>> {
         let mut bytes = Vec::new();
         self.complete()?
@@ -464,6 +446,7 @@ impl Engine {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn batch(&self, initial: bool) -> Result<Batch> {
         self.collect(initial, false)
     }
@@ -574,6 +557,24 @@ impl Engine {
 }
 
 impl Engine {
+    pub fn import_jsonl(
+        bytes: &[u8],
+        workspace: &str,
+        person: &str,
+        device: &str,
+        incarnation: &str,
+        suffix: &str,
+        now_secs: u64,
+    ) -> Result<Engine> {
+        if bytes.len() > MAX_BYTES {
+            return Err("limit".into());
+        }
+        let mut state = State::import_jsonl(bytes, workspace, person, device, incarnation, suffix)
+            .map_err(code)?;
+        state.start_import_grace(now_secs).map_err(code)?;
+        Ok(Self(View::Complete(state)))
+    }
+
     fn complete(&self) -> Result<&State> {
         match &self.0 {
             View::Complete(s) => Ok(s),

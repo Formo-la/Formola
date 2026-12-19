@@ -124,30 +124,18 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
       // resolves text only from a currently authorized workspace snapshot.
       const archive = [workspace, "group", cmd.incarnation, cmd.issue];
       if (cmd.action === "history") {
-        const db = yield* open(host.database, cache);
-        const checkpoint = yield* transaction<Uint8Array | undefined>(
-          db,
-          until,
-          false,
-          ({ tx, guard, queue }) => {
-            const store = tx.objectStore("drafts");
-            const retained = store.get(archive);
-            const active = store.get(key);
-            active.onsuccess = guard(() => {
-              const data: unknown = active.result === undefined ? retained.result : active.result;
-              if (data !== undefined && (!(data instanceof Uint8Array) || data.length > 512 * 1024))
-                throw failure("storage");
-              queue(data);
-            });
-          },
-          ["drafts"],
-        );
         const raw = yield* execute({
           workspace,
           cache,
           until,
           token: undefined,
-          decide: (engine) => engine.draft_history(bytes, checkpoint),
+          packet: bytes,
+          review: "history",
+          history: { issue: cmd.issue, active: key, retained: archive },
+          decide: (_engine, _meta, result) => {
+            if (!result) throw failure("internal");
+            return result;
+          },
         });
         return yield* strict(view, JSON.parse(raw));
       }

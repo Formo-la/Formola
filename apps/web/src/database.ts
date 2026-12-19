@@ -7,6 +7,7 @@ import {
   Directory,
   type Engine,
   history_length,
+  Journal,
   settled_draft,
   verified,
 } from "../gen/formola_web.js";
@@ -29,8 +30,11 @@ const shards = 64;
 const shard = (n: number) => String(n).padStart(2, "0");
 export const address = (digests: Uint8Array, n: number) => digests.slice(32 * n, 32 * (n + 1));
 export const indexStore = "directory";
+const octets = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, "0"));
 export function hex(bytes: Uint8Array) {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  let result = "";
+  for (const b of bytes) result += octets[b];
+  return result;
 }
 export const registry = "workspaces";
 export const records = "records";
@@ -228,7 +232,16 @@ export function transaction<A>(
         result = { value };
       },
       dispose: (fn) => {
-        finalizer = fn;
+        const before = finalizer;
+        finalizer = before
+          ? (ok) => {
+              try {
+                fn(ok);
+              } finally {
+                before(ok);
+              }
+            }
+          : fn;
       },
     });
     return Effect.sync(abort);
@@ -416,18 +429,116 @@ export const wasm = <T>(run: () => T): T => {
   }
 };
 
+type HistoryRead = { active: string[]; retained: string[]; issue: string };
+function readHistory<A>(
+  d: Driver<A>,
+  workspace: string,
+  engine: Engine,
+  index: Directory | undefined,
+  read: HistoryRead,
+  command: Uint8Array,
+  set: (reader: Journal) => void,
+  done: (answer: string) => void,
+) {
+  const drafts = d.tx.objectStore("drafts"),
+    store = d.tx.objectStore(records);
+  const retained = drafts.get(read.retained);
+  const active = drafts.get(read.active);
+  active.onsuccess = d.guard(() => {
+    const checkpoint: unknown = active.result === undefined ? retained.result : active.result;
+    if (
+      checkpoint !== undefined &&
+      (!(checkpoint instanceof Uint8Array) || checkpoint.length > 512 * 1024)
+    )
+      throw failure("storage");
+    const recent = index?.recent(read.issue);
+    const reader = wasm(() => new Journal(command, checkpoint, recent?.[0] === 1));
+    set(reader);
+    let before: string | undefined;
+    function checked(batch: Batch, raw: unknown) {
+      const r = row(raw, workspace, version);
+      const digest = r.digest;
+      if (!digest) throw failure("storage");
+      wasm(() => batch.push_verified(workspace, r.kind, r.id, r.data, digest));
+      return r.id;
+    }
+    const history = (raw: unknown) => {
+      const page = new Batch();
+      try {
+        before = checked(page, raw);
+      } catch (e) {
+        page.free();
+        throw e;
+      }
+      wasm(() => reader.page(page));
+    };
+    // Keep reads in the same generation as both the checkpoint and issue.
+    // Only a group crossing the retained offsets can require a reverse walk.
+    const resolve = () => {
+      const view = wasm(() => reader.inspect(engine));
+      if (view !== undefined) return done(view);
+      const wanted = reader.wanted();
+      if (!wanted.length) {
+        if (!before) throw failure("storage");
+        const older = store.openCursor(
+          IDBKeyRange.bound([workspace, "history"], [workspace, "history", before], false, true),
+          "prev",
+        );
+        let n = 0;
+        older.onsuccess = d.guard(() => {
+          const cursor = older.result;
+          if (!cursor) {
+            reader.exhaust();
+            return resolve();
+          }
+          history(cursor.value);
+          if (++n === 16) return resolve();
+          cursor.continue();
+        });
+        return;
+      }
+      const requests = wanted.flatMap((op) =>
+        ["receipt", "event"].map((kind) => store.get([workspace, kind, op])),
+      );
+      const last = requests.at(-1);
+      if (!last) throw failure("storage");
+      last.onsuccess = d.guard(() => {
+        const events = new Batch();
+        try {
+          for (const req of requests) if (req.result !== undefined) checked(events, req.result);
+        } catch (e) {
+          events.free();
+          throw e;
+        }
+        wasm(() => reader.accept(events));
+        resolve();
+      });
+    };
+    if (!recent || recent.length < 2) return resolve();
+    for (const [i, end] of recent.slice(1).entries()) {
+      const request = store.get([workspace, "history", String(end - 1).padStart(20, "0")]);
+      request.onsuccess = d.guard(() => {
+        history(request.result);
+        if (i === recent.length - 2) resolve();
+      });
+    }
+  });
+}
+
 export type Job<A> = {
   workspace: string;
   token: string | undefined;
   verify?: boolean;
+  sealedExport?: (d: Driver<A>, h: Header) => void;
   remove?: { incarnation: string; head: string };
   browse?: boolean;
   packet?: Uint8Array;
-  review?: "copy" | "undo";
+  review?: "copy" | "undo" | "history";
+  history?: HistoryRead;
   until: number;
   cache: Projection;
   create?: { incarnation: string; engine: Engine };
-  decide: (engine: Engine, meta: Workspace) => A;
+  decide: (engine: Engine, meta: Workspace, history?: string) => A;
 };
 
 // WASM returns only sanitized protocol error codes. Other JS exceptions
@@ -438,8 +549,10 @@ export function execute<A>(job: Job<A>) {
     let engine: Engine | undefined;
     let batch: Batch | undefined;
     let directory: Directory | undefined;
+    let journal: Journal | undefined;
     let token: string | undefined;
     d.dispose((committed) => {
+      journal?.free();
       batch?.free();
       if (!create) engine?.free();
       if (committed && job.remove) cache.invalidate();
@@ -477,6 +590,24 @@ export function execute<A>(job: Job<A>) {
         throw failure("storage");
       const checked = directory;
       if (checked) wasm(() => checked.verify_engine(handle));
+      if (job.history && job.packet) {
+        if (!prior || job.token) throw failure("internal");
+        return readHistory(
+          d,
+          workspace,
+          handle,
+          checked,
+          job.history,
+          job.packet,
+          (value) => {
+            journal = value;
+          },
+          (answer) => {
+            token = prior.generation;
+            d.queue(wasm(() => job.decide(handle, meta, answer)));
+          },
+        );
+      }
       const result = wasm(() => job.decide(handle, meta));
       if (job.remove) {
         if (!prior || !job.token || !job.verify || !handle.removable_sample())
@@ -587,6 +718,10 @@ export function execute<A>(job: Job<A>) {
       if (read.result === undefined) throw failure("absent");
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
+      if (h.seal && job.sealedExport) {
+        if (h.bytes > transferLimit) throw failure("limit");
+        return job.sealedExport(d, h);
+      }
       const packet = job.packet;
       const indexed =
         !job.verify && h.format === version && h.seal !== undefined && packet !== undefined;
@@ -595,8 +730,8 @@ export function execute<A>(job: Job<A>) {
       physical.onsuccess = d.guard(() => {
         if (physical.result !== h.count) throw failure("storage");
       });
-      // A full export checks authoritative records independently, even if
-      // the rebuildable directory is unavailable.
+      // A sealed export rebuilds the commitment directly from the source
+      // records above. Damage to the derived images alone cannot block it.
       if (h.seal && !job.verify) {
         const hit = cache.take(h.generation);
         const index = hit ?? new Directory();
@@ -608,7 +743,7 @@ export function execute<A>(job: Job<A>) {
         const manifest = () => {
           if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
             throw failure("storage");
-          previous = wasm(() => index.addresses());
+          if (!hit || job.token) previous = wasm(() => index.addresses());
         };
         if (!hit || job.token) {
           const keys = pages.getAllKeys(range, shards + 1);
@@ -642,7 +777,7 @@ export function execute<A>(job: Job<A>) {
                 position[0] !== workspace ||
                 position[1] !== key[1] ||
                 position[2] !== hex(stored) ||
-                position[2] !== hex(address(table, i))
+                !stored.every((value, j) => value === table[32 * i + j])
               )
                 throw failure("storage");
             }

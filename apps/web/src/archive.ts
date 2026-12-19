@@ -8,12 +8,14 @@ import {
   maxRows,
   Platform,
   strict,
+  transferLimit,
   uuid,
   workspaceLimit,
 } from "./boundary";
 import {
   address,
   type Driver,
+  execute,
   type Header,
   header,
   hex,
@@ -206,6 +208,32 @@ export function archive(cache: Projection, workspace: string, repair: boolean) {
 }
 
 type Output = Blob | Workspace;
+
+// Both export contracts verify the same generation seal against physical
+// records. Only a legacy unsealed workspace needs full-state hydration.
+export function boundedExport(cache: Projection, workspace: string) {
+  return Effect.gen(function* () {
+    yield* strict(uuid, workspace);
+    const result = yield* execute<Output>({
+      workspace,
+      cache,
+      token: undefined,
+      until: performance.now() + 30_000,
+      verify: true,
+      sealedExport: (d, h) => audit(d, cache, workspace, { export: true }, h),
+      decide: (engine) => new Blob([engine.export_jsonl() as Uint8Array<ArrayBuffer>]),
+    });
+    if (!(result instanceof Blob)) return yield* failure("internal");
+    if (result.size > transferLimit) return yield* failure("limit");
+    const buffer = yield* Effect.tryPromise({
+      try: () => result.arrayBuffer(),
+      catch: () => failure("storage"),
+    });
+    if (buffer.byteLength !== result.size) return yield* failure("storage");
+    return new Uint8Array(buffer);
+  });
+}
+
 function scan(
   db: IDBDatabase,
   cache: Projection,

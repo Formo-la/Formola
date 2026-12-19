@@ -32,18 +32,7 @@ impl Restore {
             return Err("limit".into());
         }
         let mut page = Snapshot::default();
-        for part in bytes.split_inclusive(|b| *b == b'\n') {
-            if self.tail.len() + part.len() > MAX_LINE {
-                return Err("limit".into());
-            }
-            self.tail.extend_from_slice(part);
-            if part.last() == Some(&b'\n') {
-                for row in self.input.line(&self.tail).map_err(code)? {
-                    page.push(row);
-                }
-                self.tail.clear();
-            }
-        }
+        self.accept(bytes, &mut |row| page.push(row))?;
         Ok(Batch {
             rows: page.rows,
             ..Batch::default()
@@ -55,6 +44,24 @@ impl Restore {
             return Err("invalid".into());
         }
         self.input.finish().map_err(code)
+    }
+}
+
+impl Restore {
+    pub(super) fn accept(&mut self, bytes: &[u8], emit: &mut dyn FnMut(StorageRow)) -> Result<()> {
+        for part in bytes.split_inclusive(|b| *b == b'\n') {
+            if self.tail.len() + part.len() > MAX_LINE {
+                return Err("limit".into());
+            }
+            self.tail.extend_from_slice(part);
+            if part.last() == Some(&b'\n') {
+                for row in self.input.line(&self.tail).map_err(code)? {
+                    emit(row);
+                }
+                self.tail.clear();
+            }
+        }
+        Ok(())
     }
 }
 

@@ -4,7 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import init, { can_browse, Engine, fault, requires_write } from "../gen/formola_web.js";
 import { faultCodes, integrity } from "../gen/version";
-import { archive, restore } from "./archive";
+import { archive, boundedExport, restore } from "./archive";
 import {
   classify,
   deadline,
@@ -495,21 +495,7 @@ const client = (): DeviceClient => {
         }),
         signal,
       ),
-    exportWorkspace: (workspace, signal) =>
-      invoke(
-        Effect.gen(function* () {
-          yield* strict(uuid, workspace);
-          return yield* execute({
-            workspace,
-            token: undefined,
-            until: performance.now() + 30_000,
-            cache,
-            verify: true,
-            decide: (engine) => engine.export_jsonl(),
-          });
-        }),
-        signal,
-      ),
+    exportWorkspace: (workspace, signal) => invoke(boundedExport(cache, workspace), signal),
     storage: (signal) => invoke(storage, signal),
     requestPersistence: (signal) => invoke(requestPersistence, signal),
     nextChange: async (signal) => {

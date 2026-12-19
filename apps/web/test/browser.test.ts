@@ -1173,6 +1173,9 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const snapshot = await window.client.exportArchive(workspace);
               if (snapshot.ok || snapshot.error.code !== "storage")
                 throw new Error("stale archive accepted");
+              const small = await window.client.exportWorkspace(workspace);
+              if (small.ok || small.error.code !== "storage")
+                throw new Error("stale bounded export accepted");
               const read = await send({ v: 2, id: "x", method: "issue.get", params: { issue } });
               const overwrite = await update(base, "Overwrite");
               await put("records", latest);

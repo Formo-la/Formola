@@ -10,6 +10,19 @@ pub(crate) enum Review {
 
 #[wasm_bindgen]
 impl Directory {
+    pub fn recent(&self, issue: &str) -> Vec<u32> {
+        let mut pages = Vec::new();
+        if let Some(item) = self.items.get(issue) {
+            pages.push(u32::from(item.history.len() >= 100));
+            for &(end, _) in item.history.iter().rev() {
+                if pages.len() == 1 || pages.last() != Some(&(end as u32)) {
+                    pages.push(end as u32)
+                }
+            }
+        }
+        pages
+    }
+
     pub fn review(&mut self, local: &Batch, kind: &str, request: &[u8]) -> Result<Option<String>> {
         self.pending = None;
         let mut plan = Plan::default();
@@ -18,6 +31,9 @@ impl Directory {
         let offsets;
         let targets;
         match kind {
+            "history" => {
+                keys.insert(("issue", value["issue"].as_str().ok_or("invalid")?));
+            }
             "copy" => {
                 let id = value["issue"].as_str().ok_or("invalid")?;
                 let mut members = vec![id];

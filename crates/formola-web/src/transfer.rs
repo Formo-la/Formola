@@ -29,19 +29,36 @@ impl Engine {
             return Err("limit".into());
         }
         const CHUNK: usize = 64 * 1024;
-        let input = (0..size).step_by(CHUNK).map(|start| {
-            let end = size.min(start + CHUNK);
-            let bytes = source
-                .subarray(start as u32, end as u32)
-                .map_err(|_| Error::storage_error())?;
-            if bytes.len() != end - start {
-                return Err(Error::storage_error());
+        // Share the staged decoder. Only a bounded preview or one-shot
+        // import collects the stream into a complete engine.
+        let mut restore =
+            archive::Restore::new(workspace, person, device, incarnation, suffix, now_secs)?;
+        let mut blocks = (0..size).step_by(CHUNK);
+        let mut pending = Vec::new().into_iter();
+        let mut error = None;
+        let rows = std::iter::from_fn(|| {
+            loop {
+                if let Some(r) = pending.next() {
+                    return Some(Ok(r));
+                }
+                let start = blocks.next()?;
+                let end = size.min(start + CHUNK);
+                let Ok(bytes) = source.subarray(start as u32, end as u32) else {
+                    return Some(Err(Error::storage_error()));
+                };
+                if bytes.len() != end - start {
+                    return Some(Err(Error::storage_error()));
+                }
+                let mut chunk = Vec::new();
+                if let Err(e) = restore.accept(&bytes, &mut |row| chunk.push(row)) {
+                    error = Some(e);
+                    return Some(Err(Error::storage_error()));
+                }
+                pending = chunk.into_iter();
             }
-            Ok(bytes)
         });
-        let mut state = State::import_chunks(input, workspace, person, device, incarnation, suffix)
-            .map_err(code)?;
-        state.start_import_grace(now_secs).map_err(code)?;
+        let state = State::hydrate_rows(rows).map_err(|e| error.unwrap_or_else(|| code(e)))?;
+        restore.finish()?;
         Ok(Self(View::Complete(state)))
     }
 }
