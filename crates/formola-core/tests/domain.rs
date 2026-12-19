@@ -703,6 +703,21 @@ fn bounded_search_continuation_and_mixed_language_limits() {
     assert_eq!(issue(&s, 110)["body"].as_str().unwrap().len(), 8192);
 }
 #[test]
+fn both_import_paths_reject_reusing_the_source_workspace_as_a_fresh_identity() {
+    let bytes = fresh().export_jsonl().unwrap();
+    let suffix = "0123456789AB";
+    for ids in [[20, 1, 22, 23], [20, 21, 1, 23], [20, 21, 22, 1]] {
+        let [w, p, d, i] = ids.map(id);
+        let fresh = State::new(&w, "Local", &p, &d, &i).unwrap();
+        let mut reader = formola_core::rows::ArchiveReader::new(fresh, suffix, 0).unwrap();
+        let header = bytes.split_inclusive(|b| *b == b'\n').next().unwrap();
+        assert!(reader.line(header).is_err());
+        assert!(reader.finish().is_err());
+        assert!(State::import_jsonl(&bytes, &w, &p, &d, &i, suffix).is_err());
+    }
+}
+
+#[test]
 fn import_validates_before_exposing_records() {
     let mut s = fresh();
     create(&mut s, 10);
@@ -840,6 +855,30 @@ fn legacy_candidates_keep_tags_and_retained_status_provenance() {
         State::import_jsonl(&bytes, &id(20), &id(21), &id(22), &id(23), "0123456789AB").unwrap();
     assert_eq!(issue(&fork, 10)["observed"], r["observed"]);
     assert_eq!(fork.deleted_ops(), s.deleted_ops());
+}
+
+#[test]
+fn failed_adoption_retains_the_exact_local_history_and_receipts() {
+    let (owner, mut local) = pair();
+    let receipt = create(&mut local, 12);
+    let before = local.export_jsonl().unwrap();
+    let saved = query(&local, "operation.get", json!({"op":receipt["op"]}));
+    let cut = || State::join(&owner.checkpoint(), &id(6), &id(40)).unwrap();
+    // A valid remote cut lacks the target of an unsynchronized local edit.
+    // Rejection occurs only at history validation against the new graph.
+    assert_eq!(local.adopt(cut(), &id(811)).unwrap_err().code(), "invalid");
+    let mut conflicting = cut();
+    update(&mut conflicting, 10, 112, json!({"title":"Different"})).unwrap();
+    assert_eq!(
+        local.adopt(conflicting, &id(812)).unwrap_err().code(),
+        "op_reused"
+    );
+    assert_eq!(before, local.export_jsonl().unwrap());
+    assert_eq!(
+        query(&local, "operation.get", json!({"op":receipt["op"]})),
+        saved
+    );
+    local.validate().unwrap();
 }
 
 #[test]

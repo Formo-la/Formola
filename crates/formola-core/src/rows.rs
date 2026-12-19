@@ -543,188 +543,11 @@ impl State {
         Self::import_chunks([Ok(bytes)], workspace, person, device, incarnation, suffix)
     }
 
-    /// Stream untrusted portable input. Bound a line before decoding, hash
-    /// exactly the validated source bytes and expose nothing until EOF.
-    /// Supply nonempty, consecutive chunks or a terminal transport error.
-    pub fn import_chunks<B: AsRef<[u8]>>(
-        source: impl IntoIterator<Item = Result<B>>,
-        workspace: &str,
-        person: &str,
-        device: &str,
-        incarnation: &str,
-        suffix: &str,
-    ) -> Result<Self> {
-        let mut chunks = source.into_iter();
-        let mut current = chunks.next().transpose()?;
-        let mut offset = 0;
-        let mut size = 0usize;
-        let mut line = Vec::new();
-        let mut digest = Sha256::new();
-        let mut next = || -> Result<(Value, bool)> {
-            line.clear();
-            loop {
-                let bytes = current.as_ref().ok_or(INVALID)?.as_ref();
-                if bytes.is_empty() {
-                    return Err(INVALID);
-                }
-                let left = &bytes[offset..];
-                let part = left
-                    .split_inclusive(|b| *b == b'\n')
-                    .next()
-                    .ok_or(INVALID)?;
-                if part.len() > MAX_LINE - line.len() || part.len() > MAX_TRANSFER - size {
-                    return Err(LIMIT);
-                }
-                line.extend_from_slice(part);
-                size += part.len();
-                offset += part.len();
-                if offset == bytes.len() {
-                    current = chunks.next().transpose()?;
-                    offset = 0;
-                }
-                if line.last() == Some(&b'\n') {
-                    break;
-                }
-            }
-            let value = read_line(&line)?;
-            let last = current.is_none();
-            if !last {
-                digest.update(&line);
-            }
-            Ok((value, last))
-        };
-        let header: Header = decode(next()?.0)?;
-        if header.format != "formola" || header.schema != 2 {
-            return Err(Error("incompatible"));
-        }
-        if !valid_id(&header.workspace) || header.workspace == workspace {
-            return Err(INVALID);
-        }
-        let entry: Entry = decode(next()?.0)?;
-        if entry.kind != "workspace" || entry.id != header.workspace {
-            return Err(INVALID);
-        }
-        let p: Portable = decode(entry.value)?;
-        let head = number(&header.head)?;
-        let issued = number(&p.issued)?;
-        if !valid_prefix(&p.prefix)
-            || p.settings.id != header.workspace
-            || p.settings.sequence > head
-            || p.settings.value("name") != p.name.as_str()
-        {
-            return Err(INVALID);
-        }
-        let mut state = Self::new(workspace, &p.name, person, device, incarnation)?;
-        state.imported_policies = p.imported_policies;
-        state.settings = p.settings;
-        state.sample = p.sample;
-        state.head = head;
-        let mut previous = None;
-        let mut imported_ids = BTreeSet::new();
-        let mut counts = BTreeMap::from([("workspace".to_owned(), 1_u64)]);
-        let mut keys = BTreeSet::new();
-        loop {
-            let (line, last) = next()?;
-            if last {
-                let digest = digest.finalize();
-                let trailer = line;
-                if trailer != json!({"counts":counts,"sha256":hex::encode(digest)}) {
-                    return Err(INVALID);
-                }
-                if state
-                    .history
-                    .first()
-                    .map(|h| h.sequence.as_str())
-                    .unwrap_or("0")
-                    != header.history_start
-                {
-                    return Err(INVALID);
-                }
-                if !counts.contains_key("person") {
-                    return Err(INVALID);
-                }
-                return state.finish_import(suffix, &p.prefix, issued, keys);
-            }
-            let Entry { kind, id, value } = decode(line)?;
-            let order = ["person", "issue", "comment", "retired", "history"]
-                .iter()
-                .position(|s| *s == kind)
-                .ok_or(INVALID)?;
-            if order != 4
-                && (!valid_id(&id)
-                    || !imported_ids.insert(id.clone())
-                    || id == header.workspace
-                    || [workspace, person, device, incarnation].contains(&id.as_str()))
-            {
-                return Err(INVALID);
-            }
-            let position = (order, id.clone());
-            if previous.as_ref().is_some_and(|prev| prev >= &position) {
-                return Err(INVALID);
-            }
-            previous = Some(position);
-            *counts.entry(kind.clone()).or_default() += 1;
-            match kind.as_str() {
-                "person" | "issue" | "comment" => {
-                    let r: Record = decode(value)?;
-                    if r.id != id || r.sequence > head || !valid_id(&r.revision) {
-                        return Err(INVALID);
-                    }
-                    match kind.as_str() {
-                        "person" => {
-                            state.people.insert(id, r);
-                        }
-                        "issue" => {
-                            if !historical_key(&r.key) || !keys.insert(r.key.clone()) {
-                                return Err(INVALID);
-                            }
-                            state.issues.insert(id, r);
-                        }
-                        _ => {
-                            state.comments.insert(id, r);
-                        }
-                    }
-                }
-                "retired" => {
-                    let reservation: Retirement = decode(value)?;
-                    let k = reservation.key();
-                    if (!k.is_empty() && (!historical_key(k) || !keys.insert(k.clone())))
-                        || state.issues.contains_key(&id)
-                    {
-                        return Err(INVALID);
-                    }
-                    state.retired.insert(id, reservation);
-                }
-                _ => {
-                    // State::validate owns history schema and causal reference checks.
-                    if id != format!("{:020}", state.history.len()) {
-                        return Err(INVALID);
-                    }
-                    state
-                        .history
-                        .push(serde_json::from_value(value).map_err(|_| INVALID)?);
-                }
-            }
-        }
-    }
-
-    fn finish_import(
-        mut self,
-        suffix: &str,
-        prefix: &str,
-        issued: u64,
-        keys: BTreeSet<String>,
-    ) -> Result<Self> {
+    fn finish_import(mut self, suffix: &str, prefix: &str) -> Result<Self> {
         check(valid_prefix(prefix))?;
         let proposed = format!("{}{suffix}", &prefix[..3]);
         if suffix.len() != 12 || !valid_prefix(&proposed) || proposed == prefix {
             return Err(INVALID);
-        }
-        for key in keys {
-            let (p, n) = key.split_once('-').ok_or(INVALID)?;
-            if p == proposed || (p == prefix && number(n)? > issued) {
-                return Err(INVALID);
-            }
         }
         self.prefix = proposed;
         self.issued = 0;
@@ -850,7 +673,7 @@ impl Audit {
             "history" => {
                 check(row.id == format!("{:020}", self.ordinal))?;
                 s.history.push(row.decode()?);
-                s.validate_history(&mut self.previous, Some(&self.issue_keys))?;
+                s.validate_history(&s.history, &mut self.previous, Some(&self.issue_keys))?;
                 s.history.clear();
                 self.ordinal += 1;
             }
@@ -876,7 +699,7 @@ impl Audit {
 pub struct Recovery {
     prefix: String,
     incarnation: String,
-    now: u64,
+    now: Option<u64>,
     current: Option<Record>,
 }
 impl Recovery {
@@ -886,7 +709,8 @@ impl Recovery {
         value.deleted_at = (value.deleted()
             && !value.live()
             && (kind == "issue" || value.fields.contains_key("content")))
-        .then_some(self.now);
+        .then_some(self.now)
+        .flatten();
         Ok(())
     }
     pub fn start(
@@ -911,13 +735,12 @@ impl Recovery {
         destination.settings = from.settings;
         destination.sample = from.sample;
         destination.imported_policies = from.imported_policies;
-        let state =
-            destination.finish_import(suffix, &from.prefix, from.issued, BTreeSet::new())?;
+        let state = destination.finish_import(suffix, &from.prefix)?;
         Ok((
             Self {
                 prefix: state.prefix.clone(),
                 incarnation: state.incarnation.clone(),
-                now,
+                now: Some(now),
                 current: None,
             },
             state,

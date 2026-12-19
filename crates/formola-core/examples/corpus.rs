@@ -2,6 +2,8 @@
 //! Bounded, deterministic, in-memory engine probe. No host persistence.
 //! cargo run -p formola-core --example corpus --release -- 100
 //! Optional second argument "journeys" includes continuation and exhaustion.
+//! "adopt" times replacement by a matching shared cut, preserving local evidence.
+//! "import" times a fresh disconnected import of the same synthetic workspace.
 use formola_core::{Context, Error, State};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -73,6 +75,38 @@ fn main() -> Result<(), Error> {
     }
     let elapsed = setup.elapsed().as_micros();
     assert_eq!(state.head(), 3 * size as u64);
+    if std::env::args().nth(2).as_deref() == Some("adopt") {
+        state.bind(&id(2), &id(3), "Owner", 0)?;
+        let incoming = State::join(&state.checkpoint(), &id(3), &id(5))?;
+        let start = Instant::now();
+        state.adopt(incoming, &id(6))?;
+        let adopted = start.elapsed().as_micros();
+        assert_eq!(state.head(), 3 * size as u64 + 1);
+        state.validate()?;
+        println!("adopt_us={adopted} head={}", state.head());
+        return Ok(());
+    }
+    if std::env::args().nth(2).as_deref() == Some("import") {
+        let bytes = state.export_jsonl()?;
+        drop(state);
+        let start = Instant::now();
+        let fork = State::import_jsonl(
+            &bytes,
+            &id(1_000_001),
+            &id(1_000_002),
+            &id(1_000_003),
+            &id(1_000_004),
+            "1234567890AB",
+        )?;
+        let imported = start.elapsed().as_micros();
+        assert_eq!(fork.head(), 3 * size as u64);
+        println!(
+            "import_us={imported} bytes={} head={}",
+            bytes.len(),
+            fork.head()
+        );
+        return Ok(());
+    }
     if std::env::args().nth(2).as_deref() == Some("archive") {
         use std::io::Write;
         let mut out = std::io::BufWriter::new(std::io::stdout().lock());

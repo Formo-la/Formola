@@ -731,20 +731,13 @@ impl State {
             *next = (*next).max(*ordinal);
         }
         for (op, receipt) in &self.receipts {
-            if incoming
-                .receipts
-                .insert(op.clone(), receipt.clone())
-                .is_some_and(|r| r != *receipt)
-            {
+            if incoming.receipts.get(op).is_some_and(|r| r != receipt) {
                 return Err(Error("op_reused"));
             }
         }
         incoming.incarnation.clone_from(&self.incarnation);
-        incoming
-            .imported_policies
-            .clone_from(&self.imported_policies);
         let mut next = self.head.max(incoming.head);
-        let mut history = self.history.clone();
+        let mut history = Vec::new();
         for mut h in std::mem::take(&mut incoming.history) {
             if known.contains(h.op.as_str()) {
                 continue;
@@ -789,7 +782,13 @@ impl State {
         incoming.list_memo = Default::default();
         incoming.count_memo = Default::default();
         incoming.dirty.clear();
-        incoming.validate()?;
+        incoming.validate_with_prior(Some(self))?;
+        // This is the first mutation of the source. All fallible checks are
+        // complete. Reuse owned evidence even for very large local histories.
+        self.history.append(&mut incoming.history);
+        incoming.history = std::mem::take(&mut self.history);
+        incoming.receipts.append(&mut self.receipts);
+        incoming.imported_policies = std::mem::take(&mut self.imported_policies);
         *self = incoming;
         Ok(())
     }

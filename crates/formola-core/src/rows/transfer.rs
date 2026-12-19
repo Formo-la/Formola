@@ -153,6 +153,84 @@ impl ArchiveWriter {
     }
 }
 
+// One decoder for both destinations. The direct path consumes typed values,
+// avoiding a storage encode/decode round trip or a second set of key indexes.
+enum Part {
+    Boundary,
+    Workspace(Box<State>),
+    Record(String, String, Record),
+    Retired(String, Retirement),
+    History(String, History),
+}
+
+impl State {
+    /// Stream untrusted portable input. Bound a line before decoding, hash
+    /// exactly the validated source bytes and expose nothing until EOF.
+    /// Supply nonempty, consecutive chunks or a terminal transport error.
+    pub fn import_chunks<B: AsRef<[u8]>>(
+        source: impl IntoIterator<Item = Result<B>>,
+        workspace: &str,
+        person: &str,
+        device: &str,
+        incarnation: &str,
+        suffix: &str,
+    ) -> Result<Self> {
+        let fresh = Self::new(workspace, "Import", person, device, incarnation)?;
+        // The portable API has no trusted clock. Only start_import_grace
+        // can establish the retention origin after a successful import.
+        let mut reader = ArchiveReader::open(fresh, suffix, None)?;
+        let mut state = None;
+        let mut size = 0;
+        let mut line = Vec::new();
+        for chunk in source {
+            let chunk = chunk?;
+            let bytes = chunk.as_ref();
+            check(!bytes.is_empty())?;
+            if bytes.len() > MAX_TRANSFER - size {
+                return Err(LIMIT);
+            }
+            size += bytes.len();
+            for part in bytes.split_inclusive(|b| *b == b'\n') {
+                if part.len() > MAX_LINE - line.len() {
+                    return Err(LIMIT);
+                }
+                line.extend_from_slice(part);
+                if line.last() != Some(&b'\n') {
+                    continue;
+                }
+                match reader.read(&line)? {
+                    Part::Boundary => {}
+                    Part::Workspace(workspace) => state = Some(*workspace),
+                    Part::Record(kind, id, record) => {
+                        let target = state.as_mut().ok_or(INVALID)?;
+                        let records = match kind.as_str() {
+                            "issue" => &mut target.issues,
+                            "comment" => &mut target.comments,
+                            "person" => &mut target.people,
+                            _ => return Err(INVALID),
+                        };
+                        records.insert(id, record);
+                    }
+                    Part::Retired(id, retired) => {
+                        state.as_mut().ok_or(INVALID)?.retired.insert(id, retired);
+                    }
+                    Part::History(_, history) => {
+                        state.as_mut().ok_or(INVALID)?.history.push(history)
+                    }
+                }
+                line.clear();
+            }
+        }
+        check(line.is_empty())?;
+        reader.finish()?;
+        let state = state.ok_or(INVALID)?;
+        // The chain proves strict per-kind order. Validate cross-kind identity,
+        // number uniqueness and causal links over the complete destination.
+        state.validate()?;
+        Ok(state)
+    }
+}
+
 /// Validate framing, order, keys, identity rebinding and integrity while
 /// emitting provisional rows. ArchiveReader deliberately cannot issue a
 /// State or a success receipt. Audit every staged row before installation.
@@ -160,7 +238,7 @@ pub struct ArchiveReader {
     fresh: Option<State>,
     header: Option<Header>,
     suffix: String,
-    now: u64,
+    now: Option<u64>,
     prefix: String,
     issued: u64,
     binding: [String; 4],
@@ -173,6 +251,10 @@ pub struct ArchiveReader {
 
 impl ArchiveReader {
     pub fn new(fresh: State, suffix: &str, now: u64) -> Result<Self> {
+        Self::open(fresh, suffix, Some(now))
+    }
+
+    fn open(fresh: State, suffix: &str, now: Option<u64>) -> Result<Self> {
         check(
             fresh.head == 0
                 && fresh.people.len() == 1
@@ -212,12 +294,18 @@ impl ArchiveReader {
     pub fn line(&mut self, bytes: &[u8]) -> Result<Vec<StorageRow>> {
         check(!self.failed)?;
         self.failed = true;
-        let parts = self.read(bytes)?;
+        let parts = match self.read(bytes)? {
+            Part::Boundary => Vec::new(),
+            Part::Workspace(state) => state.snapshot()?,
+            Part::Record(kind, id, r) => vec![StorageRow::encoded(&kind, &id, Some(&r))?],
+            Part::Retired(id, r) => vec![StorageRow::encoded("retired", &id, Some(&r))?],
+            Part::History(id, r) => vec![StorageRow::encoded("history", &id, Some(&r))?],
+        };
         self.failed = false;
         Ok(parts)
     }
 
-    fn read(&mut self, bytes: &[u8]) -> Result<Vec<StorageRow>> {
+    fn read(&mut self, bytes: &[u8]) -> Result<Part> {
         check(!self.finished)?;
         let value = read_line(bytes)?;
         if value.get("sha256").is_some() {
@@ -225,7 +313,7 @@ impl ArchiveReader {
             let trailer = std::mem::take(&mut self.chain).trailer()?;
             check(bytes == trailer)?;
             self.finished = true;
-            return Ok(Vec::new());
+            return Ok(Part::Boundary);
         }
         self.chain.track(bytes)?;
         let Some(h) = &self.header else {
@@ -236,7 +324,7 @@ impl ArchiveReader {
             check(valid_id(&h.workspace) && !self.binding.contains(&h.workspace))?;
             check(number(&h.history_start)? <= number(&h.head)?)?;
             self.header = Some(h);
-            return Ok(Vec::new());
+            return Ok(Part::Boundary);
         };
         let Entry { kind, id, value } = decode(value)?;
         if let Some(mut fresh) = self.fresh.take() {
@@ -257,8 +345,7 @@ impl ArchiveReader {
             fresh.settings = source.settings;
             fresh.sample = source.sample;
             fresh.head = head;
-            let ready =
-                fresh.finish_import(&self.suffix, &self.prefix, self.issued, BTreeSet::new())?;
+            let ready = fresh.finish_import(&self.suffix, &self.prefix)?;
             self.recovery = Some(Recovery {
                 prefix: ready.prefix.clone(),
                 incarnation: ready.incarnation.clone(),
@@ -266,7 +353,7 @@ impl ArchiveReader {
                 current: None,
             });
             self.chain.counts.insert("workspace".into(), 1);
-            return ready.snapshot();
+            return Ok(Part::Workspace(Box::new(ready)));
         }
         self.chain.advance(&kind, &id)?;
         check(!self.binding.contains(&id) && id != h.workspace)?;
@@ -277,12 +364,12 @@ impl ArchiveReader {
                 if self.first.is_none() {
                     self.first = Some(r.sequence.clone());
                 }
-                StorageRow::encoded(&kind, &id, Some(&r))?
+                Part::History(id, r)
             }
             "retired" => {
                 let r: Retirement = decode(value)?;
                 self.check_key(r.key())?;
-                StorageRow::encoded(&kind, &id, Some(&r))?
+                Part::Retired(id, r)
             }
             "person" | "issue" | "comment" => {
                 let mut r: Record = decode(value)?;
@@ -296,11 +383,11 @@ impl ArchiveReader {
                 if kind == "issue" {
                     self.check_key(&r.key)?;
                 }
-                StorageRow::encoded(&kind, &id, Some(&r))?
+                Part::Record(kind, id, r)
             }
             _ => return Err(INVALID),
         };
-        Ok(vec![row])
+        Ok(row)
     }
 
     fn check_key(&self, key: &str) -> Result<()> {

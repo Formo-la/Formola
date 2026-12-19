@@ -3,8 +3,19 @@ use super::*;
 impl State {
     /// Verify local or imported material before exposing it to clients.
     pub fn validate(&self) -> Result<()> {
+        self.validate_with_prior(None)
+    }
+
+    // Validate both parts against the replacement, before consuming a single
+    // local receipt or history entry. The ordering cursor spans the join.
+    pub(super) fn validate_with_prior(&self, prior: Option<&Self>) -> Result<()> {
         self.validate_structure(None)?;
-        self.validate_history(&mut None, None)?;
+        let mut previous = None;
+        if let Some(local) = prior {
+            self.validate_history(&local.history, &mut previous, None)?;
+            self.validate_receipts(&local.receipts)?;
+        }
+        self.validate_history(&self.history, &mut previous, None)?;
         self.validate_ops()
     }
     // A retired issue still reserves its key. A retired comment never has one.
@@ -157,7 +168,11 @@ impl State {
                     && is_write(&v.method),
             )?;
         }
-        for (op, r) in &self.receipts {
+        self.validate_receipts(&self.receipts)
+    }
+
+    fn validate_receipts(&self, receipts: &BTreeMap<String, Receipt>) -> Result<()> {
+        for (op, r) in receipts {
             check(
                 valid_id(op)
                     && r.value.get("op").is_some_and(|value| value == op)
@@ -192,10 +207,11 @@ impl State {
 
     pub(super) fn validate_history(
         &self,
+        history: &[History],
         previous: &mut Option<(u64, u64)>,
         audited: Option<&BTreeMap<String, String>>,
     ) -> Result<()> {
-        for h in &self.history {
+        for h in history {
             let sequence = h.sequence.parse::<u64>().map_err(|_| INVALID)?;
             let ordinal = h.ordinal.parse::<u64>().map_err(|_| INVALID)?;
             check(
