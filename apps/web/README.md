@@ -112,39 +112,77 @@ if (opened.ok) {
   reads. Give the same unavailable result for absent and inaccessible targets.
   A link never starts a grant, pairing action or write.
 
+## Device controls
+
+Use `appearance()` to obtain `{generation,state,value}`. A missing value returns
+`{v:1}` with a null generation. To replace or reset, pass the observed
+generation with a sparse [appearance record](../../docs/genesis/design.md)
+or `value:null`. The reset itself gets a new generation. Preserve newer data
+on `incompatible`. For an invalid current record offer explicit reset only.
+Keep unsaved session choices separate. Refresh on hints and focus.
+
+Use [editDraft and commitDraft](../../docs/qualification/drafts.md) for private
+local checkpoints. The receipt and draft checks share the transaction that
+installs the new checkpoint. The call cannot promise delivery of text still
+in a caller's memory. On an uncertain outcome reread, reconcile, and preserve
+later input. Read this data separately before recovery from a damaged index.
+Private text never enters a portable export.
+
+`copyPreview(workspace,{issue,expected,viewSequence})` returns text and flags
+for local review. A positive `historyLimit` up to 100 explicitly requests
+the broader AI preview. No output is copied or transmitted automatically.
+`prepareUndo(workspace,bytes)` consumes a UTF-8 object with `incarnation` and
+one to 100 `items` each containing `issue`, the `original` operation UUID and
+a fresh `op`. Review the returned per-item `command` or `error`. Submit only
+chosen conditional commands under normal receipt handling. Recheck the
+remaining selection when its head changes. Missing original witnesses prevent
+reversal. Both review calls currently check the entire browser snapshot.
+
+`removeSample(workspace,incarnation,head)` is a separate destructive action.
+Require explicit selection of the still-labeled sample and confirmation
+against the displayed decimal head. It refuses an ordinary workspace, a
+converted sample, unsettled drafts or an obsolete confirmation. On ambiguous
+completion inspect the registry. There is no undelete.
+
 ## Transaction boundary
 
-The Effect program validates bounded envelopes and supplies the platform
-through a Layer. One command-scoped runner observes the full Exit. Each
-client reuses one connection until close, version change or failure. Reads
-use readonly transactions. The Rust command table identifies writes, which
-use strict readwrite transactions over the same two object stores. Only the
-IndexedDB callback turn runs synchronous Rust and queues writes. Never insert
-unrelated awaited work there. Individual request success is provisional.
-Completion alone returns a candidate result. An abort drops the speculative
-Wasm projection. A newer format is refused, with no destructive fallback.
+One Effect scope owns each request. A client reuses one connection until
+close, version change or failure. Rust classifies mutations. Queue IndexedDB
+work synchronously in the active callback. Individual request success remains
+provisional. Return receipts only on strict readwrite transaction completion.
+Drop speculative state on abort. A connection may refuse a blocked upgrade.
 
-The database opens at version 2. A v1 workspace remains readable until the
-first change. That change verifies the old snapshot in Rust and replaces
-its rows in the same transaction. There is no earlier digest against which
-to check v1 bytes. Close older tabs first. Once the database version changes,
-an older build cannot reopen it. Export before upgrade and restore into a
-fresh workspace where needed. Never downgrade by deleting local data.
+The database opens at version 3 with `workspaces`, `records`, `directory`,
+`drafts` and `preferences`. The authority codec remains format 2. Earlier
+origins remain readable. The first successful edit of an unindexed workspace
+checks its snapshot in Rust and installs all records and projections in the
+same transaction. Format 1 has no prior digests. Export before upgrading.
+Close older tabs, which cannot reopen the newer database. Never clear site
+data to work around an incompatible version.
 
-Format 2 stores SHA-256 over each physical record including its workspace,
-kind and key. A committed operation can share a physical record with its
-receipt. During import and workspace conversion, consecutive immutable
-history rows share pages of up to 64 entries. Each page uses the final
-logical position as its key. A later write appends new history rows without
-rewriting those pages. The payload limit includes every row and separator.
-Digest and IndexedDB overhead still consume additional quota. A cold browse
-loads issues, people and local state in pages of 128 and verifies the
-last history record for the current change cursor.
-The shared Rust projection supplies the same query semantics. Comments,
-history, mutations and full transfers require a complete projection.
-Exports always reload and verify the stored snapshot. Warm reads check the
-commit generation and physical record count. Mutations verify replaced
-records and commit changes and metadata together.
+Format 2 stores SHA-256 over each physical record including workspace, kind
+and key. A committed operation can share a physical record with its receipt.
+During import and conversion, immutable history rows share pages of at most
+64 entries keyed by final logical position. Later writes append history.
+Row limits include separators. Digests, derived data, private checkpoints and
+database overhead also consume quota.
+
+Rust derives 64 ordered shards containing sort and filter fields, negative
+search masks, parent and comment references, deletion groups and up to 100
+history positions per issue. A generation-bound digest covers the ordered
+shard hashes. Cold hydration checks their keys and bytes. The cache retains
+one directory under the current generation. Readers recheck the physical
+record count. Writers also check shard keys and replaced record digests.
+Changed shards, records and header share a transaction.
+
+Rust plans a single packet and reduces verified primary rows. The host loads
+local identity, people, a checked history tail and up to 64 selected keys
+per transport group. Text counts release checked rows between groups. A cold
+continuation can need its full prefix. Plans include ancestors, children or
+full deletion membership as appropriate. Unbounded dependency closures over
+1,024 keys and workspace policy changes retain the checked full path.
+A partial engine cannot export or serve another packet. Exports always reload
+and check authoritative rows independently of the secondary directory.
 
 These checks catch accidental changes on the rows read. Cached or partial
 queries cannot attest to unseen rows. The checks cannot prevent rollback

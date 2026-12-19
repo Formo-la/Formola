@@ -293,7 +293,14 @@ export class Projection {
   connection?: IDBDatabase | undefined;
   disconnect(db: IDBDatabase) {
     db.close();
-    if (this.connection === db) this.connection = undefined;
+    if (this.connection === db) {
+      this.connection = undefined;
+      this.invalidate();
+    }
+  }
+  invalidate() {
+    this.current?.engine.free();
+    this.current = undefined;
   }
   take(token: string) {
     const hit = this.current;
@@ -304,15 +311,14 @@ export class Projection {
     return undefined;
   }
   retain(token: string, engine: Directory) {
-    this.current?.engine.free();
-    if (this.disposed) engine.free();
+    this.invalidate();
+    if (this.disposed || !this.connection) engine.free();
     else this.current = { token, engine };
   }
   close() {
     this.disposed = true;
     if (this.connection) this.disconnect(this.connection);
-    this.current?.engine.free();
-    this.current = undefined;
+    this.invalidate();
   }
 }
 
@@ -388,7 +394,7 @@ export type Job<A> = {
   packet?: Uint8Array;
   until: number;
   cache: Projection;
-  create?: { incarnation: string; make: () => Engine };
+  create?: { incarnation: string; engine: Engine };
   decide: (engine: Engine, meta: Workspace) => A;
 };
 
@@ -403,7 +409,8 @@ export function execute<A>(job: Job<A>) {
     let token: string | undefined;
     d.dispose((committed) => {
       batch?.free();
-      engine?.free();
+      if (!create) engine?.free();
+      if (committed && job.remove) cache.invalidate();
       if (committed && token && directory) cache.retain(token, directory);
       else directory?.free();
       if (committed && token && token === job.token) {
@@ -444,7 +451,7 @@ export function execute<A>(job: Job<A>) {
         throw failure("storage");
       const result = wasm(() => job.decide(handle, meta));
       if (job.remove) {
-        if (!prior || !job.token || !job.verify || handle.partial() || !meta.sample)
+        if (!prior || !job.token || !job.verify || !handle.removable_sample())
           throw failure("denied");
         if (meta.incarnation !== job.remove.incarnation || before !== job.remove.head)
           throw failure("stale");
@@ -518,14 +525,15 @@ export function execute<A>(job: Job<A>) {
     read.onsuccess = d.guard(() => {
       if (create) {
         if (read.result !== undefined) throw failure("denied");
-        ready(wasm(create.make));
+        ready(create.engine);
         return;
       }
       if (read.result === undefined) throw failure("absent");
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
       const packet = job.packet;
-      const indexed = h.format === version && h.seal !== undefined && packet !== undefined;
+      const indexed =
+        !job.verify && h.format === version && h.seal !== undefined && packet !== undefined;
       const browse = job.browse && h.format === version;
       const physical = store.count(range);
       physical.onsuccess = d.guard(() => {
@@ -537,6 +545,22 @@ export function execute<A>(job: Job<A>) {
         const hit = cache.take(h.generation);
         const index = hit ?? new Directory();
         directory = index;
+        if (!hit || job.token) {
+          const ids = pages.getAllKeys(range, 65);
+          ids.onsuccess = d.guard(() => {
+            if (
+              ids.result.length !== 64 ||
+              ids.result.some(
+                (key, i) =>
+                  !Array.isArray(key) ||
+                  key.length !== 2 ||
+                  key[0] !== workspace ||
+                  key[1] !== String(i).padStart(2, "0"),
+              )
+            )
+              throw failure("storage");
+          });
+        }
         if (!hit) {
           const chunks = pages.getAll(range, 65);
           chunks.onsuccess = d.guard(() => {
@@ -633,6 +657,7 @@ export function execute<A>(job: Job<A>) {
           }
           let next = 0;
           const group = () => {
+            if (next) wasm(() => index.reduce(loading));
             let pending = 0;
             while (next < keys.length && pending < 64) {
               const [kind, id] = keys[next++] as [string, string];

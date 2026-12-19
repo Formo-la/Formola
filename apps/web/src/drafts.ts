@@ -83,12 +83,20 @@ function lookup(
     packet,
     browse: true,
     token: undefined,
-    decide: (engine: import("../gen/formola_web.js").Engine) => engine.execute(packet, "", 0n),
+    decide: (engine: import("../gen/formola_web.js").Engine) => ({
+      raw: engine.execute(packet, "", 0n),
+      head: engine.head(),
+    }),
   };
   return Effect.gen(function* () {
-    const raw = yield* execute(job);
+    const { raw, head } = yield* execute(job).pipe(
+      Effect.catchIf(
+        (error) => method === "hello" && error.code === "storage",
+        () => execute({ ...job, verify: true, browse: false }),
+      ),
+    );
     const message = yield* strict(reply, JSON.parse(raw));
-    return JSON.stringify(message.result);
+    return { data: JSON.stringify(message.result), head };
   });
 }
 
@@ -117,7 +125,7 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
       const issue =
         cmd.action === "input" && cmd.generation === null
           ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
-          : "null";
+          : undefined;
       const host = yield* Platform;
       const db = yield* open(host.database, cache);
       const key = [workspace, cmd.incarnation, cmd.issue];
@@ -128,7 +136,11 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         ({ tx, guard, queue }) => {
           const present = tx.objectStore("workspaces").get(workspace);
           present.onsuccess = guard(() => {
-            if (!present.result || present.result.incarnation !== cmd.incarnation)
+            if (
+              !present.result ||
+              present.result.incarnation !== cmd.incarnation ||
+              (issue && present.result.head !== issue.head)
+            )
               throw failure("stale");
           });
           // Check receipt and private generation in the same serialization
@@ -166,8 +178,8 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
                 bytes,
                 previous,
                 host.crypto.randomUUID(),
-                owner,
-                issue,
+                owner.data,
+                issue?.data ?? "null",
                 proof,
               );
               try {

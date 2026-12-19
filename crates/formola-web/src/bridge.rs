@@ -5,6 +5,15 @@ use formola_core::{IssueId, Revision, preview::CopyMode};
 
 #[wasm_bindgen]
 impl Engine {
+    pub fn removable_sample(&self) -> bool {
+        self.complete().is_ok_and(|s| {
+            s.is_sample()
+                && s.is_owner()
+                && s.query(&Context::local("", 0), "workspace.status", &json!({}))
+                    .is_ok_and(|v| v["sync"] == "off")
+        })
+    }
+
     /// Omit history_limit for Markdown. A positive 1..=100 requests ForAI.
     pub fn copy_preview(
         &self,
@@ -75,6 +84,7 @@ mod tests {
         let browse = Engine(View::Browse(
             Segment::read(state.snapshot().unwrap()).unwrap(),
             2,
+            None,
         ));
         assert_eq!(
             browse.copy_preview(&id(5), &id(9), "2", None).unwrap_err(),

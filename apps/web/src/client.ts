@@ -125,10 +125,20 @@ function createEngine(slot: Slot, spec: NewWorkspace) {
   return Engine.create(workspace, spec.name, person, device, incarnation);
 }
 
-function copy(source: Uint8Array): Effect.Effect<Uint8Array, HostError> {
+const foreign = <A>(run: () => A) =>
+  Effect.try({
+    try: run,
+    catch: (reason) => {
+      if (typeof reason === "string" && faultCodes.has(reason)) return failure(reason);
+      throw reason;
+    },
+  });
+
+// The generated binding snapshots into Wasm before returning to the host.
+function transfer(source: Uint8Array): Effect.Effect<Uint8Array, HostError> {
   if (!(source instanceof Uint8Array) || !source.length) return Effect.fail(failure("invalid"));
   if (source.length > workspaceLimit) return Effect.fail(failure("limit"));
-  return Effect.succeed(new Uint8Array(source));
+  return Effect.succeed(source);
 }
 
 function response(raw: string, id: string) {
@@ -145,18 +155,10 @@ function response(raw: string, id: string) {
 const preview = (source: Uint8Array, request: Uint8Array) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const input = yield* copy(source);
+      const input = yield* transfer(source);
       const { bytes, envelope } = yield* decode(request);
       const { crypto } = yield* Platform;
       const slot = allocate(crypto);
-      const foreign = <A>(run: () => A) =>
-        Effect.try({
-          try: run,
-          catch: (reason) => {
-            if (typeof reason === "string" && faultCodes.has(reason)) return failure(reason);
-            throw reason;
-          },
-        });
       const engine = yield* Effect.acquireRelease(
         foreign(() => createEngine(slot, { input })),
         (handle) => Effect.sync(() => handle.free()),
@@ -276,19 +278,27 @@ const client = (): DeviceClient => {
     signal?: AbortSignal,
   ): Promise<Result<Workspace>> => {
     const installed = await invoke(
-      Effect.gen(function* () {
-        const source = yield* spec;
-        const { crypto } = yield* Platform;
-        const slot = allocate(crypto);
-        return yield* execute({
-          workspace: slot.workspace,
-          token: crypto.randomUUID(),
-          until: performance.now() + 30_000,
-          cache,
-          create: { incarnation: slot.incarnation, make: () => createEngine(slot, source) },
-          decide: (_, meta) => meta,
-        });
-      }),
+      Effect.scoped(
+        Effect.gen(function* () {
+          const until = performance.now() + 30_000;
+          const source = yield* spec;
+          const { crypto } = yield* Platform;
+          const slot = allocate(crypto);
+          // Finish checked parsing before opening a browser transaction.
+          const engine = yield* Effect.acquireRelease(
+            foreign(() => createEngine(slot, source)),
+            (handle) => Effect.sync(() => handle.free()),
+          );
+          return yield* execute({
+            workspace: slot.workspace,
+            token: crypto.randomUUID(),
+            until,
+            cache,
+            create: { incarnation: slot.incarnation, engine },
+            decide: (_, meta) => meta,
+          });
+        }),
+      ),
       signal,
     );
     // Setup has no operation ID. A lost reply requires catalog inspection.
@@ -364,7 +374,10 @@ const client = (): DeviceClient => {
     create: (value, signal) => install(strict(setup, value), signal),
     sample: (signal) => install(Effect.succeed({ sample: true }), signal),
     importWorkspace: (source, signal) =>
-      install(Effect.suspend(() => copy(source)).pipe(Effect.map((input) => ({ input }))), signal),
+      install(
+        Effect.suspend(() => transfer(source)).pipe(Effect.map((input) => ({ input }))),
+        signal,
+      ),
     preview: (source, input, signal) => invoke(preview(source, input), signal),
     request: (workspace, source, signal) =>
       invoke(

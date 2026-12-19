@@ -227,25 +227,36 @@ pub fn history_length(workspace: &str, id: &str, data: &[u8], digest: &[u8]) -> 
     history_end(id)
 }
 
-fn pack_history(rows: Vec<StorageRow>) -> Vec<StorageRow> {
-    let mut out: Vec<StorageRow> = Vec::with_capacity(rows.len());
-    let mut used = 0;
-    for row in rows {
+#[derive(Default)]
+struct Snapshot {
+    rows: Vec<StorageRow>,
+    used: usize,
+}
+impl Snapshot {
+    fn push(&mut self, row: StorageRow) {
         if row.kind == "history"
-            && used > 0
-            && used < HISTORY_PAGE
-            && let Some(page) = out.last_mut()
+            && self.used > 0
+            && self.used < HISTORY_PAGE
+            && let Some(page) = self.rows.last_mut()
         {
             page.id = row.id;
             page.data.push(b'\n');
             page.data.extend_from_slice(&row.data);
-            used += 1;
+            self.used += 1;
         } else {
-            used = usize::from(row.kind == "history");
-            out.push(row);
+            self.used = usize::from(row.kind == "history");
+            self.rows.push(row);
         }
     }
-    out
+}
+
+#[cfg(test)]
+fn pack_history(rows: Vec<StorageRow>) -> Vec<StorageRow> {
+    let mut packed = Snapshot::default();
+    for row in rows {
+        packed.push(row)
+    }
+    packed.rows
 }
 
 fn unpack_history(rows: Vec<StorageRow>) -> Result<Vec<StorageRow>> {
@@ -439,23 +450,24 @@ impl Engine {
         }
     }
 
-    pub fn batch(&mut self, initial: bool) -> Result<Batch> {
-        let mut rows = if let View::Browse(_, _, Some(plan)) = &mut self.0 {
+    pub fn batch(&self, initial: bool) -> Result<Batch> {
+        let mut rows = if let View::Browse(_, _, Some(plan)) = &self.0 {
             if initial {
                 return Err("read_only".into());
             }
             plan.delta.take().ok_or("read_only")?
+        } else if initial {
+            let mut packed = Snapshot::default();
+            self.complete()?
+                .visit_rows(|row| {
+                    packed.push(row);
+                    Ok(())
+                })
+                .map_err(code)?;
+            packed.rows
         } else {
-            if initial {
-                self.complete()?.snapshot()
-            } else {
-                self.complete()?.delta()
-            }
-            .map_err(code)?
+            self.complete()?.delta().map_err(code)?
         };
-        if initial {
-            rows = pack_history(rows);
-        }
         pack_operations(&mut rows);
         let mut bytes = 0usize;
         for row in &rows {

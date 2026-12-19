@@ -147,7 +147,15 @@ impl Directory {
             }
         }
         let mut base = None;
-        for row in &batch.rows {
+        // A complete fallback may emit absolute positions 9 and 10
+        // in lexical dirty-key order. Reduce in logical order instead.
+        let mut references = batch
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind.as_str(), "comment" | "history"))
+            .collect::<Vec<_>>();
+        references.sort_by(|a, b| a.id.cmp(&b.id));
+        for row in references {
             if row.kind == "comment" {
                 let owner = match &engine.0 {
                     View::Complete(s) => s.comment_issue(&row.id),
@@ -223,7 +231,7 @@ impl Directory {
             request: bytes.to_owned(),
             window: None,
             count: None,
-            delta: None,
+            delta: Default::default(),
             history: None,
             detail: Vec::new(),
         };
@@ -254,7 +262,7 @@ impl Directory {
                 let q = header()?
                     .selection(&Context::local("", 0), m, p)
                     .map_err(code)?;
-                let window = self.window(&q, m, p, &mut plan)?;
+                let window = self.window(q, m, p, &mut plan)?;
                 if plan.count.is_some() {
                     for (_, id) in &window.ids {
                         keys.insert(("issue", id.as_str()));
@@ -432,36 +440,41 @@ impl Directory {
     pub fn history_limit(&self) -> Option<usize> {
         self.pending.as_ref()?.history.map(|(_, limit)| limit)
     }
+    /// A cold text-count continuation may need an arbitrarily long verified
+    /// prefix. Reduce and release every transport group before fetching more.
+    pub fn reduce(&mut self, batch: &mut Batch) -> Result<()> {
+        let plan = self.pending.as_mut().ok_or("storage")?;
+        let Some(count) = &mut plan.count else {
+            return Ok(());
+        };
+        let w = plan.window.as_mut().ok_or("storage")?;
+        let sums = w.counts.as_mut().ok_or("storage")?;
+        let start = batch
+            .rows
+            .iter()
+            .position(|r| r.kind == "issue")
+            .unwrap_or(batch.rows.len());
+        for row in batch.rows.drain(start..) {
+            if w.ids.get(count.seen).is_none_or(|(_, id)| *id != row.id) {
+                return Err("storage".into());
+            }
+            count.seen += 1;
+            if count.selection.text_match(&row).map_err(code)? {
+                let item = self.items.get(&row.id).ok_or("storage")?;
+                sums[Selection::position(&item.status).map_err(code)?] += 1;
+            }
+        }
+        Ok(())
+    }
     pub fn open(&mut self, mut batch: Batch, history: usize) -> Result<Engine> {
+        self.reduce(&mut batch)?;
         let mut plan = self.pending.take().ok_or("storage")?;
         if let Some(count) = &plan.count {
             let w = plan.window.as_mut().ok_or("storage")?;
-            let counts = w.counts.as_mut().ok_or("storage")?;
-            let r = protocol::decode(&plan.request)
-                .and_then(protocol::request)
-                .map_err(|e| e.code())?;
-            let rows = batch.rows.split_off(
-                batch
-                    .rows
-                    .iter()
-                    .position(|r| r.kind == "issue")
-                    .unwrap_or(batch.rows.len()),
-            );
-            let segment = Segment::read(batch.rows).map_err(|_| "storage")?;
-            let q = segment
-                .selection(&Context::local("", 0), &r.method, &r.params)
-                .map_err(code)?;
-            if rows.len() != w.ids.len() || count.last.is_empty() && !rows.is_empty() {
+            if count.seen != w.ids.len() {
                 return Err("storage".into());
             }
-            for row in rows {
-                if q.text_match(&row).map_err(code)? {
-                    let item = self.items.get(&row.id).ok_or("storage")?;
-                    counts[Selection::position(&item.status).map_err(code)?] += 1;
-                }
-            }
             w.ids.clear();
-            return Ok(Engine(View::Browse(segment, history, Some(Box::new(plan)))));
         }
         if let Some((start, limit)) = plan.history {
             let first = batch
@@ -544,7 +557,7 @@ impl Default for Directory {
 }
 
 impl Directory {
-    fn window(&self, q: &Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
+    fn window(&self, q: Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
         let mut counts = [0; 6];
         let mask = q.mask();
         if m == "issue.count" && !q.search.is_empty() {
@@ -557,7 +570,7 @@ impl Directory {
             let mut more = false;
             use std::ops::Bound::{Excluded, Unbounded};
             for (id, r) in self.items.range((Excluded(last.clone()), Unbounded)) {
-                if !r.matches(q, p) {
+                if !r.matches(&q, p) {
                     continue;
                 }
                 if scanned == end {
@@ -574,6 +587,8 @@ impl Directory {
                 return Err("cursor_reset".into());
             }
             plan.count = Some(Count {
+                selection: q,
+                seen: 0,
                 memo: self.memo.clone(),
                 last,
             });
@@ -586,7 +601,7 @@ impl Directory {
         }
         let mut candidates = Vec::new();
         for (id, r) in &self.items {
-            if r.matches(q, p) {
+            if r.matches(&q, p) {
                 let status = Selection::position(&r.status).map_err(code)?;
                 counts[status] += 1;
                 if m != "issue.count" {
@@ -644,6 +659,8 @@ impl Directory {
 }
 
 struct Count {
+    selection: Selection,
+    seen: usize,
     memo: Rc<CountMemo>,
     last: String,
 }
@@ -654,7 +671,7 @@ pub(super) struct Plan {
     count: Option<Count>,
     history: Option<(usize, usize)>,
     detail: Vec<(usize, u8)>,
-    pub delta: Option<Vec<StorageRow>>,
+    pub delta: std::cell::Cell<Option<Vec<StorageRow>>>,
 }
 impl Plan {
     pub fn execute(
@@ -675,7 +692,7 @@ impl Plan {
             Ok(result)
         } else if is_write(m) {
             let (receipt, delta) = s.local_edit(c, m, p, history).map_err(code)?;
-            self.delta = Some(delta);
+            self.delta.set(Some(delta));
             Ok(receipt)
         } else {
             s.query(c, m, p, history).map_err(code)

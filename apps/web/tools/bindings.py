@@ -18,10 +18,14 @@ command = [
     "cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown",
     "--manifest-path", str(ROOT / "crates" / "formola-web" / "Cargo.toml"),
     "--message-format=json-render-diagnostics",
-    # Size tuning is isolated to this browser build. Leave host builds and
-    # generator dependencies on the normal workspace profiles.
-    *[flag for crate in ("formola-core", "formola-protocol", "formola-web")
-      for flag in ("--config", f'profile.release.package.{crate}.opt-level="s"')],
+    # Only this browser build uses size-oriented whole-program codegen.
+    # Keep validation and the private recovery ABI in the budgeted module.
+    "--config", 'profile.release.lto="fat"',
+    "--config", 'profile.release.opt-level="s"',
+    "--config", "profile.release.codegen-units=1",
+    "--config", 'profile.release.package.formola-web.opt-level="z"',
+    "--config", 'profile.release.package.formola-core.opt-level="z"',
+    "--config", 'profile.release.package.formola-protocol.opt-level="z"',
 ]
 # Panic locations in releases otherwise contain machine-specific absolute
 # paths. Preserve any caller-supplied encoded or ordinary compiler flags.
