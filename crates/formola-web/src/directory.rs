@@ -1028,6 +1028,20 @@ mod tests {
     fn all_orders_counts_and_continuations_survive_indexed_edits() {
         let inc = id(4);
         let mut state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &inc).unwrap();
+        let settings: Value = serde_json::from_str(
+            &state
+                .execute(&packet("workspace.settings", &json!({})), "", 0)
+                .unwrap(),
+        )
+        .unwrap();
+        let cycles = packet(
+            "workspace.update",
+            &json!({
+                "op":id(5),"incarnation":inc,"expected":settings["result"]["revision"],
+                "patch":{"cycles":{"enabled":true,"anchor":"2028-02-18","length":14}}
+            }),
+        );
+        state.execute(&cycles, &id(6), 5).unwrap();
         for i in 0..320 {
             let issue = id(i + 1000);
             let status = ["todo", "progress", "review", "backlog", "done", "canceled"][i % 6];
@@ -1037,14 +1051,14 @@ mod tests {
                 "issue.create",
                 &json!({
                     "op":id(i+2000),"issue":issue,"incarnation":inc,
-                    "fields":{"title":if i%31==0 {"Sparse hit"} else {"Other"},
+                    "fields":{"title":if i%31==0 {"Sparse hit Café"} else {"Other"},
                     "labels":[label],"priority":if i%2==1{"urgent"}else{"low"},
-                    "status":status,"assignee":assignee}
+                    "status":status,"assignee":assignee,"cycle":if i%5==0 {Some(1)}else{None}}
                 }),
             );
             state.execute(&msg, &id(i + 3000), 10).unwrap();
         }
-        assert_eq!(state.head(), "320");
+        assert_eq!(state.head(), "321");
         let mut d = Directory::new();
         let mut rows = state.batch(true).unwrap();
         d.update(&state, &rows).unwrap();
@@ -1052,6 +1066,16 @@ mod tests {
         for pass in 0..2 {
             for (method, mut p) in [
                 ("issue.list", json!({"limit":17})),
+                ("issue.list", json!({"limit":9,"cycle":1,"groupBy":"none"})),
+                (
+                    "issue.list",
+                    json!({"limit":2,"text":"CAFÉ","sortBy":"key"}),
+                ),
+                (
+                    "issue.count",
+                    json!({"cycle":1,"priority":"low","label":"red","assignee":null}),
+                ),
+                ("issue.count", json!({"status":"canceled"})),
                 (
                     "issue.list",
                     json!({"limit":30,"showDone":true,"sortBy":"key","groupBy":"none"}),
@@ -1091,7 +1115,18 @@ mod tests {
             ] {
                 for step in 0..100 {
                     let msg = packet(method, &p);
+                    index::VISITS.set(0);
                     let mut projected = project(&mut d, &rows, &msg);
+                    if method == "issue.list" && step >= 2 {
+                        assert!(
+                            index::VISITS.get() <= 105,
+                            "warm seek visited {} at {p}",
+                            index::VISITS.get()
+                        );
+                    }
+                    if method == "issue.count" && pass == 1 && step == 1 {
+                        assert!(index::VISITS.get() <= 16, "count subtotal was lost");
+                    }
                     let frame = state.execute(&msg, "", 0).unwrap();
                     assert_eq!(
                         projected.execute(&msg, "", 0).unwrap(),
@@ -1135,11 +1170,21 @@ mod tests {
                     projected.execute(&update, &id(4010), 11),
                     state.execute(&update, &id(4010), 11)
                 );
-                d.update(&projected, &projected.batch(false).unwrap())
-                    .unwrap();
+                let delta = projected.batch(false).unwrap();
+                d.update(&projected, &delta).unwrap();
                 let dirty = d.changes().unwrap();
                 assert_eq!(dirty.rows.len(), 1);
-                rows = state.batch(true).unwrap();
+                // A snapshot would repack the last partial history page.
+                // Rebuild from the actual prior pages and appended delta.
+                let prior = std::mem::replace(&mut rows, state.batch(true).unwrap());
+                rows.rows.retain(|r| r.kind != "history");
+                rows.rows.extend(
+                    prior
+                        .rows
+                        .into_iter()
+                        .chain(delta.rows)
+                        .filter(|r| r.kind == "history"),
+                );
                 let mut fresh = Directory::new();
                 fresh.update(&state, &rows).unwrap();
                 fresh.changes().unwrap();
@@ -1233,9 +1278,15 @@ mod tests {
         }
         index::VISITS.set(0);
         compare(&mut d, "plan.list", json!({"issue":id(10)}), 0);
-        compare(&mut d, "comment.list", json!({"issue":id(12)}), 0);
+        let discussion = compare(&mut d, "comment.list", json!({"issue":id(12)}), 0);
+        compare(
+            &mut d,
+            "comment.alternatives",
+            json!({"comment":id(21),"revision":discussion["items"][0]["revision"],"field":"content"}),
+            0,
+        );
         compare(&mut d, "issue.history", json!({"issue":id(12)}), 0);
-        assert_eq!(index::VISITS.get(), 1);
+        assert_eq!(index::VISITS.get(), 2);
         assert_eq!(d.index.comment(&id(21)), Some(id(12).as_str()));
     }
 
