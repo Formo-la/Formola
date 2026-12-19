@@ -24,7 +24,11 @@ pub use directory::Directory;
 // bounds. Even a one-byte entry cannot exceed the archive byte ceiling.
 const MAX_ROWS: usize = 2_000_000;
 const MAX_HISTORY: usize = formola_core::rows::MAX_ARCHIVE;
-const HISTORY_PAGE: usize = 64;
+// A page position already occupies one byte in the checked directory.
+// Retain earlier short pages and stop at a byte boundary as well. This
+// keeps an unusually large change from expanding every sibling read.
+const HISTORY_PAGE: usize = u8::MAX as usize + 1;
+const HISTORY_BYTES: usize = 256 * 1024;
 const MAX_BYTES: usize = 64 << 20;
 type Result<T> = std::result::Result<T, String>;
 
@@ -252,6 +256,7 @@ impl Snapshot {
             && self.used > 0
             && self.used < HISTORY_PAGE
             && let Some(page) = self.rows.last_mut()
+            && page.data.len() + row.data.len() < HISTORY_BYTES
         {
             page.id = row.id;
             page.data.push(b'\n');
@@ -696,25 +701,32 @@ mod tests {
             id: format!("{n:020}"),
             data: format!(r#"{{"value":"line\n{n}"}}"#).into_bytes(),
         };
-        let mut pages = pack_history((0..130).map(item).collect());
+        let mut legacy = pack_history((0..64).map(item).collect());
+        legacy.extend(pack_history((64..320).map(item).collect()));
+        assert_eq!(legacy.len(), 2);
+        assert_eq!(unpack_history(legacy).unwrap().len(), 320);
+        let mut large = item(0);
+        large.data.resize(HISTORY_BYTES - 1, b' ');
+        assert_eq!(pack_history(vec![large, item(1)]).len(), 2);
+        let mut pages = pack_history((0..514).map(item).collect());
         assert_eq!(pages.len(), 3);
         let last = &pages[2];
         let digest = checksum("ws", "history", &last.id, &last.data);
         assert_eq!(
             history_length("ws", &last.id, &last.data, &digest).unwrap(),
-            130
+            514
         );
-        assert!(history_length("ws", &item(128).id, &last.data, &digest).is_err());
-        pages.push(item(130));
+        assert!(history_length("ws", &item(512).id, &last.data, &digest).is_err());
+        pages.push(item(514));
         let decoded = unpack_history(pages).unwrap();
-        assert_eq!(decoded.len(), 131);
+        assert_eq!(decoded.len(), 515);
         for (i, row) in decoded.into_iter().enumerate() {
             assert_eq!(row.id, item(i).id);
             assert_eq!(row.data, item(i).data);
         }
         assert!(unpack_history(vec![item(1)]).is_err());
         assert!(unpack_history(vec![item(MAX_HISTORY)]).is_err());
-        let mut missing = pack_history((0..130).map(item).collect());
+        let mut missing = pack_history((0..514).map(item).collect());
         missing.remove(1);
         assert!(unpack_history(missing).is_err());
         let mut damaged = pack_history((0..20).map(item).collect());

@@ -24,7 +24,7 @@ import {
 
 const databaseName = "formola-local";
 export const version = 2;
-const databaseVersion = 4;
+const databaseVersion = 5;
 export const images = "pages";
 const shards = 64;
 const shard = (n: number) => String(n).padStart(2, "0");
@@ -50,19 +50,21 @@ const headerShape = Schema.Struct({
   format: Schema.Literals([1, version]),
   bytes: Schema.Int,
   addressed: Schema.optionalKey(Schema.Literal(true)),
+  packed: Schema.optionalKey(Schema.Literal(true)),
   count: Schema.Int,
   seal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
 export type Header = typeof headerShape.Type;
 export type Workspace = Omit<
   Header,
-  "generation" | "format" | "bytes" | "count" | "seal" | "addressed"
+  "generation" | "format" | "bytes" | "count" | "seal" | "addressed" | "packed"
 >;
 
 export function header(value: unknown): Header {
   if (
     !Schema.is(headerShape)(value) ||
     (value.addressed && !value.seal) ||
+    (value.packed && !value.addressed) ||
     (value.format === 1 && value.seal !== undefined) ||
     value.count < 1 ||
     value.count > maxRows ||
@@ -127,6 +129,8 @@ export function open(factory: IDBFactory | undefined, cache: Projection) {
       }
       // The key paths are unchanged. Refuse v1 writers after this point,
       // but convert each legacy workspace only during its next real edit.
+      // A v4 writer must not drop the packed base during a partial edit.
+      if (event.oldVersion >= 4) return;
       request.result.createObjectStore(images);
       request.result.createObjectStore("imports");
       if (event.oldVersion >= 3) return;
@@ -320,6 +324,138 @@ export function row(value: unknown, workspace: string, format: Header["format"])
   };
 }
 
+// An imported issue can have an immutable base and one current row. An
+// edit replaces only the latter. The Rust directory always commits the
+// logical value. The registry accounts for ALL physical bytes and keys.
+type Stored = { workspace: string; kind: string; id: string; data: Uint8Array; digest: Uint8Array };
+const packedRows = 128;
+const packedBytes = 256 * 1024;
+
+export function pack(
+  store: IDBObjectStore,
+  workspace: string,
+  input: Stored[],
+  completed?: (event: Event) => void,
+) {
+  input.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  let count = 0;
+  for (let i = 0; i < input.length; ) {
+    let size = 0;
+    const start = i;
+    while (i < input.length && i - start < packedRows) {
+      const next = input[i];
+      if (!next || next.data.length > packedBytes) throw failure("storage");
+      if (size + next.data.length > packedBytes) break;
+      size += next.data.length;
+      i++;
+    }
+    const req = store.add({
+      workspace,
+      kind: "base",
+      id: input[i - 1]?.id,
+      items: input.slice(start, i),
+    });
+    if (completed) req.onsuccess = completed;
+    count++;
+  }
+  return count;
+}
+
+function block(value: unknown, workspace: string) {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("kind" in value) ||
+    value.kind !== "base" ||
+    !("workspace" in value) ||
+    value.workspace !== workspace ||
+    !("id" in value) ||
+    !("items" in value) ||
+    !Array.isArray(value.items) ||
+    !value.items.length ||
+    value.items.length > packedRows
+  )
+    throw failure("storage");
+  const rows = new Map<string, unknown>();
+  let last = "",
+    size = 0;
+  for (const item of value.items) {
+    const r = row(item, workspace, version);
+    size += r.data.length;
+    if (r.kind !== "issue" || r.id <= last || size > packedBytes) throw failure("storage");
+    rows.set(r.id, item);
+    last = r.id;
+  }
+  if (last !== value.id) throw failure("storage");
+  return { last, rows };
+}
+
+function above(workspace: string, kind: string, after?: string, exclusive = true) {
+  return IDBKeyRange.bound(
+    after === undefined ? [workspace, kind] : [workspace, kind, after],
+    [workspace, kind, []],
+    after !== undefined && exclusive,
+  );
+}
+
+// Merge one sorted interval at a time. Stop at the first unfinished input
+// even if there are thousands of inserts between two base keys. "after"
+// alone is sufficient to resume in another checked transaction.
+export function issuePage<A>(
+  d: Driver<A>,
+  workspace: string,
+  after: string | undefined,
+  visit: (rows: unknown[], keys: number, bytes: number, last?: string) => void,
+) {
+  const store = d.tx.objectStore(records);
+  const get = store.get(above(workspace, "base", after));
+  get.onsuccess = d.guard(() => {
+    const page = get.result === undefined ? undefined : block(get.result, workspace);
+    const read = store.getAll(
+      page
+        ? IDBKeyRange.bound(
+            after === undefined ? [workspace, "issue"] : [workspace, "issue", after],
+            [workspace, "issue", page.last],
+            after !== undefined,
+          )
+        : above(workspace, "issue", after),
+      packedRows + 1,
+    );
+    read.onsuccess = d.guard(() => {
+      const more = read.result.length > packedRows;
+      const stop = more ? row(read.result[packedRows - 1], workspace, version).id : page?.last;
+      const rows = new Map<string, unknown>();
+      let bytes = 0;
+      if (page) {
+        for (const [id, raw] of page.rows) {
+          if ((after !== undefined && id <= after) || (stop !== undefined && id > stop)) continue;
+          rows.set(id, raw);
+          bytes += row(raw, workspace, version).data.length;
+        }
+      }
+      const current = read.result.slice(0, packedRows);
+      for (const raw of current) {
+        const r = row(raw, workspace, version);
+        if (r.kind !== "issue") throw failure("storage");
+        const prior = rows.get(r.id);
+        if (prior) {
+          const old = row(prior, workspace, version);
+          if (!old.digest || !verified(workspace, "issue", old.id, old.data, old.digest))
+            throw failure("storage");
+        }
+        rows.set(r.id, raw);
+        bytes += r.data.length;
+      }
+      visit(
+        [...rows.keys()].sort().map((id) => rows.get(id)),
+        current.length + (page && !more ? 1 : 0),
+        bytes,
+        stop,
+      );
+    });
+  });
+}
+
 // At most one successful generation is retained per explicit client. The
 // generation read inside each transaction is the only permission to reuse it.
 export class Projection {
@@ -372,11 +508,13 @@ function applyDelta<A>(
   if (initial && snapshot) store.delete(IDBKeyRange.bound([meta.workspace], [meta.workspace, []]));
   let count = snapshot ? 0 : initial.count;
   let bytes = snapshot ? 0 : initial.bytes;
+  let packed = initial?.packed;
   let pending = 0;
   const completed = d.guard(() => {
     if (--pending === 0) page();
   });
   const page = () => {
+    const base: Stored[] = [];
     for (let i = 0; i < 128; i++) {
       const record = nextRecord();
       if (!record) break;
@@ -385,6 +523,13 @@ function applyDelta<A>(
       const digest = record.digest(meta.workspace);
       const data = record.take();
       const next = { workspace: meta.workspace, kind, id, data, digest };
+      if (snapshot && kind === "issue" && data.byteLength <= packedBytes) {
+        // snapshot_keys enumerates the immutable BTreeMap in reverse.
+        // Each group therefore covers a disjoint ID interval.
+        base.push(next);
+        bytes += data.byteLength;
+        continue;
+      }
       pending++;
       if (snapshot) {
         store.add(next).onsuccess = completed;
@@ -402,6 +547,9 @@ function applyDelta<A>(
           count--;
           bytes -= old.data.byteLength;
         }
+        // Domain deletion is a tombstone. Never expose a superseded base
+        // value if a future operation requests physical erasure.
+        if (initial.packed && kind === "issue" && !data.byteLength) throw failure("incompatible");
         if (data.byteLength === 0) store.delete(key).onsuccess = completed;
         else {
           store.put(next).onsuccess = completed;
@@ -410,12 +558,31 @@ function applyDelta<A>(
         }
       });
     }
+    if (base.length) {
+      if (base.length >= 64) {
+        const added = pack(store, meta.workspace, base, completed);
+        count += added;
+        pending += added;
+        packed = true;
+      } else {
+        for (const item of base) store.add(item).onsuccess = completed;
+        count += base.length;
+        pending += base.length;
+      }
+    }
     if (pending) return;
     if (bytes < 1 || count < 1) throw failure("storage");
     if (bytes > workspaceLimit || count > maxRows) throw failure("limit");
-    d.tx
-      .objectStore(registry)
-      .put({ ...meta, generation: token, format: version, bytes, count, seal, addressed: true });
+    d.tx.objectStore(registry).put({
+      ...meta,
+      ...(packed ? { packed: true } : {}),
+      generation: token,
+      format: version,
+      bytes,
+      count,
+      seal,
+      addressed: true,
+    });
   };
   page();
 }
@@ -726,6 +893,12 @@ export function execute<A>(job: Job<A>) {
       const indexed =
         !job.verify && h.format === version && h.seal !== undefined && packet !== undefined;
       const browse = job.browse && h.format === version;
+      if (!h.packed) {
+        const hidden = store.getKey(above(workspace, "base"));
+        hidden.onsuccess = d.guard(() => {
+          if (hidden.result !== undefined) throw failure("storage");
+        });
+      }
       const physical = store.count(range);
       physical.onsuccess = d.guard(() => {
         if (physical.result !== h.count) throw failure("storage");
@@ -829,10 +1002,12 @@ export function execute<A>(job: Job<A>) {
         batch = loading;
         let count = 0;
         let bytes = 0;
-        const push = (entry: unknown) => {
+        const push = (entry: unknown, logical = false) => {
           const item = row(entry, workspace, h.format);
-          bytes += item.data.byteLength;
-          if (++count > h.count || bytes > h.bytes) throw failure("storage");
+          if (!logical) {
+            bytes += item.data.byteLength;
+            if (++count > h.count || bytes > h.bytes) throw failure("storage");
+          }
           wasm(() =>
             item.digest
               ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
@@ -878,34 +1053,41 @@ export function execute<A>(job: Job<A>) {
           const start = index.history_start();
           const limit = index.history_limit();
           if (start !== undefined && limit && start < len) {
-            const pages = store.getAll(
-              IDBKeyRange.bound(
-                [workspace, "history", start.toString().padStart(20, "0")],
-                [workspace, "history", []],
-              ),
-              limit,
-            );
-            pages.onsuccess = d.guard(() => {
-              for (const entry of pages.result) push(entry);
-              finish();
-            });
+            // One packed page can satisfy a whole logical window. Read
+            // only the first covering page, then bounded groups for a
+            // tail of individual commits. Rust checks every position.
+            const stop = Math.min(start + limit, len);
+            const read = (from: number) => {
+              const pages = store.getAll(
+                IDBKeyRange.bound(
+                  [workspace, "history", String(from).padStart(20, "0")],
+                  [workspace, "history", []],
+                ),
+                from === start ? 1 : Math.min(16, stop - from),
+              );
+              pages.onsuccess = d.guard(() => {
+                let next = from;
+                for (const entry of pages.result) {
+                  const [, kind, id] = push(entry);
+                  if (kind !== "history" || !id || !/^\d{20}$/.test(id)) throw failure("storage");
+                  next = Number(id) + 1;
+                  if (next >= stop) break;
+                }
+                if (next <= from || next > len) throw failure("storage");
+                if (next < stop) return read(next);
+                finish();
+              });
+            };
+            read(start);
             return;
           }
           const assignments = (after?: string) => {
-            const input = store.getAll(
-              IDBKeyRange.bound(
-                after ? [workspace, "issue", after] : [workspace, "issue"],
-                [workspace, "issue", []],
-                after !== undefined,
-              ),
-              128,
-            );
-            input.onsuccess = d.guard(() => {
-              if (!input.result.length) throw failure("storage");
+            issuePage(d, workspace, after, (input) => {
+              if (!input.length) throw failure("storage");
               const values = new Batch();
               let last: string | undefined;
               try {
-                for (const record of input.result) {
+                for (const record of input) {
                   const r = row(record, workspace, h.format);
                   const digest = r.digest;
                   if (!digest || r.kind !== "issue") throw failure("storage");
@@ -924,14 +1106,43 @@ export function execute<A>(job: Job<A>) {
           const group = () => {
             if (next) wasm(() => index.reduce(loading));
             let pending = 0;
+            // Point requests and base page reads complete in different
+            // orders. Always feed Wasm in its original plan order.
+            const found: { row: unknown; logical: boolean }[] = [];
+            const missing: { id: string; slot: number }[] = [];
+            const fill = () => {
+              const first = missing[0];
+              if (first === undefined) {
+                for (const item of found) if (item) push(item.row, item.logical);
+                return group();
+              }
+              const base = store.get(above(workspace, "base", first.id, false));
+              base.onsuccess = d.guard(() => {
+                const page = base.result === undefined ? undefined : block(base.result, workspace);
+                while (missing.length) {
+                  const need = missing[0];
+                  if (!need || (page && need.id > page.last)) break;
+                  const { id, slot } = need;
+                  missing.shift();
+                  const value = page?.rows.get(id);
+                  if (value !== undefined) found[slot] = { row: value, logical: true };
+                  else if (index.required("issue", id)) throw failure("storage");
+                }
+                fill();
+              });
+            };
             while (next < keys.length && pending < 64) {
               const [kind, id] = keys[next++] as [string, string];
               const get = store.get([workspace, kind, id]);
-              pending++;
+              const slot = pending++;
               get.onsuccess = d.guard(() => {
-                if (get.result !== undefined) push(get.result);
+                if (get.result !== undefined) found[slot] = { row: get.result, logical: false };
+                else if (h.packed && kind === "issue") missing.push({ id, slot });
                 else if (index.required(kind, id)) throw failure("storage");
-                if (--pending === 0) group();
+                if (--pending === 0) {
+                  missing.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+                  fill();
+                }
               });
             }
             if (pending) return;
@@ -951,12 +1162,34 @@ export function execute<A>(job: Job<A>) {
           };
           group();
         };
+        const merged = (after?: string) => {
+          issuePage(d, workspace, after, (rows, n, size, last) => {
+            count += n;
+            bytes += size;
+            if (count > h.count || bytes > h.bytes) throw failure("storage");
+            for (const raw of rows) push(raw, true);
+            if (last !== undefined) return merged(last);
+            complete();
+          });
+        };
         const page = (after?: string[]) => {
-          const get = store.getAll(IDBKeyRange.bound(after ?? from, to, !!after), 128);
+          const get = store.getAll(
+            IDBKeyRange.bound(
+              after ?? (h.packed && !partial ? [workspace, "comment"] : from),
+              to,
+              !!after,
+            ),
+            128,
+          );
           get.onsuccess = d.guard(() => {
             let last: string[] | undefined;
-            for (const entry of get.result) last = push(entry);
+            for (const entry of get.result) {
+              if (h.packed && !plan && entry?.kind === "issue")
+                last = [workspace, "issue", row(entry, workspace, h.format).id];
+              else last = push(entry);
+            }
             if (get.result.length === 128) page(last);
+            else if (h.packed && !plan) merged();
             else complete();
           });
         };

@@ -360,12 +360,12 @@ try {
             const dir = await navigator.storage.getDirectory();
             const target = await dir.getFileHandle("archive.jsonl", { create: true });
             const out = await client.writeArchive(ws.workspace, target);
-            if (!out.ok) throw Error("file export " + out.error.code);
+            if (!out.ok) throw Error(`file export ${out.error.code}`);
             blob = await target.getFile();
             if (blob.size !== out.value) throw Error("size");
           } else {
             const out = await client.exportArchive(ws.workspace);
-            if (!out.ok) throw Error("export " + out.error.code);
+            if (!out.ok) throw Error(`export ${out.error.code}`);
             blob = out.value;
           }
           const tail = (await blob.slice(-4096).text()).trimEnd().split("\n").at(-1);

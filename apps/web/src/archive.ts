@@ -22,9 +22,11 @@ import {
   images,
   indexStore,
   info,
+  issuePage,
   notify,
   open,
   type Projection,
+  pack,
   records,
   registry,
   row,
@@ -48,7 +50,7 @@ type Fresh = {
   device: string;
   suffix: string;
 };
-type Stage = { fresh: Fresh; bytes: number; count: number; generation: string };
+type Stage = { packed: boolean; fresh: Fresh; bytes: number; count: number; generation: string };
 type Transfer = {
   resume?: ((next: Driver<Output>) => void) | undefined;
   release?: () => void;
@@ -124,15 +126,23 @@ function append(db: IDBDatabase, stage: Stage, decoder: Restore, bytes: Uint8Arr
         const batch = wasm(() => decoder.feed(bytes));
         dispose(() => batch.free());
         const store = tx.objectStore(records);
+        const base: Parameters<typeof pack>[2] = [];
         for (let r = batch.pop(); r; r = batch.pop()) {
           const kind = r.kind(),
             id = r.key(),
             digest = r.digest(workspace),
             data = r.take();
           stage.bytes += data.byteLength;
-          if (++stage.count > maxRows || stage.bytes > workspaceLimit) throw failure("limit");
-          store.add({ workspace, kind, id, digest, data });
+          if (stage.bytes > workspaceLimit) throw failure("limit");
+          const next = { workspace, kind, id, digest, data };
+          if (kind === "issue" && data.length <= 256 * 1024) base.push(next);
+          else {
+            stage.count++;
+            store.add(next);
+          }
         }
+        stage.count += pack(store, workspace, base);
+        if (stage.count > maxRows) throw failure("limit");
         queue(undefined);
       });
     },
@@ -151,7 +161,13 @@ export function restore(cache: Projection, input: Blob, allocate: (crypto: Crypt
         const db = yield* open(host.database, cache);
         const fresh = allocate(host.crypto);
         const { workspace, person, device, incarnation, suffix } = fresh;
-        const stage = { fresh, bytes: 0, count: 0, generation: host.crypto.randomUUID() };
+        const stage = {
+          packed: true,
+          fresh,
+          bytes: 0,
+          count: 0,
+          generation: host.crypto.randomUUID(),
+        };
         const until = performance.now() + maintenanceMs;
         yield* reset(db, workspace);
         return yield* Effect.gen(function* () {
@@ -411,6 +427,31 @@ function audit(
         driver.queue(new Blob(chunks.splice(0)));
         return;
       }
+      if (kind === "issue" && h.packed) {
+        issuePage(driver, workspace, last, (rows, keys, size, next) => {
+          const batch = new Batch();
+          try {
+            for (const raw of rows) {
+              const r = row(raw, workspace, version);
+              const digest = r.digest;
+              if (!digest || r.kind !== kind) throw failure("storage");
+              wasm(() => batch.push_verified(workspace, kind, r.id, r.data, digest));
+            }
+          } catch (e) {
+            batch.free();
+            throw e;
+          }
+          if (visitor === consume) {
+            count += keys;
+            bytes += size;
+          }
+          wasm(() => visitor(batch));
+          if (next !== undefined) return visit(next);
+          kinds.shift();
+          visit();
+        });
+        return;
+      }
       const limit = one ? 1 : kind === "history" ? 16 : 128;
       const req = driver.tx
         .objectStore(records)
@@ -521,7 +562,12 @@ function audit(
                   content.add(r.take(), [workspace, key, hex(digest)]);
                   manifest.add(digest, [workspace, key]);
                 }
-                const next = { ...actual, seal, addressed: true };
+                const next = {
+                  ...actual,
+                  ...(h.packed ? { packed: true } : {}),
+                  seal,
+                  addressed: true,
+                };
                 const catalog = d.tx.objectStore(registry);
                 if ("stage" in mode) {
                   catalog.add(next);

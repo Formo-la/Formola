@@ -229,6 +229,138 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
   );
 
   it.effect(
+    "packed issues and sparse replacements preserve plan order, export and repair",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const original = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Interval" })),
+          ),
+        );
+        const ids: string[] = [];
+        for (let i = 0; i < 3; i++) {
+          const create = createPayload(original.incarnation);
+          ids.push(create.params.issue);
+          unwrap(yield* send(page, original.workspace, create));
+        }
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(async (id) => {
+              const blob = await window.client.exportArchive(id);
+              if (!blob.ok) throw Error("export");
+              return window.client.importArchive(blob.value);
+            }, original.workspace),
+          ),
+        );
+        const issue = ids.sort()[1];
+        const before = unwrap(
+          yield* send(page, workspace, { v: 2, id: "get", method: "issue.get", params: { issue } }),
+        ).result;
+        const edited = unwrap(
+          yield* send(page, workspace, {
+            v: 2,
+            id: "patch",
+            method: "issue.update",
+            params: {
+              issue,
+              incarnation,
+              expected: before.revision,
+              op: crypto.randomUUID(),
+              patch: { priority: "urgent" },
+            },
+          }),
+        ).result;
+        const count = {
+          v: 2,
+          id: "text",
+          method: "issue.count",
+          params: { text: "Synthetic", showDone: true },
+        };
+        expect(unwrap(yield* send(page, workspace, count)).result.counts).toMatchObject({
+          total: 3,
+        });
+        const outcome = yield* Effect.promise(() =>
+          page.evaluate(async (id) => {
+            const c = window.client;
+            const dir = await navigator.storage.getDirectory();
+            const dest = await dir.getFileHandle("interrupted.jsonl", { create: true });
+            const controller = new AbortController();
+            const saved = FileSystemWritableFileStream.prototype.write;
+            let invoked = false;
+            FileSystemWritableFileStream.prototype.write = async function (part) {
+              await saved.call(this, part);
+              invoked = true;
+              controller.abort();
+            };
+            try {
+              const stopped = await c.writeArchive(id, dest, controller.signal);
+              if (stopped.ok || !invoked || (await dest.getFile()).size !== 0)
+                throw Error("partial publication");
+            } finally {
+              FileSystemWritableFileStream.prototype.write = saved;
+            }
+            const copy = await c.exportWorkspace(id);
+            const repaired = await c.rebuildDirectory(id);
+            const after = await c.exportArchive(id);
+            if (!copy.ok || !repaired.ok || !after.ok) throw Error("rebuild");
+            if (new TextDecoder().decode(copy.value) !== (await after.value.text()))
+              throw Error("order");
+            const old = indexedDB.open("formola-local", 4);
+            return await new Promise<boolean>((resolve) => {
+              old.onerror = () => resolve(old.error?.name === "VersionError");
+              old.onsuccess = () => {
+                old.result.close();
+                resolve(false);
+              };
+            });
+          }, workspace),
+        );
+        expect(outcome).toBe(true);
+        yield* visit(page, origin);
+        expect(unwrap(yield* send(page, workspace, count)).result.counts).toMatchObject({
+          total: 3,
+        });
+        const check = unwrap(
+          yield* send(page, workspace, { v: 2, id: "get", method: "issue.get", params: { issue } }),
+        ).result;
+        expect(check).toMatchObject({ revision: edited.revision, priority: "urgent" });
+        const removed = yield* Effect.promise(() =>
+          page.evaluate(async (id) => {
+            const request = <T>(r: IDBRequest<T>) =>
+              new Promise<T>((ok, no) => {
+                r.onsuccess = () => ok(r.result);
+                r.onerror = () => no(Error("request"));
+              });
+            const db = await request(indexedDB.open("formola-local"));
+            try {
+              const tx = db.transaction("records", "readwrite");
+              const store = tx.objectStore("records");
+              const range = IDBKeyRange.bound([id, "base"], [id, "base", []]);
+              const keys = await request(store.getAllKeys(range));
+              if (keys.length !== 1) return false;
+              await request(store.delete(range));
+              return true;
+            } finally {
+              db.close();
+            }
+          }, workspace),
+        );
+        expect(removed).toBe(true);
+        expect(yield* send(page, workspace, count)).toMatchObject({
+          ok: false,
+          error: { code: "storage" },
+        });
+        expect(
+          yield* Effect.promise(() =>
+            page.evaluate((id) => window.client.exportArchive(id), workspace),
+          ),
+        ).toMatchObject({ ok: false, error: { code: "storage" } });
+      }),
+    120_000,
+  );
+  it.effect(
     "staged archive restores exact bytes, rejects a damaged tail, and repairs only reproducible directory images",
     () =>
       Effect.gen(function* () {
@@ -991,7 +1123,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             ({ workspace, op }) =>
               new Promise<boolean>((resolve) => {
-                const open = indexedDB.open("formola-local", 4);
+                const open = indexedDB.open("formola-local", 5);
                 open.onerror = () => resolve(false);
                 open.onsuccess = () => {
                   const db = open.result;
@@ -1101,7 +1233,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           second.evaluate(
             () =>
               new Promise<boolean>((resolve) => {
-                const upgrade = indexedDB.open("formola-local", 5);
+                const upgrade = indexedDB.open("formola-local", 6);
                 upgrade.onblocked = upgrade.onerror = () => resolve(false);
                 upgrade.onsuccess = () => {
                   upgrade.result.close();
@@ -1407,7 +1539,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open("formola-local", 4);
+                const request = indexedDB.open("formola-local", 5);
                 request.onerror = () => reject(new Error("open"));
                 request.onsuccess = () => resolve(request.result);
               });

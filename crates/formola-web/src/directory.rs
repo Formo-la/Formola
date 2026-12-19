@@ -603,6 +603,9 @@ impl Directory {
             .position(|r| r.kind == "issue")
             .unwrap_or(batch.rows.len());
         for row in batch.rows.drain(start..) {
+            // Charge the live batch, not every earlier transport group
+            // replayed to authenticate a cold continuation.
+            batch.bytes = batch.bytes.saturating_sub(row.data.len());
             if w.ids.get(count.seen).is_none_or(|(_, id)| *id != row.id) {
                 return Err("storage".into());
             }
@@ -1014,6 +1017,8 @@ mod tests {
                     .unwrap();
             }
         }
+        d.reduce(&mut b).unwrap();
+        assert_eq!(b.bytes, b.rows.iter().map(|r| r.data.len()).sum::<usize>());
         d.open(b, history)
             .unwrap_or_else(|e| panic!("{} {e}", String::from_utf8_lossy(request)))
     }
