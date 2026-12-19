@@ -11,7 +11,7 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            AppearancePane(appearance: app.appearance).tabItem { Label("General", systemImage: "gearshape") }
+            AppearancePane(app: app).tabItem { Label("General", systemImage: "gearshape") }
             WorkspacePane(app: app).tabItem { Label("Workspace", systemImage: "square.stack") }
             PowersPane(app: app).tabItem { Label("Powers", systemImage: "bolt") }
             AccountPane(app: app).tabItem { Label("Account", systemImage: "person.crop.circle") }
@@ -79,8 +79,9 @@ private struct Unavailable: View {
 }
 
 struct AppearancePane: View {
-    let appearance: AppearanceModel
+    let app: AppModel
     @Environment(\.build) private var build
+    private var appearance: AppearanceModel { app.appearance }
 
     var body: some View {
         Pane {
@@ -109,7 +110,23 @@ struct AppearancePane: View {
                 }
             }
             Section("Quick capture") {
-                Unavailable(title: "Quick capture", reason: "A shortcut that opens capture from any app isn't available in this build yet.")
+                Toggle("Open capture with Option-Space from any app", isOn: Binding(
+                    get: { app.general.quickCapture },
+                    set: { on in
+                        app.general.update { $0.quickCapture = on }
+                        QuickCapture.shared.update(app)
+                    }))
+                switch QuickCapture.shared.state {
+                case .taken:
+                    Text("Option-Space is used by another app, so Quick capture is off. That app's shortcut was left as it is.")
+                        .foregroundStyle(Palette.progress)
+                case .on:
+                    Text("Works while Formola is open, even with no windows. New issues go to the open workspace.")
+                        .foregroundStyle(Palette.ink3)
+                case .off:
+                    Text("Off. Formola registers nothing until you turn this on.").foregroundStyle(Palette.ink3)
+                }
+                if let problem = app.general.problem { Text(problem).foregroundStyle(Palette.progress) }
             }
         }
     }

@@ -230,6 +230,36 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// Option-Space registers only when turned on; typing in the panel creates an issue
+    /// through the same workspace session.
+    func testQuickCapture() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.state, .off)
+        app.general.update { $0.quickCapture = true }
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.state, .on, "Option-Space registered")
+        QuickCapture.shared.show()
+        let panel = try XCTUnwrap(QuickCapture.shared.panelWindow)
+        await settle(0.5)
+        try snapshot(panel, "19-quick-capture")
+        for character in "Quick note" {
+            let text = String(character)
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: panel.windowNumber, context: nil, characters: text,
+                                               charactersIgnoringModifiers: text, isARepeat: false, keyCode: 0) else { continue }
+            panel.sendEvent(event)
+        }
+        await press(panel, "\r", code: 36)
+        let created = await wait { workspace.rows.contains { $0.title == "Quick note" } }
+        XCTAssertTrue(created, "Typing and Return in the panel creates the issue")
+        app.general.update { $0.quickCapture = false }
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.state, .off, "Turning it off releases the shortcut")
+        await app.finish()
+    }
+
     func testSheetsAndSettings() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)

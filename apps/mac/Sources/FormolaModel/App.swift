@@ -20,6 +20,7 @@ public final class AppModel {
     public private(set) var busy = false
     public private(set) var notice: String?
     public let appearance: AppearanceModel
+    public let general: DevicePreference<GeneralPreferences>
 
     private let installation: UncheckedBox<Installation>?
     private let profile: URL
@@ -32,6 +33,7 @@ public final class AppModel {
         self.profile = profile
         refusal = nil
         appearance = AppearanceModel(directory: profile)
+        general = DevicePreference(general: profile)
     }
 
     /// The helper couldn't be verified. Formola opens no workspace and says why.
@@ -40,6 +42,7 @@ public final class AppModel {
         self.profile = profile
         refusal = Words.failure(error)
         appearance = AppearanceModel(directory: profile)
+        general = DevicePreference(general: profile)
     }
 
     /// Runs a blocking registry command off the main thread.
@@ -52,6 +55,7 @@ public final class AppModel {
 
     public func start() async {
         appearance.load()
+        general.load()
         if let refusal { return phase = .failed(refusal) }
         do {
             let page = try await registry { try $0.list(limit: 100) }
@@ -164,21 +168,21 @@ public final class AppModel {
     }
 }
 
-/// Device appearance under UX-09. Choices stay on this Mac; reset restores defaults.
+/// A device-local preference record under DATA-08: values stay on this Mac, a malformed
+/// record falls back to defaults, and reset restores them.
 @MainActor @Observable
-public final class AppearanceModel {
-    public private(set) var values = Appearance()
+public final class DevicePreference<Settings: Codable & Sendable & Equatable> {
+    public private(set) var values: Settings
     public private(set) var problem: String?
-    private var snapshot: DevicePreferences<Appearance>.Snapshot?
-    private let store: DevicePreferences<Appearance>
+    private var snapshot: DevicePreferences<Settings>.Snapshot?
+    private let store: DevicePreferences<Settings>
+    private let label: String
 
-    init(directory: URL) {
-        store = .appearance(in: directory)
+    init(_ store: DevicePreferences<Settings>, defaults: Settings, label: String) {
+        self.store = store
+        values = defaults
+        self.label = label
     }
-
-    public var compact: Bool { values.density == .compact }
-    public var reduceMotion: Bool { values.motion == .reduce }
-    public var systemFace: Bool { values.face == .system }
 
     func load() {
         do {
@@ -187,24 +191,31 @@ public final class AppearanceModel {
             values = snapshot.values
             switch snapshot.state {
             case .current: problem = nil
-            case .malformed: problem = "Appearance settings couldn't be read. Reset them to choose again."
-            case .incompatible: problem = "These appearance settings need a newer version of Formola."
+            case .malformed: problem = "\(label) settings couldn't be read. Reset them to choose again."
+            case .incompatible: problem = "These \(label.lowercased()) settings need a newer version of Formola."
             }
         } catch {
-            problem = "Appearance changed for this session only."
+            problem = "\(label) changed for this session only."
         }
     }
 
-    public func update(_ change: (inout Appearance) -> Void) {
+    /// Returns true when the choice was stored.
+    @discardableResult
+    public func update(_ change: (inout Settings) -> Void) -> Bool {
         var next = values
         change(&next)
         values = next
-        guard let snapshot else { return problem = "Appearance changed for this session only." }
+        guard let snapshot else {
+            problem = "\(label) changed for this session only."
+            return false
+        }
         do {
             self.snapshot = try store.save(next, replacing: snapshot)
             problem = nil
+            return true
         } catch {
-            problem = "Appearance changed for this session only."
+            problem = "\(label) changed for this session only."
+            return false
         }
     }
 
@@ -216,7 +227,22 @@ public final class AppearanceModel {
             values = fresh.values
             problem = nil
         } catch {
-            problem = "Formola couldn't reset appearance. Your current choices still apply."
+            problem = "Formola couldn't reset \(label.lowercased()). Your current choices still apply."
         }
     }
+}
+
+public typealias AppearanceModel = DevicePreference<Appearance>
+
+extension DevicePreference where Settings == Appearance {
+    convenience init(directory: URL) { self.init(.appearance(in: directory), defaults: Appearance(), label: "Appearance") }
+    public var compact: Bool { values.density == .compact }
+    public var reduceMotion: Bool { values.motion == .reduce }
+    public var systemFace: Bool { values.face == .system }
+}
+
+extension DevicePreference where Settings == GeneralPreferences {
+    convenience init(general directory: URL) { self.init(.general(in: directory), defaults: GeneralPreferences(), label: "General") }
+    /// Off until the person turns it on.
+    public var quickCapture: Bool { values.quickCapture == true }
 }

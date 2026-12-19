@@ -8,7 +8,7 @@ The `Formola` app target is a SwiftUI and AppKit shell over this package. [The i
 
 ## Download a development build
 
-Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. Unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
+Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains `Formola-Development-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zip with `shasum -a 256 -c SHA256SUMS`, unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
 
 The build is ad-hoc signed and not notarized, so macOS blocks the first launch. Open it once, then choose **Open Anyway** in System Settings, Privacy & Security. Alternatively, `xattr -dr com.apple.quarantine "/Applications/Formola Development.app"` removes the download mark. Do this only for a build you downloaded from this repository, after checking its `SHA256SUMS`.
 

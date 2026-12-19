@@ -348,6 +348,17 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    func testQuickCaptureSettingPersists() async throws {
+        let app = await launch()
+        XCTAssertFalse(app.general.quickCapture, "Quick capture starts off")
+        XCTAssertTrue(app.general.update { $0.quickCapture = true })
+        let again = await launch()
+        XCTAssertTrue(again.general.quickCapture)
+        again.general.reset()
+        let third = await launch()
+        XCTAssertFalse(third.general.quickCapture)
+    }
+
     func testEscapeRestoresConfirmedTitle() async throws {
         let (app, workspace) = try await sample()
         let target = try row(workspace, "COR-123")

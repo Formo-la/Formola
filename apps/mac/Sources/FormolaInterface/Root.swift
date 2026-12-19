@@ -134,7 +134,10 @@ struct RootView: View {
                 .frame(minWidth: 340, idealWidth: 380, maxWidth: .infinity, minHeight: 480, idealHeight: 680, maxHeight: .infinity)
                 .background(Palette.floor)
         }
-        .task { if app.phase == .starting { await app.start() } }
+        .task {
+            if app.phase == .starting { await app.start() }
+            QuickCapture.shared.update(app)
+        }
     }
 
     @ViewBuilder private var content: some View {
@@ -306,6 +309,10 @@ public final class Delegate: NSObject, NSApplicationDelegate {
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    public func applicationWillTerminate(_ notification: Notification) {
+        QuickCapture.shared.unregister()
+    }
 
     public func applicationDidBecomeActive(_ notification: Notification) {
         app?.workspace?.signal()
