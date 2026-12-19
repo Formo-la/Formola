@@ -1,6 +1,9 @@
 import Foundation
 #if os(macOS)
 import Security
+import Darwin
+#else
+import Glibc
 #endif
 
 public struct Registration: Decodable, Sendable {
@@ -156,21 +159,42 @@ public struct Installation {
     public func saveCopy(_ kind: CopyKind, workspace: String, to destination: URL) throws {
         guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
         let result: Value = try once(["--workspace", workspace, "workspace",
-                                     kind == .portable ? "export" : "backup", try path(destination)])
+                                     kind == .portable ? "export" : "backup", try path(destination, creating: true)])
         guard result["workspace"] == .string(workspace), result["completed"] == .bool(true)
         else { throw ProcessFailure.unknown(operation: nil) }
     }
 
     /// The engine imports or restores a separate registration with fresh identity.
     public func openCopy(_ kind: CopyKind, from source: URL) throws -> Registration {
-        try register(["workspace", kind == .portable ? "import" : "restore", try path(source)])
+        try register(["workspace", kind == .portable ? "import" : "restore", try path(source, creating: false)])
     }
 
-    private func path(_ url: URL) throws -> String {
-        guard url.isFileURL, url.host?.isEmpty != false, !url.path.utf8.contains(0),
-              url.path.hasPrefix("/"), url.resolvingSymlinksInPath().path == url.path
+    // A destination need not exist. Foundation may present a canonical
+    // /private/var path as /var on Darwin. Compare the existing parent
+    // against the same POSIX spelling the native helper will receive.
+    private func path(_ url: URL, creating: Bool) throws -> String {
+        let file = url.path
+        guard url.isFileURL, url.host?.isEmpty != false,
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil, !url.hasDirectoryPath,
+              !file.utf8.contains(0), file.hasPrefix("/"),
+              let split = file.lastIndex(of: "/")
         else { throw ProcessFailure.invalid }
-        return url.path
+        let leaf = file[file.index(after: split)...]
+        let parent = split == file.startIndex ? "/" : String(file[..<split])
+        guard !leaf.isEmpty, leaf != ".", leaf != "..", !parent.hasSuffix("//"),
+              let resolved = realpath(parent, nil) else { throw ProcessFailure.invalid }
+        defer { free(resolved) }
+        guard String(cString: resolved).utf8.elementsEqual(parent.utf8)
+        else { throw ProcessFailure.invalid }
+        var status = stat()
+        if lstat(file, &status) == 0 {
+            guard (status.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw ProcessFailure.invalid }
+        } else if !creating || errno != ENOENT {
+            throw ProcessFailure.invalid
+        }
+        // The helper still enforces no-clobber and validates the source.
+        return file
     }
 
     /// Use only after explicit review. Save drafts and close all sample sessions first.

@@ -89,6 +89,18 @@ final class HostTests: XCTestCase {
             let file = f.home.appendingPathComponent(uuid())
             try registry.saveCopy(kind, workspace: f.workspace, to: file)
             XCTAssertThrowsError(try registry.saveCopy(kind, workspace: f.workspace, to: file))
+            let alias = f.home.appendingPathComponent(uuid())
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+            XCTAssertThrowsError(try registry.openCopy(kind, from: alias)) { error in
+                guard case ProcessFailure.invalid = error else { return XCTFail("Accepted file alias") }
+            }
+            let directory = f.home.appendingPathComponent(uuid())
+            try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: f.home)
+            let throughAlias = directory.appendingPathComponent(uuid())
+            XCTAssertThrowsError(try registry.saveCopy(kind, workspace: f.workspace, to: throughAlias)) { error in
+                guard case ProcessFailure.invalid = error else { return XCTFail("Accepted directory alias") }
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: throughAlias.path))
             let registration = try registry.openCopy(kind, from: file)
             XCTAssertNotEqual(registration.workspace, caps.workspace)
             XCTAssertNotEqual(registration.incarnation, caps.incarnation)

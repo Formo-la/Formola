@@ -27,7 +27,7 @@ fn call(home: &Path, args: &[&str], input: Value) -> Value {
 #[test]
 fn draft_requires_explicit_trusted_local_workspace_and_never_routes_as_a_request() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("installation");
     let slot = call(&home, &["workspace", "create"], json!({"name":"Recovery"}));
     let workspace = slot["result"]["workspace"].as_str().unwrap();
     let incarnation = &slot["result"]["incarnation"];
@@ -81,7 +81,7 @@ fn query(home: &Path, ws: &str, method: &str, params: Value) -> Value {
 fn sample_removal_checks_identity_head_exclusive_use_and_unsaved_input() {
     use std::fs;
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("installation");
     let ordinary = call(&home, &["workspace", "create"], json!({"name":"Keep"}));
     let normal = ordinary["result"]["workspace"].as_str().unwrap();
     let remove = |id: &str, body: Value| {
@@ -161,7 +161,7 @@ fn sample_removal_checks_identity_head_exclusive_use_and_unsaved_input() {
 #[test]
 fn renamed_sample_is_protected_even_with_the_current_head() {
     let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().canonicalize().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("installation");
     let slot = call(&home, &["workspace", "sample", "--synthetic"], json!({}));
     let ws = slot["result"]["workspace"].as_str().unwrap();
     let inc = &slot["result"]["incarnation"];
@@ -186,4 +186,17 @@ fn renamed_sample_is_protected_even_with_the_current_head() {
         query(&home, ws, "workspace.settings", json!({}))["sample"],
         false
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_existing_shared_home_is_refused_before_setup() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("shared");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let result = call(&home, &["workspace", "create"], json!({"name":"Private"}));
+    assert_eq!(result["error"]["code"], "denied");
+    assert!(home.read_dir().unwrap().next().is_none());
 }
