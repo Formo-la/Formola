@@ -199,6 +199,14 @@ fn main() -> Result<()> {
         assert_eq!(restored.read_issue(&q, &|| false)?.title(), "Review");
     }
     drop((db, recovered));
+    assert_eq!(descriptors(), fds);
+    let retired = memory("VmRSS:");
+    let start = Instant::now();
+    for _ in 0..64 {
+        let mut handle = Workspace::open(&path, &workspace)?;
+        assert_eq!(handle.read_issue(&q, &|| false)?.title(), "Review");
+    }
+    let cycles = start.elapsed().as_millis();
     dir.close()?;
     assert!(!path.exists());
     let closed = descriptors();
@@ -208,7 +216,7 @@ fn main() -> Result<()> {
         json!({"fixture":size,"issues":count,"create_us":create,"fill_ms":fill,"checkpoint_us":checkpoint,
         "db_bytes":bytes,"reopen_us":opened,"reads":times(reads),"writes":times(writes),"history_us":history,
         "backup_ms":backup_ms,"restore_ms":restore_ms,"export_ms":export_ms,"archive_bytes":archive_bytes,"import_ms":import_ms,
-        "resident_kib":[rss,open_rss,steady,memory("VmRSS:")],
+        "resident_kib":[rss,open_rss,steady,retired,memory("VmRSS:")],"reopen_64_ms":cycles,
         "peak_kib":[interactive_hwm,memory("VmHWM:")],"fds":[fds,closed]})
     );
     Ok(())
