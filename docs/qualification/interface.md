@@ -58,6 +58,10 @@ A separate reviewer read the committed branch at `d2bc807` against the handoff c
 
 A probe also found that a deleted comment has no body, which would have emptied the Discussion. Comments now decode without one. `testOwnCommentEditDeleteAndRestore` covers it.
 
+## Merged
+
+PR 6 merged into `main` as `0b754d8` with a merge commit after the Mac interface, Systems and Mac development build workflows passed on its head. The first development artifact from `main` is `Formola-Development-0.1.0-dev.4-macos-arm64` from [run 50456237297](https://github.com/Formo-la/Formola/actions/runs/50456237297), SHA-256 `ea96865857dcd4586a2f13c7f31dc42ad142b60fbde3855537d81165b658ed6d`, which was downloaded and checked against its `SHA256SUMS`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -110,7 +114,8 @@ Each item below stays visible and unavailable in the interface, with its reason.
 
 ## Remaining
 
-- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet) and the Quick capture shortcut.
+- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet) and remapping the Quick capture shortcut. Option-Space is the only binding; if another app holds it, Quick capture says so and stays off.
+- Added after the merge of PR 6: Quick capture. It is off by default, stored in the device's General record, registers Option-Space as a system hot key only while on, never monitors keystrokes, and opens a floating panel that takes typing without activating Formola, so focus returns to the previous app. Turning it off or quitting releases the shortcut.
 - Added 19 December: plan editing (add a sub-issue, move up and down, remove from the plan) through `issue.create` and `plan.move`, editing, deleting and restoring your own comments, the Properties inspector, Open in New Window. The engine refuses edits to someone else's comment, and the interface offers them only on your own.
 - Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
 - Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.
