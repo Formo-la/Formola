@@ -110,7 +110,7 @@ fn verify(
     scope: &Scope,
     session: &mut Session,
     g: u32,
-    frames: &[Frame],
+    frames: Vec<Frame>,
     device: &str,
     incarnation: &str,
 ) -> Result<Verified> {
@@ -123,6 +123,7 @@ fn verify(
     cursor.prev = hash(&first.data);
     let manifest: Manifest = decode(&bytes)?;
     let (info, descriptor, plain) = Archive::decrypt(scope, &manifest.key, pieces)?;
+    drop(frames);
     check(info.r#gen == g && manifest.digest == descriptor)?;
     let (profile, members, serial, base) = restore(&plain, Some(device), incarnation)?;
     check(members[0].pin == scope.owner)?;
@@ -156,7 +157,7 @@ impl Joiner {
         let (keys, mut session) =
             self.candidate
                 .join(scope.handle, g, scope.owner, &welcome.data)?;
-        let v = verify(&scope, &mut session, g, &frames, &self.hello.device, &id())?;
+        let v = verify(&scope, &mut session, g, frames, &self.hello.device, &id())?;
         check(
             v.profile == self.offer.profile
                 && v.info.prior == self.offer.at
@@ -223,6 +224,18 @@ impl RecoveryKit {
     pub fn handle(&self) -> String {
         hex::encode(self.scope.handle)
     }
+    /// Review a fixed self-hosted generation directly, without exporting a
+    /// portable archive. This does not fork the workspace or confer authority.
+    pub fn retrieve_view(
+        &self,
+        relay: &Relay,
+        g: u32,
+        ticket: &str,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Recovery> {
+        let records = self.read_archive(relay, g, ReadAccess::OperatorTicket(ticket), cancel)?;
+        self.inspect_frames(records, Some(g))
+    }
     /// Retrieve only the finalized signed descriptor and archive at a fixed generation.
     pub fn retrieve(
         &self,
@@ -231,7 +244,7 @@ impl RecoveryKit {
         ticket: &str,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>> {
-        self.read_archive(relay, g, ReadAccess::OperatorTicket(ticket), cancel)
+        self.portable(relay, g, ReadAccess::OperatorTicket(ticket), cancel)
     }
     pub(crate) fn hosted_archive(
         &self,
@@ -239,7 +252,7 @@ impl RecoveryKit {
         g: u32,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>> {
-        self.read_archive(relay, g, ReadAccess::OwnerSession, cancel)
+        self.portable(relay, g, ReadAccess::OwnerSession, cancel)
     }
     fn read_archive(
         &self,
@@ -247,12 +260,23 @@ impl RecoveryKit {
         g: u32,
         proof: ReadAccess<'_>,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<Vec<Frame>> {
         check(relay.origin() == self.scope.origin && g >= self.floor.r#gen)?;
-        let access = Access::fresh(self.scope.handle)?;
-        let records = download(relay, &access, g, proof, cancel)?;
+        download(relay, &Access::fresh(self.scope.handle)?, g, proof, cancel)
+    }
+    fn portable(
+        &self,
+        relay: &Relay,
+        g: u32,
+        proof: ReadAccess<'_>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>> {
+        let records = self.read_archive(relay, g, proof, cancel)?;
         let archive = encode(&records)?;
-        check(self.inspect(&archive)?.generation == g)?;
+        if archive.len() > ARCHIVE + FRAME {
+            return Err(Error::Limit);
+        }
+        self.inspect_frames(records, Some(g))?;
         Ok(archive)
     }
     /// Use a protected portable encrypted copy. Inspect freshness before choosing to fork.
@@ -260,8 +284,12 @@ impl RecoveryKit {
         if bytes.len() > ARCHIVE + FRAME {
             return Err(Error::Limit);
         }
-        let frames: Vec<Frame> = decode(bytes)?;
+        self.inspect_frames(decode(bytes)?, None)
+    }
+    fn inspect_frames(&self, frames: Vec<Frame>, expected: Option<u32>) -> Result<Recovery> {
         let (info, plain) = self.open(&frames)?;
+        drop(frames);
+        check(expected.is_none_or(|g| info.r#gen == g))?;
         let (_, members, _, state) = restore(&plain, None, &id())?;
         check(members[0].pin == self.scope.owner)?;
         Ok(Recovery {
@@ -356,7 +384,7 @@ impl Device {
                     owner_cut_requested: requested
                         || r.at.head >= 8192
                         || month
-                        || !r.eligible(now).is_empty(),
+                        || r.eligible(now).next().is_some(),
                 });
             }
             if r.pending.as_ref().is_none_or(|p| p.frames.is_empty()) {
@@ -462,7 +490,7 @@ impl Device {
             &r.scope,
             &mut session,
             g,
-            &frames,
+            frames,
             w.device(),
             w.incarnation(),
         )?;
@@ -496,32 +524,22 @@ impl Device {
             .iter()
             .find(|m| m.pin == me.pin)
             .ok_or(Error::Revoked)?;
-        check(
-            next.slot == me.slot
-                && next.person == me.person
-                && next.device == me.device
-                && next.alias == me.alias
-                && next.writer == me.writer
-                && next.digest == me.digest,
-        )?;
-        let queue = w.sync_outbox()?;
-        let mut acked = vec![];
-        if next.stamp != me.stamp {
+        // The roster pass checked every retained pin, including ours.
+        // Only an advanced local stamp requires a reservation prefix read.
+        let acked = if next.stamp != me.stamp {
             let p = r.pending.as_ref().ok_or(Error::Continuity)?;
             if next.stamp.as_ref() != Some(&p.stamp) {
                 return Err(Error::Continuity);
             }
-            p.verify(r.profile, &queue)?;
-            acked = p.ops.clone();
-        }
-        if queue.len() < acked.len() {
-            return Err(Error::Review);
-        }
+            p.verify(r.profile, &w.sync_outbox()?)?;
+            p.ops.clone()
+        } else {
+            vec![]
+        };
         let accepted = Accepted::joined(&v.base)?;
         let mut local = v.base;
         // Only a reservation is limited to one wire page. Local edits
         // beyond it retain their original acceptance order across the cut.
-        drop(queue);
         let mut unsent = 0;
         w.sync_overlay(current, &acked, cancel, |event| {
             unsent += 1;
@@ -549,15 +567,7 @@ impl Device {
             local_head: current,
             unsent,
             acknowledged: count,
-            members: v
-                .members
-                .iter()
-                .map(|m| Binding {
-                    device: m.device.clone(),
-                    person: m.person.clone(),
-                    owner: m.pin == r.scope.owner,
-                })
-                .collect(),
+            members: r.bindings(&v.members),
         })?;
         if cancel() {
             return Err(Error::Cancelled);

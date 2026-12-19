@@ -320,12 +320,51 @@ fn loopback_replication() -> Result<()> {
     assert!(b.sync_outbox()?.is_empty());
     let ticket = server.ticket("recovery", &kit.handle());
     let archive = kit.retrieve(&relay, 3, &ticket, &|| false)?;
-    let view = kit.inspect(&archive)?;
-    assert_eq!((view.generation, view.seconds), (3, 40));
-    let mut fork = view.fork(&dir.path().join("fork.db"))?;
-    assert_ne!(fork.workspace(), a.workspace());
-    assert!(fork.sync_record()?.1.is_empty());
-    assert_eq!(get(&mut fork, &issue2)?["title"], "Indivisible upload");
+    let exported = kit.inspect(&archive)?;
+    assert_eq!((exported.generation, exported.seconds), (3, 40));
+    wire::TRAFFIC.set([0; 4]);
+    assert!(matches!(
+        kit.retrieve_view(&relay, 3, &ticket, &|| true),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        kit.retrieve_view(&relay, 2, &ticket, &|| false),
+        Err(Error::Authentication)
+    ));
+    assert_eq!(wire::TRAFFIC.get(), [0; 4]);
+    checkpoint::RESTORES.set(0);
+    let view = kit.retrieve_view(&relay, 3, &ticket, &|| false)?;
+    assert_eq!(checkpoint::RESTORES.get(), 1);
+    assert_eq!(
+        (view.name(), view.generation, view.seconds, view.gap),
+        (
+            exported.name(),
+            exported.generation,
+            exported.seconds,
+            exported.gap
+        ),
+    );
+    for (file, checkpoint) in [("fork.db", exported), ("direct.db", view)] {
+        let mut fork = checkpoint.fork(&dir.path().join(file))?;
+        assert_ne!(fork.workspace(), a.workspace());
+        assert!(fork.sync_record()?.1.is_empty());
+        assert_eq!(get(&mut fork, &issue2)?["title"], "Indivisible upload");
+    }
+    // A cut without a lost receipt must still replay and review every local edit.
+    let offline = new(&mut b, "Local only")?;
+    owner.prepare(&mut a, &relay, Change::Refresh, 42, false)?;
+    let prior_kit = RecoveryKit::import(&kit.export()?)?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    assert!(matches!(kit.inspect(&archive), Err(Error::Continuity)));
+    guest.adopt_checked(&mut b, &relay, 4, &|| false, |view| {
+        assert_eq!((view.acknowledged, view.unsent), (0, 1));
+        Ok(())
+    })?;
+    assert_eq!(get(&mut b, &offline)?["title"], "Local only");
+    assert_eq!(b.sync_pending()?, 1);
+    current(&mut guest, &mut b, &relay)?;
+    current(&mut owner, &mut a, &relay)?;
+    assert_eq!(get(&mut a, &offline)?["title"], "Local only");
     let mut replacement = owner
         .prepare(&mut a, &relay, Change::Remove(b.device().into()), 45, true)?
         .unwrap();
@@ -348,10 +387,11 @@ fn loopback_replication() -> Result<()> {
     );
     assert_eq!(b.sync_outbox()?.len(), 1);
     let ticket = server.ticket("recovery", &kit.handle());
-    assert!(kit.retrieve(&relay, 4, &ticket, &|| false).is_err());
-    replacement.retrieve(&relay, 4, &ticket, &|| false)?;
+    assert!(kit.retrieve(&relay, 5, &ticket, &|| false).is_err());
+    assert!(kit.retrieve_view(&relay, 5, &ticket, &|| false).is_err());
+    replacement.retrieve(&relay, 5, &ticket, &|| false)?;
     assert!(replacement.inspect(&archive).is_err());
-    assert!(kit.inspect(&archive).is_ok());
+    assert!(prior_kit.inspect(&archive).is_ok());
     for path in [&server.db, &server.db.with_extension("db-wal")] {
         if let Ok(data) = std::fs::read(path) {
             for word in [

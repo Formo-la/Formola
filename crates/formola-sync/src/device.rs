@@ -68,11 +68,21 @@ mod secret_bytes {
     }
 }
 impl Record {
-    pub fn eligible(&self, now: u64) -> Vec<String> {
+    pub fn eligible(&self, now: u64) -> impl Iterator<Item = &String> {
         self.trash
             .iter()
-            .filter(|(_, start)| now.saturating_sub(**start) >= 30 * 86400)
-            .map(|(op, _)| op.clone())
+            .filter(move |(_, start)| now.saturating_sub(**start) >= 30 * 86400)
+            .map(|(op, _)| op)
+    }
+
+    pub fn bindings(&self, roster: &[Member]) -> Vec<Binding> {
+        roster
+            .iter()
+            .map(|m| Binding {
+                device: m.device.clone(),
+                person: m.person.clone(),
+                owner: m.pin == self.scope.owner,
+            })
             .collect()
     }
 
@@ -476,15 +486,6 @@ impl Device {
     pub fn status(&mut self, w: &Workspace, now: u64) -> Result<LocalStatus> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
-        let members = r
-            .active_roster()
-            .iter()
-            .map(|m| Binding {
-                device: m.device.clone(),
-                person: m.person.clone(),
-                owner: m.pin == r.scope.owner,
-            })
-            .collect();
         let recipient_review_head =
             if r.base.review && r.stage.is_none() && !r.unlinked && !r.retired {
                 Some(w.sync_head()?)
@@ -495,7 +496,7 @@ impl Device {
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
             owner: r.signer.is_some(),
-            members,
+            members: r.bindings(r.active_roster()),
             paused: r.paused,
             unlinked: r.unlinked,
             retired: r.retired,
@@ -505,7 +506,7 @@ impl Device {
             published_generation: r.floor.r#gen,
             recipient_review_head,
             published_seconds: (r.floor.r#gen > 0).then_some(r.seconds),
-            eligible_trash: r.eligible(now).len(),
+            eligible_trash: r.eligible(now).count(),
         })
     }
 }

@@ -101,11 +101,17 @@ fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
     }
     Ok(Zeroizing::new(data))
 }
+#[cfg(test)]
+thread_local! {
+    pub(crate) static RESTORES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 pub(crate) fn restore(
     bytes: &[u8],
     device: Option<&str>,
     incarnation: &str,
 ) -> Result<(Profile, Vec<Member>, u64, State)> {
+    #[cfg(test)]
+    RESTORES.set(RESTORES.get() + 1);
     let (profile, members, serial, json, trash) = match bytes {
         [0x84, 2, ..] => {
             let (_, roster, serial, json): (u8, Vec<Member>, u64, serde_bytes::ByteBuf) =
@@ -124,6 +130,7 @@ pub(crate) fn restore(
         }
         _ => return Err(Error::Incompatible),
     };
+    let json = Zeroizing::new(json.into_vec());
     check((1..=8).contains(&members.len()) && members[0].writer == 0)?;
     for (i, m) in members.iter().enumerate() {
         check(
@@ -138,6 +145,7 @@ pub(crate) fn restore(
         )?;
     }
     let s: Value = serde_json::from_slice(&json).map_err(|_| Error::Invalid)?;
+    drop(json);
     // The domain and MLS roster must agree for every device, not only this reader.
     check(
         s["owner"] == members[0].device
@@ -419,7 +427,7 @@ fn proposal(
     };
     let mut preview = r.base.checkpoint_state(w)?;
     if !overlay {
-        stage.eligible = r.eligible(seconds);
+        stage.eligible = r.eligible(seconds).cloned().collect();
     }
     preview.purge_checkpoint(&stage.eligible)?;
     stage.edit.apply(&r.roster, &mut preview)?;

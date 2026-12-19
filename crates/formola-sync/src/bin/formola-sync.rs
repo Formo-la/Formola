@@ -256,8 +256,7 @@ fn recover(
     private(&target, uid, true)?;
     let kit = RecoveryKit::import(&c.ask(KIT, &[])?)?;
     let token = c.ask(TICKET, &[])?;
-    let archive = kit.retrieve(relay, generation, ticket(&token)?, &|| false)?;
-    let view = kit.inspect(&archive)?;
+    let view = kit.retrieve_view(relay, generation, ticket(&token)?, &|| false)?;
     let review = json!({"generation":view.generation,"seconds":view.seconds,"name":view.name(),"gap":view.gap,
         "handle":kit.handle(),"includesTail":false});
     if c.ask(CONFIRM, &encode(&review)?)?.as_slice() != [1] {
