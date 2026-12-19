@@ -82,15 +82,73 @@ fn version(tx: &Connection) -> Result<u64> {
         .unwrap_or(0))
 }
 
+/// Opaque copy-on-write pages staged by the trusted adapter. Publish with
+/// their new authenticated root or roll back the entire transaction.
+#[derive(Default)]
+pub struct SyncPages {
+    pub replace: bool,
+    pub removed: Vec<[u8; 32]>,
+    pub inserted: Vec<([u8; 32], Vec<u8>)>,
+}
+impl SyncPages {
+    fn apply(&self, db: &Connection) -> Result<()> {
+        if self.replace {
+            db.execute("DELETE FROM sync_pages", [])?;
+        } else {
+            for digest in &self.removed {
+                if db
+                    .prepare_cached("DELETE FROM sync_pages WHERE digest=?")?
+                    .execute([digest])?
+                    != 1
+                {
+                    return Err(Error::storage());
+                }
+            }
+        }
+        for (digest, sealed) in &self.inserted {
+            db.prepare_cached("INSERT INTO sync_pages(digest,sealed) VALUES(?,?)")?
+                .execute(params![digest, sealed])?;
+        }
+        Ok(())
+    }
+}
+
 impl Workspace {
+    /// Layout three remains usable with the embedded format until an
+    /// explicit backup-first upgrade. No schema change during a sync.
+    pub fn sync_paged(&self) -> bool {
+        self.identity.layout >= 4
+    }
+
+    /// The sync lease fences root changes. A separate snapshot per immutable
+    /// digest lets ordinary writers continue while the adapter authenticates it.
+    pub fn sync_page(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        self.check_file()?;
+        let tx = self.conn.unchecked_transaction()?;
+        self.identity.check(&tx)?;
+        sql::consistent(&tx)?;
+        Ok(tx
+            .prepare_cached("SELECT sealed FROM sync_pages WHERE digest=?")?
+            .query_row([digest], |r| r.get(0))?)
+    }
+
     /// Install an authenticated joined state and sealed W8 control record together.
     /// The caller owns group validation, anti-rollback and platform key protection.
     pub fn join(path: &Path, state: State, sealed: &[u8]) -> Result<Self> {
+        Self::join_pages(path, state, sealed, &SyncPages::default())
+    }
+
+    pub fn join_pages(path: &Path, state: State, sealed: &[u8], pages: &SyncPages) -> Result<Self> {
         check_sealed(sealed)?;
         if state.is_sample() {
             return Err(Error::denied());
         }
-        Self::install(path, state, Some(sealed))
+        Self::stage(path, state, Some(sealed), |conn| {
+            let tx = conn.transaction()?;
+            pages.apply(&tx)?;
+            sql::clean(&tx)?;
+            sql::commit(tx)
+        })
     }
 
     /// Hold this exclusive lease throughout a synchronization session. Ordinary
@@ -128,7 +186,12 @@ impl Workspace {
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
         sql::consistent(&tx)?;
-        Ok(tx.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))?)
+        let query = if self.sync_paged() {
+            "SELECT pending FROM metadata WHERE id=1"
+        } else {
+            "SELECT count(*) FROM outbox"
+        };
+        Ok(tx.query_row(query, [], |r| r.get(0))?)
     }
 
     /// First 64 unacknowledged operations, in durable local acceptance order.
@@ -157,6 +220,16 @@ impl Workspace {
     /// prefix. Version, order, removal, sealed state and generation commit
     /// together. Enrollment and inbound changes require their own domain checks.
     pub fn sync_ack(&mut self, expected: u64, sealed: &[u8], acked: &[String]) -> Result<u64> {
+        self.sync_ack_pages(expected, sealed, acked, &SyncPages::default())
+    }
+
+    pub fn sync_ack_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        pages: &SyncPages,
+    ) -> Result<u64> {
         if expected == 0 {
             return Err(Error::stale());
         }
@@ -183,6 +256,7 @@ impl Workspace {
         }
         remove_prefix(&tx, acked)?;
         tx.execute("UPDATE metadata SET generation=generation+1 WHERE id=1", [])?;
+        pages.apply(&tx)?;
         sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
@@ -203,6 +277,25 @@ impl Workspace {
         expected: u64,
         sealed: &[u8],
         acked: &[String],
+        contexts: &[Context],
+        events: &[DomainEvent],
+    ) -> Result<u64> {
+        self.sync_replay_pages(
+            expected,
+            sealed,
+            acked,
+            &SyncPages::default(),
+            contexts,
+            events,
+        )
+    }
+
+    pub fn sync_replay_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        pages: &SyncPages,
         contexts: &[Context],
         events: &[DomainEvent],
     ) -> Result<u64> {
@@ -239,7 +332,7 @@ impl Workspace {
         let Some((segment, delta, _)) = page else {
             // Global dependencies need a complete, fresh snapshot. The
             // sealed version and outbox prefix are still checked atomically.
-            return self.sync_apply(expected, sealed, acked, |state| {
+            return self.sync_apply_pages(expected, sealed, acked, pages, |state| {
                 for (ctx, e) in contexts.iter().zip(events) {
                     state.replay(ctx, e)?;
                 }
@@ -268,6 +361,7 @@ impl Workspace {
         {
             return Err(Error::stale());
         }
+        pages.apply(&tx)?;
         sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;
@@ -283,6 +377,17 @@ impl Workspace {
         expected: u64,
         sealed: &[u8],
         acked: &[String],
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        self.sync_apply_pages(expected, sealed, acked, &SyncPages::default(), apply)
+    }
+
+    pub fn sync_apply_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        pages: &SyncPages,
         apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
     ) -> Result<u64> {
         check_sealed(sealed)?;
@@ -323,6 +428,7 @@ impl Workspace {
         remove_prefix(&tx, acked)?;
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
+        pages.apply(&tx)?;
         sql::clean(&tx)?;
         sql::commit(tx)?;
         self.identity.floor.publish(generation + 1)?;

@@ -174,7 +174,7 @@ impl Workspace {
         Self::install(path, state, None)
     }
 
-    /// Upgrade internal SQLite layouts one or two to three under the exclusive maintenance
+    /// Upgrade internal SQLite layouts one through three to four under the exclusive maintenance
     /// lease. A verified copy must have been published first. Never auto-upgrade.
     pub fn upgrade(path: &Path, expected: &str, backup: &Path) -> Result<()> {
         let _exclusive = sql::lease(path, true, ".lease")?;

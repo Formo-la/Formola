@@ -281,7 +281,8 @@ fn unsupported_layout_and_migration_rollback() {
     let mut w = Workspace::open(&p, s.workspace()).unwrap();
     w.verify().unwrap();
     let db = sql::open(&p, true).unwrap();
-    db.pragma_update(None, "user_version", 4).unwrap();
+    db.pragma_update(None, "user_version", sql::VERSION + 1)
+        .unwrap();
     assert_eq!(
         w.call("issue.create", &create(&w), &|| false)
             .unwrap_err()
@@ -1039,4 +1040,78 @@ fn explicit_offline_repair_is_exclusive_and_verifies_authority() {
     drop(w);
     assert_eq!(Workspace::repair(&p, &id).unwrap_err().code(), "storage");
     assert!(Workspace::open(&p, &id).is_err());
+}
+
+#[test]
+fn enrolled_three_upgrades_only_with_backup_and_preserves_queue() {
+    let d = tempdir().unwrap();
+    let p = d.path().join("v3");
+    let backup = d.path().join("kept");
+    let mut state = State::new(&random(), "Workspace", &random(), &random(), &random()).unwrap();
+    let (person, device) = (state.person().to_owned(), state.device().to_owned());
+    state.bind(&person, &device, "Owner", 0).unwrap();
+    tempfile::NamedTempFile::new_in(d.path())
+        .unwrap()
+        .persist_noclobber(&p)
+        .unwrap();
+    let mut c = sql::open(&p, true).unwrap();
+    let anchor = sql::anchor(&p).unwrap();
+    sql::init(&mut c, &state, &anchor, 3, Some(b"embedded")).unwrap();
+    continuity::Floor::new(&p, &anchor, state.workspace(), state.incarnation())
+        .create(1)
+        .unwrap();
+    drop(c);
+    let mut w = Workspace::open(&p, state.workspace()).unwrap();
+    assert!(!w.sync_paged());
+    let issue = create(&w);
+    w.execute("issue.create", &issue, &|| false).unwrap();
+    let queue = w.sync_outbox().unwrap();
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    assert!(Workspace::upgrade(&p, state.workspace(), &backup).is_err());
+    drop(w);
+    Workspace::upgrade(&p, state.workspace(), &backup).unwrap();
+    assert_eq!(
+        sql::inspect(&sql::open(&backup, false).unwrap()).unwrap(),
+        3
+    );
+    let mut w = Workspace::open(&p, state.workspace()).unwrap();
+    assert!(w.sync_paged());
+    assert_eq!(w.sync_record().unwrap(), (1, b"embedded".to_vec()));
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    assert!(w.sync_outbox().unwrap() == queue);
+    let digest = [7; 32];
+    let mut pages = SyncPages {
+        replace: true,
+        inserted: vec![(digest, vec![3; 40])],
+        ..Default::default()
+    };
+    w.sync_ack_pages(1, b"root", &[], &pages).unwrap();
+    let prefix = [queue[0].op().to_owned()];
+    pages.replace = false;
+    pages.removed.push(digest);
+    pages.inserted = vec![([5; 32], vec![5; 40]), ([6; 32], vec![])];
+    // Failure after deleting the previous page and prefix, and inserting
+    // the first new page, must leave every earlier fact intact.
+    assert!(w.sync_ack_pages(2, b"broken", &prefix, &pages).is_err());
+    assert_eq!(w.sync_record().unwrap(), (2, b"root".to_vec()));
+    assert_eq!(w.sync_page(&digest).unwrap(), vec![3; 40]);
+    assert!(w.sync_page(&[5; 32]).is_err());
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    assert!(w.sync_outbox().unwrap() == queue);
+    pages.inserted.pop();
+    assert_eq!(
+        w.sync_ack_pages(1, b"stale", &prefix, &pages)
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    w.sync_ack_pages(2, b"updated", &prefix, &pages).unwrap();
+    assert!(w.sync_page(&digest).is_err());
+    assert_eq!(w.sync_page(&[5; 32]).unwrap(), vec![5; 40]);
+    assert_eq!(w.sync_pending().unwrap(), 0);
+    w.verify().unwrap();
+    w.conn.execute("DELETE FROM sync_pages", []).unwrap();
+    assert_eq!(w.sync_record().unwrap_err().code(), "storage");
+    drop(w);
+    assert!(Workspace::repair(&p, state.workspace()).is_err());
 }

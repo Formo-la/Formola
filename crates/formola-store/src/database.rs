@@ -9,7 +9,8 @@ use std::path::PathBuf;
 const BASE: &str = include_str!("../migrations/001.sql");
 const EXTENSIONS: &str = include_str!("../migrations/002.sql");
 const APPLICATION: i64 = 1179603533;
-pub(crate) const VERSION: i64 = 3;
+pub(crate) const VERSION: i64 = 4;
+const SYNC_PAGES: &str = include_str!("../migrations/004.sql");
 const PAGES: &str = include_str!("../migrations/003.sql");
 pub(super) const MAX_STATE: usize = 256 * 1024 * 1024;
 
@@ -184,8 +185,11 @@ fn schema(conn: &Connection, v: i64) -> Result<()> {
     if v >= 2 {
         conn.execute_batch(EXTENSIONS)?;
     }
-    if v == VERSION {
+    if v >= 3 {
         conn.execute_batch(PAGES)?;
+    }
+    if v >= 4 {
+        conn.execute_batch(SYNC_PAGES)?;
     }
     Ok(())
 }
@@ -205,6 +209,10 @@ const SCHEMAS: [[u8; 32]; VERSION as usize] = [
     [
         203, 88, 203, 88, 66, 241, 51, 88, 195, 171, 193, 202, 82, 98, 137, 152, 162, 236, 100,
         102, 240, 66, 136, 24, 50, 26, 251, 178, 30, 192, 156, 141,
+    ],
+    [
+        134, 106, 238, 174, 206, 177, 235, 201, 186, 183, 66, 187, 225, 190, 211, 185, 16, 202,
+        148, 122, 250, 11, 58, 72, 218, 56, 199, 243, 46, 50, 169, 73,
     ],
 ];
 
@@ -247,7 +255,10 @@ pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {
     if version == 1 {
         tx.execute_batch(EXTENSIONS)?;
     }
-    tx.execute_batch(PAGES)?;
+    if version < 3 {
+        tx.execute_batch(PAGES)?;
+    }
+    tx.execute_batch(SYNC_PAGES)?;
     tx.execute("UPDATE metadata SET objects=? WHERE id=1", [shape(&tx)?])?;
     inspect(&tx)?;
     rebuild(&tx)?;
@@ -269,7 +280,7 @@ pub(crate) fn init(
     write(&tx, s, true)?;
     if let Some(blob) = sealed {
         tx.execute("INSERT INTO sync_record VALUES(1,1,?)", [blob])?;
-        if version == VERSION {
+        if version >= 3 {
             clean(&tx)?
         }
     }
@@ -285,6 +296,7 @@ pub(crate) fn commit(tx: rusqlite::Transaction<'_>) -> Result<()> {
 }
 
 pub(crate) struct Identity {
+    pub(crate) layout: i64,
     pub(crate) workspace: String,
     pub(crate) incarnation: String,
     pub(crate) person: String,
@@ -301,7 +313,8 @@ impl Identity {
         location: Vec<u8>,
         path: &Path,
     ) -> Result<Self> {
-        if inspect(db)? != VERSION {
+        let layout = inspect(db)?;
+        if layout < 3 {
             return Err(Error::incompatible());
         }
         let (workspace, incarnation, person, device, stored): (
@@ -322,6 +335,7 @@ impl Identity {
         let floor = continuity::Floor::new(path, &location, &workspace, &incarnation);
         Ok(Self {
             floor,
+            layout,
             workspace,
             incarnation,
             person,
@@ -351,7 +365,7 @@ impl Identity {
                     self.person,
                     self.device,
                     self.anchor,
-                    VERSION,
+                    self.layout,
                     self.schema_version,
                     APPLICATION
                 ],
@@ -472,7 +486,7 @@ pub(super) fn index(
 
 pub(crate) fn write(db: &Connection, s: &State, rebuild: bool) -> Result<()> {
     let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let v3 = version == VERSION;
+    let v3 = version >= 3;
     if !rebuild {
         return save(db, s.head(), s.delta()?, |id| Ok(s.indexed_issue(id)?), v3);
     }
@@ -600,7 +614,7 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
     let mut issue_count = 0;
     let mut label_count = 0;
     let version = db.pragma_query_value::<i64, _>(None, "user_version", |r| r.get(0))?;
-    let current = version == VERSION;
+    let current = version >= 3;
     if current {
         consistent(db)?;
     }
@@ -648,6 +662,15 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
     let (workspace, incarnation, person, device, head) = audit.binding();
     if version >= 2 {
         sync::checked_outbox(db, (workspace, person, device), -1, drop)?;
+        if version >= 4
+            && !db
+                .prepare(
+                    "SELECT 1 FROM metadata WHERE id=1 AND pending=(SELECT count(*) FROM outbox)",
+                )?
+                .exists([])?
+        {
+            return Err(Error::storage());
+        }
     }
     if !db.prepare("SELECT 1 FROM metadata WHERE id=1 AND workspace=? AND incarnation=? AND person=? AND device=? AND head=? AND records=? AND bytes=?")?.exists(params![workspace,incarnation,person,device,head,n,bytes])? {return Err(Error::storage())}
     let mismatch:bool=db.query_row("SELECT (SELECT count(*) FROM issues)!=? OR (SELECT count(*) FROM labels)!=? OR (SELECT count(*) FROM totals)!=?",params![issue_count,label_count,counts.len()],|r|r.get(0))?;
