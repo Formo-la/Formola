@@ -2,6 +2,10 @@
 
 Scope covers the nonvisual Swift package and trusted CLI under [ARC-03 and ARC-04](../genesis/architecture.md), [API-01 through API-06](../genesis/contract.md), [DATA-08](../genesis/storage.md) and [UX-09](../genesis/design.md). The starting revision was `22c7b4dca5f06ec33927ee6e51dad22b2f7350b9`. The first host exercise used a sibling debug build with the draft and synthetic cleanup changes. Its `apps/cli/src` tree was `de3ac8241864982165e858b2f2d5a2fbb83389bb`. The [integration guide](../../apps/mac/README.md) describes ownership and recovery.
 
+For the subsequent native worker, private kit, draft reconciliation
+and archive tests, use the [native closure record](native-closure.md).
+The checks below describe the earlier host baseline.
+
 ## Reproduce
 
 Run in a checkout containing both the CLI changes and the package. The [driver](../../tests/native.py) creates a disposable data root with one real registration, gets a real handshake for the fault fixtures, and starts Swift tests. No preexisting workspace or account is needed.

@@ -32,7 +32,7 @@ On a broken pipe or uncertain receipt, retain the original operation and capabil
 
 1. Read `session.draft(issue:)`. For first input provide a nil generation and the observed issue revision. For further input use the returned generation and base. Supply the field, exact text, composition state and decimal-millisecond clock through `.input`. An optional editing session UUID bounds typing groups.
 2. Use `commitDraft` with a fresh checkpoint and the actual trigger. Rust decides whether the field is ready. The client dispatches only its newly persisted operation. It returns any older pending operation for review without replay. A successful confirmation can leave newer text unsettled.
-3. After loss, reopen the original identity, reread the checkpoint and reconcile its pending operation. Use `.acknowledge` with the latest generation and confirmed op. Rust verifies the stored receipt and intent. Only an unchanged failure bound to the same update permits `.rejected`. An absent receipt provides no such evidence. Reread on stale generation. Use `.escape` for one field or explicit `.discard` for a draft with no pending write.
+3. After loss, reopen the original identity and call `reconcileDraft(issue:)`. It checks the exact pending operation in Rust. If still pending after explicit review, `retryDraft(issue:generation:operation:)` only resubmits that generation and operation. Use `.acknowledge` with the latest generation and confirmed op. Rust verifies the stored receipt and intent. Only an unchanged failure bound to the same update permits `.rejected`. An absent receipt provides no such evidence. Reread on stale generation. Use `.escape` for one field or explicit `.discard` for a draft with no pending write.
 
 ## Review local text and Undo proposals
 
@@ -42,8 +42,16 @@ For each selected issue keep the confirmed original operation and reserve a fres
 
 ## Manage private files and preferences
 
-Use `verifyStore` to check a registration. For an explicitly selected, canonical local file use `saveCopy` and `openCopy` with `.portable` or `.backup`. Both formats are sensitive plaintext. Rust refuses overwrite and opens a separate workspace with new identity. Treat a lost setup acknowledgment as uncertain. Check the registry and selected destination before repeating an action. For deliberate sample removal resolve pending drafts, obtain the reviewed status, close all its sessions and call `removeSample(reviewed:)` with that exact status. Never refresh a stale confirmation automatically.
+Use `verifyStore` to check a registration. For an explicitly selected, canonical local file use `saveCopy` and `openCopy` with `.portable`, `.archive` or `.backup`. The archive option uses the large-workspace transfer codec. All formats are sensitive plaintext. Rust refuses overwrite and opens a separate workspace with new identity. Treat a lost setup acknowledgment as uncertain. Check the registry and selected destination before repeating an action. For deliberate sample removal resolve pending drafts, obtain the reviewed status, close all its sessions and call `removeSample(reviewed:)` with that exact status. Never refresh a stale confirmation automatically.
 
 Keep a separate, private, canonical per-profile configuration directory with mode 0700 outside the workspace root. Use [DevicePreferences](Sources/FormolaProcess/Preferences.swift) factories `.appearance(in:)`, `.terminal(in:)` and `.general(in:)`. Load a snapshot, edit a typed copy of `values`, then `save(_:replacing:)`. A stale snapshot requires a fresh choice after reload. Reset only the chosen record with `reset(replacing:)`. Omission inherits current defaults. General switches start off and convey no grant. Store no credentials, shortcut registrations, resolved system values, workspace identities or access policy here.
 
 A malformed snapshot falls back to defaults until explicit reset. A newer version disables all writes to that record. If storage fails, keep safe session values, leave issue work available and reload before retrying an uncertain outcome. Refresh on focus or a change signal. The shell owns platform accessibility constraints, shortcut registration and focus preservation. Linux tests cannot qualify any of those interactions.
+
+## Qualify private replica custody
+
+Keep `Session.replicaAvailability` disabled. The [worker, protected kit adapter
+and disposable test](../../docs/qualification/native-closure.md) exercise a
+separate installation boundary. The account, relay, kit and Keychain items
+have separate authority. The general helper and local protocol carry none of
+the replica secrets. No public API accepts a worker path or enables enrollment.

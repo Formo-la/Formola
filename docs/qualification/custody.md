@@ -2,6 +2,11 @@
 
 W8 · SY-04, SY-06 to SY-08, PRIV-01 to PRIV-05, QA-07 · **Partial**. Baseline `22c7b4dca5f06ec33927ee6e51dad22b2f7350b9`. The [replica contract](../genesis/replication.md) requires an independent source of continuity. A matching database and ciphertext alone must never suffice to resume sending.
 
+[Native closure](native-closure.md) supersedes this initial worker status.
+It covers private enrollment, readback, activation, interruption handling
+and recovery with a real Rust worker and synthetic authorities. The
+device-only Keychain and Apple signing gates remain open.
+
 ## Host boundary
 
 The existing [Rust device](../../crates/formola-sync/src/device.rs) creates a fresh key for each durable update. Its anchor contains that key, a nonce, the ciphertext digest and the version. [ChannelProtector](../../crates/formola-sync/src/custody.rs) implements the same protector interface over an unnamed Unix socketpair. All state interpretation, encryption, recovery and membership changes stay in Rust.
@@ -12,16 +17,16 @@ The [macOS store](../../apps/mac/Sources/FormolaProcess/Keychain.swift) selects 
 
 Apple's [Keychain API definitions](https://github.com/apple-oss-distributions/Security/blob/main/keychain/headers/SecItem.h#L1023-L1037), Git blob `be0a7fa1fe9c23f98707c70ecdc6dfabb5cb3d20` inspected December 19, describe Mac Data Protection support for accessibility and access groups without sync. The [device-only policy](https://github.com/apple-oss-distributions/Security/blob/main/keychain/headers/SecItem.h#L588-L592) excludes migration to a different device. Same-device rollback still needs independent testing.
 
-- The internal `DeviceCustody.serve(_:)` boundary accepts only a live session. It resolves an existing binding, revalidates the installation helper and checks the reserved sibling `Contents/Helpers/formola-sync` against the parent team and the parent bundle identifier with suffix `.sync`. It verifies both the file before spawn and the running process before handling any request. The worker receives only the private endpoint on stdin, no arguments, no inherited environment or terminal output. Do not register a listener or multiplex the channel over local/v2.
+- The internal `DeviceCustody.perform(_:port:action:)` boundary accepts only a live session. It derives the installation binding, revalidates the installation helper and checks the reserved sibling `Contents/Helpers/formola-sync` against the parent team and the parent bundle identifier with suffix `.sync`. It verifies both the file before spawn and the running process before handling any request. The [worker](../../crates/formola-sync/src/bin/formola-sync.rs) receives only the private endpoint on stdin, no arguments, no inherited environment or terminal output. Do not register a listener or multiplex the channel over local/v2.
 - In that worker, duplicate the inherited endpoint with `AsFd::as_fd` and `try_clone_to_owned`, convert the owned descriptor to a `UnixStream` and pass `Box::new(ChannelProtector::new(socket)?)` to `Device::resume`. Never use a missing anchor as permission to enroll. Only a fresh, explicitly approved enrollment uses an empty slot.
 - The [parent channel](../../apps/mac/Sources/FormolaProcess/Custody.swift) remembers the observed slot revision across reads. An initial add refuses duplicates. Each replacement matches the prior UUID revision and installs a new one in the same Keychain update. Local retirement through `DeviceCustody.retire(_:)` replaces the secret with a non-secret marker under the same condition. Complete group removal separately.
-- An absent or malformed binding never authorizes creation. Reservation uses a fresh UUID and add-only storage. A collision or interrupted setup cannot silently reassign a slot. Retirement keeps the binding pointed at the tombstone. No enrollment route calls reservation. No worker ships or launches from the current product. Packaging, signing, the worker startup contract and enrollment remain gated.
+- An absent binding permits only explicit fresh enrollment after new-kit readback. A malformed binding never authorizes creation. Reservation uses a fresh UUID and add-only storage. A collision or interrupted setup cannot silently reassign a slot. Retirement keeps the binding pointed at the tombstone. The private host exercises reservation with synthetic media. The public API keeps enrollment disabled pending packaging, signing and independent review.
 
 ## Failure handling
 
 A version byte (1), operation or response byte and two-byte big-endian body length precede at most 1,024 bytes. Read (1) has no body. Replace (2) requires a prior read and a nonempty body. Replies encode success (0), absence on read only (1), locked (2), retired (3), stale (4) or unavailable (5). Only a successful read returns bytes. Neither slot names nor key material enter command arguments, logs, settings, environment or local/v2.
 
-The worker bounds each transfer to five seconds and closes on any failed exchange. The parent waits for the next command while idle and bounds frame I/O once it starts. A Keychain operation can itself outlast the deadline. A lost replacement reply means an unknown outcome. Reopen under the writer lease and compare the current anchor with the stored version and ciphertext. On mismatch, stop and re-pair. Rust restores the previous anchor only after a definite SQLite rejection. A crash between stores may cost availability.
+The worker bounds each transfer to five seconds and closes on any failed exchange. The parent bounds frame I/O once it starts and limits idle time for each [private invocation](native-closure.md). A Keychain operation can itself outlast the deadline. A lost replacement reply means an unknown outcome. Reopen under the writer lease and compare the current anchor with the stored version and ciphertext. On mismatch, stop and re-pair. Rust restores the previous anchor only after a definite SQLite rejection. A crash between stores may cost availability.
 
 ## Evidence and remaining gates
 
