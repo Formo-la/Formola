@@ -32,6 +32,7 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - `python3 tools/check.py` and `python3 tools/audit.py` pass. Fonts are fetched by `tools/fonts.py` from the SUR-04 pin and verified by size and SHA-256, because the audit admits no binary files.
 
 - macOS 15.8.3 arm64 runner (`macos-15-arm64` image 20261215.0602), Xcode 16.4, Swift 6.1.2, helper from `cargo build --locked -p formola-cli`. [Run 50445500493](https://github.com/Formo-la/Formola/actions/runs/50445500493) on `interface/mac-shell`: 11 model journeys and 6 interface tests passed. The interface tests host the real views over the real helper in windows, save pictures and drive the list by keyboard: Down, Down, Space selects, P opens Priority, 1 sets Urgent through the engine, Escape clears. The issue window saves a title after the two-second pause. The release build is 5,033,832 bytes and contains no development helper path.
+- [Run 50446398429](https://github.com/Formo-la/Formola/actions/runs/50446398429): 12 model journeys and 6 interface tests passed on macOS, adding Trash recovery dates, +1 on comments and issue tabs reopening after a restart. Settings renders in the canvas style.
 - The repository's Systems workflow passed on the same branch head, including the macOS lane, which runs every Swift test through `tests/native.py`.
 - Pictures from each run were reviewed against the canvas. Fixed after review: menus opened over the toolbar, Delete counted comments as issues, the issue title bar was too tall. Native grouped forms drew light in offscreen pictures, so Settings now uses the canvas sections around native controls.
 
@@ -79,6 +80,6 @@ Each item below stays visible and unavailable in the interface, with its reason.
 
 ## Remaining
 
-- Interface: conflict review with `issue.alternatives` and `issue.resolve`, plan editing with `plan.move`, comment edit, delete and +1, Trash recovery dates from the list rows, Properties drawer, Quick capture shortcut, window restoration and Open in new window.
+- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet), plan editing with `plan.move`, comment edit and delete, the Properties drawer, the Quick capture shortcut and Open in new window.
 - Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
 - Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.

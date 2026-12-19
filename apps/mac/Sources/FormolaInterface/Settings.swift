@@ -96,7 +96,7 @@ struct AppearancePane: View {
                     Text("Formola").tag(Appearance.Face.standard)
                     Text("System").tag(Appearance.Face.system)
                 }
-                LabeledContent("Theme") { Text("Dark") }
+                Text("Formola uses the dark appearance on this version.").foregroundStyle(Palette.ink3)
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
             }
