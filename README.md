@@ -4,7 +4,7 @@ Issues that stay small until you select one.
 
 [Genesis 3.0.0](docs/genesis/README.md) specifies a local-first issue tracker for people who build software. For the non-visual implementation, start with the [current systems handoff](docs/qualification/handoff.md). Build with `cargo build --locked --release -p formola-cli` and [create an offline issue](apps/cli/README.md). The [qualification record](docs/qualification/README.md) covers tested local paths and the hold on production interface implementation. Distribution and hosted access remain closed.
 
-For continuing systems work, use the [engineering checkpoint and recovery steps](docs/qualification/resume.md).
+For continuing systems work, use the [final simplification tracker and recovery steps](docs/qualification/resume.md).
 
 ## Read the decisions
 
