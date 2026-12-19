@@ -1,0 +1,682 @@
+{
+  "cargo": "1.100.1 (3acc79c0c 2026-11-05)",
+  "cc": "Debian GCC 14.2.0-19",
+  "check_baseline": {
+    "artifacts": 76,
+    "baseline": "5000037b096b03ca8a44a9360123a2ec36c1a193",
+    "case": "fresh check",
+    "child_cpu_seconds": 153.729,
+    "jobs": 2,
+    "rebuilt": 76,
+    "repeated_targets": [
+      [
+        "block_buffer",
+        2
+      ],
+      [
+        "cfg_if",
+        2
+      ],
+      [
+        "cpufeatures",
+        2
+      ],
+      [
+        "crypto_common",
+        2
+      ],
+      [
+        "digest",
+        2
+      ],
+      [
+        "hybrid_array",
+        2
+      ],
+      [
+        "sha2",
+        2
+      ],
+      [
+        "typenum",
+        2
+      ]
+    ],
+    "seconds": 111.641,
+    "units": [
+      [
+        "cpufeatures",
+        "build-script",
+        0.4,
+        0.43
+      ],
+      [
+        "proc-macro2",
+        "build-script",
+        0.4,
+        0.55
+      ],
+      [
+        "cpufeatures",
+        "build-script (run)",
+        0.84,
+        0.04
+      ],
+      [
+        "libc",
+        "build-script",
+        0.88,
+        0.69
+      ],
+      [
+        "proc-macro2",
+        "build-script (run)",
+        0.96,
+        0.37
+      ],
+      [
+        "quote",
+        "build-script",
+        1.32,
+        0.58
+      ],
+      [
+        "libc",
+        "build-script (run)",
+        1.58,
+        0.03
+      ],
+      [
+        "unicode-ident",
+        "compile",
+        1.6,
+        0.18
+      ],
+      [
+        "typenum",
+        "compile",
+        1.79,
+        2.29
+      ],
+      [
+        "quote",
+        "build-script (run)",
+        1.9,
+        0.05
+      ],
+      [
+        "proc-macro2",
+        "compile",
+        1.95,
+        1.75
+      ],
+      [
+        "libc",
+        "check",
+        3.71,
+        2.97
+      ],
+      [
+        "hybrid-array",
+        "compile",
+        4.07,
+        0.92
+      ],
+      [
+        "typenum",
+        "check",
+        5.02,
+        2.38
+      ],
+      [
+        "serde_core",
+        "build-script",
+        6.68,
+        0.62
+      ],
+      [
+        "serde_core",
+        "build-script (run)",
+        7.33,
+        0.07
+      ],
+      [
+        "quote",
+        "compile",
+        7.39,
+        0.81
+      ],
+      [
+        "hybrid-array",
+        "check",
+        7.4,
+        2.63
+      ],
+      [
+        "find-msvc-tools",
+        "compile",
+        8.2,
+        0.56
+      ],
+      [
+        "zmij",
+        "build-script",
+        8.76,
+        0.77
+      ],
+      [
+        "shlex",
+        "compile",
+        9.55,
+        0.48
+      ],
+      [
+        "cc",
+        "compile",
+        10.03,
+        8.22
+      ],
+      [
+        "zmij",
+        "build-script (run)",
+        10.05,
+        0.05
+      ],
+      [
+        "syn",
+        "compile",
+        10.11,
+        11.61
+      ],
+      [
+        "serde_core",
+        "check",
+        18.25,
+        8.73
+      ],
+      [
+        "crypto-common",
+        "compile",
+        21.72,
+        4.31
+      ],
+      [
+        "block-buffer",
+        "compile",
+        26.05,
+        0.45
+      ],
+      [
+        "getrandom",
+        "build-script",
+        26.5,
+        0.83
+      ],
+      [
+        "cfg-if",
+        "check",
+        26.98,
+        0.11
+      ],
+      [
+        "serde",
+        "build-script",
+        27.09,
+        0.92
+      ],
+      [
+        "pkg-config",
+        "compile",
+        27.34,
+        1.86
+      ],
+      [
+        "vcpkg",
+        "compile",
+        28.01,
+        1.67
+      ],
+      [
+        "serde_json",
+        "build-script",
+        29.21,
+        0.69
+      ],
+      [
+        "libsqlite3-sys",
+        "build-script",
+        29.68,
+        0.64
+      ],
+      [
+        "serde_json",
+        "build-script (run)",
+        29.9,
+        0.02
+      ],
+      [
+        "serde",
+        "build-script (run)",
+        29.93,
+        0.06
+      ],
+      [
+        "getrandom",
+        "build-script (run)",
+        29.98,
+        0.01
+      ],
+      [
+        "digest",
+        "compile",
+        30.0,
+        0.31
+      ],
+      [
+        "serde_derive",
+        "compile",
+        30.31,
+        11.37
+      ],
+      [
+        "zmij",
+        "check",
+        30.33,
+        0.73
+      ],
+      [
+        "block-buffer",
+        "check",
+        31.06,
+        0.33
+      ],
+      [
+        "crypto-common",
+        "check",
+        31.39,
+        2.23
+      ],
+      [
+        "cpufeatures",
+        "compile",
+        33.62,
+        0.25
+      ],
+      [
+        "memchr",
+        "check",
+        33.87,
+        2.04
+      ],
+      [
+        "cfg-if",
+        "compile",
+        35.91,
+        0.09
+      ],
+      [
+        "bitflags",
+        "check",
+        35.99,
+        0.42
+      ],
+      [
+        "rustix",
+        "build-script",
+        36.41,
+        1.3
+      ],
+      [
+        "foldhash",
+        "check",
+        37.71,
+        0.2
+      ],
+      [
+        "itoa",
+        "check",
+        37.91,
+        0.37
+      ],
+      [
+        "serde_json",
+        "check",
+        38.28,
+        3.58
+      ],
+      [
+        "serde",
+        "check",
+        41.68,
+        1.75
+      ],
+      [
+        "hashbrown",
+        "check",
+        41.87,
+        1.35
+      ],
+      [
+        "rustix",
+        "build-script (run)",
+        43.22,
+        0.17
+      ],
+      [
+        "sha2",
+        "compile",
+        43.4,
+        2.4
+      ],
+      [
+        "digest",
+        "check",
+        43.43,
+        0.23
+      ],
+      [
+        "libsqlite3-sys",
+        "build-script (run)",
+        43.67,
+        47.79
+      ],
+      [
+        "getrandom",
+        "check",
+        45.8,
+        0.4
+      ],
+      [
+        "cpufeatures",
+        "check",
+        46.2,
+        0.31
+      ],
+      [
+        "powerfmt",
+        "check",
+        46.52,
+        0.39
+      ],
+      [
+        "deranged",
+        "check",
+        46.92,
+        8.85
+      ],
+      [
+        "time-core",
+        "check",
+        55.77,
+        0.55
+      ],
+      [
+        "num-conv",
+        "check",
+        56.32,
+        0.38
+      ],
+      [
+        "linux-raw-sys",
+        "check",
+        56.7,
+        3.32
+      ],
+      [
+        "rustix",
+        "check",
+        60.02,
+        19.24
+      ],
+      [
+        "time",
+        "check",
+        79.27,
+        3.74
+      ],
+      [
+        "sha2",
+        "check",
+        83.03,
+        2.73
+      ],
+      [
+        "uuid",
+        "check",
+        85.76,
+        1.64
+      ],
+      [
+        "formola-protocol",
+        "build-script",
+        87.41,
+        2.08
+      ],
+      [
+        "hashlink",
+        "check",
+        89.49,
+        1.31
+      ],
+      [
+        "errno",
+        "check",
+        90.81,
+        0.32
+      ],
+      [
+        "hex",
+        "check",
+        91.16,
+        1.0
+      ],
+      [
+        "libsqlite3-sys",
+        "check",
+        91.46,
+        0.94
+      ],
+      [
+        "fallible-iterator",
+        "check",
+        92.16,
+        1.83
+      ],
+      [
+        "fastrand",
+        "check",
+        92.4,
+        1.06
+      ],
+      [
+        "signal-hook",
+        "build-script",
+        93.47,
+        0.59
+      ],
+      [
+        "fallible-streaming-iterator",
+        "check",
+        94.0,
+        0.32
+      ],
+      [
+        "smallvec",
+        "check",
+        94.07,
+        0.88
+      ],
+      [
+        "once_cell",
+        "check",
+        94.32,
+        0.96
+      ],
+      [
+        "rusqlite",
+        "check",
+        94.97,
+        4.63
+      ],
+      [
+        "tempfile",
+        "check",
+        95.28,
+        1.01
+      ],
+      [
+        "signal-hook",
+        "build-script (run)",
+        96.3,
+        0.05
+      ],
+      [
+        "formola-core",
+        "check",
+        96.43,
+        10.17
+      ],
+      [
+        "signal-hook-registry",
+        "check",
+        99.61,
+        0.4
+      ],
+      [
+        "formola-protocol",
+        "build-script (run)",
+        100.03,
+        0.03
+      ],
+      [
+        "formola-protocol",
+        "check",
+        100.06,
+        0.55
+      ],
+      [
+        "signal-hook",
+        "check",
+        100.61,
+        0.96
+      ],
+      [
+        "base64",
+        "check",
+        101.58,
+        1.09
+      ],
+      [
+        "formola-store",
+        "check",
+        106.59,
+        3.71
+      ],
+      [
+        "formola-cli",
+        "check",
+        110.31,
+        1.19
+      ]
+    ]
+  },
+  "check_candidates": [],
+  "combined_debug0_functional": {
+    "artifacts": 69,
+    "child_cpu_seconds": 175.034,
+    "package": "formola-cli and formola-store",
+    "rebuilt": 43,
+    "repeated_targets": [],
+    "seconds": 846.084,
+    "source": "integration worktree changing during build, reused target, includes lock wait",
+    "targets": [
+      "formola",
+      "independent"
+    ]
+  },
+  "config_sha256": "30af72b13b3f27e4ad8ae0bd3a909343cdda928394b5b5d077620027bab912fc",
+  "format": 1,
+  "host": "Linux x86_64 6.18.64, shared four-CPU quota, 16 GiB",
+  "interrupted_standalone_release": {
+    "child_cpu_seconds": 346.336,
+    "result": "interrupted before packaging to return CPU to integration",
+    "seconds": 1234.582
+  },
+  "lock_sha256": "5379689b04164209f0dc9e2c031c6e6076291d3ef16d8d77791218f4102e8c9e",
+  "profiles": "Cargo defaults except functional combined build only",
+  "rustc": "1.100.1 (20ddd0171 2026-11-25)",
+  "sqlite_dev_object": [
+    {
+      "bytes": 5978240,
+      "cc": "cc",
+      "cpu": 24.08,
+      "elapsed": 32.295,
+      "omit": false,
+      "sections": [
+        1581010,
+        33310,
+        958
+      ]
+    },
+    {
+      "bytes": 4330304,
+      "cc": "cc",
+      "cpu": 22.46,
+      "elapsed": 31.761,
+      "omit": true,
+      "sections": [
+        1169671,
+        23824,
+        958
+      ]
+    },
+    {
+      "bytes": 4330304,
+      "cc": "cc",
+      "cpu": 23.61,
+      "elapsed": 46.735,
+      "omit": true,
+      "sections": [
+        1169671,
+        23824,
+        958
+      ]
+    },
+    {
+      "bytes": 5978240,
+      "cc": "cc",
+      "cpu": 35.86,
+      "elapsed": 192.27,
+      "omit": false,
+      "sections": [
+        1581010,
+        33310,
+        958
+      ]
+    },
+    {
+      "bytes": 5978240,
+      "cc": "cc",
+      "cpu": 35.31,
+      "elapsed": 288.336,
+      "omit": false,
+      "sections": [
+        1581010,
+        33310,
+        958
+      ]
+    },
+    {
+      "cc": "cc",
+      "interrupted": "Conserve CPU during integration",
+      "omit": true
+    }
+  ],
+  "timer": "monotonic wall clock, child user plus system CPU",
+  "unit_fields": [
+    "package",
+    "phase",
+    "start_s",
+    "elapsed_s"
+  ]
+}
