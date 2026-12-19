@@ -35,7 +35,7 @@ The private checkpoint binds workspace, incarnation, person, device and issue. V
 
 Native storage serializes checkpoint changes under a private lock and synchronizes a temporary file before atomic replacement and directory sync on Unix. A crash before rename may leave a private temporary file. A failed post-rename sync has an uncertain outcome. The [browser adapter](../../apps/web/src/drafts.ts) checks and installs each generation in one strict IndexedDB transaction. Only transaction completion is success. Browser eviction and explicit site-data clearing can remove local recovery.
 
-Up to 64 private entries per workspace incarnation, each at most 512 KiB, are permitted. A command uses the normal 256 KiB frame ceiling. The response view is capped at 255 KiB and 196 KiB while pending to leave room for reconciliation and grouping. Larger input remains with the caller. Space, validation, corruption or contention failures never authorize overwriting another recovery entry.
+Up to 64 active private checkpoints per workspace incarnation, each at most 512 KiB, are permitted. The separate metadata index per edited issue does not consume an active slot. A command uses the normal 256 KiB frame ceiling. The response view is capped at 255 KiB and 196 KiB while pending to leave room for reconciliation and grouping. Larger input remains with the caller. Space, validation, corruption or contention failures never authorize overwriting another recovery entry.
 
 ## Evidence
 

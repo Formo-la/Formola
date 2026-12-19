@@ -175,6 +175,25 @@ fn scoped_draft_survives_reopen_and_unknown_ack_with_newer_text() {
     assert_eq!(shown.as_array().unwrap().len(), 3);
     assert_eq!(shown[0]["group"]["before"], "Later");
     assert_eq!(shown[1]["group"]["before"], "Original");
+    history["selected"] = pending["op"].clone();
+    let selected = db.edit_draft(&history).unwrap();
+    assert!(selected["history"]["items"][0]["group"]["after"].is_null());
+    assert_eq!(selected["history"]["items"][1]["group"]["after"], "Later");
+
+    let row = db
+        .query("issue.get", &json!({"issue":read["issue"]}), &|| false)
+        .unwrap();
+    let preview = db
+        .query(
+            "issue.deletePreview",
+            &json!({"issue":read["issue"],"action":"delete"}),
+            &|| false,
+        )
+        .unwrap();
+    db.execute("issue.delete",&json!({"issue":read["issue"],"incarnation":read["incarnation"],"op":id(),
+        "expected":row["revision"],"observed":row["observed"],"viewSequence":preview["viewSequence"],
+        "scopeDigest":preview["scopeDigest"]}),&||false).unwrap();
+    assert_eq!(db.edit_draft(&history).unwrap_err().code(), "absent");
 }
 
 #[test]
