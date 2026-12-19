@@ -1,0 +1,521 @@
+import AppKit
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+
+struct IssueTargetKey: FocusedValueKey { typealias Value = String }
+
+extension FocusedValues {
+    /// The issue whose window is key, so menu commands act on it.
+    var issueTarget: String? {
+        get { self[IssueTargetKey.self] }
+        set { self[IssueTargetKey.self] = newValue }
+    }
+}
+
+/// The document window: one issue at a time, with open issues as tabs along the bottom.
+struct IssueWindow: View {
+    let app: AppModel
+    let ui: ListUI
+    @Environment(\.look) private var look
+    @AppStorage("properties") private var properties = false
+
+    var body: some View {
+        Group {
+            if let workspace = app.workspace, let document = workspace.documents.first(where: { $0.id == workspace.activeDocument }) {
+                VStack(spacing: 0) {
+                    titleBar(document, workspace)
+                    DocumentView(document: document, workspace: workspace, properties: $properties)
+                        .id(document.id)
+                        .overlay(alignment: .bottom) { toast(workspace) }
+                    TabBar(workspace: workspace, active: document)
+                }
+                .inspector(isPresented: $properties) {
+                    if let detail = document.detail {
+                        PropertiesView(detail: detail, workspace: workspace).inspectorColumnWidth(min: 220, ideal: 250, max: 320)
+                    }
+                }
+                .navigationTitle(document.key)
+                .focusedSceneValue(\.issueTarget, document.id)
+                .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
+                    ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
+                }
+                .onDisappear {
+                    Task { for document in workspace.documents { _ = await document.finish() } }
+                }
+            } else {
+                Quiet(text: "Open an issue from the list. Select it and press Return.")
+            }
+        }
+        .frame(minWidth: 520, idealWidth: 720, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+        .ignoresSafeArea(edges: .top)
+        .background(Palette.floor)
+    }
+
+    @ViewBuilder private func toast(_ workspace: WorkspaceModel) -> some View {
+        if let toast = workspace.toast {
+            ToastView(toast: toast, workspace: workspace, open: { workspace.open($0) })
+                .frame(maxWidth: 420)
+                .padding(.bottom, 12)
+                .id(toast.id)
+        }
+    }
+
+    private func titleBar(_ document: IssueDocument, _ workspace: WorkspaceModel) -> some View {
+        ZStack {
+            HStack(spacing: 6) {
+                FMark(size: 13, color: Palette.ink3)
+                Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink2)
+            }
+            .accessibilityElement(children: .combine)
+            HStack(spacing: 8) {
+                Spacer()
+                if let row = document.detail?.row {
+                    Button { ui.sheet = .share(row) } label: {
+                        Label("Share", systemImage: "square.and.arrow.up").font(look.ui(12, .medium))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.ink2)
+                    .help("Share  ⌘L")
+                }
+                Button { properties.toggle() } label: {
+                    Label("Properties", systemImage: "sidebar.right").font(look.ui(12, .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(properties ? Palette.ink : Palette.ink2)
+                .help("Properties")
+            }
+            .padding(.trailing, 12)
+        }
+        .frame(height: 30)
+        .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
+    }
+}
+
+struct DocumentView: View {
+    @Bindable var document: IssueDocument
+    let workspace: WorkspaceModel
+    @Binding var properties: Bool
+    @Environment(\.look) private var look
+    @Environment(\.openWindow) private var openWindow
+    @State private var subIssue = ""
+    @State private var addingSubIssue = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let failure = document.failure {
+                    Text(failure).font(look.ui(13)).foregroundStyle(Palette.signal)
+                    Button("Try again") { Task { await document.load() } }.buttonStyle(Secondary())
+                }
+                if let detail = document.detail {
+                    FormulaLine(detail: detail, workspace: workspace, properties: $properties)
+                    NativeText(text: $document.title, font: look.nsFont(24, .semibold), placeholder: "Issue title",
+                               singleLine: true, label: "Title", editable: workspace.canWrite,
+                               onEdit: { document.edit(.title, composing: $0) },
+                               onCommit: { trigger in Task { await document.commit(.title, trigger) } },
+                               onEscape: { Task { await document.escape(.title) } })
+                    recovery(detail)
+                    NativeText(text: $document.body, font: look.nsFont(15), color: NSColor(Palette.ink2),
+                               placeholder: "Add a description", label: "Description", editable: workspace.canWrite,
+                               onEdit: { document.edit(.body, composing: $0) },
+                               onCommit: { trigger in Task { await document.commit(.body, trigger) } },
+                               onEscape: { Task { await document.escape(.body) } })
+                    plan
+                    if let pull = detail.pullRequest { pullRequest(pull) }
+                    discussion
+                }
+            }
+            .frame(maxWidth: 640, alignment: .leading)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 22)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    /// Stale, failed or uncertain saves keep the text and offer the next step.
+    @ViewBuilder private func recovery(_ detail: IssueDetail) -> some View {
+        switch document.saveState {
+        case .stale:
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Words.stale).font(look.ui(12.5, .medium)).foregroundStyle(Palette.progress)
+                if document.staleFields.contains(.title) {
+                    Text("Latest title: \(detail.title)").font(look.ui(12.5)).foregroundStyle(Palette.ink2)
+                }
+                if document.staleFields.contains(.body) {
+                    Text("Latest description: \(detail.body.isEmpty ? "empty" : detail.body)")
+                        .font(look.ui(12.5)).foregroundStyle(Palette.ink2).lineLimit(4)
+                }
+                Text("Your text is kept until you choose.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                HStack {
+                    Button("Keep my text") { Task { await document.keepDraft() } }.buttonStyle(Secondary())
+                    Button("Use latest") { Task { await document.useLatest() } }.buttonStyle(Secondary())
+                }
+            }
+            .padding(12).slab(Palette.panel, radius: 10)
+        case .uncertain:
+            HStack {
+                Text(document.retryable ? "The change wasn't saved. Your text is kept." : Words.lostReply)
+                    .font(look.ui(12.5)).foregroundStyle(Palette.progress)
+                Spacer()
+                if document.retryable {
+                    Button("Send again") { Task { await document.sendAgain() } }.buttonStyle(Secondary())
+                } else {
+                    Button("Check again") { Task { await document.checkAgain() } }.buttonStyle(Secondary())
+                }
+            }
+            .padding(12).slab(Palette.panel, radius: 10)
+        case .failed(let message):
+            Text(message).font(look.ui(12.5)).foregroundStyle(Palette.signal)
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private var plan: some View {
+        if !document.plan.isEmpty || workspace.canWrite {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("PLAN").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                    Spacer()
+                    if let progress = document.progressText { Text(progress).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
+                }
+                .padding(.bottom, 4)
+                ForEach(Array(document.plan.enumerated()), id: \.element.id) { index, item in
+                    planRow(item, index: index)
+                }
+                if addingSubIssue {
+                    HStack(spacing: 9) {
+                        StatusMark(status: .todo)
+                        TextField("", text: $subIssue, prompt: Text("Sub-issue title").foregroundStyle(Palette.ink3))
+                            .textFieldStyle(.plain).font(look.ui(13.5))
+                            .onSubmit { Task { if await document.addSubIssue(title: subIssue) { subIssue = "" } } }
+                            .onExitCommand { addingSubIssue = false; subIssue = "" }
+                            .accessibilityLabel("New sub-issue title")
+                    }
+                    .frame(height: 30)
+                } else if workspace.canWrite {
+                    Button { addingSubIssue = true } label: {
+                        Label("Add sub-issue", systemImage: "plus").font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(height: 28)
+                }
+            }
+        }
+    }
+
+    private func planRow(_ item: IssueRow, index: Int) -> some View {
+        Button { workspace.open(item.issue) } label: {
+            HStack(spacing: 9) {
+                StatusMark(status: item.state)
+                Text(item.title).font(look.ui(13.5))
+                    .foregroundStyle(item.state == .done ? Palette.ink3 : Palette.ink)
+                    .strikethrough(item.state == .done, color: Palette.ink3)
+                    .lineLimit(1)
+                Spacer()
+                Text(item.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
+            }
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Open") { workspace.open(item.issue) }
+            Button("Open in New Window") { openWindow(id: WindowID.single, value: item.issue) }
+            Divider()
+            Button("Move Up") { Task { await document.move(item, by: -1) } }.disabled(index == 0 || !workspace.canWrite)
+            Button("Move Down") { Task { await document.move(item, by: 1) } }
+                .disabled(index == document.plan.count - 1 || !workspace.canWrite)
+            Divider()
+            Button("Remove from Plan") { Task { await document.removeFromPlan(item) } }.disabled(!workspace.canWrite)
+        }
+        .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))")
+        .accessibilityAction(named: "Move up") { Task { await document.move(item, by: -1) } }
+        .accessibilityAction(named: "Move down") { Task { await document.move(item, by: 1) } }
+        .accessibilityAction(named: "Remove from plan") { Task { await document.removeFromPlan(item) } }
+    }
+
+    private func pullRequest(_ pull: PullRequest) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.pull").foregroundStyle(Palette.ink2)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pull request #\(pull.number)").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                Text(pull.simulated == true ? "\(pull.state.capitalized) · sample data, not on GitHub" : pull.state.capitalized)
+                    .font(look.ui(12)).foregroundStyle(Palette.ink3)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .slab(Palette.panel, radius: 11)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var discussion: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("DISCUSSION").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+            if document.discussionPartial {
+                Text("Showing the most recent part of a long discussion.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            }
+            ForEach(document.discussion) { entry in
+                switch entry {
+                case .comment(let comment):
+                    CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
+                                react: workspace.canWrite ? { Task { await document.react(comment) } } : nil,
+                                editable: workspace.canWrite && document.mine(comment),
+                                save: { body in await document.edit(comment, body: body) },
+                                delete: { Task { await document.delete(comment) } })
+                case .event(let event): EventLine(event: event, actor: workspace.person(event.actor))
+                }
+            }
+            composer
+        }
+    }
+
+    private var composer: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            NativeText(text: $document.reply, font: look.nsFont(13.5), placeholder: "Reply…", label: "Reply",
+                       editable: workspace.canWrite, onCommandReturn: { Task { await document.send() } })
+                .frame(minHeight: 36, alignment: .topLeading)
+            HStack {
+                Spacer()
+                Button { Task { await document.send() } } label: {
+                    HStack(spacing: 6) { Text("Send"); KeyCap(text: "⌘↵") }
+                }
+                .buttonStyle(Primary())
+                .disabled(document.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || document.sending)
+            }
+        }
+        .padding(12)
+        .slab(Palette.panel, radius: 12)
+    }
+}
+
+/// `ƒ COR-128 · in progress · urgent · MC · Dec 18`. Each value opens its choices.
+struct FormulaLine: View {
+    let detail: IssueDetail
+    let workspace: WorkspaceModel
+    @Binding var properties: Bool
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { properties.toggle() } label: { FMark(size: 13, color: Palette.ink3) }
+                .buttonStyle(.plain)
+                .help("Properties")
+                .accessibilityLabel("Properties")
+            token(detail.key, color: Palette.ink3) {
+                Button("Copy key") { copy(detail.key) }
+                Button("Copy link") { copy(workspace.link(detail.row)) }
+            }
+            dot
+            token(Words.status(detail.status).lowercased(), color: Palette.status(detail.state)) {
+                ForEach(IssueStatus.allCases, id: \.self) { status in
+                    Button(Words.status(status.rawValue)) { Task { await workspace.setStatus(status, for: [detail.issue]) } }
+                }
+            }
+            if detail.level != Priority.none {
+                dot
+                token(Words.priority(detail.priority).lowercased(), color: detail.level == .urgent ? Palette.signal : Palette.ink2) { priorities }
+            }
+            dot
+            token(workspace.person(detail.assignee)?.initials ?? "unassigned", color: Palette.ink2,
+                  label: workspace.person(detail.assignee).map { "Assigned to \($0.name)" } ?? "Unassigned") {
+                if let me = workspace.me { Button("Assign to me") { Task { await workspace.assign(me, for: [detail.issue]) } } }
+                ForEach(workspace.people.filter { !$0.me }) { person in
+                    Button(person.name) { Task { await workspace.assign(person, for: [detail.issue]) } }
+                }
+                Button("Unassigned") { Task { await workspace.assign(nil, for: [detail.issue]) } }
+            }
+            if let due = detail.due {
+                dot
+                token(Words.shortDate(due), color: Words.dueHint(due) == "Late" ? Palette.signal : Palette.ink2) {
+                    Button("Remove due date") { Task { await workspace.setDue(nil, for: [detail.issue]) } }
+                }
+            }
+            ForEach(detail.labels, id: \.self) { label in
+                dot
+                Text("#\(label)").font(look.mono(12)).foregroundStyle(Palette.ink2)
+            }
+            if detail.level == Priority.none {
+                dot
+                token("+ priority", color: Palette.ink3) { priorities }
+            }
+        }
+        .lineLimit(1)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Properties")
+    }
+
+    @ViewBuilder private var priorities: some View {
+        ForEach(Priority.allCases, id: \.self) { priority in
+            Button(Words.priority(priority.rawValue)) { Task { await workspace.setPriority(priority, for: [detail.issue]) } }
+        }
+    }
+
+    private var dot: some View { Text("·").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true) }
+
+    private func token<Items: View>(_ text: String, color: Color, label: String? = nil,
+                                    @ViewBuilder items: () -> Items) -> some View {
+        Menu { items() } label: { Text(text).font(look.mono(12)).foregroundStyle(color) }
+            .accessibilityLabel(label ?? text)
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(!workspace.canWrite)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+}
+
+struct CommentCard: View {
+    let comment: Comment
+    let author: Person?
+    var mine: String?
+    var react: (() -> Void)?
+    var editable = false
+    var save: (String) async -> Bool = { _ in false }
+    var delete: () -> Void = {}
+    @Environment(\.look) private var look
+    @State private var editing: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Avatar(person: author, size: 20)
+                Text(author?.name ?? "Someone").font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
+                if comment.source != "person" { Text(comment.source).font(look.ui(12)).foregroundStyle(Palette.agent) }
+                Spacer()
+            }
+            if let text = editing {
+                NativeText(text: Binding(get: { text }, set: { editing = $0 }), font: look.nsFont(13.5),
+                           label: "Edit comment", onEscape: { editing = nil },
+                           onCommandReturn: { Task { if await save(text) { editing = nil } } })
+                HStack {
+                    Spacer()
+                    Button("Cancel") { editing = nil }.buttonStyle(Secondary())
+                    Button("Save") { Task { if await save(text) { editing = nil } } }.buttonStyle(Primary())
+                }
+            } else {
+                Text(comment.body ?? "").font(look.ui(13.5)).foregroundStyle(Palette.ink2).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if react != nil || !comment.plusOne.isEmpty {
+                let added = mine.map(comment.plusOne.contains) ?? false
+                Button { react?() } label: {
+                    Text(comment.plusOne.isEmpty ? "+1" : "+1 \(comment.plusOne.count)")
+                        .font(look.ui(11.5, .medium))
+                        .foregroundStyle(added ? Palette.ink : Palette.ink3)
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background(Capsule().fill(added ? Palette.raised : .clear))
+                        .overlay(Capsule().strokeBorder(Palette.line3, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(react == nil)
+                .accessibilityLabel(added ? "Remove your +1" : "+1")
+                .accessibilityValue("\(comment.plusOne.count)")
+            }
+        }
+        .padding(12)
+        .slab(Palette.panel, radius: 12)
+        .contextMenu {
+            if editable {
+                Button("Edit Comment") { editing = comment.body ?? "" }
+                Button("Delete Comment", role: .destructive, action: delete)
+            }
+            Button("Copy Text") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(comment.body ?? "", forType: .string)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Edit comment") { if editable { editing = comment.body ?? "" } }
+    }
+}
+
+struct EventLine: View {
+    let event: HistoryEvent
+    let actor: Person?
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
+            Text("\(actor?.name ?? "Someone") \(Self.describe(event.changed))")
+                .font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    /// History records which fields changed, not their values or times.
+    static func describe(_ changed: [String]) -> String {
+        let fields = Set(changed)
+        if fields.contains("title"), fields.contains("life"), fields.count >= 5 { return "created the issue" }
+        if fields == ["life"] { return "updated it" }
+        let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
+                                       "body": "the description", "assignee": "the assignee", "due": "the due date",
+                                       "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
+        let words = changed.compactMap { names[$0] }
+        guard !words.isEmpty else { return "changed the issue" }
+        return "changed " + ListFormatter.localizedString(byJoining: words)
+    }
+}
+
+struct TabBar: View {
+    let workspace: WorkspaceModel
+    let active: IssueDocument
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(workspace.documents) { document in tab(document) }
+                }
+                .padding(.horizontal, 10)
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Circle().fill(active.saveState == .saved ? Palette.ink3 : Palette.progress).frame(width: 6, height: 6)
+                Text(active.saveState != .saved ? active.saveState.words : workspace.savedOnce ? Words.savedHere : "On this Mac")
+            }
+            .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+            .padding(.trailing, 14)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
+        }
+        .frame(height: 40)
+        .overlay(alignment: .top) { Palette.line.frame(height: 1) }
+    }
+
+    private func tab(_ document: IssueDocument) -> some View {
+        let selected = document.id == active.id
+        return HStack(spacing: 2) {
+            Button { workspace.activeDocument = document.id } label: {
+                HStack(spacing: 7) {
+                    StatusMark(status: document.detail?.state, size: 12)
+                    Text(document.detail == nil ? "Opening" : document.key).font(look.mono(11.5)).foregroundStyle(Palette.ink2)
+                    Text(document.detail?.title ?? "").font(look.ui(12)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
+                        .lineLimit(1).frame(maxWidth: 140, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(document.key), \(document.detail?.title ?? "")")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            Button { Task { await workspace.close(document.id) } } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink3)
+                    .frame(width: 16, height: 16).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close \(document.detail == nil ? "issue" : document.key)")
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 28)
+        .background { if selected { Color.clear.slab(Palette.raised, radius: 8) } }
+    }
+}

@@ -1,0 +1,116 @@
+# Native interface continuation
+
+This is the continuation record for the native macOS interface. The [project tracker](resume.md) links here. Keep it current at verified milestones and before any pause.
+
+## Mandate
+
+On 19 December 2026 the owner, who also owns the approved design, assigned the production native macOS interface. The assignment, in summary:
+
+- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 5.0.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
+- Qualify the renderer against the design and platform requirements before committing to the shell. Preserve typography, density, interaction patterns, motion and customization. Feel native.
+- Build complete working journeys on real engine-backed workspaces through the native helper and [the single integration contract](handoff.md). Never implement database access, domain rules, permissions, history, filtering semantics, conflict resolution, persistence or synchronization in the interface. No mock data or simulated success. Keep unsupported capabilities disabled and record missing systems support here for the systems owner.
+- Keep the interface responsive, keyboard-friendly and accessible. Follow the writing and AI/UX rules. Optional functions stay discoverable without crowding the default view. No god files, arbitrary size limits, speculative layers, unneeded dependencies or reinvented libraries. First-party TypeScript uses Effect.
+- Run it, inspect it visually, exercise interactions, verify persistence by reopening, test failure states, keyboard navigation, recovery and design parity. Keep CI fast. Commit and push verified work to the private repository without rewriting history.
+- Excluded: deployment, public release, signed distribution, live integrations, real user data and any change to the underlying architecture to compensate for missing systems work. The remaining qualification gates stay open.
+
+## Governance and base
+
+- Bible 5.0.0 at `564905ad50e8e2f30082acab28e4683526551183`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
+- Base `6583183fe66a1cadaff2516ae2ecc32b5628ea25`. Applicable IDs: CORE-01 to CORE-05, UI-01 to UI-10, AI-01 to AI-03, AG-01 to AG-05, SE-08 to SE-10, PRIV-01, QA-01 to QA-07, ARC-01, ARC-03, ARC-06, UX-01 to UX-09.
+- Contract: [local v2](../../contracts/local/v2) through [FormolaProcess](../../apps/mac/README.md), one serial session per workspace off the main thread.
+
+## Ownership
+
+- Interface owner and integration owner for this assignment: the implementing session. One writer. No other leases.
+- Owned paths: `apps/mac/` except `Sources/FormolaProcess` behavior, `tests/native.py` for the new Swift environment, `.github/workflows/` for the Mac evidence job, this file, the tracker entry, decision 36 and the Keys appendix in `docs/genesis/design.md`.
+- Not owned: Rust crates, contracts, CLI behavior, web, services. Report gaps below.
+
+## Verified
+
+- Linux x86_64, Swift 6.1.2, helper from `cargo build --locked -p formola-cli` at the branch head. `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter ModelTests` ran 9 journeys against the real helper with 0 failures: first run, sample and reopen, segments as engine queries, tools with Undo and restart persistence, stale rejection, create, delete and restore, a draft surviving a restart then saving, Escape, a comment and journal reconciliation of a committed and a lost write.
+- The first real runs found interface defects, now fixed: overlapping refreshes dropped the newer list; a recovered draft marked unchanged fields as unsaved; a pause commit sent before the engine's two-second rule was declined yet shown as saved. A field is now saved only when the re-read record holds the submitted text.
+- `python3 tools/check.py` and `python3 tools/audit.py` pass. Fonts are fetched by `tools/fonts.py` from the SUR-04 pin and verified by size and SHA-256, because the audit admits no binary files.
+
+- macOS 15.8.3 arm64 runner (`macos-15-arm64` image 20261215.0602), Xcode 16.4, Swift 6.1.2, helper from `cargo build --locked -p formola-cli`. [Run 50445500493](https://github.com/Formo-la/Formola/actions/runs/50445500493) on `interface/mac-shell`: 11 model journeys and 6 interface tests passed. The interface tests host the real views over the real helper in windows, save pictures and drive the list by keyboard: Down, Down, Space selects, P opens Priority, 1 sets Urgent through the engine, Escape clears. The issue window saves a title after the two-second pause. The release build is 5,033,832 bytes and contains no development helper path.
+- [Run 50446398429](https://github.com/Formo-la/Formola/actions/runs/50446398429): 12 model journeys and 6 interface tests passed on macOS, adding Trash recovery dates, +1 on comments and issue tabs reopening after a restart. Settings renders in the canvas style.
+- The repository's Systems workflow passed on the same branch head, including the macOS lane, which runs every Swift test through `tests/native.py`.
+- Pictures from each run were reviewed against the canvas. Fixed after review: menus opened over the toolbar, Delete counted comments as issues, the issue title bar was too tall. Native grouped forms drew light in offscreen pictures, so Settings now uses the canvas sections around native controls.
+
+## Independent review of PR 6
+
+A separate reviewer read the committed branch at `d2bc807` against the handoff contract, the adapter, UX and COPY rules and Bible 5.0.0. Each finding was checked against the code and the engine before fixing.
+
+| Finding | Resolution | Evidence |
+| --- | --- | --- |
+| Blocker: after a stale commit, Keep my text and Use latest both failed and later typing was lost | Draft calls now run in order and take the generation and base from every reply. A stale result re-reads the draft so typing is still checkpointed. Keep my text discards and restarts the draft on the latest revision, as the engine requires | `testStaleDraftKeepMyText`, `testStaleDraftUseLatest` |
+| False "changed while you were editing" from an old generation or base | Same serial chain and adoption | Same journeys |
+| No recovery after a lost reply or stopped helper | Refusals before sending are failures and leave no journal entry. Lost replies keep the entry, stop the batch and mark the workspace disconnected. The footer offers Reopen | `testStoppedHelperAndReopen` |
+| A pending draft could never be resent | Check again reconciles like a reopen. After it confirms no receipt, Send again resubmits the same operation through `retryDraft` | Model code path; no fixture loses a draft reply |
+| Send again was offered before any check | It is enabled only after Check again finds no receipt, keeps the entry until the outcome is known and reports it | `testJournalChecksTheOriginalOperation` |
+| ⌘⌫ and ⌘↵ took text-editing keys | Delete forwards ⌘⌫ to a focused text view. ⌘↵ sends only from the reply field | Interface review |
+| The footer always said "Saved on this Mac" | "On this Mac" until a write is confirmed in this session | Interface review |
+| `next` ignored in search, Trash, people, comments and history | Pages are followed up to a bound and the views say when results are partial | Model code path |
+| Outside changes showed late | `observeRegistry` runs before the first snapshot. Open documents refresh when the change feed has more pages | Model code path |
+| Focus lost when a row left the list | Focus moves to the next row, then the previous one, then New issue | Interface review |
+| Letters acted without a selection, and with Shift | They now need a selection and ignore Shift | Keyboard journey |
+| Closing a tab hid a failed commit | The tab stays open and says why | Model code path |
+| Stale panel showed only the title, tab and token accessibility, delete wording | Both versions shown, tabs are buttons, the assignee token reads the full name, Delete states the 30-day window | Interface review |
+
+A probe also found that a deleted comment has no body, which would have emptied the Discussion. Comments now decode without one. `testOwnCommentEditDeleteAndRestore` covers it.
+
+## Development builds
+
+Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
+
+- `tools/mac-development.sh` builds **Formola Development.app** with `-DFORMOLA_DEVELOPMENT` and the release helper, records the helper's SHA-256 in Info.plist, ad-hoc signs it and zips it. `.github/workflows/development.yml` runs it on pull requests as a check and on `main` to publish a 90-day artifact named `Formola-Development-<version>-macos-arm64`, version `0.1.0-dev.<run>`.
+- The development channel keeps data in `Application Support/Formola Development`, shows "Development build" in the list and its version and commit in Settings, and refuses a helper whose digest differs. CI opens the sample through the packaged helper and checks that a swapped helper is refused.
+- It is not a release: no tag, no GitHub release, no signing identity, no notarization, no Sparkle or update channel. The production channel is unchanged and still needs the W11 team constant, signed helper, custody review, accessibility evidence and release qualification. Production builds cannot compile the development or debug helper paths.
+
+## Gate R for the Mac
+
+Provisional selection, recorded under [the comparison](../genesis/research/comparison.md). R stays open for distribution.
+
+| Item | Record |
+| --- | --- |
+| Choice and range | SwiftUI scenes and views with AppKit text views, menus, sheets and windows. macOS 14 and later. |
+| Builds and rights | Apple SDK only. No third-party Swift packages. Inter, Geist Mono and Instrument Serif under OFL 1.1, fetched by `tools/fonts.py` from the SUR-04 pin and verified by SHA-256, notices beside them. |
+| UX-08 mappings | Title and description use `NSTextView`: spelling, text services, undo and marked text, with composition reported to the draft. Menu bar commands carry the decision 36 keys. Rows have native context menus. Real choices use native sheets. Printable keys act only in the focused list. A 2 pt focus outline is separate from the selection ring. Rows, tools and menus have spoken names and toasts are announced. |
+| UX-09 | Density, Reduce motion and Typeface persist on this Mac through `DevicePreferences` and reset together. A system motion reduction wins. Dark is the only scheme, so no chooser. |
+| Contract trace | One `Session` per workspace on a serial queue. Each action is a negotiated v2 method or a trusted device call. No domain rule, query semantics or persistence in Swift. |
+| Measured, runner, in process | Cold open with sample 49 ms, first layout 25 ms, warm reopen 17 ms, priority write and refresh 6 ms. Shared runner, debug helper, not display latency. |
+| Owed before R can close | Rune RN1 matched pair on a Mac. VoiceOver and Full Keyboard Access with a person. Japanese and Arabic input on hardware. Input to paint latency, idle redraws and wakeups under PERF-03. Signed bundle cold launch. Independent human observation of the Core journey. |
+
+## Decisions
+
+- Gate R for Mac: SwiftUI and AppKit, the provisional baseline. No task failure of the baseline was found, so Rune was not trialled. The owner authorized shell work with the remaining R evidence owed.
+- The canvas keys and the More slot replace the old appendix (decision 36).
+- The engine's synthetic sample still uses the earlier Core titles. The canvas shows a neutral shop project. The interface shows whatever the engine returns.
+
+## Interrupted or uncertain
+
+None.
+
+## Missing systems support
+
+Each item below stays visible and unavailable in the interface, with its reason. Owner: systems.
+
+| Interface need | Observed gap | Interface state |
+| --- | --- | --- |
+| Start work creates a branch, Connect GitHub | `github.*` methods are reserved, not advertised by the local helper | Start work sets In progress and assigns you; branch creation is explained as unavailable |
+| Agent | `session.*` methods are reserved, not advertised | Agent opens a sheet that says it isn't available. Nothing is sent |
+| Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
+| Sync, join, add a device | Replica availability stays disabled | First run and Settings explain sync isn't available |
+| Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
+| Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
+| Duplicate | No operation defines what a copy carries | Disabled in More |
+| Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |
+| Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
+| One canonical path rule | The helper requires `realpath` paths. `DevicePreferences` compares with Foundation's `resolvingSymlinksInPath`, which drops `/private` on macOS. A preference folder under `/private/var` is refused | Production folders in Application Support are unaffected. Tests use a folder under home |
+| Signed helper | Release builds need the distribution team constant (W11) | A release build says it can't verify its helper and opens no data. Debug builds accept `FORMOLA_DEVELOPMENT_HELPER` only |
+
+## Remaining
+
+- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet) and the Quick capture shortcut.
+- Added 19 December: plan editing (add a sub-issue, move up and down, remove from the plan) through `issue.create` and `plan.move`, editing, deleting and restoring your own comments, the Properties inspector, Open in New Window. The engine refuses edits to someone else's comment, and the interface offers them only on your own.
+- Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
+- Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.

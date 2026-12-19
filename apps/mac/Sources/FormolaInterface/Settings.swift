@@ -1,0 +1,277 @@
+import AppKit
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Settings offers only what works on this Mac in this build. Powers stay visible and
+/// off, with the reason, so they remain discoverable.
+struct SettingsView: View {
+    let app: AppModel
+
+    var body: some View {
+        TabView {
+            AppearancePane(appearance: app.appearance).tabItem { Label("General", systemImage: "gearshape") }
+            WorkspacePane(app: app).tabItem { Label("Workspace", systemImage: "square.stack") }
+            PowersPane(app: app).tabItem { Label("Powers", systemImage: "bolt") }
+            AccountPane(app: app).tabItem { Label("Account", systemImage: "person.crop.circle") }
+        }
+        .frame(width: 480)
+        .padding(.vertical, 8)
+    }
+}
+
+/// A settings page in the canvas style: quiet headings over flat panels.
+private struct Pane<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) { content() }
+                .padding(20)
+        }
+        .frame(minHeight: 320)
+        .background(Palette.floor)
+    }
+}
+
+private struct Section<Content: View>: View {
+    @Environment(\.look) private var look
+    let title: String
+    var footer: String?
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .slab(Palette.panel, radius: 12)
+            if let footer { Text(footer).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
+        }
+        .font(look.ui(13))
+        .foregroundStyle(Palette.ink)
+    }
+}
+
+private struct Unavailable: View {
+    @Environment(\.look) private var look
+    let title: String
+    let reason: String
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(look.ui(13)).foregroundStyle(Palette.ink)
+                Text(reason).font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text("Off").font(look.ui(12)).foregroundStyle(Palette.ink3)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct AppearancePane: View {
+    let appearance: AppearanceModel
+    @Environment(\.build) private var build
+
+    var body: some View {
+        Pane {
+            Section("Appearance") {
+                Picker("Density", selection: Binding(get: { appearance.values.density ?? .standard },
+                                                     set: { value in appearance.update { $0.density = value } })) {
+                    Text("Default").tag(Appearance.Density.standard)
+                    Text("Compact").tag(Appearance.Density.compact)
+                }
+                Toggle("Reduce motion", isOn: Binding(get: { appearance.values.motion == .reduce },
+                                                      set: { on in appearance.update { $0.motion = on ? .reduce : .system } }))
+                Picker("Typeface", selection: Binding(get: { appearance.values.face ?? .standard },
+                                                      set: { value in appearance.update { $0.face = value } })) {
+                    Text("Formola").tag(Appearance.Face.standard)
+                    Text("System").tag(Appearance.Face.system)
+                }
+                Text("Formola uses the dark appearance on this version.").foregroundStyle(Palette.ink3)
+                if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
+                Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
+            }
+            Section("This build") {
+                Text(build.label)
+                if build.isDevelopment {
+                    Text("Unsigned and not notarized. Development builds keep their data in their own folder, separate from a release.")
+                        .foregroundStyle(Palette.ink3)
+                }
+            }
+            Section("Quick capture") {
+                Unavailable(title: "Quick capture", reason: "A shortcut that opens capture from any app isn't available in this build yet.")
+            }
+        }
+    }
+}
+
+struct WorkspacePane: View {
+    let app: AppModel
+    @State private var name = ""
+    @State private var message: String?
+
+    var body: some View {
+        Pane {
+            if let workspace = app.workspace {
+                Section("Workspace") {
+                    LabeledContent("Name") {
+                        TextField("", text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
+                            .onSubmit { Task { await workspace.rename(name) } }
+                    }
+                        .disabled(workspace.settings?.owner != true)
+                    LabeledContent("Issue keys") { Text("\(workspace.prefix)-1, \(workspace.prefix)-2, …") }
+                    LabeledContent("Saved") { Text(Words.savedHere) }
+                    Toggle("Cycles", isOn: Binding(get: { workspace.settings?.cycles.enabled == true },
+                                                   set: { on in Task { await workspace.setCycles(on) } }))
+                        .disabled(workspace.settings?.owner != true)
+                }
+                Section("Your data") {
+                    Button("Export a copy…") { export() }.buttonStyle(Secondary())
+                    Text("The copy is plain text. Anyone with the file can read your issues.").foregroundStyle(Palette.ink2)
+                    if let message { Text(message).foregroundStyle(Palette.ink2) }
+                }
+                .onAppear { name = workspace.settings?.name ?? workspace.name }
+            } else {
+                Text("Open a workspace to see its settings.").foregroundStyle(Palette.ink3)
+            }
+        }
+    }
+
+    private func export() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(app.workspace?.name ?? "Workspace").formola"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { message = await app.export(to: url) }
+    }
+}
+
+struct PowersPane: View {
+    let app: AppModel
+
+    var body: some View {
+        Pane {
+            Section("Powers", footer: "Powers are optional. Turning one off never changes your issues.") {
+                Unavailable(title: "GitHub", reason: "Link pull requests to issues. Connecting GitHub isn't available in this build yet.")
+                Unavailable(title: "Agents", reason: "Send an agent to an issue. Agents aren't available in this build yet.")
+            }
+        }
+    }
+}
+
+struct AccountPane: View {
+    let app: AppModel
+
+    var body: some View {
+        Pane {
+            if let workspace = app.workspace {
+                Section("People in \(workspace.name)") {
+                    ForEach(workspace.people) { person in
+                        HStack(spacing: 10) {
+                            Avatar(person: person, size: 22)
+                            Text(person.name)
+                            if person.me { Text("You").foregroundStyle(Palette.ink3) }
+                        }
+                    }
+                    Unavailable(title: "Add a person", reason: "Inviting people needs sync, which isn't available in this build yet.")
+                }
+                Section("Sync") {
+                    Unavailable(title: "Sync", reason: "Issues are saved on this Mac. Sync between devices isn't available in this build yet.")
+                }
+            }
+        }
+    }
+}
+
+/// Deleted issues, restorable until they are purged.
+struct TrashWindow: View {
+    let app: AppModel
+    @Environment(\.look) private var look
+    @State private var rows: [IssueRow] = []
+    @State private var problem: String?
+    @State private var loading = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Trash").font(look.ui(15, .semibold)).foregroundStyle(Palette.ink)
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                .accessibilityAddTraits(.isHeader)
+            if let problem { Text(problem).foregroundStyle(Palette.signal).padding(.horizontal, 18) }
+            if !loading, rows.isEmpty, problem == nil {
+                Quiet(text: "Trash is empty.")
+            } else {
+                ScrollView {
+                    VStack(spacing: 1) {
+                        ForEach(rows) { row in
+                            HStack(spacing: 9) {
+                                StatusMark(status: row.state)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 7) {
+                                        Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
+                                        Text(row.title).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    }
+                                    Text(Self.recovery(row.recovery)).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                                }
+                                Spacer()
+                                Button("Restore") { Task { await restore(row) } }.buttonStyle(Secondary())
+                                    .disabled(app.workspace?.canWrite != true || row.recovery?.restorable == false)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: 44)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                }
+            }
+            if app.workspace?.trashPartial == true {
+                Text("Showing the most recent 1,000 deleted issues.").font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                    .padding(.horizontal, 14)
+            }
+            Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
+                .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
+        }
+        .frame(minWidth: 380, minHeight: 320)
+        .background(Palette.floor)
+        .task(id: app.workspace?.viewSequence) { await load() }
+    }
+
+    /// The earliest purge time is a lower bound, so it is never stated as a deadline.
+    static func recovery(_ recovery: Recovery?) -> String {
+        guard let recovery else { return "" }
+        var parts: [String] = []
+        if let deleted = recovery.deleted { parts.append("Deleted \(deleted.formatted(.dateTime.month(.abbreviated).day()))") }
+        if !recovery.restorable { parts.append("Needs review before it can be restored") }
+        else if recovery.retentionPending || recovery.eligible == nil { parts.append("How long it's kept is not known yet") }
+        else if let eligible = recovery.eligible {
+            parts.append("Kept at least until \(eligible.formatted(.dateTime.month(.abbreviated).day()))")
+        }
+        return parts.joined(separator: ". ")
+    }
+
+    private func load() async {
+        guard let workspace = app.workspace else { return }
+        do {
+            rows = try await workspace.trash()
+            problem = nil
+        } catch {
+            problem = Words.failure(error)
+        }
+        loading = false
+    }
+
+    private func restore(_ row: IssueRow) async {
+        guard let workspace = app.workspace else { return }
+        if await workspace.restore(row) { await load() }
+    }
+}

@@ -1,0 +1,222 @@
+import Foundation
+import Observation
+import FormolaProcess
+
+/// Opens Formola: the last workspace when there is one, otherwise the first-run choice.
+@MainActor @Observable
+public final class AppModel {
+    public enum Phase: Equatable {
+        case starting
+        case firstRun
+        case opening(String)
+        case open
+        case failed(String)
+    }
+
+    public private(set) var phase: Phase = .starting
+    public private(set) var registrations: [Registration] = []
+    public private(set) var unavailable: [String] = []
+    public private(set) var workspace: WorkspaceModel?
+    public private(set) var busy = false
+    public private(set) var notice: String?
+    public let appearance: AppearanceModel
+
+    private let installation: UncheckedBox<Installation>?
+    private let profile: URL
+    private let refusal: String?
+    private let queue = DispatchQueue(label: "la.formo.registry")
+
+    /// `profile` is a private per-person directory outside the workspace root.
+    public init(installation: Installation, profile: URL) {
+        self.installation = UncheckedBox(installation)
+        self.profile = profile
+        refusal = nil
+        appearance = AppearanceModel(directory: profile)
+    }
+
+    /// The helper couldn't be verified. Formola opens no workspace and says why.
+    public init(refused error: Error, profile: URL) {
+        installation = nil
+        self.profile = profile
+        refusal = Words.failure(error)
+        appearance = AppearanceModel(directory: profile)
+    }
+
+    /// Runs a blocking registry command off the main thread.
+    private func registry<T: Sendable>(_ body: @escaping @Sendable (Installation) throws -> T) async throws -> T {
+        guard let installation = self.installation else { throw ProcessFailure.untrusted }
+        return try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try body(installation.value) }) }
+        }
+    }
+
+    public func start() async {
+        appearance.load()
+        if let refusal { return phase = .failed(refusal) }
+        do {
+            let page = try await registry { try $0.list(limit: 100) }
+            absorb(page)
+            if let selected = page.selected, let registration = registrations.first(where: { $0.workspace == selected }) {
+                await open(registration)
+            } else {
+                phase = .firstRun
+            }
+        } catch {
+            phase = .failed(Words.failure(error))
+        }
+    }
+
+    private func absorb(_ page: RegistryPage) {
+        registrations = page.items.compactMap { if case let .ready(entry) = $0 { entry } else { nil } }
+        unavailable = page.items.compactMap { if case let .unavailable(id, _) = $0 { id } else { nil } }
+    }
+
+    public func refreshRegistry() async {
+        if let page = try? await registry({ try $0.list(limit: 100) }) { absorb(page) }
+    }
+
+    /// Creates a local workspace. No account, repository or team is needed.
+    public func create(name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return notice = "Enter a name for the workspace." }
+        await register { try $0.create(name: trimmed) }
+    }
+
+    /// A separate workspace with sample issues, created only on this explicit choice.
+    public func openSample() async {
+        await register { try $0.syntheticSample() }
+    }
+
+    private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async {
+        busy = true
+        defer { busy = false }
+        do {
+            let registration = try await registry(body)
+            await refreshRegistry()
+            await open(registration)
+        } catch {
+            notice = Words.failure(error)
+        }
+    }
+
+    /// Selects and opens a workspace, closing the previous session first.
+    public func open(_ registration: Registration) async {
+        phase = .opening(registration.name)
+        notice = nil
+        if let current = workspace {
+            for document in current.documents { await document.finish() }
+            current.stop()
+            workspace = nil
+        }
+        do {
+            let id = registration.workspace
+            _ = try await registry { try $0.select(workspace: id) }
+            guard let installation else { throw ProcessFailure.untrusted }
+            let engine = try await Engine.open(installation, workspace: id, incarnation: registration.incarnation)
+            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile)
+            workspace = model
+            phase = .open
+            await model.start()
+        } catch {
+            phase = registrations.isEmpty ? .firstRun : .failed(Words.failure(error))
+            notice = Words.failure(error)
+        }
+    }
+
+    /// Leaves the current workspace open on disk and shows the first-run choices.
+    public func closeToFirstRun() async {
+        if let current = workspace {
+            for document in current.documents { await document.finish() }
+            current.stop()
+            workspace = nil
+        }
+        notice = nil
+        phase = .firstRun
+    }
+
+    /// Reopens after the helper stopped. Pending writes are checked against the
+    /// original operation, never resent automatically.
+    public func reopen() async {
+        guard let id = workspace?.engine.workspace ?? registrations.first?.workspace,
+              let registration = registrations.first(where: { $0.workspace == id }) else { return await start() }
+        await open(registration)
+    }
+
+    /// Saves a plaintext portable copy to a new file the person chose. Rust refuses to
+    /// overwrite. A lost reply means checking the destination before trying again.
+    public func export(to destination: URL) async -> String {
+        guard let id = workspace?.engine.workspace else { return "Open a workspace first." }
+        do {
+            try await registry { try $0.saveCopy(.portable, workspace: id, to: destination) }
+            return "Exported to \(destination.lastPathComponent). It's plain text, so keep it private."
+        } catch ProcessFailure.unknown {
+            return "Formola couldn't confirm the export. Check \(destination.lastPathComponent) before trying again."
+        } catch {
+            return Words.failure(error)
+        }
+    }
+
+    /// Commits every open draft before the app quits.
+    public func finish() async {
+        guard let workspace else { return }
+        for document in workspace.documents { await document.finish() }
+        workspace.stop()
+    }
+}
+
+/// Device appearance under UX-09. Choices stay on this Mac; reset restores defaults.
+@MainActor @Observable
+public final class AppearanceModel {
+    public private(set) var values = Appearance()
+    public private(set) var problem: String?
+    private var snapshot: DevicePreferences<Appearance>.Snapshot?
+    private let store: DevicePreferences<Appearance>
+
+    init(directory: URL) {
+        store = .appearance(in: directory)
+    }
+
+    public var compact: Bool { values.density == .compact }
+    public var reduceMotion: Bool { values.motion == .reduce }
+    public var systemFace: Bool { values.face == .system }
+
+    func load() {
+        do {
+            let snapshot = try store.load()
+            self.snapshot = snapshot
+            values = snapshot.values
+            switch snapshot.state {
+            case .current: problem = nil
+            case .malformed: problem = "Appearance settings couldn't be read. Reset them to choose again."
+            case .incompatible: problem = "These appearance settings need a newer version of Formola."
+            }
+        } catch {
+            problem = "Appearance changed for this session only."
+        }
+    }
+
+    public func update(_ change: (inout Appearance) -> Void) {
+        var next = values
+        change(&next)
+        values = next
+        guard let snapshot else { return problem = "Appearance changed for this session only." }
+        do {
+            self.snapshot = try store.save(next, replacing: snapshot)
+            problem = nil
+        } catch {
+            problem = "Appearance changed for this session only."
+        }
+    }
+
+    public func reset() {
+        guard let snapshot else { return }
+        do {
+            let fresh = try store.reset(replacing: snapshot)
+            self.snapshot = fresh
+            values = fresh.values
+            problem = nil
+        } catch {
+            problem = "Formola couldn't reset appearance. Your current choices still apply."
+        }
+    }
+}

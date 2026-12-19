@@ -1,0 +1,673 @@
+import Foundation
+import Observation
+import FormolaProcess
+
+/// The list window's state for one open workspace. Queries, counts, permissions and
+/// every change come from the engine; this type keeps the person's view of them.
+@MainActor @Observable
+public final class WorkspaceModel {
+    public enum Segment: String, CaseIterable, Sendable {
+        case all, mine, urgent
+        public var title: String {
+            switch self {
+            case .all: "All"
+            case .mine: "Mine"
+            case .urgent: "Urgent"
+            }
+        }
+    }
+
+    public enum Phase: Equatable { case opening, ready, failed(String) }
+
+    public struct Group: Identifiable {
+        public let status: IssueStatus?
+        public let count: Int
+        public let rows: [IssueRow]
+        public var id: String { status?.rawValue ?? "unknown" }
+        public var title: String { status.map { Words.status($0.rawValue) } ?? "Unknown status" }
+    }
+
+    public struct Toast: Identifiable, Equatable {
+        public enum Action: Equatable {
+            case undo([UndoIntent])
+            case restoreComment(issue: String, comment: String, revision: String)
+            case open(String)
+            case check(String)
+        }
+        public let id = newID()
+        public let message: String
+        public let action: Action?
+
+        public var actionTitle: String? {
+            switch action {
+            case .undo, .restoreComment: "Undo"
+            case .open: "Open"
+            case .check: "Check again"
+            case nil: nil
+            }
+        }
+    }
+
+    public let engine: Engine
+    public let name: String
+    public let prefix: String
+    public private(set) var segment: Segment = .all
+    public private(set) var showDone = false
+    public var selection: Set<String> = []
+    public private(set) var rows: [IssueRow] = []
+    public private(set) var counts: Counts?
+    public private(set) var phase: Phase = .opening
+    public private(set) var people: [Person] = []
+    public private(set) var settings: WorkspaceSettings?
+    public private(set) var status: WorkspaceStatus?
+    public private(set) var toast: Toast?
+    public private(set) var pending: [PendingWrite] = []
+    /// Pending writes that Check again found without a receipt. Only these may be resent.
+    public private(set) var absent: Set<String> = []
+    /// The helper stopped. Further work needs Reopen.
+    public private(set) var disconnected = false
+    /// A write was confirmed in this session, so "Saved" is backed by evidence.
+    public private(set) var savedOnce = false
+    public private(set) var trashPartial = false
+    public private(set) var working: Set<String> = []
+    public private(set) var documents: [IssueDocument] = []
+    public private(set) var viewSequence = "0"
+    public var activeDocument: String? { didSet { if activeDocument != oldValue { saveTabs() } } }
+
+    private var next: String?
+    private var cursor: String?
+    private var applied: (query: String, sequence: Int)?
+    private var listening: Task<Void, Never>?
+    private let journal: Journal
+    private let tabs: URL
+
+    init(engine: Engine, registration: Registration, profile: URL) {
+        self.engine = engine
+        name = registration.name
+        prefix = registration.prefix
+        journal = Journal(directory: profile, workspace: registration.workspace)
+        tabs = profile.appendingPathComponent("tabs-\(registration.workspace).json")
+    }
+
+    /// Open issue IDs and the active tab, so they reopen next time. IDs only: no text.
+    private struct Tabs: Codable { let open: [String]; let active: String? }
+
+    private func saveTabs() {
+        let record = Tabs(open: documents.map(\.id), active: activeDocument)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        try? data.write(to: tabs, options: .atomic)
+    }
+
+    /// Reopens the previous tabs. An issue that no longer opens is left out.
+    private func restoreTabs() async {
+        guard let data = try? Data(contentsOf: tabs), let record = try? JSONDecoder().decode(Tabs.self, from: data)
+        else { return }
+        for id in record.open where !documents.contains(where: { $0.id == id }) {
+            let document = IssueDocument(id: id, workspace: self)
+            await document.load()
+            if document.detail != nil { documents.append(document) }
+        }
+        activeDocument = record.active.flatMap { id in documents.contains { $0.id == id } ? id : nil } ?? documents.first?.id
+        saveTabs()
+    }
+
+    // MARK: Reading
+
+    public var groups: [Group] {
+        var result: [Group] = IssueStatus.listOrder.compactMap { status in
+            let members = rows.filter { $0.state == status }
+            let count = counts?.byStatus[status.rawValue] ?? members.count
+            return count > 0 || !members.isEmpty ? Group(status: status, count: count, rows: members) : nil
+        }
+        let unknown = rows.filter { $0.state == nil }
+        if !unknown.isEmpty { result.append(Group(status: nil, count: unknown.count, rows: unknown)) }
+        return result
+    }
+
+    public var visibleRows: [IssueRow] { groups.flatMap(\.rows) }
+    public var openCount: Int? { counts?.open }
+    public var hasMore: Bool { next != nil }
+    public var me: Person? { people.first(where: \.me) }
+    public var canWrite: Bool { engine.canWrite && status?.mode != .readOnly }
+
+    public var selectedRows: [IssueRow] { visibleRows.filter { selection.contains($0.issue) } }
+    public var single: IssueRow? { selectedRows.count == 1 ? selectedRows.first : nil }
+
+    public func person(_ id: String?) -> Person? { id.flatMap { id in people.first { $0.person == id } } }
+
+    public var labels: [String] {
+        Array(Set(rows.flatMap(\.labels))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    /// Starts the projection. The change cursor is taken before the first read so no
+    /// concurrent edit is skipped.
+    public func start() async {
+        pending = journal.load()
+        // Observe before the first snapshot so no outside change is missed.
+        await engine.observe()
+        let people: Paged<Person>? = try? await pages("people.list", [:])
+        self.people = people?.items ?? []
+        settings = try? await engine.call("workspace.settings")
+        await reload()
+        await restoreTabs()
+        listen()
+    }
+
+    public func stop() {
+        listening?.cancel()
+        listening = nil
+        engine.close()
+    }
+
+    private func listen() {
+        let stream = engine.invalidations.stream
+        listening = Task { [weak self] in
+            for await _ in stream {
+                guard let self else { return }
+                await self.catchUp()
+            }
+        }
+    }
+
+    /// Focus, resume or a change signal. A notice proves nothing; the feed decides.
+    public func signal() { engine.invalidations.signal() }
+
+    func catchUp() async {
+        guard let cursor else { return await reload() }
+        do {
+            let changes = try await engine.run { try $0.changes(after: cursor, limit: 50, timeout: 2000) }
+            guard !changes.items.isEmpty || changes.next != nil else { return }
+            let touched = Set(changes.items.compactMap { $0["issue"]?.string })
+            await reload()
+            // With more changes than one page, any open document may be behind.
+            for document in documents where changes.next != nil || touched.contains(document.id) { await document.refresh() }
+        } catch {
+            await reload()
+        }
+    }
+
+    private func parameters() -> [String: Value] {
+        var params: [String: Value] = ["groupBy": .string("status"), "sortBy": .string("latestChange"),
+                                       "showDone": .bool(showDone), "limit": .integer(100)]
+        switch segment {
+        case .all: break
+        case .mine: params["assignee"] = .string("me")
+        case .urgent: params["priority"] = .string("urgent")
+        }
+        return params
+    }
+
+    private var query: String { "\(segment.rawValue)/\(showDone)" }
+
+    public func choose(_ segment: Segment) async {
+        guard segment != self.segment else { return }
+        self.segment = segment
+        await reload()
+    }
+
+    public func setShowDone(_ show: Bool) async {
+        guard show != showDone else { return }
+        showDone = show
+        await reload()
+    }
+
+    /// Applies a snapshot unless the query changed or a newer snapshot already landed.
+    /// Refreshes overlap when a write and the change feed both ask for one.
+    public func reload() async {
+        let ticket = query
+        do {
+            let status: WorkspaceStatus = try await engine.run { try $0.status() }
+            let page: ListPage = try await engine.call("issue.list", parameters())
+            let sequence = Int(page.viewSequence) ?? 0
+            guard ticket == query else { return }
+            if let applied, applied.query == ticket, applied.sequence > sequence { return }
+            applied = (ticket, sequence)
+            self.status = status
+            cursor = status.changeCursor
+            rows = page.items
+            viewSequence = page.viewSequence
+            counts = page.counts
+            next = page.next
+            selection = selection.intersection(rows.map(\.issue))
+            phase = .ready
+        } catch {
+            guard ticket == query else { return }
+            if rows.isEmpty { phase = .failed(Words.failure(error)) } else { show(Words.failure(error)) }
+        }
+    }
+
+    /// Loads the next bounded batch when the list nears its end.
+    public func loadMore() async {
+        guard let next else { return }
+        let ticket = query
+        var params = parameters()
+        params["cursor"] = .string(next)
+        do {
+            let page: ListPage = try await engine.call("issue.list", params)
+            guard ticket == query, next == self.next else { return }
+            rows += page.items.filter { item in !rows.contains { $0.issue == item.issue } }
+            self.next = page.next
+            if let counts = page.counts { self.counts = counts }
+        } catch let failure as Failure where failure.code == "cursor_reset" {
+            await reload()
+        } catch {
+            show(Words.failure(error))
+        }
+    }
+
+    /// Issues whose text matches, open or done, for the command field. A short or empty
+    /// page with `next` is not the end, so pages are followed up to a bound.
+    public func find(_ text: String) async -> [IssueRow] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return Array(visibleRows.prefix(8)) }
+        var params: [String: Value] = ["text": .string(String(trimmed.prefix(240))), "groupBy": .string("none"),
+                                       "sortBy": .string("latestChange"), "showDone": .bool(true), "limit": .integer(20)]
+        var found: [IssueRow] = []
+        for _ in 0..<20 {
+            guard let page: ListPage = try? await engine.call("issue.list", params) else { break }
+            found += page.items
+            guard found.count < 20, let next = page.next else { break }
+            params["cursor"] = .string(next)
+        }
+        return Array(found.prefix(20))
+    }
+
+    /// Follows `next` up to `limit` pages of 100. Never sums or infers an end early.
+    func pages<Item: Decodable & Sendable>(_ method: String, _ params: [String: Value], limit: Int = 10) async throws -> Paged<Item> {
+        var request = params.merging(["limit": .integer(100)]) { current, _ in current }
+        var items: [Item] = []
+        var sequence: String?
+        for _ in 0..<limit {
+            let page: Page<Item> = try await engine.call(method, request)
+            items += page.items
+            sequence = sequence ?? page.viewSequence
+            guard let next = page.next else { return Paged(items: items, partial: false, viewSequence: sequence) }
+            request["cursor"] = .string(next)
+        }
+        return Paged(items: items, partial: true, viewSequence: sequence)
+    }
+
+    // MARK: Changing issues
+
+    public func setStatus(_ status: IssueStatus, for ids: [String]) async {
+        await update(ids, ["status": .string(status.rawValue)]) { "\($0.key) moved to \(Words.status(status.rawValue))" }
+    }
+
+    public func setPriority(_ priority: Priority, for ids: [String]) async {
+        await update(ids, ["priority": .string(priority.rawValue)]) {
+            "Priority of \($0.key) set to \(Words.priority(priority.rawValue))"
+        }
+    }
+
+    public func assign(_ person: Person?, for ids: [String]) async {
+        await update(ids, ["assignee": person.map { .string($0.person) } ?? .null]) { row in
+            person.map { "\(row.key) assigned to \($0.name)" } ?? "\(row.key) unassigned"
+        }
+    }
+
+    public func setDue(_ due: Date?, for ids: [String]) async {
+        let value = due.map { Value.string(Words.iso($0)) } ?? .null
+        await update(ids, ["due": value]) { row in
+            due.map { "\(row.key) due \(Words.shortDate(Words.iso($0)))" } ?? "Due date removed from \(row.key)"
+        }
+    }
+
+    public func toggleLabel(_ label: String, for row: IssueRow) async {
+        let labels = row.labels.contains(label) ? row.labels.filter { $0 != label } : row.labels + [label]
+        await update([row.issue], ["labels": .array(labels.map(Value.string))]) { _ in
+            row.labels.contains(label) ? "Removed \(label) from \(row.key)" : "Added \(label) to \(row.key)"
+        }
+    }
+
+    /// The local part of Start work: In progress and assigned to this person.
+    /// Creating a branch needs the GitHub adapter, which this build doesn't have.
+    public func startWork(_ row: IssueRow) async {
+        guard let me else { return show("Formola doesn't know who you are in this workspace.") }
+        await update([row.issue], ["status": .string(IssueStatus.progress.rawValue), "assignee": .string(me.person)]) {
+            "Started \($0.key). It's in progress and assigned to you."
+        }
+    }
+
+    /// Sends one update per issue. Each needs its own revision check.
+    func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async {
+        guard canWrite else { return show(Words.readOnly) }
+        var known: [String: IssueRow] = [:]
+        for row in documents.compactMap(\.detail?.row) + rows { known[row.issue] = row }
+        let targets = ids.compactMap { known[$0] }
+        var saved: [UndoIntent] = []
+        var messages: [String] = []
+        var problems: [String] = []
+        for row in targets {
+            let op = newID()
+            let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
+                                       "patch": .object(patch)], op: op)
+            switch await send("issue.update", params, op: op, summary: describe(row), issue: row.issue) {
+            case .saved(let receipt):
+                apply(patch, to: row.issue, revision: receipt.revision)
+                saved.append(UndoIntent(issue: row.issue, original: op, op: newID()))
+                messages.append(describe(row))
+            case .failed(let message):
+                problems.append(message)
+                if disconnected { break }
+            case .uncertain:
+                problems.append(Words.lostReply)
+            }
+            // After an uncertain or lost connection, stop: the rest would only fail or race.
+            if disconnected { break }
+        }
+        report(saved: saved, messages: messages, problems: problems, total: targets.count)
+        await reload()
+    }
+
+    public func undo(_ intents: [UndoIntent]) async {
+        guard !intents.isEmpty else { return }
+        do {
+            let proposals = try await engine.run { try $0.prepareUndo(intents) }
+            var undone = 0
+            var problems: [String] = []
+            for proposal in proposals {
+                switch proposal {
+                case let .command(intent, method, params):
+                    switch await send(method, params, op: intent.op, summary: "Undo", issue: intent.issue) {
+                    case .saved: undone += 1
+                    case .failed(let message): problems.append(message)
+                    case .uncertain: problems.append(Words.lostReply)
+                    }
+                case .unavailable:
+                    problems.append("This change can't be undone because the issue changed since.")
+                }
+            }
+            if problems.isEmpty { show(undone == 1 ? "Undone" : "Undid \(undone) changes") }
+            else { show(problems[0]) }
+        } catch {
+            show(Words.failure(error))
+        }
+        await reload()
+    }
+
+    enum Outcome { case saved(WriteReceipt), failed(String), uncertain }
+
+    /// Journals the exact intent, sends it once and keeps it if the reply is lost.
+    func send(_ method: String, _ params: [String: Value], op: String, summary: String,
+              issue: String?) async -> Outcome {
+        guard !disconnected else { return .failed(Words.failure(ProcessFailure.unavailable)) }
+        let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
+                                 summary: summary)
+        do { try journal.add(write) } catch { return .failed("Formola couldn't record the change safely. Nothing changed.") }
+        if let issue { working.insert(issue) }
+        defer { if let issue { working.remove(issue) } }
+        return await dispatch(write)
+    }
+
+    /// Sends a journaled write. The journal entry goes only when the outcome is known.
+    private func dispatch(_ write: PendingWrite) async -> Outcome {
+        do {
+            let receipt: WriteReceipt = try await engine.call(write.method, write.params)
+            journal.remove(write.op)
+            pending = journal.load()
+            savedOnce = true
+            return .saved(receipt)
+        } catch let failure as Failure where failure.outcome == "unchanged" {
+            journal.remove(write.op)
+            pending = journal.load()
+            return .failed(Words.failure(failure))
+        } catch ProcessFailure.unknown {
+            return lost(write)
+        } catch let failure as Failure {
+            _ = failure
+            return lost(write)
+        } catch {
+            // Refused before anything was sent: unavailable, incompatible, invalid or untrusted.
+            journal.remove(write.op)
+            pending = journal.load()
+            if case ProcessFailure.unavailable = error { connectionLost() }
+            return .failed(Words.failure(error))
+        }
+    }
+
+    private func lost(_ write: PendingWrite) -> Outcome {
+        pending = journal.load()
+        connectionLost()
+        toast = Toast(message: Words.lostReply, action: .check(write.op))
+        return .uncertain
+    }
+
+    /// The helper's session ends after a lost reply. Reopen reconnects and checks receipts.
+    func connectionLost() { disconnected = true }
+
+    /// Looks up the original operation. Absent means not saved yet; never resend blindly.
+    public func check(_ op: String) async {
+        guard let write = pending.first(where: { $0.op == op }) else { return }
+        do {
+            let _: WriteReceipt = try await engine.call("operation.get", [
+                "op": .string(op), "incarnation": .string(write.incarnation)])
+            journal.remove(op)
+            absent.remove(op)
+            show("The change was saved: \(write.summary).")
+        } catch let failure as Failure where failure.code == "absent" {
+            absent.insert(op)
+            show("The change wasn't saved: \(write.summary). You can send it again.")
+        } catch {
+            show(Words.failure(error))
+        }
+        pending = journal.load()
+        await reload()
+    }
+
+    /// Sends the identical recorded intent, only after Check again found no receipt.
+    public func retry(_ op: String) async {
+        guard absent.contains(op), let write = pending.first(where: { $0.op == op }) else { return }
+        absent.remove(op)
+        switch await dispatch(write) {
+        case .saved: show("Saved: \(write.summary).")
+        case .failed(let message): show("Not saved: \(write.summary). \(message)")
+        case .uncertain: break
+        }
+        await reload()
+    }
+
+    public func forget(_ op: String) {
+        journal.remove(op)
+        absent.remove(op)
+        pending = journal.load()
+    }
+
+    private func apply(_ patch: [String: Value], to issue: String, revision: String) {
+        guard let index = rows.firstIndex(where: { $0.issue == issue }) else { return }
+        var row = rows[index]
+        for (field, value) in patch {
+            switch field {
+            case "status": row.status = value.string ?? row.status
+            case "priority": row.priority = value.string ?? row.priority
+            case "assignee": row.assignee = value.string
+            case "due": row.due = value.string
+            case "labels": if case let .array(items) = value { row.labels = items.compactMap(\.string) }
+            case "title": row.title = value.string ?? row.title
+            default: break
+            }
+        }
+        row.revision = revision
+        rows[index] = row
+    }
+
+    private func report(saved: [UndoIntent], messages: [String], problems: [String], total: Int) {
+        guard !messages.isEmpty else {
+            // A lost reply already left a Check again toast in place.
+            if let first = problems.first(where: { $0 != Words.lostReply }) { show(first) }
+            return
+        }
+        let message = problems.isEmpty
+            ? (messages.count == 1 ? messages[0] : "Saved \(messages.count) changes.")
+            : "Saved \(messages.count) of \(total) changes. \(problems.count == 1 ? "One needs" : "\(problems.count) need") review."
+        toast = Toast(message: message, action: .undo(saved))
+    }
+
+    public func show(_ message: String) { toast = Toast(message: message, action: nil) }
+    func offer(_ message: String, undo: Toast.Action) { toast = Toast(message: message, action: undo) }
+    public func dismissToast() { toast = nil }
+
+    /// The engine's Markdown for one issue. Nothing touches the clipboard here.
+    public func markdown(_ row: IssueRow) async throws -> CopyPreview {
+        let sequence = viewSequence
+        return try await engine.run { try $0.copyPreview(issue: row.issue, expected: row.revision, viewSequence: sequence) }
+    }
+
+    /// A private link for members of this workspace. It names two IDs and grants nothing.
+    public func link(_ row: IssueRow) -> String { "https://app.formo.la/open#\(engine.workspace)/\(row.issue)" }
+
+    // MARK: Workspace settings
+
+    /// Name and cycles are workspace records; the engine checks the revision.
+    public func updateSettings(_ patch: [String: Value], describe: String) async {
+        guard let settings else { return }
+        let op = newID()
+        let params = engine.write(["expected": .string(settings.revision), "patch": .object(patch)], op: op)
+        switch await send("workspace.update", params, op: op, summary: describe, issue: nil) {
+        case .saved: show(describe)
+        case .failed(let message): show(message)
+        case .uncertain: break
+        }
+        self.settings = try? await engine.call("workspace.settings")
+    }
+
+    public func rename(_ name: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != settings?.name else { return }
+        await updateSettings(["name": .string(trimmed)], describe: "Workspace renamed to \(trimmed)")
+    }
+
+    public func setCycles(_ enabled: Bool) async {
+        guard let cycles = settings?.cycles else { return }
+        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(cycles.length)),
+                                                 "anchor": cycles.anchor.map(Value.string) ?? .null])],
+                             describe: enabled ? "Cycles turned on" : "Cycles turned off")
+    }
+
+    // MARK: Creating and deleting
+
+    public enum Created: Equatable { case visible(String), outside(String), failed(String) }
+
+    public func create(title: String) async -> Created {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failed(Words.blankTitle) }
+        guard canWrite else { return .failed(Words.readOnly) }
+        let issue = newID()
+        let op = newID()
+        let params = engine.write(["issue": .string(issue), "fields": .object(["title": .string(trimmed)])], op: op)
+        switch await send("issue.create", params, op: op, summary: "Create “\(trimmed)”", issue: nil) {
+        case .saved(let receipt):
+            await reload()
+            if rows.contains(where: { $0.issue == issue }) {
+                selection = [issue]
+                return .visible(issue)
+            }
+            toast = Toast(message: "\(receipt.key ?? "Issue") created. \(Words.createdOutside)", action: .open(issue))
+            return .outside(issue)
+        case .failed(let message): return .failed(message)
+        case .uncertain: return .failed(Words.lostReply)
+        }
+    }
+
+    public func previewDelete(_ row: IssueRow) async throws -> DeletePreview {
+        try await engine.call("issue.deletePreview", ["action": .string("delete"), "issue": .string(row.issue),
+                                                       "limit": .integer(100)])
+    }
+
+    public func delete(_ row: IssueRow, preview: DeletePreview) async {
+        let op = newID()
+        let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
+                                   "scopeDigest": .string(preview.scopeDigest),
+                                   "viewSequence": .string(preview.viewSequence)], op: op)
+        switch await send("issue.delete", params, op: op, summary: "Delete \(row.key)", issue: row.issue) {
+        case .saved:
+            selection.remove(row.issue)
+            documents.removeAll { $0.id == row.issue }
+            if activeDocument == row.issue { activeDocument = documents.last?.id }
+            saveTabs()
+            let others = preview.items.filter { $0.kind == "issue" && $0.target != row.issue }.count
+            let more = preview.next == nil ? "" : " or more"
+            let message = others > 0 ? "Moved \(row.key) and \(others)\(more) sub-issue\(others == 1 && more.isEmpty ? "" : "s") to Trash"
+                : "Moved \(row.key) to Trash"
+            toast = Toast(message: message, action: .undo([UndoIntent(issue: row.issue, original: op, op: newID())]))
+        case .failed(let message): show(message)
+        case .uncertain: break
+        }
+        await reload()
+    }
+
+    public func trash() async throws -> [IssueRow] {
+        var params: [String: Value] = ["view": .string("trash"), "groupBy": .string("none"),
+                                       "sortBy": .string("latestChange"), "limit": .integer(100)]
+        var rows: [IssueRow] = []
+        for _ in 0..<10 {
+            let page: ListPage = try await engine.call("issue.list", params)
+            rows += page.items
+            guard let next = page.next else { trashPartial = false; return rows }
+            params["cursor"] = .string(next)
+        }
+        trashPartial = true
+        return rows
+    }
+
+    public func restore(_ row: IssueRow) async -> Bool {
+        do {
+            let preview: DeletePreview = try await engine.call("issue.deletePreview", [
+                "action": .string("restore"), "issue": .string(row.issue), "limit": .integer(100)])
+            let op = newID()
+            let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
+                                       "scopeDigest": .string(preview.scopeDigest),
+                                       "viewSequence": .string(preview.viewSequence)], op: op)
+            switch await send("issue.restore", params, op: op, summary: "Restore \(row.key)", issue: row.issue) {
+            case .saved:
+                show("Restored \(row.key)")
+                await reload()
+                return true
+            case .failed(let message): show(message)
+            case .uncertain: break
+            }
+        } catch {
+            show(Words.failure(error))
+        }
+        return false
+    }
+
+    // MARK: Documents
+
+    /// Opens or reuses the document for an issue. Tabs show them in order.
+    @discardableResult
+    public func open(_ issue: String) -> IssueDocument {
+        if let existing = documents.first(where: { $0.id == issue }) {
+            activeDocument = issue
+            return existing
+        }
+        let document = IssueDocument(id: issue, workspace: self)
+        documents.append(document)
+        activeDocument = issue
+        saveTabs()
+        Task { await document.load() }
+        return document
+    }
+
+    /// The shared document for an issue, for a separate window. It also appears as a tab.
+    public func document(_ issue: String) -> IssueDocument {
+        if let existing = documents.first(where: { $0.id == issue }) { return existing }
+        let document = IssueDocument(id: issue, workspace: self)
+        documents.append(document)
+        if activeDocument == nil { activeDocument = issue }
+        saveTabs()
+        Task { await document.load() }
+        return document
+    }
+
+    /// Commits first. A tab whose work can't be secured stays open and says why.
+    public func close(_ issue: String) async {
+        guard let document = documents.first(where: { $0.id == issue }) else { return }
+        guard await document.finish() else {
+            activeDocument = issue
+            return show("\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
+        }
+        documents.removeAll { $0.id == issue }
+        if activeDocument == issue { activeDocument = documents.last?.id }
+        saveTabs()
+    }
+}

@@ -13,3 +13,6 @@ __pycache__/
 *.profraw
 .local/
 .DS_Store
+
+# Mac interface fonts are fetched and verified by tools/fonts.py
+apps/mac/Sources/FormolaInterface/Fonts/*.ttf

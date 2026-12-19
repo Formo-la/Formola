@@ -1,6 +1,18 @@
 # Connect a native workspace
 
-`FormolaProcess` is a Swift package with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+
+## Run the interface
+
+The `Formola` app target is a SwiftUI and AppKit shell over this package. [The interface record](../../docs/qualification/interface.md) lists what it does, what stays unavailable and why. On a Mac with Xcode 16, run `cargo build --locked -p formola-cli` and `python3 tools/fonts.py`, then `FORMOLA_DEVELOPMENT_HELPER=$PWD/target/debug/formola FORMOLA_DEVELOPMENT_HOME=$HOME/.formola-development swift run --package-path apps/mac Formola`. Both variables exist only in debug builds. A release build requires the signed helper inside its bundle and opens no workspace until distribution supplies the team constant. `FormolaModel` holds the interface state and builds on Linux too. Run its journeys and, on macOS, the interface tests against a real helper with `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'`. Pictures of the real views go to `.local/evidence/mac-ui`.
+
+## Download a development build
+
+Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. Unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
+
+The build is ad-hoc signed and not notarized, so macOS blocks the first launch. Open it once, then choose **Open Anyway** in System Settings, Privacy & Security. Alternatively, `xattr -dr com.apple.quarantine "/Applications/Formola Development.app"` removes the download mark. Do this only for a build you downloaded from this repository, after checking its `SHA256SUMS`.
+
+A development build is not a release. It carries a "Development build" mark, keeps its workspaces in `~/Library/Application Support/Formola Development` and checks its bundled helper against the digest recorded when it was built. It has none of the production signing, custody, accessibility or release qualification. The version reads `0.1.0-dev.<run>`, with the commit in Settings.
 
 ## Open a local session
 

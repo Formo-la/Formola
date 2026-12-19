@@ -61,7 +61,7 @@ Use Set status for all six choices. Dim and strike Done titles while preserving 
 
 An object's tools appear when it is selected, in one fixed place and order, and leave when it is deselected. Select a row by click, tap or Space. Open its document by Return, double click or the title link. A focused row alone does not grant a selection. Distinguish selection, keyboard focus and an open document in every representation. Escape closes the top layer first, then clears selection. Restore the invoking control or the nearest surviving row.
 
-Raise one bottom toolbar **Status · Priority · Start work · Agent · Share**. Use that order on the phone sheet and in terminal hints. Keep both optional tools in place before setup so their keys, locations and purpose stay discoverable. Activation then opens setup with no external effect. State missing permission or unsupported host explicitly. Do not simulate a success. No new slots for extra actions.
+Raise one bottom toolbar **Status · Priority · Start work · Agent · Share**, then More (⋯) under decision 36. Use that order on the phone sheet and in terminal hints. Keep both optional tools in place before setup so their keys, locations and purpose stay discoverable. Activation then opens setup with no external effect. State missing permission or unsupported host explicitly. Do not simulate a success. No further slots beyond More.
 
 One search and command field serves every surface. It groups matching rows under Issues and available commands under Do something. Scope results by workspace, selection, access and active layer. Arrows move, Return opens or invokes, Escape dismisses. Drop stale results when the query or context changes. Show the key on each assigned command. It works directly in that scope. For actions without a dedicated chord show the command sequence wherever listed. The command field can invoke them independently of menus.
 
@@ -90,7 +90,7 @@ Use a separate list about 380 × 680 pt and document about 720 × 640 pt. This a
 
 Restore frames clipped to current displays, workspace, ordered open IDs, selected tab and row, with inaccessible IDs omitted. Do not write document text or credentials to restoration metadata. Keep draft recovery separate. Tab closure, window closure and Quit use the same commit rule. Support native menus, clipboard, input methods, keyboard traversal and VoiceOver through the baseline AppKit and SwiftUI mapping or an equivalent verified at R. A stalled local helper cannot own the UI event loop. Keep drafts and reconcile receipts after restart before resubmitting.
 
-General offers Open issues as Tabs or Windows, Quick capture and Keep window on top. Floating is an explicit per-device preference, off initially. Quick capture is off initially. While enabled and Formola is running, register a changeable system shortcut, Option+Space by default. On contention leave the existing binding intact and offer remapping. No keystroke monitor. Keep the native shell reachable with no windows, expose Quit and the setting, and release registration on disable or full quit. Show a compact capture window over the current app and restore prior focus on dismissal. Use the same single workspace writer on commit. Do not keep a helper or network connection awake for the shortcut.
+General offers Quick capture under decision 36. Tabs are the default for issues. Quick capture is off initially. While enabled and Formola is running, register a changeable system shortcut, Option+Space by default. On contention leave the existing binding intact and offer remapping. No keystroke monitor. Keep the native shell reachable with no windows, expose Quit and the setting, and release registration on disable or full quit. Show a compact capture window over the current app and restore prior focus on dismissal. Use the same single workspace writer on commit. Do not keep a helper or network connection awake for the shortcut.
 
 ## UX-04 D · Browser and phone
 
@@ -123,20 +123,19 @@ Apply printable shortcuts, including shifted characters, only in the focused lis
 
 | Action | Mac | Web | Terminal |
 | --- | --- | --- | --- |
-| New issue | N or Cmd+N | C | n |
-| Find and commands | Cmd+K, also Cmd+F | Mod+K if available | / or : |
+| Find and commands | Cmd+K | Mod+K if available | / finds, ? lists commands |
+| New issue | N | N | n |
 | Move, select, open, back | Arrows, Space, Return, Escape | Same | Same, optional j and k to move |
-| Status, Priority, Assignee | S, P, A | S, P, A | s, p, a |
-| Assign to me, Show done | I, Shift+H | I, Shift+H | menu |
-| Due | menu | menu | d |
-| Start work, Agent, Share | Cmd+B, Cmd+J, Cmd+Shift+S | B, J, Shift+S | b, r, c |
-| Publish, Connect GitHub | menu | menu | P, g |
-| Sync now, Settings | Cmd+R, Cmd+comma | menu | S, comma |
-| Create from capture or send from comment composer | Cmd+Return in that control only | Focus the action and press Return | Focus the action and press Return |
-| Delete, Duplicate | Cmd+Delete, Cmd+D | menu | menu |
-| Copy link, Copy branch name | Cmd+Shift+comma, Cmd+Shift+period | menu | menu |
-| Copy as Markdown, New from clipboard | Cmd+Shift+M, Cmd+Shift+V outside text | menu | menu |
-| Keys | menu | menu | ? |
+| Status, Priority, Assignee, Due | S, P, A, D | S, P, A, D | s, p, a, d |
+| Start work, Agent, Share | Cmd+B, Cmd+R, Cmd+L | B, R, L | b, r, l |
+| Copy, inside Share | Return | Return | Return |
+| Confirm, Cancel | Return, Escape | Return, Escape | Return, Escape |
+| Create or send in a text field | Cmd+Return | Cmd+Return | Return |
+| Delete | Cmd+Delete | Cmd+Delete | from commands |
+| Settings | Cmd+comma | Cmd+comma | comma |
+| More | the last toolbar slot, no key | same | ? lists commands |
+
+Decision 36 adopts this table from the approved canvas. Nothing outside it has a key on Mac or web. Publish, Sync and Connect GitHub run from menus and commands.
 
 Return creates directly in a single-line capture. Keep Return for newlines in multiline text. No terminal key for rapid deletion. M check a unique command per effective scope, layout, input mode and platform, including modifier and case. H try a browser conflict, an alternate keyboard layout and composition with a pending save.
 

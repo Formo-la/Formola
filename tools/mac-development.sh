@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Build an unsigned Formola development app bundle on macOS.
+#
+#   bash tools/mac-development.sh VERSION COMMIT
+#
+# The result is a development artifact, not a release: ad-hoc signed, not notarized,
+# compiled with FORMOLA_DEVELOPMENT, named "Formola Development" and storing data in its
+# own folder. Production signing, custody and release qualification are unchanged.
+set -euo pipefail
+
+version=${1:?version, for example 0.1.0-dev.12}
+commit=${2:?commit}
+root=$(cd "$(dirname "$0")/.." && pwd)
+out="$root/.local/development"
+app="$out/Formola Development.app"
+flags=(-c release --package-path "$root/apps/mac" --product Formola -Xswiftc -enable-testing -Xswiftc -DFORMOLA_DEVELOPMENT)
+
+cd "$root"
+cargo build --locked --release -p formola-cli
+python3 tools/fonts.py
+swift build "${flags[@]}"
+bin=$(swift build "${flags[@]}" --show-bin-path)
+
+rm -rf "$out"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/Fonts"
+cp "$bin/Formola" "$app/Contents/MacOS/Formola"
+cp target/release/formola "$app/Contents/Helpers/formola"
+cp apps/mac/Sources/FormolaInterface/Fonts/*.ttf apps/mac/Sources/FormolaInterface/Fonts/OFL-*.txt \
+   "$app/Contents/Resources/Fonts/"
+# Sign the helper first: signing rewrites the binary, and the app records the final bytes.
+codesign --force --sign - "$app/Contents/Helpers/formola"
+helper_sha=$(shasum -a 256 "$app/Contents/Helpers/formola" | cut -d' ' -f1)
+
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>la.formo.formola.development</string>
+  <key>CFBundleName</key><string>Formola Development</string>
+  <key>CFBundleDisplayName</key><string>Formola Development</string>
+  <key>CFBundleExecutable</key><string>Formola</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleVersion</key><string>${version##*.}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>FormolaBuildChannel</key><string>development</string>
+  <key>FormolaCommit</key><string>${commit}</string>
+  <key>FormolaHelperSHA256</key><string>${helper_sha}</string>
+</dict>
+</plist>
+PLIST
+plutil -lint "$app/Contents/Info.plist"
+
+cat > "$out/DEVELOPMENT.txt" <<TEXT
+Formola Development ${version} (${commit})
+
+This is an unsigned development build, not a release. It is ad-hoc signed and not
+notarized, so macOS asks before opening it the first time. It keeps its data in
+~/Library/Application Support/Formola Development, separate from any release.
+Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
+TEXT
+
+# Ad-hoc signatures only. They let macOS run the arm64 code; they are not an identity.
+codesign --force --sign - "$app"
+codesign --verify --strict --verbose=1 "$app"
+
+zip="Formola-Development-${version}-macos-arm64.zip"
+(cd "$out" && ditto -c -k --keepParent "Formola Development.app" "$zip" && shasum -a 256 "$zip" > SHA256SUMS)
+echo "$out/$zip"
