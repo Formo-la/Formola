@@ -34,6 +34,12 @@ On a broken pipe or uncertain receipt, retain the original operation and capabil
 2. Use `commitDraft` with a fresh checkpoint and the actual trigger. Rust decides whether the field is ready. The client dispatches only its newly persisted operation. It returns any older pending operation for review without replay. A successful confirmation can leave newer text unsettled.
 3. After loss, reopen the original identity, reread the checkpoint and reconcile its pending operation. Use `.acknowledge` with the latest generation and confirmed op. Rust verifies the stored receipt and intent. Only an unchanged failure bound to the same update permits `.rejected`. An absent receipt provides no such evidence. Reread on stale generation. Use `.escape` for one field or explicit `.discard` for a draft with no pending write.
 
+## Review local text and Undo proposals
+
+[Local review](Sources/FormolaProcess/Review.swift) stays inside the trusted host. Pass the original issue revision and view sequence to `copyPreview`. Omitting `historyLimit` requests Markdown. An explicit limit from 1 to 100 requests the broader Copy for AI text. Review the exact text, provisional markers and history truncation before any clipboard action. On stale input obtain a new review. Neither preview accesses the clipboard or a provider.
+
+For each selected issue keep the confirmed original operation and reserve a fresh Undo operation. Pass up to 100 independent intents to `prepareUndo`. Each result carries the matching intent and either a proposed inverse or a reason it is unavailable. Reconcile an unknown original. Review available commands, persist their parameters and submit them separately through `request`. Track each receipt. A changed revision or Trash scope requires another review. Undo cannot recall an external disclosure.
+
 ## Manage private files and preferences
 
 Use `verifyStore` to check a registration. For an explicitly selected, canonical local file use `saveCopy` and `openCopy` with `.portable` or `.backup`. Both formats are sensitive plaintext. Rust refuses overwrite and opens a separate workspace with new identity. Treat a lost setup acknowledgment as uncertain. Check the registry and selected destination before repeating an action. For deliberate sample removal resolve pending drafts, obtain the reviewed status, close all its sessions and call `removeSample(reviewed:)` with that exact status. Never refresh a stale confirmation automatically.

@@ -100,6 +100,51 @@ final class HostTests: XCTestCase {
         }
     }
 
+    func testCopyAndUndoRequireReview() throws {
+        let f = try Fixture()
+        let record = try f.installation.create(name: "Review")
+        let session = try f.installation.connect(workspace: record.workspace)
+        defer { session.close() }
+        let issue = uuid()
+        let first = try f.create(session, issue)
+        let params: [String: Value] = ["issue": .string(issue), "op": .string(uuid()),
+            "incarnation": .string(record.incarnation), "expected": .string(first.revision),
+            "patch": .object(["title": .string("# [Edit]"), "labels": .array([.string("Unselected")])])]
+        let edited = try session.request("issue.update", params, as: Receipt.self)
+        let head = try session.status().head
+        let plain = try session.copyPreview(issue: issue, expected: edited.revision, viewSequence: head)
+        XCTAssertTrue(plain.text.hasPrefix(##"# \# \[Edit\]"##))
+        XCTAssertFalse(plain.provisional)
+        XCTAssertFalse(plain.historyTruncated)
+        let extra = try session.copyPreview(issue: issue, expected: edited.revision, viewSequence: head, historyLimit: 1)
+        XCTAssertTrue(extra.text.hasPrefix(plain.text))
+        XCTAssertTrue(extra.historyTruncated)
+        XCTAssertFalse(extra.text.contains("Unselected"))
+        XCTAssertFalse(extra.text.contains(issue))
+        let other = uuid()
+        _ = try f.create(session, other)
+        XCTAssertThrowsError(try session.copyPreview(issue: issue, expected: edited.revision, viewSequence: head)) {
+            XCTAssertEqual(($0 as? Failure)?.code, "stale")
+        }
+        let current = try session.status().head
+        let undo = UndoIntent(issue: issue, original: edited.op, op: uuid())
+        let missing = UndoIntent(issue: other, original: uuid(), op: uuid())
+        let proposals = try session.prepareUndo([undo, missing])
+        XCTAssertEqual(current, try session.status().head)
+        guard case let .command(matched, method, inverse) = proposals[0], matched == undo,
+              case let .unavailable(unresolved, code) = proposals[1], unresolved == missing
+        else { return XCTFail("Lost partial Undo result") }
+        XCTAssertEqual(code, "unknown")
+        XCTAssertEqual(method, "issue.update")
+        XCTAssertEqual(inverse["patch"]?["title"], .string("Initial"))
+        let receipt = try session.request(method, inverse, as: Receipt.self)
+        XCTAssertEqual(receipt.op, undo.op)
+        XCTAssertEqual(try session.request(method, inverse, as: Receipt.self).revision, receipt.revision)
+        XCTAssertEqual(try session.request("issue.get", ["issue": .string(issue)], as: Value.self)["title"],
+                       .string("Initial"))
+        XCTAssertThrowsError(try session.prepareUndo([missing, missing]))
+    }
+
     func testAdversarialChildren() throws {
         let f = try Fixture()
         for name in ["missing", "limits"] {
