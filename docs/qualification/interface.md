@@ -62,6 +62,8 @@ A probe also found that a deleted comment has no body, which would have emptied 
 
 PR 6 merged into `main` as `0b754d8` with a merge commit after the Mac interface, Systems and Mac development build workflows passed on its head. The first development artifact from `main` is `Formola-Development-0.1.0-dev.4-macos-arm64` from [run 50456237297](https://github.com/Formo-la/Formola/actions/runs/50456237297), SHA-256 `ea96865857dcd4586a2f13c7f31dc42ad142b60fbde3855537d81165b658ed6d`, which was downloaded and checked against its `SHA256SUMS`.
 
+PR 7 (Quick capture) merged as `6eeed5f` after the same three workflows passed. Its push to `main` published `Formola-Development-0.1.0-dev.6-macos-arm64` from [run 50457355963](https://github.com/Formo-la/Formola/actions/runs/50457355963). Each later change to the Mac app or engine on `main` publishes the next `0.1.0-dev.<run>`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -118,4 +120,4 @@ Each item below stays visible and unavailable in the interface, with its reason.
 - Added after the merge of PR 6: Quick capture. It is off by default, stored in the device's General record, registers Option-Space as a system hot key only while on, never monitors keystrokes, and opens a floating panel that takes typing without activating Formola, so focus returns to the previous app. Turning it off or quitting releases the shortcut.
 - Added 19 December: plan editing (add a sub-issue, move up and down, remove from the plan) through `issue.create` and `plan.move`, editing, deleting and restoring your own comments, the Properties inspector, Open in New Window. The engine refuses edits to someone else's comment, and the interface offers them only on your own.
 - Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
-- Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.
+- Next safe action: start from `main`, branch as `interface/<topic>`, and check the `Mac interface`, `Systems` and `Mac development build` workflows plus the uploaded pictures before merging. The interface work authorized so far is merged; what remains needs sync, the systems owner or a person on Apple hardware.
