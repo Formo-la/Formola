@@ -551,6 +551,7 @@ export function execute<A>(job: Job<A>) {
         const index = hit ?? new Directory();
         directory = index;
         if (!hit || job.token) {
+          const shard = (n: number) => String(n).padStart(2, "0");
           const ids = pages.getAllKeys(range, 65);
           ids.onsuccess = d.guard(() => {
             if (
@@ -560,23 +561,35 @@ export function execute<A>(job: Job<A>) {
                   !Array.isArray(key) ||
                   key.length !== 2 ||
                   key[0] !== workspace ||
-                  key[1] !== String(i).padStart(2, "0"),
+                  key[1] !== shard(i),
               )
             )
               throw failure("storage");
           });
-          // A cached directory proves the expected hashes, not the
-          // current physical pages that would survive this transaction.
-          const chunks = pages.getAll(range, 65);
-          chunks.onsuccess = d.guard(() => {
-            for (const [i, data] of chunks.result.entries()) {
-              if (!(data instanceof Uint8Array) || data.length > workspaceLimit)
+          // Validate the stored bytes even when a cached directory supplies
+          // the expected hashes. Enqueue bounded reads before the row reads.
+          // IndexedDB dispatches successes in request order in this transaction.
+          const group = 8;
+          for (let start = 0; start < 64; start += group) {
+            const part = IDBKeyRange.bound(
+              [workspace, shard(start)],
+              [workspace, shard(start + group - 1)],
+            );
+            const chunks = pages.getAll(part, group + 1);
+            chunks.onsuccess = d.guard(() => {
+              if (chunks.result.length !== group) throw failure("storage");
+              for (const [i, data] of chunks.result.entries()) {
+                if (!(data instanceof Uint8Array) || data.length > workspaceLimit)
+                  throw failure("storage");
+                wasm(() => (hit ? index.verify_page(start + i, data) : index.load(data)));
+              }
+              if (
+                start + group === 64 &&
+                wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal
+              )
                 throw failure("storage");
-              wasm(() => (hit ? index.verify_page(i, data) : index.load(data)));
-            }
-            if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
-              throw failure("storage");
-          });
+            });
+          }
         } else if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
           throw failure("storage");
       }

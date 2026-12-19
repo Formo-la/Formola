@@ -193,7 +193,9 @@ against the selected generation before reusing a warm projection. For each
 page up to 64 KiB Rust compares the exact bytes it sealed. This costs up
 to 4 MiB for the one retained directory. Larger pages use SHA-256. The
 recorded root stays unchanged. These checks scale with index bytes and
-require no second decoding of the index.
+require no second decoding of the index. Queue eight ranges of eight
+pages before the primary row requests. Check each range length, the
+entire ordered key set and the root before consuming the rows.
 Changed shards, records and header share a transaction.
 
 Rust plans a single packet and reduces verified primary rows. The host loads
