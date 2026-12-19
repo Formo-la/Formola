@@ -161,7 +161,7 @@ pub(crate) fn restore(
                     .all(|k| k.parse::<u64>().is_ok_and(|id| id < serial))
             }),
     )?;
-    let state = State::join(&s, device.unwrap_or(&members[0].device), incarnation)?;
+    let state = State::join_owned(s, device.unwrap_or(&members[0].device), incarnation)?;
     if let Some(ledger) = trash {
         check(ledger.keys().eq(state.deleted_ops().iter()))?;
     }
