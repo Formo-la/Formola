@@ -226,7 +226,12 @@ pub fn hello(base: Value, params: &Value) -> Result<Value, Error> {
 }
 
 pub fn success(id: &str, result: Value) -> Value {
-    json!({"v":2,"id":id,"result":result})
+    // json! serializes nested Values by reference, copying the entire reply.
+    Value::Object(Map::from_iter([
+        ("v".into(), 2.into()),
+        ("id".into(), id.into()),
+        ("result".into(), result),
+    ]))
 }
 pub fn failure(id: Value, code: &str, unknown: bool) -> Value {
     let recovery = if unknown {
@@ -262,6 +267,24 @@ pub fn exit_code(code: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn success_moves_the_result_tree_into_the_frame() {
+        let result = json!({"items":[{"title":"retained allocation"}]});
+        let title = result["items"][0]["title"].as_str().unwrap().as_ptr();
+        let frame = success("r", result);
+        assert_eq!(
+            title,
+            frame["result"]["items"][0]["title"]
+                .as_str()
+                .unwrap()
+                .as_ptr()
+        );
+        assert_eq!(
+            frame.to_string(),
+            r#"{"id":"r","result":{"items":[{"title":"retained allocation"}]},"v":2}"#
+        );
+    }
     #[test]
     fn vectors() {
         let v: Value =
