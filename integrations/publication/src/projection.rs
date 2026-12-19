@@ -95,7 +95,7 @@ impl Selection {
         let tag = selected.ok_or(Error::Conflict)?;
         let mut args = json!({"issue":issue,"revision":r["revision"],"field":field,"limit":100});
         loop {
-            let page = read(state, "issue.alternatives", args.clone())?;
+            let page = read(state, "issue.alternatives", &args)?;
             for row in page["items"].as_array().ok_or(Error::Invalid)? {
                 if row["tags"]
                     .as_array()
@@ -115,7 +115,7 @@ impl Selection {
         let mut lines = Vec::new();
         let mut used = 0;
         loop {
-            let page = read(state, "plan.list", args.clone())?;
+            let page = read(state, "plan.list", &args)?;
             for r in page["items"].as_array().ok_or(Error::Invalid)? {
                 if r["detached"] == true
                     || r["parent"] != issue
@@ -154,7 +154,7 @@ impl Selection {
         issue: &str,
         ttl: Option<Option<u8>>,
     ) -> Result<(String, String)> {
-        let r = read(state, "issue.get", json!({"issue":issue}))?;
+        let r = read(state, "issue.get", &json!({"issue":issue}))?;
         if r["life"] != "live" || self.value(state, &r, "life")? != "live" {
             return Err(Error::Denied);
         }

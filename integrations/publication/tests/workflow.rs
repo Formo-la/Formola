@@ -81,6 +81,7 @@ struct Service {
     cancel_after_permit: bool,
     time_jump: u64,
     disable_during_permit: Option<Workspace>,
+    stop_during_permit: Option<(Client, String)>,
     no_delivery: bool,
 }
 impl Service {
@@ -95,6 +96,7 @@ impl Service {
             cancel_after_permit: false,
             time_jump: 0,
             disable_during_permit: None,
+            stop_during_permit: None,
             no_delivery: false,
         }
     }
@@ -139,6 +141,9 @@ impl Transport for Service {
                         &|| false,
                     )
                     .unwrap();
+                }
+                if let Some((mut client, reference)) = self.stop_during_permit.take() {
+                    client.stop_automatic_refresh(&reference)?;
                 }
                 self.permit = Some(body.clone());
                 let deadline = self.now + 30;
@@ -456,6 +461,29 @@ fn badge_is_separate_counts_plan_and_coalesces_at_verified_sync() {
         h.c.refresh(&h.ws, &h.auth, &reference, &mut h.t).err(),
         Some(Error::Denied)
     );
+}
+
+#[test]
+fn stop_from_another_controller_during_a_refresh_permit_prevents_dispatch() {
+    let mut h = Harness::open(state(true));
+    let p = h.c.badge(&h.ws, &h.auth, h.t.now, None, true).unwrap();
+    h.accept(&p, Decision::EnableCountRefresh).unwrap();
+    let reference = h.c.copies().unwrap()[0].reference.clone();
+    h.status(300, "done");
+    h.synced();
+    h.t.now += 3600;
+    let other = Client::open(&h.dir.path().join("published"), &h.ws, binding()).unwrap();
+    h.t.stop_during_permit = Some((other, reference.clone()));
+    assert_eq!(
+        h.c.refresh(&h.ws, &h.auth, &reference, &mut h.t).err(),
+        Some(Error::Denied)
+    );
+    assert!(h.t.stop_during_permit.is_none());
+    assert_eq!(h.t.posts.len(), 1);
+    assert!(h.c.unresolved().unwrap().is_empty());
+    let copy = &h.c.copies().unwrap()[0];
+    assert!(!copy.automatic);
+    assert_eq!(copy.count, Some(2));
 }
 
 #[test]

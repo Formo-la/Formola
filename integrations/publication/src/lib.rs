@@ -101,8 +101,8 @@ fn exact(v: &Value, keys: &[&str]) -> Result<()> {
             .is_some_and(|m| m.len() == keys.len() && keys.iter().all(|k| m.contains_key(*k))),
     )
 }
-fn read(s: &ReadView<'_>, m: &str, p: Value) -> Result<Value> {
-    s.query(m, &p, &|| false).map_err(|e| match e.code() {
+fn read(s: &ReadView<'_>, m: &str, p: &Value) -> Result<Value> {
+    s.query(m, p, &|| false).map_err(|e| match e.code() {
         "denied" => Error::Denied,
         "stale" | "absent" | "cursor_reset" => Error::Stale,
         "conflict" => Error::Conflict,

@@ -10,23 +10,17 @@ pub struct Client {
     journal: Journal,
 }
 struct Snapshot<'a> {
-    generation: u64,
     state: ReadView<'a>,
     policy: String,
     enabled: bool,
     members: bool,
 }
-enum Target<'a> {
-    Issue {
-        issue: &'a str,
-        selection: &'a Selection,
-        expiry: Expiry,
-    },
-    Badge {
-        automatic: bool,
-    },
-    Withdraw,
+impl Snapshot<'_> {
+    fn open_count(&self) -> Result<Option<u64>> {
+        Ok(read(&self.state, "issue.count", &json!({"status":"open"}))?["counts"]["open"].as_u64())
+    }
 }
+
 impl Client {
     /// Use an absolute path to a dedicated local ledger in a private directory.
     pub fn open(path: &Path, ws: &Workspace, binding: Binding) -> Result<Self> {
@@ -65,14 +59,13 @@ impl Client {
             return Err(Error::Denied);
         }
         let state = ws.read_view()?;
-        let generation = state.generation();
         if auth.sync_generation != state.sync_version() {
             return Err(Error::Stale);
         }
         if state.is_sample() || !state.shared() {
             return Err(Error::Denied);
         }
-        let settings = read(&state, "workspace.settings", json!({}))?;
+        let settings = read(&state, "workspace.settings", &json!({}))?;
         if settings["conflicts"].as_array().is_none_or(|c| {
             c.iter()
                 .any(|f| f == "publishing" || f == "membersMayPublish")
@@ -97,11 +90,10 @@ impl Client {
             .to_string(),
         )[..32]
             .to_owned();
-        if ws.generation()? != generation {
+        if ws.generation()? != state.generation() {
             return Err(Error::Stale);
         }
         Ok(Snapshot {
-            generation,
             state,
             enabled,
             members,
@@ -168,118 +160,46 @@ impl Client {
         }
         Ok(current)
     }
-    fn prepare(
+    fn intent(
         &self,
-        ws: &Workspace,
-        auth: &VerifiedSession,
+        snapshot: &Snapshot<'_>,
         now: u64,
-        reference: Option<&str>,
-        target: Target<'_>,
-    ) -> Result<Preview> {
-        let prior = reference.map(|r| self.journal.find(r)).transpose()?;
-        let action = match target {
-            Target::Issue { .. } if prior.is_some() => Action::Update,
-            Target::Issue { .. } => Action::Create,
-            Target::Badge { .. } => Action::Badge,
-            Target::Withdraw => Action::Withdraw,
-        };
-        let Snapshot { state, policy, .. } = self.authorize(ws, auth, now, action)?;
-        if prior
-            .as_ref()
-            .is_some_and(|r| r.expires.is_some_and(|n| n <= now))
-        {
+        prior: Option<&CopyRecord>,
+        action: Action,
+    ) -> Result<Intent> {
+        if prior.and_then(|r| r.expires).is_some_and(|n| n <= now) {
             return Err(Error::Stale);
         }
-        let edition = prior.as_ref().map_or(0, |p| p.edition);
+        let edition = prior.map_or(0, |p| p.edition);
         if edition >= MAX_INT {
             return Err(Error::Limit);
         }
-        let mut intent = Intent {
+        Ok(Intent {
             scope: self.scope.clone(),
             op: random(now, 32)?,
-            reference: match reference {
-                Some(r) => r.to_owned(),
+            reference: match prior {
+                Some(old) => old.reference.clone(),
                 None => random(now, 64)?,
             },
             action,
             edition,
             projection: String::new(),
-            policy,
-            generation: auth.sync_generation,
-            head: state.head(),
+            policy: snapshot.policy.clone(),
+            generation: snapshot.state.sync_version(),
+            head: snapshot.state.head(),
             source: None,
             revision: None,
             count: None,
-            cursor: state.cursor().to_owned(),
+            cursor: snapshot.state.cursor().to_owned(),
             started: now,
             automatic: false,
-            previous_expiry: prior.as_ref().and_then(|r| r.expires),
+            previous_expiry: prior.and_then(|r| r.expires),
             ttl: None,
             preserve: false,
-        };
-        let copy = match target {
-            Target::Issue {
-                issue,
-                selection,
-                expiry,
-            } => {
-                if prior
-                    .as_ref()
-                    .is_some_and(|r| r.source.as_deref() != Some(issue))
-                {
-                    return Err(Error::Denied);
-                }
-                let ttl = expiry.days(prior.is_some())?;
-                intent.ttl = ttl.flatten();
-                intent.preserve = ttl.is_none();
-                let (copy, revision) = selection.page(&state, issue, ttl)?;
-                intent.source = Some(issue.into());
-                intent.revision = Some(revision);
-                copy
-            }
-            Target::Withdraw => {
-                let old = prior.ok_or(Error::Invalid)?;
-                intent.source = old.source;
-                intent.count = old.count;
-                "{}".to_owned()
-            }
-            Target::Badge { automatic } => {
-                if prior.is_none() && self.journal.has_badge()? {
-                    return Err(Error::Denied);
-                }
-                let count =
-                    read(&state, "issue.count", json!({"status":"open"}))?["counts"]["open"]
-                        .as_u64()
-                        .ok_or(Error::Stale)?;
-                if count > MAX_INT || state.head() > MAX_INT {
-                    return Err(Error::Limit);
-                }
-                if let Some(old) = prior {
-                    if old.count.is_none() {
-                        return Err(Error::Denied);
-                    }
-                    if old.sequence >= state.head() || old.count == Some(count) {
-                        return Err(Error::Stale);
-                    }
-                    if old.updated.saturating_add(3600) > now {
-                        return Err(Error::Limit);
-                    }
-                }
-                self.journal.budget(now)?;
-                intent.automatic = automatic;
-                intent.count = Some(count);
-                serde_json::to_string(&Badge {
-                    count,
-                    observed: now,
-                    seq: state.head(),
-                })
-                .map_err(|_| Error::Invalid)?
-            }
-        };
-        intent.projection = digest(&copy);
-        Ok(self.wrap(intent, copy))
+        })
     }
-    fn wrap(&self, intent: Intent, copy: String) -> Preview {
+    fn wrap(&self, mut intent: Intent, copy: String) -> Preview {
+        intent.projection = digest(&copy);
         let consent = digest(
             &json!([
                 "confirmation/v1",
@@ -312,17 +232,27 @@ impl Client {
             selection,
             expiry,
         } = request;
-        self.prepare(
-            ws,
-            auth,
-            now,
-            reference,
-            Target::Issue {
-                issue,
-                selection,
-                expiry,
-            },
-        )
+        let prior = reference.map(|r| self.journal.find(r)).transpose()?;
+        let action = if prior.is_some() {
+            Action::Update
+        } else {
+            Action::Create
+        };
+        let snapshot = self.authorize(ws, auth, now, action)?;
+        let mut intent = self.intent(&snapshot, now, prior.as_ref(), action)?;
+        if prior
+            .as_ref()
+            .is_some_and(|r| r.source.as_deref() != Some(issue))
+        {
+            return Err(Error::Denied);
+        }
+        let ttl = expiry.days(prior.is_some())?;
+        let (copy, revision) = selection.page(&snapshot.state, issue, ttl)?;
+        intent.ttl = ttl.flatten();
+        intent.preserve = ttl.is_none();
+        intent.source = Some(issue.into());
+        intent.revision = Some(revision);
+        Ok(self.wrap(intent, copy))
     }
     pub fn badge(
         &self,
@@ -332,7 +262,47 @@ impl Client {
         reference: Option<&str>,
         automatic: bool,
     ) -> Result<Preview> {
-        self.prepare(ws, auth, now, reference, Target::Badge { automatic })
+        let prior = reference.map(|r| self.journal.find(r)).transpose()?;
+        let snapshot = self.authorize(ws, auth, now, Action::Badge)?;
+        if prior.is_none() && self.journal.has_badge()? {
+            return Err(Error::Denied);
+        }
+        let count = snapshot.open_count()?.ok_or(Error::Stale)?;
+        self.badge_preview(&snapshot, now, prior.as_ref(), count, automatic)
+    }
+    fn badge_preview(
+        &self,
+        snapshot: &Snapshot<'_>,
+        now: u64,
+        prior: Option<&CopyRecord>,
+        count: u64,
+        automatic: bool,
+    ) -> Result<Preview> {
+        let mut intent = self.intent(snapshot, now, prior, Action::Badge)?;
+        if count > MAX_INT || intent.head > MAX_INT {
+            return Err(Error::Limit);
+        }
+        if let Some(old) = prior {
+            if old.count.is_none() {
+                return Err(Error::Denied);
+            }
+            if old.sequence >= intent.head || old.count == Some(count) {
+                return Err(Error::Stale);
+            }
+            if old.updated.saturating_add(3600) > now {
+                return Err(Error::Limit);
+            }
+        }
+        self.journal.budget(now)?;
+        intent.automatic = automatic;
+        intent.count = Some(count);
+        let copy = serde_json::to_string(&Badge {
+            count,
+            observed: now,
+            seq: intent.head,
+        })
+        .map_err(|_| Error::Invalid)?;
+        Ok(self.wrap(intent, copy))
     }
     pub fn withdrawal(
         &self,
@@ -341,7 +311,12 @@ impl Client {
         now: u64,
         reference: &str,
     ) -> Result<Preview> {
-        self.prepare(ws, auth, now, Some(reference), Target::Withdraw)
+        let old = self.journal.find(reference)?;
+        let snapshot = self.authorize(ws, auth, now, Action::Withdraw)?;
+        let mut intent = self.intent(&snapshot, now, Some(&old), Action::Withdraw)?;
+        intent.source = old.source;
+        intent.count = old.count;
+        Ok(self.wrap(intent, "{}".to_owned()))
     }
     fn current(&self, ws: &Workspace, auth: &VerifiedSession, i: &Intent, now: u64) -> Result<u64> {
         if i.scope != self.scope
@@ -358,12 +333,12 @@ impl Client {
             return Err(Error::Stale);
         }
         if let (Some(id), Some(revision)) = (&i.source, &i.revision)
-            && read(&current.state, "issue.get", json!({"issue":id}))?["revision"] != *revision
+            && read(&current.state, "issue.get", &json!({"issue":id}))?["revision"] != *revision
         {
             return Err(Error::Stale);
         }
         self.check_journal(i, now)?;
-        Ok(current.generation)
+        Ok(current.state.generation())
     }
     fn check_journal(&self, i: &Intent, now: u64) -> Result<()> {
         if i.edition != 0 {
@@ -559,12 +534,12 @@ impl Client {
                 seq: rebuilt.head,
             })
             .map_err(|_| Error::Invalid)?;
-            rebuilt.projection = digest(&copy);
         }
-        if saved != rebuilt {
+        let preview = self.wrap(rebuilt, copy);
+        if saved != preview.pending {
             return Err(Error::Stale);
         }
-        Ok(self.wrap(saved, copy))
+        Ok(preview)
     }
 
     /// Call only on verified sync completion. No polling, idle timer or
@@ -589,9 +564,7 @@ impl Client {
             return Err(Error::Stale);
         }
         let s = &snapshot.state;
-        let count = read(s, "issue.count", json!({"status":"open"}))?["counts"]["open"]
-            .as_u64()
-            .ok_or(Error::Review)?;
+        let count = snapshot.open_count()?.ok_or(Error::Review)?;
         if old.count == Some(count) {
             return Ok(Refresh::Unchanged);
         }
@@ -605,7 +578,7 @@ impl Client {
         let mut position = old.sequence;
         let mut finished = false;
         for _ in 0..64 {
-            let page = read(s, "changes.list", json!({"limit":100,"cursor":cursor}))
+            let page = read(s, "changes.list", &json!({"limit":100,"cursor":cursor}))
                 .map_err(|_| Error::Review)?;
             for row in page["items"].as_array().ok_or(Error::Review)? {
                 let seq = row["sequence"]
@@ -632,13 +605,12 @@ impl Client {
         if !finished || position != s.head() {
             return Err(Error::Review);
         }
-        let p = match self.badge(ws, auth, now, Some(reference), true) {
+        // Count, provenance, sequence and cursor belong to one generation.
+        // Dispatch separately rechecks policy, edition, grant and generation.
+        let p = match self.badge_preview(&snapshot, now, Some(&old), count, true) {
             Err(Error::Limit) => return Ok(Refresh::Deferred),
             other => other?,
         };
-        if p.pending.head != position || p.pending.count != Some(count) {
-            return Err(Error::Stale);
-        }
         // The durable grant covers only proven nondelegated changed counts.
         self.dispatch(ws, auth, &p, t).map(Refresh::Published)
     }
