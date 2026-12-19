@@ -1700,3 +1700,33 @@ fn negative_filter_preserves_sparse_and_mixed_script_offsets() {
     }
     assert_eq!(baseline, query(&s, "issue.list", scope));
 }
+
+#[test]
+fn portable_transfer_survives_split_unicode_and_rejects_an_interrupted_trailer() {
+    let mut source = fresh();
+    for n in 100..116 {
+        create(&mut source, n);
+        update(
+            &mut source,
+            n,
+            n + 500,
+            json!({"body":"تجربة 🧪".repeat(350)}),
+        )
+        .unwrap();
+    }
+    let transfer = source.export_jsonl().unwrap();
+    assert!(transfer.len() > 64 * 1024);
+    let import = |parts: Vec<Result<&[u8], Error>>| {
+        State::import_chunks(parts, &id(20), &id(21), &id(22), &id(23), "0123456789AB")
+    };
+    let raw = import(vec![Ok(&transfer)]).unwrap().export_jsonl().unwrap();
+    for width in [1, 65535, 65536, 65537] {
+        let copy = import(transfer.chunks(width).map(Ok).collect()).unwrap();
+        assert_eq!(copy.export_jsonl().unwrap(), raw);
+        assert_eq!(issue(&copy, 100)["body"], "تجربة 🧪".repeat(350));
+    }
+    let at = transfer.len() - 4;
+    for failure in [Ok(&[][..]), Err(Error::storage_error())] {
+        assert!(import(vec![Ok(&transfer[..at]), failure, Ok(&transfer[at..])]).is_err());
+    }
+}
