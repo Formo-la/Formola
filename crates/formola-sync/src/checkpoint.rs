@@ -500,7 +500,9 @@ impl Device {
     ) -> Result<Option<RecoveryKit>> {
         let _lock = w.sync_lease()?;
         let mut r = self.load(w)?;
-        r.active(relay)?;
+        // Allow owner maintenance, especially removal, while unsent
+        // work is held. Maintenance never authorizes the local overlay.
+        r.maintenance_ready(relay)?;
         r.owner()?;
         let overlay = w.sync_pending()? > 0 || r.pending.is_some();
         if overlay && matches!(action, Change::Add(_)) {
@@ -629,7 +631,7 @@ impl Device {
         edit.apply(&r.roster, &mut base)?;
         base.validate()?;
         observe(&mut r.trash, &base, seconds);
-        r.base = Accepted::new(base)?;
+        r.base.replace(base)?;
         let roster = r.roster.clone();
         self.commit(w, r, &[], |s| {
             if checked_head.is_some_and(|head| head != s.head()) {
@@ -747,8 +749,19 @@ impl Device {
         )?;
         r.floor = Floor { r#gen: g, digest };
         r.seconds = stage.seconds;
+        let expanded = stage.welcome.is_some();
         r.stage = None;
-        self.flush(w, &mut r)?;
+        if expanded {
+            // An ordinary writer may have appended since the Add preview.
+            // Persist a hold with publication, or prove the queue was empty
+            // at the same local head when the final control commits. A stale
+            // decision leaves the staged cut durable for exact publish retry.
+            let head = w.sync_head()?;
+            r.base.review = w.sync_pending()? != 0;
+            self.flush_review(w, &mut r, head)?;
+        } else {
+            self.flush(w, &mut r)?;
+        }
         r.owner()?.receipt(&r.scope, &r.floor)
     }
     pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {

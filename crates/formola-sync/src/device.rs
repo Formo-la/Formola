@@ -11,6 +11,8 @@ use super::{
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use formola_core::{Context, DomainEvent, State};
 mod accepted;
+#[cfg(test)]
+mod review;
 pub(crate) use accepted::{Accepted, observe};
 use formola_store::Workspace;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
@@ -98,6 +100,14 @@ impl Record {
         check(self.scope.origin == relay.origin() && self.scope.handle == self.access.handle)
     }
     pub fn active(&self, relay: &Relay) -> Result<()> {
+        // The one-run override can bypass a pause, never recipient review.
+        if self.base.review {
+            self.destination(relay)?;
+            return Err(Error::Review);
+        }
+        self.maintenance_ready(relay)
+    }
+    pub fn maintenance_ready(&self, relay: &Relay) -> Result<()> {
         self.destination(relay)?;
         if self.stage.is_some() {
             return Err(Error::Conflict);
@@ -340,6 +350,16 @@ impl Device {
             w.sync_ack_pages(version, sealed, &[], pages)
         })
     }
+    pub(crate) fn flush_review(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        head: u64,
+    ) -> Result<()> {
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_review_cas(version, sealed, pages, head)
+        })
+    }
     pub(crate) fn reduce(
         &mut self,
         w: &mut Workspace,
@@ -416,6 +436,9 @@ pub struct LocalStatus {
     pub prepared_append: bool,
     pub checkpoint_pending: bool,
     pub published_generation: u32,
+    /// Some only if the owner must review unsent work against these
+    /// recipients before dispatch. Use with the published generation.
+    pub recipient_review_head: Option<u64>,
     pub published_seconds: Option<u64>,
     pub eligible_trash: usize,
 }
@@ -425,6 +448,31 @@ pub struct Binding {
     pub owner: bool,
 }
 impl Device {
+    /// Explicit owner approval after reviewing the current workspace,
+    /// published recipients and ordered unsent edits. Any newer local edit
+    /// or publication invalidates that review. Never transmit from here.
+    pub fn confirm_recipients(
+        &mut self,
+        w: &mut Workspace,
+        expected_generation: u32,
+        expected_head: u64,
+    ) -> Result<()> {
+        let _lock = w.sync_lease()?;
+        let mut r = self.load(w)?;
+        r.owner()?;
+        if !r.base.review
+            || r.unlinked
+            || r.retired
+            || r.stage.is_some()
+            || r.floor.r#gen != expected_generation
+            || r.at.r#gen != expected_generation
+        {
+            return Err(Error::Conflict);
+        }
+        r.base.review = false;
+        self.flush_review(w, &mut r, expected_head)
+    }
+
     pub fn status(&mut self, w: &Workspace, now: u64) -> Result<LocalStatus> {
         let _lock = w.sync_lease()?;
         let r = self.load(w)?;
@@ -437,6 +485,12 @@ impl Device {
                 owner: m.pin == r.scope.owner,
             })
             .collect();
+        let recipient_review_head =
+            if r.base.review && r.stage.is_none() && !r.unlinked && !r.retired {
+                Some(w.sync_head()?)
+            } else {
+                None
+            };
         Ok(LocalStatus {
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
@@ -449,6 +503,7 @@ impl Device {
             prepared_append: r.pending.is_some(),
             checkpoint_pending: r.stage.is_some(),
             published_generation: r.floor.r#gen,
+            recipient_review_head,
             published_seconds: (r.floor.r#gen > 0).then_some(r.seconds),
             eligible_trash: r.eligible(now).len(),
         })

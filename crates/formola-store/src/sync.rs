@@ -302,6 +302,29 @@ impl Workspace {
         acked: &[String],
         pages: &SyncPages,
     ) -> Result<u64> {
+        self.ack_inner(expected, sealed, acked, pages, None)
+    }
+
+    /// Publish the recipient decision only if the reviewed local head
+    /// still matches inside the same transaction as the control CAS.
+    pub fn sync_review_cas(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        pages: &SyncPages,
+        head: u64,
+    ) -> Result<u64> {
+        self.ack_inner(expected, sealed, &[], pages, Some(head))
+    }
+
+    fn ack_inner(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        acked: &[String],
+        pages: &SyncPages,
+        head: Option<u64>,
+    ) -> Result<u64> {
         if expected == 0 {
             return Err(Error::stale());
         }
@@ -319,6 +342,13 @@ impl Workspace {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let generation = self.identity.check(&tx)?;
         sql::consistent(&tx)?;
+        if let Some(head) = head
+            && !tx
+                .prepare_cached("SELECT 1 FROM metadata WHERE id=1 AND head=?")?
+                .exists([head])?
+        {
+            return Err(Error::stale());
+        }
         if tx.execute(
             "UPDATE sync_record SET version=?,sealed=? WHERE id=1 AND version=?",
             params![next, sealed, expected],

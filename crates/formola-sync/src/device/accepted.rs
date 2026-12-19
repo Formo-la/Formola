@@ -12,6 +12,7 @@ type Rows = BTreeMap<String, Bytes>;
 
 #[derive(Default)]
 pub(crate) struct Accepted {
+    pub(crate) review: bool,
     roots: Option<[Tree; 2]>,
     people: Rows,
     issues: Rows,
@@ -24,6 +25,14 @@ pub(crate) struct Accepted {
 impl Accepted {
     pub fn new(s: State) -> Result<Self> {
         Self::from_rows(s.into_accepted_rows()?)
+    }
+    /// A full replay or maintenance cut must never clear a pending
+    /// recipient decision as a side effect of replacing the accepted rows.
+    pub(crate) fn replace(&mut self, state: State) -> Result<()> {
+        let mut next = Self::new(state)?;
+        next.review = self.review;
+        *self = next;
+        Ok(())
     }
     /// A validated join already has no local history, receipts or policies.
     pub fn joined(s: &State) -> Result<Self> {
@@ -205,7 +214,7 @@ impl Accepted {
             if let Some(trash) = ledger {
                 observe(trash, &state, now);
             }
-            *self = Self::new(state)?;
+            self.replace(state)?;
         }
         Ok(())
     }
@@ -248,6 +257,9 @@ pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
 // string. The complete ciphertext was authenticated before entering read().
 // Only canonical, single-line storage rows from Rust are inserted. Earlier
 // readers still see an ordinary State and can rewrite it in compact form.
+// Older control readers must reject a held queue, even on layout three.
+// A new optional field silently ignored by older readers would be unsafe.
+const REVIEW: &[u8] = b"recipient-review-v1\n";
 const PAGED: &[u8] = b"pages-v1\n";
 const INTRO: &[u8] = b"{\n\n";
 const END: &[u8] = br#","receipts":{},"history":[]}"#;
@@ -262,6 +274,14 @@ impl Accepted {
     }
 
     fn bytes(&self) -> Result<Bytes> {
+        let mut bytes = self.encode_rows()?;
+        if self.review {
+            bytes.splice(0..0, REVIEW.iter().copied());
+        }
+        Ok(bytes)
+    }
+
+    fn encode_rows(&self) -> Result<Bytes> {
         let Some(roots) = &self.roots else {
             return self.embedded();
         };
@@ -308,6 +328,15 @@ impl Accepted {
     }
 
     fn read(bytes: &[u8]) -> Result<Self> {
+        if let Some(data) = bytes.strip_prefix(REVIEW) {
+            let mut accepted = Self::read_rows(data)?;
+            accepted.review = true;
+            return Ok(accepted);
+        }
+        Self::read_rows(bytes)
+    }
+
+    fn read_rows(bytes: &[u8]) -> Result<Self> {
         if let Some(data) = bytes.strip_prefix(PAGED) {
             let (metadata, roots): (serde_bytes::ByteBuf, [Tree; 2]) = decode(data)?;
             let mut base = Self::read_embedded(&Zeroizing::new(metadata.into_vec()))?;
@@ -406,8 +435,14 @@ mod tests {
         let old = serde_json::to_vec(&s).unwrap();
         let compact = Accepted::read(&old)?;
         let encoded = compact.bytes()?;
-        let round_trip = Accepted::read(&encoded)?;
+        let mut round_trip = Accepted::read(&encoded)?;
         assert_eq!(&*round_trip.bytes()?, &*encoded);
+        round_trip.review = true;
+        round_trip.replace(round_trip.state(None)?)?;
+        let held = round_trip.bytes()?;
+        assert!(serde_json::from_slice::<State>(&held).is_err());
+        assert!(Accepted::read_rows(&held).is_err());
+        assert!(Accepted::read(&held)?.review);
         let old_reader: State = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(old_reader.checkpoint(), expected);
         assert_eq!(json!(old_reader.event(&last)), json!(s.event(&last)));
