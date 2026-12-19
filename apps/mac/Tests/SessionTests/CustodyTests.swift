@@ -113,3 +113,112 @@ final class CustodyTests: XCTestCase {
         XCTAssertEqual(store.writes, 0)
     }
 }
+
+private struct FixtureIdentity: CustodyIdentity {
+    let executable: URL
+    let fileOK: Bool
+    let processOK: Bool
+
+    func verifiedFile() throws -> URL {
+        guard fileOK else { throw CustodyFailure.revoked }
+        return executable
+    }
+
+    func verifyRunning(_ pid: Int32) throws {
+        guard pid > 0, processOK else { throw CustodyFailure.revoked }
+    }
+}
+
+extension CustodyTests {
+    private func privateDirectory() throws -> URL {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        return home
+    }
+
+    func testPrivateHomeAndSessionBinding() throws {
+        let home = try privateDirectory()
+        let other = try privateDirectory()
+        let files = FileManager.default
+        defer {
+            try? files.removeItem(at: home)
+            try? files.removeItem(at: other)
+        }
+        let ids = (0..<4).map { _ in UUID().uuidString.lowercased() }
+        func binding(_ url: URL, _ keys: [String]) throws -> CustodyBinding {
+            try CustodyBinding(home: url, workspace: keys[0], incarnation: keys[1],
+                               person: keys[2], device: keys[3])
+        }
+        let first = try binding(home, ids)
+        XCTAssertEqual(first, try binding(home, ids))
+        XCTAssertNotEqual(first, try binding(other, ids))
+        for n in ids.indices {
+            var changed = ids
+            changed[n] = UUID().uuidString.lowercased()
+            XCTAssertNotEqual(first, try binding(home, changed))
+            changed[n] = "../invalid"
+            XCTAssertThrowsError(try binding(home, changed))
+        }
+        let link = home.appendingPathComponent("copy")
+        try files.createSymbolicLink(at: link, withDestinationURL: other)
+        XCTAssertThrowsError(try binding(link, ids))
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: home.path)
+        XCTAssertThrowsError(try binding(home, ids))
+    }
+
+    func testIndexNeverReassignsOrRepairs() throws {
+        let row = Slot()
+        let index = CustodyIndex(entry: row)
+        XCTAssertThrowsError(try index.existing())
+        XCTAssertEqual(row.writes, 0)
+        let slot = try index.reserve()
+        XCTAssertEqual(try CustodyIndex(entry: row).existing(), slot)
+        XCTAssertThrowsError(try index.reserve())
+        row.error = .locked
+        XCTAssertThrowsError(try index.existing())
+        row.error = nil
+        row.anchor?.bytes = Data("00000000-0000-0000-0000-000000000000".utf8)
+        XCTAssertThrowsError(try index.existing())
+        XCTAssertEqual(row.writes, 1)
+        let raced = Slot()
+        raced.race = true
+        XCTAssertThrowsError(try CustodyIndex(entry: raced).reserve())
+        XCTAssertEqual(raced.writes, 0)
+    }
+
+    func testWorkerRequiresStaticAndRunningIdentityBeforeRelease() throws {
+        let home = try privateDirectory()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let executable = home.appendingPathComponent("fixture")
+        let script = #"""
+        #!/bin/sh
+        test "$#" -eq 0 || exit 7
+        test -z "$HOME" || exit 8
+        printf '\001\001\000\000' >&0
+        set -- $(/usr/bin/od -An -tu1 -N5 <&0)
+        test "$*" = "1 0 0 1 9"
+        """#
+        try Data(script.utf8).write(to: executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+        let row = Slot()
+        var reads = 0
+        row.afterRead = { reads += 1 }
+        row.anchor = Anchor(revision: UUID(), bytes: Data([9]))
+        for (file, process) in [(false, true), (true, false)] {
+            let denied = FixtureIdentity(executable: executable, fileOK: file, processOK: process)
+            XCTAssertThrowsError(try CustodyWorker.run(identity: denied, store: row)) {
+                XCTAssertEqual($0 as? CustodyFailure, .revoked)
+            }
+            XCTAssertEqual(reads, 0)
+        }
+        let valid = FixtureIdentity(executable: executable, fileOK: true, processOK: true)
+        try CustodyWorker.run(identity: valid, store: row)
+        XCTAssertEqual(reads, 1)
+        row.anchor = nil
+        XCTAssertThrowsError(try CustodyWorker.run(identity: valid, store: row)) {
+            XCTAssertEqual($0 as? CustodyFailure, .continuity)
+        }
+        XCTAssertEqual(row.writes, 0)
+    }
+}

@@ -1,21 +1,33 @@
 #if os(macOS)
 import Foundation
+import CryptoKit
 import LocalAuthentication
 import Security
 
 // The private group belongs to the signed parent, never the worker. Using
 // the data protection keychain is mandatory even on macOS. No sync or UI.
 struct KeychainAnchorStore: AnchorStore {
+    private let service: String
     private let account: String
     private let group: String
     private static let tombstone = Data([0])
 
     init(slot: UUID) throws {
+        try self.init(service: "formola.sync.anchor.v1", account: slot.uuidString.lowercased())
+    }
+
+    init(binding: CustodyBinding) throws {
+        let key = Data(SHA256.hash(data: binding.material)).base64EncodedString()
+        try self.init(service: "formola.sync.binding.v1", account: key)
+    }
+
+    private init(service: String, account: String) throws {
         guard let task = SecTaskCreateFromSelf(nil),
               let appID = SecTaskCopyValueForEntitlement(
                 task, "com.apple.application-identifier" as CFString, nil) as? String,
               !appID.isEmpty else { throw CustodyFailure.unavailable }
-        account = slot.uuidString.lowercased()
+        self.service = service
+        self.account = account
         group = appID
     }
 
@@ -24,7 +36,7 @@ struct KeychainAnchorStore: AnchorStore {
         context.interactionNotAllowed = true
         return [
             kSecClass: kSecClassGenericPassword,
-            kSecAttrService: "formola.sync.anchor.v1",
+            kSecAttrService: service,
             kSecAttrAccount: account,
             kSecAttrAccessGroup: group,
             kSecAttrSynchronizable: false,
@@ -89,18 +101,65 @@ struct KeychainAnchorStore: AnchorStore {
     }
 }
 
-/// Run on a serial background executor in the signed parent. Choose a fresh
-/// private UUID for each installation, never one supplied by the workspace.
-enum DeviceCustody {
-    /// The launch closure must start a verified dedicated worker with this
-    /// descriptor as stdin and return immediately. Never use the CLI session.
-    static func serve(slot: UUID, launch: (FileHandle) throws -> Void) throws {
-        try CustodyChannel.run(store: KeychainAnchorStore(slot: slot), launch: launch)
+// Reserved sibling only. No arbitrary command, argument, environment or
+// verifier can be supplied to the session adapter. There is no shipped worker.
+private struct SignedCustodyWorker: CustodyIdentity {
+    let installation: Installation
+    let requirement: SecRequirement
+    let flags = SecCSFlags(rawValue: 0)
+
+    init(_ installation: Installation) throws {
+        self.installation = installation
+        guard let task = SecTaskCreateFromSelf(nil),
+              let team = SecTaskCopyValueForEntitlement(
+                task, "com.apple.developer.team-identifier" as CFString, nil) as? String,
+              let bundle = Bundle.main.bundleIdentifier,
+              team.range(of: #"^[A-Z0-9]{10}\z"#, options: .regularExpression) != nil,
+              bundle.range(of: #"^[A-Za-z0-9.-]{1,180}\z"#, options: .regularExpression) != nil
+            else { throw CustodyFailure.unavailable }
+        let rule = "anchor apple generic and identifier \"\(bundle).sync\" and certificate leaf[subject.OU] = \"\(team)\""
+        var parsed: SecRequirement?
+        guard SecRequirementCreateWithString(rule as CFString, SecCSFlags(rawValue: 0), &parsed) == errSecSuccess,
+              let parsed else { throw CustodyFailure.unavailable }
+        requirement = parsed
     }
 
-    /// Local key retirement only. Complete group removal independently.
-    static func retire(slot: UUID) throws {
-        try CustodyChannel.retire(store: KeychainAnchorStore(slot: slot))
+    func verifiedFile() throws -> URL {
+        let helper = try installation.verifiedExecutable()
+        let url = helper.deletingLastPathComponent().appendingPathComponent("formola-sync")
+        var file: SecStaticCode?
+        guard url.resolvingSymlinksInPath().path == url.path,
+              SecStaticCodeCreateWithPath(url as CFURL, flags, &file) == errSecSuccess, let file,
+              SecStaticCodeCheckValidity(file, flags, requirement) == errSecSuccess
+            else { throw CustodyFailure.unavailable }
+        return url
+    }
+
+    func verifyRunning(_ pid: Int32) throws {
+        var running: SecCode?
+        let selector = [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary
+        guard SecCodeCopyGuestWithAttributes(nil, selector, flags, &running) == errSecSuccess,
+              let running, SecCodeCheckValidity(running, flags, requirement) == errSecSuccess
+            else { throw CustodyFailure.unavailable }
+    }
+}
+
+enum DeviceCustody {
+    private static func installed(_ session: Session) throws -> KeychainAnchorStore {
+        guard let caps = session.capabilities else { throw CustodyFailure.unavailable }
+        let binding = try CustodyBinding(home: session.installation.home, workspace: caps.workspace,
+                                         incarnation: caps.incarnation, person: caps.person, device: caps.device)
+        let index = CustodyIndex(entry: try KeychainAnchorStore(binding: binding))
+        return try KeychainAnchorStore(slot: index.existing())
+    }
+
+    static func serve(_ session: Session) throws {
+        try CustodyWorker.run(identity: SignedCustodyWorker(session.installation), store: installed(session))
+    }
+
+    /// Retain the binding to the tombstone. Complete group removal independently.
+    static func retire(_ session: Session) throws {
+        try CustodyChannel.retire(store: installed(session))
     }
 }
 #endif
