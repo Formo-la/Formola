@@ -110,7 +110,13 @@ pub(super) fn edit(
             rows.push(record(r)?)
         }
     }
-    let issue = p["issue"].as_str();
+    // Only select dependencies named by the method. An extraneous
+    // parameter must never duplicate a calendar witness and turn a
+    // command error into an apparent storage failure.
+    let issue = match method {
+        "workspace.update" | "person.update" => None,
+        _ => p["issue"].as_str(),
+    };
     let mut selected = issue.into_iter().collect::<BTreeSet<_>>();
     if matches!(method, "issue.create" | "comment.create")
         && let Some(id) = p[if method == "issue.create" {

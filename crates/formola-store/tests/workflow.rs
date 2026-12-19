@@ -245,6 +245,31 @@ fn a_late_provisional_match_survives_empty_and_short_pages() {
 }
 
 #[test]
+fn malformed_settings_do_not_poison_a_store_with_calendar_assignments() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Workspace::create(&dir.path().join("calendar.sqlite"), "Core").unwrap();
+    let settings = db
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    let cycles = json!({"enabled":true, "anchor":"2028-02-18", "length":14});
+    let change = json!({"op":id(),"incarnation":db.incarnation(),"expected":settings["revision"],
+                        "patch":{"cycles":cycles}});
+    db.execute("workspace.update", &change, &|| false).unwrap();
+    let created = create(&mut db, json!({"title":"Assigned", "cycle":1}));
+    let settings = db
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    let invalid = json!({"op":id(),"incarnation":db.incarnation(),"expected":settings["revision"],
+                          "issue":created["issue"],"patch":{"cycles":cycles}});
+    let error = db
+        .execute("workspace.update", &invalid, &|| false)
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid");
+    assert_eq!(get(&mut db, created["issue"].as_str().unwrap())["cycle"], 1);
+    db.verify().unwrap();
+}
+
+#[test]
 fn backup_rebuilds_data_and_leaves_identity_receipts_and_authority_behind() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("original.sqlite");
