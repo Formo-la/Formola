@@ -63,7 +63,16 @@ fn enrollment_kit_and_rollback_guard() -> Result<()> {
     let relay = Relay::loopback(1234);
     let (prepare, kit) = Enrollment::prepare(&w, &relay, None, 10)?;
     let issue = new(&mut w, "changed after preparation")?;
-    assert!(prepare.confirm(&mut w, &kit.export()?, guard()).is_err());
+    let untouched = std::rc::Rc::new(std::cell::Cell::new(1));
+    let slot = Box::new(FailOne {
+        root: guard(),
+        countdown: untouched.clone(),
+    });
+    assert!(matches!(
+        prepare.confirm(&mut w, &kit.export()?, slot),
+        Err(Error::Conflict)
+    ));
+    assert_eq!(untouched.get(), 1);
     assert_eq!(w.sync_record()?.0, 0);
     let (prepare, kit) = Enrollment::prepare(&w, &relay, None, 11)?;
     let mut d = prepare.confirm(&mut w, &kit.export()?, guard())?;
@@ -76,7 +85,10 @@ fn enrollment_kit_and_rollback_guard() -> Result<()> {
     let queue = w.sync_outbox()?;
     assert_eq!(queue.len(), 1);
     r.reserve(&queue)?;
-    d.flush(&mut w, &r)?;
+    device::IO.set((0, 0, 0));
+    d.flush(&mut w, &mut r)?;
+    assert_eq!(device::IO.get().0, 0);
+    assert_eq!(device::IO.get().1, 0);
     let after = w.sync_record()?;
     assert_eq!(after.0, v + 1);
     let mut d = Device::resume(&w, d.into_protector())?;
@@ -187,7 +199,7 @@ fn loopback_replication() -> Result<()> {
     // A colliding reservation cannot rewind the MLS application ratchet.
     let mut r = guest.load(&b)?;
     r.reserve(&b.sync_outbox()?)?;
-    guest.flush(&mut b, &r)?;
+    guest.flush(&mut b, &mut r)?;
     current(&mut owner, &mut a, &relay)?;
     current(&mut guest, &mut b, &relay)?;
     current(&mut owner, &mut a, &relay)?;
@@ -214,7 +226,7 @@ fn loopback_replication() -> Result<()> {
     }
     let mut r = guest.load(&b)?;
     r.reserve(&b.sync_outbox()?)?;
-    guest.flush(&mut b, &r)?;
+    guest.flush(&mut b, &mut r)?;
     let frames = &r.pending.as_ref().unwrap().frames;
     assert_eq!(frames.len(), 3);
     let header = json!({"gen":r.at.r#gen,"head":r.at.head,"prev":hex::encode(r.at.prev)});
@@ -225,7 +237,7 @@ fn loopback_replication() -> Result<()> {
     assert!(relay.send(&r.access, "append", header, &bad, None).is_err());
     let at = owner.head(&a)?;
     let mut staged = owner.load(&a)?;
-    assert!(staged.receive(&bad, &[], 25).is_err());
+    assert!(staged.receive(Some(&a), &bad, &[], 25).is_err());
     assert!(staged.at == r.at);
     assert_eq!(owner.head(&a)?, at);
     assert_eq!(
@@ -243,15 +255,22 @@ fn loopback_replication() -> Result<()> {
         Outcome::Checkpoint { generation: 3 }
     );
     let pending = new(&mut b, "Queued across checkpoint")?;
+    for _ in 1..64 {
+        new(&mut b, "Also queued")?;
+    }
+    let tail = new(&mut b, "Beyond one reservation")?;
     assert_eq!(
         guest.adopt(&mut b, &relay, 3, false, &|| false),
         Err(Error::Review)
     );
     guest.adopt(&mut b, &relay, 3, true, &|| false)?;
-    assert_eq!(b.sync_pending()?, 1);
+    assert_eq!(b.sync_pending()?, 65);
     current(&mut guest, &mut b, &relay)?;
     current(&mut owner, &mut a, &relay)?;
     assert_eq!(get(&mut a, &pending)?["title"], "Queued across checkpoint");
+    assert_eq!(get(&mut a, &tail)?["title"], "Beyond one reservation");
+    owner.verify_accepted(&a)?;
+    guest.verify_accepted(&b)?;
     assert!(b.sync_outbox()?.is_empty());
     let ticket = server.ticket("recovery", &kit.handle());
     let archive = kit.retrieve(&relay, 3, &ticket, &|| false)?;
@@ -527,5 +546,167 @@ fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
     assert_eq!(w.sync_pending()?, 0);
     assert_eq!(get(&mut w, &issue)?["title"], "Preserve this issue");
     assert_eq!(owner.status(&w, deadline + 1)?.eligible_trash, 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires FORMOLA_SELF_HOST and an isolated local benchmarking session"]
+fn accepted_cost() -> Result<()> {
+    let n = match std::env::var("FORMOLA_REPLICA_PROBE").as_deref() {
+        Ok("M") => 10_000,
+        Ok("S") => 100,
+        _ => return Ok(()),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (server, relay) = Server::start(dir.path());
+    let mut a = Workspace::create(&dir.path().join("a.db"), "Synthetic cost")?;
+    let issue = new(&mut a, "Target")?;
+    for _ in 1..n {
+        a.call("issue.create",&json!({"incarnation":a.incarnation(),"op":id(),"issue":id(),"fields":{"title":"Other","body":"x".repeat(512)}}),&||false)?;
+    }
+    let start = Instant::now();
+    let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
+    owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    let (mut guest, mut b) = join.install(&dir.path().join("b.db"), &relay, guard(), &|| false)?;
+    eprintln!("enroll_us={}", start.elapsed().as_micros());
+    for i in 0..5 {
+        let title = format!("Title {i}");
+        edit(&mut a, &issue, &title)?;
+        device::IO.set((0, 0, 0));
+        let start = Instant::now();
+        owner = Device::resume(&a, owner.into_protector())?;
+        let resume = start.elapsed().as_micros();
+        current(&mut owner, &mut a, &relay)?;
+        let sent = start.elapsed().as_micros();
+        let owner_io = device::IO.replace((0, 0, 0));
+        current(&mut guest, &mut b, &relay)?;
+        let received = start.elapsed().as_micros();
+        assert_eq!(get(&mut b, &issue)?["title"], title);
+        assert_eq!(a.sync_pending()?, 0);
+        assert_eq!(b.sync_pending()?, 0);
+        assert_eq!(owner.head(&a)?, guest.head(&b)?);
+        let total = start.elapsed().as_micros();
+        eprintln!(
+            "n={n} i={i} resume_us={resume} sender_us={} receiver_us={} total_us={total} owner_bytes={} guest_bytes={}",
+            sent - resume,
+            received - sent,
+            a.sync_record()?.1.len(),
+            b.sync_record()?.1.len()
+        );
+        let guest_io = device::IO.get();
+        eprintln!("owner_io={owner_io:?} guest_io={guest_io:?}");
+        assert!(owner_io.1 > 0 && guest_io.1 > 0);
+        assert!(
+            [owner_io, guest_io]
+                .iter()
+                .all(|(reads, writes, _)| *reads <= 66 && *writes <= 66)
+        );
+    }
+    owner.verify_accepted(&a)?;
+    guest.verify_accepted(&b)?;
+    a.verify()?;
+    b.verify()?;
+    Ok(())
+}
+
+// PERF-04. Workload from docs/systems/sync-probe.md, with the Packed
+// fixture position and a test-only counter at the transport boundary.
+#[test]
+#[ignore = "Requires FORMOLA_SELF_HOST and PROBE_SEED from the same build"]
+fn catch_up() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(seed) = std::env::var_os("PROBE_SEED") else {
+        return Ok(());
+    };
+    let (server, relay) = Server::start(dir.path());
+    let db = dir.path().join("a.db");
+    let w = Workspace::create(&db, "Core")?;
+    let workspace = w.workspace().to_owned();
+    drop(w);
+    let out = Command::new(seed)
+        .arg("S")
+        .arg(&db)
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let fixture: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        fixture["fixture_sha256"],
+        "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1"
+    );
+    let mut a = Workspace::open(&db, &workspace)?;
+    let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
+    owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    let (mut guest, mut b) = join.install(&dir.path().join("b.db"), &relay, guard(), &|| false)?;
+    let key = |i: u32| format!("00000041-0000-4000-8000-{i:012x}");
+    let mut bodies = Vec::new();
+    let append = std::env::var_os("APPEND_128").is_some();
+    for i in 1..=100 {
+        let issue = key(i);
+        let item = get(&mut a, &issue)?;
+        let mut text = format!("{i:0128}");
+        if append {
+            text.insert_str(0, item["body"].as_str().unwrap())
+        }
+        a.call(
+            "issue.update",
+            &json!({"issue":issue,"op":id(),"incarnation":a.incarnation(),
+            "expected":item["revision"],"patch":{"body":text}}),
+            &|| false,
+        )?;
+        bodies.push(text);
+    }
+    assert_eq!(a.sync_pending()?, 100);
+    wire::TRAFFIC.set([0; 4]);
+    device::IO.set((0, 0, 0));
+    let start = Instant::now();
+    for (participant, w, event) in [
+        (&mut owner, &mut a, Trigger::Reconnect),
+        (&mut guest, &mut b, Trigger::Focus),
+    ] {
+        let mut runner = Triggers::default();
+        runner.signal(event, 0);
+        assert!(runner.begin(0));
+        assert!(matches!(
+            participant.sync(w, &relay, 30, false, &|| false)?,
+            Outcome::Current {
+                position: 4,
+                generation: 2,
+                ..
+            }
+        ));
+        runner.finish(start.elapsed().as_millis() as u64);
+        assert_eq!(runner.due(), None);
+        assert_eq!(w.sync_pending()?, 0);
+        println!("applied {}", start.elapsed().as_micros());
+    }
+    for (i, text) in bodies.iter().enumerate() {
+        for w in [&mut a, &mut b] {
+            assert_eq!(&get(w, &key(i as u32 + 1))?["body"], text);
+        }
+    }
+    println!("verified {}", start.elapsed().as_micros());
+    let traffic = wire::TRAFFIC.get();
+    println!(
+        "append={append} traffic={traffic:?} io={:?}",
+        device::IO.get()
+    );
+    assert!(traffic[0] > 0 && traffic[0] <= 96 * 1024 && traffic[0] == traffic[1]);
+    assert_eq!(owner.head(&a)?, guest.head(&b)?);
+    owner.verify_accepted(&a)?;
+    guest.verify_accepted(&b)?;
+    a.verify()?;
+    b.verify()?;
     Ok(())
 }

@@ -86,8 +86,8 @@ pub(crate) fn manifest_head(g: u32) -> Head {
         prev: [0; 32],
     }
 }
-fn snapshot(r: &Record) -> Result<Zeroizing<Vec<u8>>> {
-    snapshot_state(r, &r.base.checkpoint_state()?)
+fn snapshot(r: &Record, w: Option<&Workspace>) -> Result<Zeroizing<Vec<u8>>> {
+    snapshot_state(r, &r.base.checkpoint_state(w)?)
 }
 fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
     let state = Zeroizing::new(serde_json::to_vec(&base.checkpoint()).map_err(|_| Error::Invalid)?);
@@ -159,7 +159,7 @@ pub(crate) fn restore(
     }
     Ok((profile, members, serial, state))
 }
-fn archive(r: &mut Record) -> Result<()> {
+fn archive(r: &mut Record, w: Option<&Workspace>) -> Result<()> {
     let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
     check(stage.accepted && stage.digest.is_none() && stage.frames.is_empty())?;
     let signer = r.owner()?;
@@ -173,7 +173,7 @@ fn archive(r: &mut Record) -> Result<()> {
         stage.seconds,
         signer.version,
     )?;
-    let (manifest, mut frames) = info.encrypt(signer, &snapshot(r)?)?;
+    let (manifest, mut frames) = info.encrypt(signer, &snapshot(r, w)?)?;
     let id = random()?;
     let data = session.seal(&encode(&manifest)?, r.at.aad(r.scope.handle, 2, id, 0, 1))?;
     frames.insert(
@@ -197,7 +197,7 @@ fn archive(r: &mut Record) -> Result<()> {
     Ok(())
 }
 
-fn check_saved(r: &Record, kit: &RecoveryKit) -> Result<()> {
+fn check_saved(r: &Record, kit: &RecoveryKit, w: Option<&Workspace>) -> Result<()> {
     let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
     let n = stage.frames.len() - usize::from(stage.welcome.is_some());
     let (info, plain) = kit.open(&stage.frames[1..n])?;
@@ -207,7 +207,7 @@ fn check_saved(r: &Record, kit: &RecoveryKit) -> Result<()> {
             && r.at.r#gen == info.r#gen
             && stage.digest == Some(kit.floor.digest)
             && kit.floor.r#gen == info.r#gen
-            && *plain == *snapshot(r)?,
+            && *plain == *snapshot(r, w)?,
     )
 }
 
@@ -286,7 +286,7 @@ impl Enrollment {
             unlinked: false,
             retired: false,
         };
-        archive(&mut record)?;
+        archive(&mut record, None)?;
         let digest = record
             .stage
             .as_ref()
@@ -306,16 +306,22 @@ impl Enrollment {
         protector: Box<dyn Protector>,
     ) -> Result<Device> {
         let _lock = w.sync_lease()?;
-        let r = self.record;
-        check_saved(&r, &RecoveryKit::import(saved)?)?;
+        let mut r = self.record;
+        check_saved(&r, &RecoveryKit::import(saved)?, None)?;
         let h = r.base.header()?;
         check(
             w.incarnation() == h.incarnation()
                 && w.device() == h.device()
                 && w.workspace() == h.workspace(),
         )?;
+        // Saving a kit can take minutes. Reject a stale preview before
+        // occupying a fresh protector slot. The transaction still fences
+        // concurrent edits after this preflight.
+        if w.sync_record()?.0 != 0 || w.sync_head()? != h.head() {
+            return Err(Error::Conflict);
+        }
         let mut d = Device::new(protector)?;
-        d.commit(w, &r, &[], |s| {
+        d.commit(w, &mut r, &[], |s| {
             if s.head() != h.head() {
                 return Err(formola_core::Error::stale());
             }
@@ -337,6 +343,7 @@ impl From<Admission> for Change {
 }
 fn proposal(
     r: &mut Record,
+    w: Option<&Workspace>,
     action: Change,
     seconds: u64,
     rotate: bool,
@@ -410,7 +417,7 @@ fn proposal(
             Rotation::Add(&hello.package)
         }
     };
-    let mut preview = r.base.checkpoint_state()?;
+    let mut preview = r.base.checkpoint_state(w)?;
     if !overlay {
         stage.eligible = r.eligible(seconds);
     }
@@ -516,11 +523,11 @@ impl Device {
         if head.cleanup {
             return Err(Error::Limit);
         }
-        let kit = proposal(&mut r, action, seconds, rotate, overlay)?;
+        let kit = proposal(&mut r, Some(w), action, seconds, rotate, overlay)?;
         if let Some(kit) = &kit {
             save(kit)?;
         }
-        self.flush(w, &r)?;
+        self.flush(w, &mut r)?;
         Ok(kit)
     }
 
@@ -561,13 +568,17 @@ impl Device {
             if r.skipped_handshakes > 256 {
                 return Err(Error::Review);
             }
-            let (acked, events) = r.receive(&page.frames, &w.sync_outbox()?, stage.seconds)?;
+            let (acked, events) =
+                r.receive(Some(w), &page.frames, &w.sync_outbox()?, stage.seconds)?;
             self.reduce(w, r, &acked, &events, stage.seconds)?;
             return Err(Error::Conflict);
         }
         if head.at != stage.prior {
             return Err(Error::Conflict);
         }
+        // Validate both accepted trees before changing the remote group.
+        // A checkpoint preview alone omits the private event journal.
+        let mut base = r.base.state(Some(w))?;
         if let Some(id) = head.pending {
             check(id == cut)?
         } else {
@@ -614,18 +625,18 @@ impl Device {
                 Some(head)
             }
         };
-        let mut base = r.base.state()?;
         base.purge_checkpoint(&eligible)?;
         edit.apply(&r.roster, &mut base)?;
         base.validate()?;
         observe(&mut r.trash, &base, seconds);
         r.base = Accepted::new(base)?;
+        let roster = r.roster.clone();
         self.commit(w, r, &[], |s| {
             if checked_head.is_some_and(|head| head != s.head()) {
                 return Err(formola_core::Error::stale());
             }
             s.purge_checkpoint(&eligible)?;
-            edit.apply(&r.roster, s)
+            edit.apply(&roster, s)
         })
     }
     /// Progress or retry an activation or a later cut. On a rotation, read back
@@ -660,8 +671,8 @@ impl Device {
             self.accept(w, &mut r, relay)?;
         }
         if r.stage.as_ref().is_none_or(|s| s.digest.is_none()) {
-            archive(&mut r)?;
-            self.flush(w, &r)?;
+            archive(&mut r, Some(w))?;
+            self.flush(w, &mut r)?;
         }
         let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
         let cut = hex::encode(stage.cut);
@@ -671,7 +682,7 @@ impl Device {
                 r#gen: r.at.r#gen,
                 digest,
             };
-            check_saved(&r, &k)?;
+            check_saved(&r, &k, Some(w))?;
         }
         let g = r.at.r#gen;
         let query = json!({"gen":g});
@@ -737,7 +748,7 @@ impl Device {
         r.floor = Floor { r#gen: g, digest };
         r.seconds = stage.seconds;
         r.stage = None;
-        self.flush(w, &r)?;
+        self.flush(w, &mut r)?;
         r.owner()?.receipt(&r.scope, &r.floor)
     }
     pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
@@ -747,7 +758,7 @@ impl Device {
         r.owner()?;
         relay.send(&r.access, "retire", json!({"gen":r.at.r#gen}), &[], None)?;
         r.retired = true;
-        self.flush(w, &r)
+        self.flush(w, &mut r)
     }
 }
 
@@ -781,38 +792,38 @@ mod tests {
             writer: 1,
             stamp: None,
         };
-        let mut base = r.base.state()?;
+        let mut base = r.base.state(None)?;
         base.bind(&guest.person, &guest.device, "Test", 1)?;
         r.base = Accepted::new(base)?;
         r.roster.push(guest.clone());
         r.serial = 2;
-        let new = snapshot(&r)?;
+        let new = snapshot(&r, None)?;
         let (format, _, _, _) = restore(&new, None, &id())?;
         assert!(format == Profile::Packed);
         assert!(decode::<(u8, Vec<Member>, u64, serde_bytes::ByteBuf)>(&new).is_err());
         assert!(decode::<Record>(&encode(&(2u8, &r))?).is_err());
         r.profile = Profile::Legacy;
-        let old = snapshot(&r)?;
+        let old = snapshot(&r, None)?;
         assert!(restore(&old, None, &id())?.0.legacy());
         assert!(decode::<Record>(&encode(&r)?)?.profile.legacy());
         for profile in [Profile::Legacy, Profile::Packed] {
             r.profile = profile;
             r.roster[1].person = r.roster[0].person.clone();
             assert!(matches!(
-                restore(&snapshot(&r)?, None, &id()),
+                restore(&snapshot(&r, None)?, None, &id()),
                 Err(Error::Authentication)
             ));
             r.roster[1] = guest.clone();
             r.roster.swap(0, 1);
-            assert!(restore(&snapshot(&r)?, None, &id()).is_err());
+            assert!(restore(&snapshot(&r, None)?, None, &id()).is_err());
             r.roster.swap(0, 1);
             r.roster.pop();
-            assert!(restore(&snapshot(&r)?, None, &id()).is_err());
+            assert!(restore(&snapshot(&r, None)?, None, &id()).is_err());
             r.roster.push(guest.clone());
         }
         r.trash.insert(id(), 10);
         assert!(matches!(
-            restore(&snapshot(&r)?, None, &id()),
+            restore(&snapshot(&r, None)?, None, &id()),
             Err(Error::Authentication)
         ));
         guest.writer = 2;
@@ -820,7 +831,7 @@ mod tests {
         r.trash.clear();
         r.serial = 3;
         assert!(matches!(
-            restore(&snapshot(&r)?, None, &id()),
+            restore(&snapshot(&r, None)?, None, &id()),
             Err(Error::Authentication)
         ));
         Ok(())

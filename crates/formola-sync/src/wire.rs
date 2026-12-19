@@ -220,6 +220,12 @@ pub struct Relay {
     agent: ureq::Agent,
     session: Option<zeroize::Zeroizing<String>>,
 }
+#[cfg(test)]
+thread_local! {
+    /// Ciphertexts up/down and framed binary bodies up/down, before HTTP.
+    pub(crate) static TRAFFIC: std::cell::Cell<[usize;4]> = const { std::cell::Cell::new([0;4]) };
+}
+
 impl Relay {
     pub fn loopback(port: u16) -> Self {
         let cfg = ureq::Agent::config_builder()
@@ -336,7 +342,19 @@ impl Relay {
         }
         let body = pack(&header, frames, op != "receipt")?;
         let b = self.post(auth, op, &body, ticket)?;
-        reply(&b, op)
+        let result = reply(&b, op)?;
+        #[cfg(test)]
+        {
+            let [up, down, request, response] = TRAFFIC.get();
+            let bytes = |frames: &[Frame]| frames.iter().map(|f| f.data.len()).sum::<usize>();
+            TRAFFIC.set([
+                up + bytes(frames),
+                down + bytes(&result.frames),
+                request + body.len(),
+                response + b.len(),
+            ]);
+        }
+        Ok(result)
     }
     pub(crate) fn mail(
         &self,

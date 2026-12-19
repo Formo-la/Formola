@@ -23,7 +23,7 @@ mod pages;
 mod sample;
 pub use sample::SampleRemoval;
 mod sync;
-pub use sync::SyncPages;
+pub use sync::{SyncPages, SyncReader};
 #[cfg(test)]
 mod tests;
 mod transfer;

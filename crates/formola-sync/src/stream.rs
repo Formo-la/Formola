@@ -368,14 +368,16 @@ impl Record {
         self.pending = Some(Pending { stamp, ops, frames });
         Ok(())
     }
-    /// Only after comparing the complete receipt or an exact own echo.
-    pub(crate) fn acknowledge(
+    /// Authenticate the entire affected closure before transmission.
+    /// Only mutate the transient record. Drop it on any error and never
+    /// persist this preview without an exact receipt or self echo.
+    pub(crate) fn preview_ack(
         &mut self,
-        new: Head,
+        w: Option<&formola_store::Workspace>,
         queue: &[DomainEvent],
         now: u64,
-    ) -> Result<Vec<String>> {
-        let p = self.pending.take().ok_or(Error::Continuity)?;
+    ) -> Result<()> {
+        let p = self.pending.as_ref().ok_or(Error::Continuity)?;
         let events = queue.get(..p.ops.len()).ok_or(Error::Continuity)?;
         p.verify(self.profile, queue)?;
         let me = self.keys.fingerprint();
@@ -385,12 +387,24 @@ impl Record {
             .find(|m| m.pin == me)
             .ok_or(Error::Authentication)?;
         self.base.apply(
+            w,
             &member.person,
             &member.device,
             events,
             now,
             self.signer.as_ref().map(|_| &mut self.trash),
-        )?;
+        )
+    }
+
+    /// The complete receipt or an exact own echo matched the preview.
+    pub(crate) fn acknowledge(&mut self, new: Head) -> Result<Vec<String>> {
+        let p = self.pending.take().ok_or(Error::Continuity)?;
+        let me = self.keys.fingerprint();
+        let member = self
+            .roster
+            .iter_mut()
+            .find(|m| m.pin == me)
+            .ok_or(Error::Authentication)?;
         member.stamp = Some(p.stamp);
         self.at = new;
         Ok(p.ops)
@@ -399,6 +413,7 @@ impl Record {
     /// record on any failure. A self echo is byte comparison, never self-decryption.
     pub fn receive(
         &mut self,
+        w: Option<&formola_store::Workspace>,
         frames: &[Frame],
         queue: &[DomainEvent],
         now: u64,
@@ -408,7 +423,8 @@ impl Record {
         }
         if self.pending.as_ref().is_some_and(|p| p.frames == frames) {
             let new = end(self.at, frames)?;
-            return Ok((self.acknowledge(new, queue, now)?, vec![]));
+            self.preview_ack(w, queue, now)?;
+            return Ok((self.acknowledge(new)?, vec![]));
         }
         let mut session = self.session()?;
         let mut at = self.at;
@@ -440,6 +456,7 @@ impl Record {
         check(stamp == expected)?;
         let events = combine(self.profile, &parts)?;
         self.base.apply(
+            w,
             &member.person,
             &member.device,
             &events,
@@ -722,19 +739,19 @@ mod tests {
         let original = hash(&r.snapshot);
         assert_eq!(frames.len(), frame_count);
         for boundary in 0..frame_count {
-            assert!(r.receive(&frames[..boundary], &[], 42).is_err());
+            assert!(r.receive(None, &frames[..boundary], &[], 42).is_err());
             assert!(r.at == at && r.roster[0].stamp.is_none() && hash(&r.snapshot) == original);
         }
         frames[frame_count - 1].data[0] ^= 1;
-        assert!(r.receive(&frames, &[], 42).is_err());
+        assert!(r.receive(None, &frames, &[], 42).is_err());
         assert!(r.at == at && r.roster[0].stamp.is_none() && hash(&r.snapshot) == original);
         frames[frame_count - 1].data[0] ^= 1;
-        let (_, events) = r.receive(&frames, &[], 42)?;
+        let (_, events) = r.receive(None, &frames, &[], 42)?;
         assert_eq!(events.len(), 1);
         assert_eq!(r.at.head as usize, frame_count);
         assert!(r.roster[0].stamp == Some(stamp));
-        assert_eq!(r.base.state()?.deleted_ops(), vec![op]);
-        assert!(r.receive(&frames, &[], 42).is_err());
+        assert_eq!(r.base.state(None)?.deleted_ops(), vec![op]);
+        assert!(r.receive(None, &frames, &[], 42).is_err());
         Ok(())
     }
 }

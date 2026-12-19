@@ -34,6 +34,18 @@ pub(super) fn checked_outbox(
     limit: i64,
     mut emit: impl FnMut(DomainEvent),
 ) -> Result<()> {
+    try_outbox(db, (workspace, person, device), limit, |e| {
+        emit(e);
+        Ok(())
+    })
+}
+
+fn try_outbox(
+    db: &Connection,
+    (workspace, person, device): (&str, &str, &str),
+    limit: i64,
+    mut emit: impl FnMut(DomainEvent) -> Result<()>,
+) -> Result<()> {
     let mut stmt = db.prepare(
         "SELECT r.kind,r.id,r.payload,r.checksum,o.event
          FROM outbox o LEFT JOIN records r ON r.kind='event' AND r.id=o.op
@@ -55,7 +67,7 @@ pub(super) fn checked_outbox(
         {
             return Err(Error::storage());
         }
-        emit(event);
+        emit(event)?;
     }
     Ok(())
 }
@@ -113,6 +125,18 @@ impl SyncPages {
     }
 }
 
+/// Immutable page lookups from one generation. The holder also needs the
+/// protected root and sync lease. Ordinary local writes can proceed in WAL.
+pub struct SyncReader<'a>(rusqlite::Transaction<'a>);
+impl SyncReader<'_> {
+    pub fn page(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        Ok(self
+            .0
+            .prepare_cached("SELECT sealed FROM sync_pages WHERE digest=?")?
+            .query_row([digest], |r| r.get(0))?)
+    }
+}
+
 impl Workspace {
     /// Layout three remains usable with the embedded format until an
     /// explicit backup-first upgrade. No schema change during a sync.
@@ -120,16 +144,21 @@ impl Workspace {
         self.identity.layout >= 4
     }
 
-    /// The sync lease fences root changes. A separate snapshot per immutable
-    /// digest lets ordinary writers continue while the adapter authenticates it.
-    pub fn sync_page(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+    /// Pin identity, generation and the clean marker once per decision.
+    pub fn sync_reader(&self) -> Result<SyncReader<'_>> {
+        if !self.sync_paged() {
+            return Err(Error::incompatible());
+        }
         self.check_file()?;
         let tx = self.conn.unchecked_transaction()?;
         self.identity.check(&tx)?;
         sql::consistent(&tx)?;
-        Ok(tx
-            .prepare_cached("SELECT sealed FROM sync_pages WHERE digest=?")?
-            .query_row([digest], |r| r.get(0))?)
+        Ok(SyncReader(tx))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sync_page(&self, digest: &[u8; 32]) -> Result<Vec<u8>> {
+        self.sync_reader()?.page(digest)
     }
 
     /// Install an authenticated joined state and sealed W8 control record together.
@@ -205,6 +234,49 @@ impl Workspace {
                 |event| events.push(event),
             )?;
             Ok(events)
+        })
+    }
+
+    /// Stream a reviewed local overlay during a foreground adoption. Stay
+    /// in one read snapshot and consume the exact already-accepted prefix.
+    /// The caller must still compare this head at its final write.
+    pub fn sync_overlay(
+        &self,
+        expected_head: u64,
+        acknowledged: &[String],
+        cancel: &dyn Fn() -> bool,
+        mut replay: impl FnMut(&DomainEvent) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<()> {
+        if acknowledged.len() > 64 {
+            return Err(Error::limit());
+        }
+        self.read(|tx, h| {
+            if h.head() != expected_head {
+                return Err(Error::stale());
+            }
+            let mut prefix = acknowledged.iter();
+            try_outbox(
+                tx,
+                (self.workspace(), self.person(), self.device()),
+                -1,
+                |event| {
+                    if cancel() {
+                        return Err(Error::new("cancelled"));
+                    }
+                    if let Some(id) = prefix.next() {
+                        if event.op() != id {
+                            return Err(Error::stale());
+                        }
+                    } else {
+                        replay(&event)?;
+                    }
+                    Ok(())
+                },
+            )?;
+            if prefix.next().is_some() {
+                return Err(Error::stale());
+            }
+            Ok(())
         })
     }
 

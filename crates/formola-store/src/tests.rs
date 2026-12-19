@@ -461,6 +461,32 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     assert_eq!(queue[0].op(), one["op"]);
     assert_eq!(queue[1].op(), two["op"]);
     let op = queue[0].op().to_owned();
+    let head = w.sync_head().unwrap();
+    let mut reviewed = Vec::new();
+    w.sync_overlay(head, std::slice::from_ref(&op), &|| false, |e| {
+        reviewed.push(e.op().to_owned());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(reviewed, [queue[1].op()]);
+    assert_eq!(
+        w.sync_overlay(head, &[], &|| true, |_| panic!("cancelled"))
+            .unwrap_err()
+            .code(),
+        "cancelled"
+    );
+    assert_eq!(
+        w.sync_overlay(head - 1, &[], &|| false, |_| panic!("stale"))
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
+    assert_eq!(
+        w.sync_overlay(head, &[random()], &|| false, |_| panic!("prefix"))
+            .unwrap_err()
+            .code(),
+        "stale"
+    );
     assert_eq!(
         w.sync_apply(1, b"skip", &[queue[1].op().to_owned()], |_| Ok(()))
             .unwrap_err()

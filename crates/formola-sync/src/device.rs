@@ -147,17 +147,23 @@ impl Anchor {
         Aad::from(self.version.to_be_bytes())
     }
     fn seal(record: &Record, version: u64) -> Result<(Self, Zeroizing<Vec<u8>>)> {
+        // Old readers require a Record map and cannot silently write a new group.
+        let data = Zeroizing::new(match record.profile {
+            Profile::Legacy => encode(record)?,
+            Profile::Packed => encode(&(2u8, record))?,
+        });
+        Self::seal_bytes(data, version)
+    }
+    fn seal_bytes(
+        mut data: Zeroizing<Vec<u8>>,
+        version: u64,
+    ) -> Result<(Self, Zeroizing<Vec<u8>>)> {
         let mut a = Self {
             version,
             digest: [0; 32],
             key: random()?,
             nonce: random()?,
         };
-        // Old readers require a Record map and cannot silently write a new group.
-        let mut data = Zeroizing::new(match record.profile {
-            Profile::Legacy => encode(record)?,
-            Profile::Packed => encode(&(2u8, record))?,
-        });
         a.cipher()?
             .seal_in_place_append_tag(Nonce::assume_unique_for_key(a.nonce), a.aad(), &mut *data)
             .map_err(|_| Error::Crypto)?;
@@ -167,19 +173,26 @@ impl Anchor {
     fn matches(&self, version: u64, data: &[u8]) -> bool {
         self.version == version && self.digest == hash(data)
     }
-    fn open(&self, version: u64, mut data: Vec<u8>) -> Result<Record> {
+    fn open_bytes(&self, version: u64, data: Vec<u8>) -> Result<Zeroizing<Vec<u8>>> {
         if !self.matches(version, &data) {
             return Err(Error::Continuity);
         }
-        let mut body = Zeroizing::new(std::mem::take(&mut data));
-        let b = self
+        let mut body = Zeroizing::new(data);
+        let len = self
             .cipher()?
             .open_in_place(
                 Nonce::assume_unique_for_key(self.nonce),
                 self.aad(),
                 &mut body,
             )
-            .map_err(|_| Error::Continuity)?;
+            .map_err(|_| Error::Continuity)?
+            .len();
+        body.truncate(len);
+        Ok(body)
+    }
+    fn open(&self, version: u64, data: Vec<u8>) -> Result<Record> {
+        let body = self.open_bytes(version, data)?;
+        let b = body.as_slice();
         if b.first() == Some(&0x82) {
             let (version, mut record): (u8, Record) = decode(b)?;
             if version != 2 {
@@ -191,6 +204,13 @@ impl Anchor {
             decode(b)
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Number of page reads, number of page writes, ciphertext bytes staged
+    /// across control and pages. Excludes SQLite indexes and WAL framing.
+    pub(crate) static IO: std::cell::Cell<(usize,usize,usize)> = const { std::cell::Cell::new((0,0,0)) };
 }
 
 /// A single writer. Callers pass a protector which can survive independently of the database.
@@ -240,32 +260,54 @@ impl Device {
         self.version = version;
         Ok(r)
     }
+    /// Explicit complete check of both accepted trees and domain invariants.
+    /// Ordinary replay authenticates only the pages it actually observes.
+    pub fn verify_accepted(&mut self, w: &Workspace) -> Result<()> {
+        let _lease = w.sync_lease()?;
+        self.load(w)?.base.state(Some(w))?;
+        Ok(())
+    }
     /// The next anchor becomes authoritative before the DB commit. A crash in the
     /// intervening window may require re-pairing. Never fall back to the older key.
     pub(crate) fn commit<F>(
         &mut self,
         w: &mut Workspace,
-        r: &Record,
+        r: &mut Record,
         acked: &[String],
         apply: F,
     ) -> Result<()>
     where
         F: FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
     {
-        self.write(w, r, |w, version, sealed| {
-            w.sync_apply(version, sealed, acked, apply)
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_apply_pages(version, sealed, acked, pages, apply)
         })
     }
     fn write(
         &mut self,
         w: &mut Workspace,
-        r: &Record,
-        store: impl FnOnce(&mut Workspace, u64, &[u8]) -> std::result::Result<u64, formola_store::Error>,
+        r: &mut Record,
+        store: impl FnOnce(
+            &mut Workspace,
+            u64,
+            &[u8],
+            &formola_store::SyncPages,
+        ) -> std::result::Result<u64, formola_store::Error>,
     ) -> Result<()> {
         let old = self.protector.read()?;
+        let pages = r.base.stage(Some(w))?;
         let (anchor, sealed) = Anchor::seal(r, self.version.checked_add(1).ok_or(Error::Limit)?)?;
+        #[cfg(test)]
+        {
+            let (reads, writes, bytes) = IO.get();
+            IO.set((
+                reads,
+                writes + pages.inserted.len(),
+                bytes + sealed.len() + pages.inserted.iter().map(|(_, b)| b.len()).sum::<usize>(),
+            ));
+        }
         self.persist(&anchor)?;
-        match store(w, self.version, &sealed) {
+        match store(w, self.version, &sealed, &pages) {
             Ok(n) if n == anchor.version => {
                 self.version = n;
                 Ok(())
@@ -283,44 +325,47 @@ impl Device {
     pub(crate) fn install(
         &mut self,
         path: &std::path::Path,
-        r: &Record,
+        r: &mut Record,
         base: State,
     ) -> Result<Workspace> {
+        let pages = r.base.stage(None)?;
         let (a, sealed) = Anchor::seal(r, 1)?;
         self.persist(&a)?;
-        let joined = Workspace::join(path, base, &sealed)?;
+        let joined = Workspace::join_pages(path, base, &sealed, &pages)?;
         self.version = 1;
         Ok(joined)
     }
-    pub(crate) fn flush(&mut self, w: &mut Workspace, r: &Record) -> Result<()> {
-        self.write(w, r, Workspace::sync_cas)
+    pub(crate) fn flush(&mut self, w: &mut Workspace, r: &mut Record) -> Result<()> {
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_ack_pages(version, sealed, &[], pages)
+        })
     }
     pub(crate) fn reduce(
         &mut self,
         w: &mut Workspace,
-        r: &Record,
+        r: &mut Record,
         acked: &[String],
         events: &[DomainEvent],
         now: u64,
     ) -> Result<()> {
         if events.is_empty() {
-            return self.write(w, r, |w, version, sealed| {
-                w.sync_ack(version, sealed, acked)
+            return self.write(w, r, |w, version, sealed, pages| {
+                w.sync_ack_pages(version, sealed, acked, pages)
             });
         }
         let contexts = events
             .iter()
             .map(|event| Context::local(&id(), now).authenticated(event.actor(), event.device()))
             .collect::<Vec<_>>();
-        self.write(w, r, |w, version, sealed| {
-            w.sync_replay(version, sealed, acked, &contexts, events)
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_replay_pages(version, sealed, acked, pages, &contexts, events)
         })
     }
     pub fn pause(&mut self, w: &mut Workspace, paused: bool) -> Result<()> {
         let _lock = w.sync_lease()?;
         let mut r = self.load(w)?;
         r.paused = paused;
-        self.flush(w, &r)
+        self.flush(w, &mut r)
     }
     /// No traffic. Requires current continuity, owner authority and a verified complete base.
     pub fn invite(&mut self, w: &Workspace, person: Option<&str>, name: &str) -> Result<Pairing> {
@@ -343,6 +388,7 @@ impl Device {
         if !formola_core::valid_id(&person) || name.is_empty() || name.chars().count() > 80 {
             return Err(Error::Invalid);
         }
+        r.base.state(Some(w))?;
         let me = r.member(r.scope.owner)?;
         Pairing::invite(pairing::Offer {
             profile: r.profile,
@@ -417,7 +463,7 @@ impl Device {
         check(r.scope.origin == relay.origin())?;
         relay.set_session(None);
         r.unlinked = true;
-        self.flush(w, &r)
+        self.flush(w, &mut r)
     }
     /// Require proof of current access for this same handle and slot. Re-linking
     /// never imports credentials or changes membership.
@@ -441,7 +487,7 @@ impl Device {
         {
             return Err(Error::Continuity);
         }
-        self.flush(w, &r)
+        self.flush(w, &mut r)
     }
 }
 

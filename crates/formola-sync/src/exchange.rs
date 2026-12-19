@@ -159,7 +159,7 @@ impl Joiner {
                 && m.digest == hash(&self.access.bearer)
                 && m.stamp.is_none()
         }))?;
-        let r = Record {
+        let mut r = Record {
             profile: v.profile,
             trash: Default::default(),
             scope,
@@ -185,7 +185,7 @@ impl Joiner {
             retired: false,
         };
         let mut d = Device::new(protector)?;
-        let w = d.install(path, &r, v.base)?;
+        let w = d.install(path, &mut r, v.base)?;
         Ok((d, w))
     }
 }
@@ -325,8 +325,8 @@ impl Device {
                         && reply.at.head <= at.head
                         && (reply.at.head != at.head || reply.at.prev == at.prev),
                 )?;
-                let (acked, events) = r.receive(&reply.frames, &queue, now)?;
-                self.reduce(w, &r, &acked, &events, now)?;
+                let (acked, events) = r.receive(Some(w), &reply.frames, &queue, now)?;
+                self.reduce(w, &mut r, &acked, &events, now)?;
                 continue;
             }
             if at != r.at {
@@ -348,8 +348,15 @@ impl Device {
             }
             if r.pending.as_ref().is_none_or(|p| p.frames.is_empty()) {
                 r.reserve(&queue)?;
-                self.flush(w, &r)?;
+                self.flush(w, &mut r)?;
             }
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Ok(Outcome::More);
+            }
+            r.preview_ack(Some(w), &queue, now)?;
             if cancel() {
                 return Err(Error::Cancelled);
             }
@@ -364,8 +371,8 @@ impl Device {
                 reply.at == stream::end(r.at, frames)?
                     && reply.headers == frames.iter().map(Frame::metadata).collect::<Vec<_>>(),
             )?;
-            let acked = r.acknowledge(reply.at, &queue, now)?;
-            self.reduce(w, &r, &acked, &[], now)?;
+            let acked = r.acknowledge(reply.at)?;
+            self.reduce(w, &mut r, &acked, &[], now)?;
             requested |= reply.cut_requested;
             observed = Some(reply.at);
         }
@@ -473,20 +480,27 @@ impl Device {
             p.verify(r.profile, &queue)?;
             acked = p.ops.clone();
         }
-        if w.sync_pending()? != queue.len() as u64 || queue.len() < acked.len() {
+        if queue.len() < acked.len() || (!reviewed && w.sync_pending()? != acked.len() as u64) {
             return Err(Error::Review);
         }
         let accepted = Accepted::joined(&v.base)?;
         let mut local = v.base;
-        for event in &queue[acked.len()..] {
-            if !reviewed {
-                return Err(Error::Review);
-            }
+        // Only a reservation is limited to one wire page. Local edits
+        // beyond it retain their original acceptance order across the cut.
+        drop(queue);
+        w.sync_overlay(current, &acked, cancel, |event| {
             local.replay(
                 &Context::local(&id(), v.info.seconds).authenticated(&me.person, &me.device),
                 event,
-            )?;
-        }
+            )
+        })
+        .map_err(|error| {
+            if error.code() == "cancelled" {
+                Error::Cancelled
+            } else {
+                error.into()
+            }
+        })?;
         if !acked.is_empty() {
             r.pending = None
         }
@@ -505,7 +519,7 @@ impl Device {
         r.snapshot = session.save()?.into();
         r.skipped = 0;
         r.skipped_handshakes = 0;
-        self.commit(w, &r, &acked, |s| {
+        self.commit(w, &mut r, &acked, |s| {
             if s.head() != current {
                 return Err(formola_core::Error::stale());
             }
