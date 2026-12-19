@@ -9,6 +9,11 @@ test "$(sha256sum "$opencode" | cut -d' ' -f1)" = "$digest"
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 probe=$(realpath "$(dirname "$0")/probes/opencode.py")
+case "${3-}" in
+  "") runner=$probe ;;
+  --lease) runner=$(realpath "$(dirname "$0")/probes/opencode_private.py") ;;
+  *) exit 2 ;;
+esac
 status=0
 for kind in control bridge; do
   server=$bridge
@@ -22,7 +27,7 @@ for kind in control bridge; do
     --ro-bind /bin /bin --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
     --bind "$scratch/$kind/work" /work --bind "$scratch/$kind/home" /home/test \
     --ro-bind "$opencode" /tools/opencode --ro-bind "$server" /tools/formola \
-    --ro-bind "$probe" /tools/probe.py --chdir /work /bin/sh -ec '
+    --ro-bind "$runner" /tools/probe.py --chdir /work /bin/sh -ec '
       git init -q
       opencode --version
       exec python3 /tools/probe.py "$1"

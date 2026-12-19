@@ -28,6 +28,8 @@ python "$probe/controller.py" "$PWD/target/debug/formola"
 
 Run `bash contracts/extensions/check_opencode.sh "$FORMOLA_TEST_BRIDGE" "$verified_opencode"` separately with Bubblewrap and the pinned OpenCode Linux 2.6.3 binary. The script verifies the digest before launching and compares a Python control with the actual bridge in separate network namespaces. It exits 42 on an empty required listing. Keep OpenCode disabled when this check fails. Stop and remove the private profile after testing. The script cleans up its own temporary home. Remove only the disposable SDK directory created above when done.
 
+For the separate private readiness check run `bash contracts/extensions/check_opencode.sh "$FORMOLA_TEST_BRIDGE" "$verified_opencode" --lease`. Both legs keep one fresh standalone process alive through authenticated listing and then check teardown. A negative run with `/usr/bin/false` in the bridge position must exit 42. The original one-shot gate still applies. See [observed results and limitations](../../docs/qualification/machines.md).
+
 ## Recorded checks
 
 The isolated build used the actual Rust protocol, domain, SQLite writer and broker. Fresh synthetic workspaces were used for each case. Test scripts and locks are under [contracts/extensions](../../contracts/extensions/). The raw machine schema SHA-256 is `4130ca9972f8cb5b7d90aa7ed9531d3b1b7e604588283517e639b62c0bbaa2cf`. The response schema is checked independently. Recompute the input digest after intentional changes.
