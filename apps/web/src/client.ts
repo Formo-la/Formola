@@ -104,6 +104,7 @@ export interface DeviceClient extends Client {
     signal?: AbortSignal,
   ): Promise<Result<number>>;
   rebuildDirectory(workspace: string, signal?: AbortSignal): Promise<Result<Workspace>>;
+  compactIssues(workspace: string, signal?: AbortSignal): Promise<Result<Workspace>>;
   removeSample(
     workspace: string,
     incarnation: string,
@@ -355,6 +356,16 @@ const client = (): DeviceClient => {
       });
     });
   }
+  const maintain = (workspace: string, operation: true | "compact", signal?: AbortSignal) =>
+    invoke(
+      Effect.gen(function* () {
+        const result = yield* archive(cache, workspace, operation);
+        if (result instanceof Blob) return yield* failure("internal");
+        return result;
+      }),
+      signal,
+      false,
+    );
   const handle: DeviceClient = {
     importArchive: async (input, signal) => {
       const result = await invoke(restore(cache, input, allocate), signal, false);
@@ -374,16 +385,8 @@ const client = (): DeviceClient => {
         signal,
         false,
       ),
-    rebuildDirectory: (workspace, signal) =>
-      invoke(
-        Effect.gen(function* () {
-          const result = yield* archive(cache, workspace, true);
-          if (result instanceof Blob) return yield* failure("internal");
-          return result;
-        }),
-        signal,
-        false,
-      ),
+    rebuildDirectory: (workspace, signal) => maintain(workspace, true, signal),
+    compactIssues: (workspace, signal) => maintain(workspace, "compact", signal),
     removeSample: (workspace, incarnation, head, signal) =>
       invoke(
         Effect.gen(function* () {

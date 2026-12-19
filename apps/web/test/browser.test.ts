@@ -240,7 +240,9 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           ),
         );
         const ids: string[] = [];
-        for (let i = 0; i < 3; i++) {
+        // Cross the physical interval boundary. The final sparse edit is
+        // deliberately after at least one base hit in its text-count group.
+        for (let i = 0; i < 130; i++) {
           const create = createPayload(original.incarnation);
           ids.push(create.params.issue);
           unwrap(yield* send(page, original.workspace, create));
@@ -279,7 +281,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           params: { text: "Synthetic", showDone: true },
         };
         expect(unwrap(yield* send(page, workspace, count)).result.counts).toMatchObject({
-          total: 3,
+          total: 130,
         });
         const outcome = yield* Effect.promise(() =>
           page.evaluate(async (id) => {
@@ -303,6 +305,31 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             }
             const copy = await c.exportWorkspace(id);
             const repaired = await c.rebuildDirectory(id);
+            const originalAdd = IDBObjectStore.prototype.add;
+            let replaced = 0;
+            IDBObjectStore.prototype.add = function (value, key) {
+              const req = originalAdd.call(this, value, key);
+              if (this.name === "records" && value.kind === "base" && ++replaced === 2) {
+                req.onsuccess = () => this.transaction.abort();
+              }
+              return req;
+            };
+            try {
+              if ((await c.compactIssues(id)).ok || replaced !== 2) throw Error("interruption");
+            } finally {
+              IDBObjectStore.prototype.add = originalAdd;
+            }
+            const rolledBack = await c.exportWorkspace(id);
+            if (
+              !copy.ok ||
+              !rolledBack.ok ||
+              !copy.value.every((b, i) => rolledBack.value[i] === b) ||
+              rolledBack.value.length !== copy.value.length
+            )
+              throw Error("torn repack");
+            const compacted = await c.compactIssues(id);
+            if (!compacted.ok || !repaired.ok || compacted.value.head !== repaired.value.head)
+              throw Error("receipt boundary changed");
             const after = await c.exportArchive(id);
             if (!copy.ok || !repaired.ok || !after.ok) throw Error("rebuild");
             if (new TextDecoder().decode(copy.value) !== (await after.value.text()))
@@ -320,7 +347,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
         expect(outcome).toBe(true);
         yield* visit(page, origin);
         expect(unwrap(yield* send(page, workspace, count)).result.counts).toMatchObject({
-          total: 3,
+          total: 130,
         });
         const check = unwrap(
           yield* send(page, workspace, { v: 2, id: "get", method: "issue.get", params: { issue } }),
@@ -339,7 +366,9 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const store = tx.objectStore("records");
               const range = IDBKeyRange.bound([id, "base"], [id, "base", []]);
               const keys = await request(store.getAllKeys(range));
-              if (keys.length !== 1) return false;
+              if (keys.length !== 2) return false;
+              if (await request(store.count(IDBKeyRange.bound([id, "issue"], [id, "issue", []]))))
+                return false;
               await request(store.delete(range));
               return true;
             } finally {

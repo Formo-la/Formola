@@ -27,6 +27,7 @@ import {
   open,
   type Projection,
   pack,
+  packedBytes,
   records,
   registry,
   row,
@@ -56,7 +57,9 @@ type Transfer = {
   release?: () => void;
 };
 type Mode =
-  { stage: Stage } | { repair: true } | { export: true; bounded?: true; transfer?: Transfer };
+  | { stage: Stage }
+  | { repair: true; compact: boolean }
+  | { export: true; bounded?: true; transfer?: Transfer };
 
 function reset(db: IDBDatabase, workspace?: string) {
   return transaction<void>(
@@ -135,7 +138,7 @@ function append(db: IDBDatabase, stage: Stage, decoder: Restore, bytes: Uint8Arr
           stage.bytes += data.byteLength;
           if (stage.bytes > workspaceLimit) throw failure("limit");
           const next = { workspace, kind, id, digest, data };
-          if (kind === "issue" && data.length <= 256 * 1024) base.push(next);
+          if (kind === "issue" && data.length <= packedBytes) base.push(next);
           else {
             stage.count++;
             store.add(next);
@@ -211,7 +214,7 @@ export function restore(cache: Projection, input: Blob, allocate: (crypto: Crypt
   );
 }
 
-export function archive(cache: Projection, workspace: string, repair: boolean) {
+export function archive(cache: Projection, workspace: string, repair: boolean | "compact") {
   return deadline(
     Effect.gen(function* () {
       yield* strict(uuid, workspace);
@@ -221,7 +224,7 @@ export function archive(cache: Projection, workspace: string, repair: boolean) {
         db,
         cache,
         workspace,
-        repair ? { repair: true } : { export: true },
+        repair ? { repair: true, compact: repair === "compact" } : { export: true },
         performance.now() + maintenanceMs,
       );
     }),
@@ -309,12 +312,22 @@ export function writeArchive(cache: Projection, workspace: string, target: FileS
         const db = yield* open(host.database, cache);
         const until = performance.now() + maintenanceMs;
         let published = false;
-        const options = { keepExistingData: false, mode: "exclusive" as const };
+        // Web IDL ignores unknown dictionary entries. An old implementation
+        // must never silently fall back to parallel last-writer-wins mode.
+        let supported = false;
+        const options = {
+          keepExistingData: false,
+          get mode() {
+            supported = true;
+            return "exclusive" as const;
+          },
+        };
         const writer = yield* Effect.acquireRelease(
           Effect.tryPromise({ try: () => target.createWritable(options), catch: storageFailure }),
           (file) =>
             published ? Effect.void : Effect.promise(() => file.abort().catch(() => undefined)),
         );
+        if (!supported) return yield* failure("unavailable");
         const checkEmpty = Effect.gen(function* () {
           const existing = yield* Effect.tryPromise({
             try: () => target.getFile(),
@@ -399,7 +412,22 @@ function audit(
       }
     });
   let count = 0,
-    bytes = 0;
+    bytes = 0,
+    superseded = 0,
+    keyDelta = 0;
+  const compact = "repair" in mode && mode.compact;
+  // The two audit passes visit the same logical sequence. Only explicit
+  // maintenance repacks each fully consumed interval in the second pass.
+  // Later ranges exclude earlier outputs. A failed final seal aborts all
+  // changes, including ranges already replaced.
+  if (compact && !h.packed) {
+    const hidden = d.tx
+      .objectStore(records)
+      .getKey(IDBKeyRange.bound([workspace, "base"], [workspace, "base", []]));
+    hidden.onsuccess = d.guard(() => {
+      if (hidden.result !== undefined) throw failure("storage");
+    });
+  }
   const read = (
     kinds: string[],
     visitor: (rows: Batch) => void,
@@ -427,14 +455,19 @@ function audit(
         driver.queue(new Blob(chunks.splice(0)));
         return;
       }
-      if (kind === "issue" && h.packed) {
+      if (kind === "issue" && (h.packed || compact)) {
         issuePage(driver, workspace, last, (rows, keys, size, next) => {
           const batch = new Batch();
+          const current: Parameters<typeof pack>[2] = [];
+          let live = 0;
           try {
             for (const raw of rows) {
               const r = row(raw, workspace, version);
               const digest = r.digest;
               if (!digest || r.kind !== kind) throw failure("storage");
+              live += r.data.length;
+              if (compact && visitor === consume)
+                current.push({ workspace, kind, id: r.id, digest, data: r.data });
               wasm(() => batch.push_verified(workspace, kind, r.id, r.data, digest));
             }
           } catch (e) {
@@ -444,8 +477,24 @@ function audit(
           if (visitor === consume) {
             count += keys;
             bytes += size;
+            superseded += size - live;
           }
           wasm(() => visitor(batch));
+          if (current.length) {
+            const store = driver.tx.objectStore(records);
+            for (const type of ["base", "issue"]) {
+              store.delete(
+                IDBKeyRange.bound(
+                  last === undefined ? [workspace, type] : [workspace, type, last],
+                  [workspace, type, next ?? []],
+                  last !== undefined,
+                ),
+              );
+            }
+            const small = current.filter((r) => r.data.length <= packedBytes);
+            for (const item of current) if (item.data.length > packedBytes) store.add(item);
+            keyDelta += pack(store, workspace, small) + current.length - small.length - keys;
+          }
           if (next !== undefined) return visit(next);
           kinds.shift();
           visit();
@@ -527,6 +576,7 @@ function audit(
           () => {
             if (count !== h.count || bytes !== h.bytes) throw failure("storage");
             if ("export" in mode) {
+              if (mode.bounded && bytes - superseded > transferLimit) throw failure("limit");
               if (!("seal" in h) || !h.seal) throw failure("storage");
               const seal = Uint8Array.from(h.seal.match(/../g) ?? [], (s) =>
                 Number.parseInt(s, 16),
@@ -562,12 +612,19 @@ function audit(
                   content.add(r.take(), [workspace, key, hex(digest)]);
                   manifest.add(digest, [workspace, key]);
                 }
-                const next = {
+                const next = header({
                   ...actual,
-                  ...(h.packed ? { packed: true } : {}),
+                  ...(h.packed || compact ? { packed: true } : {}),
+                  ...(compact ? { count: count + keyDelta, bytes: bytes - superseded } : {}),
                   seal,
                   addressed: true,
-                };
+                });
+                if (compact) {
+                  const physical = d.tx.objectStore(records).count(range(workspace));
+                  physical.onsuccess = d.guard(() => {
+                    if (physical.result !== next.count) throw failure("storage");
+                  });
+                }
                 const catalog = d.tx.objectStore(registry);
                 if ("stage" in mode) {
                   catalog.add(next);

@@ -106,7 +106,19 @@ if (opened.ok) {
   The single-buffer transfer and materialized row set each have a 64 MiB
   ceiling. Protocol frames keep their 256 KiB limit. Use the archive calls
   for larger backups.
-- `exportArchive(workspace)` returns a verified plaintext `Blob`. Use
+- For large files prefer `writeArchive(workspace, target, signal?)`. Supply
+  an empty `FileSystemFileHandle`, selected and reviewed on this device.
+  The host needs transactional writes with exclusive mode. An unavailable
+  API, denied access, an existing nonempty target or a competing writer
+  must leave the destination alone. Keep the original backup separate.
+  Each write drains about 4 MiB plus one batch to the browser swap file.
+  A resumed read checks the original generation, refuses a change as stale
+  and aborts the pending file. Only the checked trailer permits close.
+  On success the return value is the byte count. Inspect the destination
+  after an unknown close outcome before retrying. The browser cannot guard
+  changes by an external filesystem writer. The export is plaintext.
+- `exportArchive(workspace)` returns a verified plaintext `Blob`. The browser
+  may retain this entire object in memory. Use
   `importArchive(file)` with a user-selected `File` or immutable `Blob`.
   These are the same v2 lines as the native archive. The input and output
   each have a 1 GiB ceiling with 256 KiB lines. A workspace has separate
@@ -115,6 +127,14 @@ if (opened.ok) {
   page. Quota, the 64 MiB derived directory or the current browser may limit
   installation earlier. Keep the original on any error. Inspect the registry
   after a lost setup reply. A transfer never resumes sync membership.
+- `compactIssues(workspace, signal?)` is explicit offline maintenance.
+  It verifies the full generation and replaces the issue layout in one
+  strict transaction, including verification of the prior seal, unchanged
+  authority and final physical count. Use it to pack an older installation
+  or reclaim superseded base copies after widespread edits. Preserve a
+  backup and leave room for transactional staging. Concurrent work can
+  wait. Reopen before retry after an unknown outcome. It keeps all history
+  and receipts. It offers no secure erasure guarantee.
 - `rebuildDirectory(workspace)` checks all authoritative records and
   reconstructs the projection. Replacement requires the exact prior root.
   It cannot repair a bad record or restore a missing generation. In those
@@ -184,19 +204,33 @@ work synchronously in the active callback. Individual request success remains
 provisional. Return receipts only on strict readwrite transaction completion.
 Drop speculative state on abort. A connection may refuse a blocked upgrade.
 
-The database opens at version 3 with `workspaces`, `records`, `directory`,
-`drafts` and `preferences`. The authority codec remains format 2. Earlier
+The database opens at version 5 with `workspaces`, `records`, `directory`,
+`drafts`, `preferences`, `pages` and `imports`. Version 4 added the last
+two stores. Version 5 fences writers unaware of packed issues. The authority codec remains format 2. Earlier
 origins remain readable. The first successful edit of an unindexed workspace
 checks its snapshot in Rust and installs all records and projections in the
 same transaction. Format 1 has no prior digests. Export before upgrading.
 Close older tabs, which cannot reopen the newer database. Never clear site
 data to work around an incompatible version.
 
-Format 2 stores SHA-256 over each physical record including workspace, kind
-and key. A committed operation can share a physical record with its receipt.
-During import and conversion, immutable history rows share pages of at most
-64 entries keyed by final logical position. Later writes append history.
-Row limits include separators. Digests, derived data, private checkpoints and
+Format 2 binds each encoded row to workspace, kind and key with SHA-256.
+Imported issues share immutable base pages in ID order, capped at 128 rows
+and 256 KiB of payload. Oversize rows remain individual. Later issue writes
+replace individual records. An edit retains at most one superseded base
+copy, charged to the same physical workspace limit. A tombstone remains a
+logical record. Bounded imports also pack complete groups of at least 64.
+The host reads the individual row first, resolves remaining IDs from base
+pages and restores the original Rust plan order before verification.
+Maintenance merges both sets in bounded ID intervals. It checks superseded
+rows too. The registry tracks physical keys and encoded data bytes. An
+ordinary transaction still checks physical cardinality in its snapshot.
+
+A committed operation can share a physical record with its receipt.
+Immutable history pages are keyed by final logical position. Earlier
+64-entry pages remain valid. New groups stop at 256 entries or 256 KiB
+including separators. Append operations remain independent. Changes reads
+start with the first covering page and request bounded groups until the
+logical window is covered. Digests, derived data, private checkpoints and
 database overhead also consume quota.
 
 A one-shot transfer must have a private, stable `Uint8Array` until the
@@ -248,7 +282,8 @@ discarded text candidates, complete and unplanned indexed fallbacks.
 Text counts release checked rows between groups. A cold
 continuation can need its full prefix. Plans include ancestors, children or
 full deletion membership as appropriate. Unbounded dependency closures over
-1,024 keys and workspace policy changes retain the checked full path.
+1,024 keys can span many checked groups. A calendar change can
+require an ordered scan for an assignment witness.
 A partial engine cannot export or serve another packet. Exports always reload
 and check authoritative rows independently of the secondary directory.
 

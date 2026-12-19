@@ -329,7 +329,7 @@ export function row(value: unknown, workspace: string, format: Header["format"])
 // logical value. The registry accounts for ALL physical bytes and keys.
 type Stored = { workspace: string; kind: string; id: string; data: Uint8Array; digest: Uint8Array };
 const packedRows = 128;
-const packedBytes = 256 * 1024;
+export const packedBytes = 256 * 1024;
 
 export function pack(
   store: IDBObjectStore,
@@ -886,7 +886,7 @@ export function execute<A>(job: Job<A>) {
       const h = header(read.result);
       if (h.workspace !== workspace) throw failure("storage");
       if (h.seal && job.sealedExport) {
-        if (h.bytes > transferLimit) throw failure("limit");
+        if (!h.packed && h.bytes > transferLimit) throw failure("limit");
         return job.sealedExport(d, h);
       }
       const packet = job.packet;
