@@ -12,9 +12,21 @@ struct CustodyBinding: Equatable {
 
     init(home: URL, workspace: String, incarnation: String, person: String, device: String) throws {
         let ids = [workspace, incarnation, person, device]
+        guard ids.allSatisfy({ UUID(uuidString: $0)?.uuidString.lowercased() == $0 }) else {
+            throw CustodyFailure.continuity
+        }
+        self.material = try Self.material(home: home, suffix: ids)
+    }
+
+    static func recovery(home: URL) throws -> Data {
+        try material(home: home, suffix: ["recovery"])
+    }
+
+    private static func material(home: URL, suffix: [String]) throws -> Data {
         guard home.isFileURL, home.path.hasPrefix("/"), !home.path.utf8.contains(0),
-              home.standardizedFileURL.path == home.path,
-              ids.allSatisfy({ UUID(uuidString: $0)?.uuidString.lowercased() == $0 })
+              let resolved = realpath(home.path, nil) else { throw CustodyFailure.continuity }
+        defer { free(resolved) }
+        guard String(cString: resolved).utf8.elementsEqual(home.path.utf8)
         else { throw CustodyFailure.continuity }
         guard let info = try? FileManager.default.attributesOfItem(atPath: home.path),
               info[.type] as? FileAttributeType == .typeDirectory,
@@ -23,8 +35,8 @@ struct CustodyBinding: Equatable {
               let volume = info[.systemNumber] as? NSNumber,
               let directory = info[.systemFileNumber] as? NSNumber
         else { throw CustodyFailure.unavailable }
-        let key = ["formola.custody.v1", uid.stringValue, volume.stringValue, directory.stringValue] + ids
-        material = Data(key.joined(separator: "/").utf8)
+        let key = ["formola.custody.v1", uid.stringValue, volume.stringValue, directory.stringValue] + suffix
+        return Data(key.joined(separator: "/").utf8)
     }
 }
 
@@ -43,10 +55,8 @@ struct CustodyIndex {
         return slot
     }
 
-    // Reserved for explicit enrollment. No current product caller.
-    func reserve() throws -> UUID {
+    func reserve(slot: UUID = UUID()) throws -> UUID {
         guard try entry.read() == nil else { throw CustodyFailure.continuity }
-        let slot = UUID()
         let record = Anchor(revision: UUID(), bytes: Data(slot.uuidString.lowercased().utf8))
         try entry.replace(expected: nil, next: record)
         return slot
@@ -80,8 +90,14 @@ private final class InstalledAnchor: AnchorStore {
 
 enum CustodyWorker {
     static func run(identity: any CustodyIdentity, store: any AnchorStore) throws {
-        let child = Process()
         let installed = InstalledAnchor(store)
+        try invoke(identity: identity, store: installed, control: nil)
+        guard installed.observed else { throw CustodyFailure.unavailable }
+    }
+
+    static func invoke(identity: any CustodyIdentity, store: any AnchorStore,
+                       control: WorkerControl?) throws {
+        let child = Process()
         let exited = DispatchSemaphore(value: 0)
         child.terminationHandler = { _ in exited.signal() }
         child.standardOutput = FileHandle.nullDevice
@@ -89,9 +105,14 @@ enum CustodyWorker {
         child.arguments = []
         child.environment = [:]
         defer {
-            if child.isRunning { child.terminate() }
+            if child.isRunning {
+                child.terminate()
+                if exited.wait(timeout: .now() + 1) != .success && child.isRunning {
+                    _ = kill(child.processIdentifier, SIGKILL)
+                }
+            }
         }
-        try CustodyChannel.run(store: installed) { endpoint in
+        try CustodyChannel.run(store: store, control: control) { endpoint in
             child.executableURL = try identity.verifiedFile()
             child.standardInput = endpoint
             do { try child.run() } catch { throw CustodyFailure.unavailable }
@@ -102,7 +123,6 @@ enum CustodyWorker {
             guard child.isRunning else { throw CustodyFailure.unavailable }
         }
         guard exited.wait(timeout: .now() + 5) == .success,
-              child.terminationReason == .exit, child.terminationStatus == 0,
-              installed.observed else { throw CustodyFailure.unavailable }
+              child.terminationReason == .exit, child.terminationStatus == 0 else { throw CustodyFailure.unavailable }
     }
 }

@@ -23,6 +23,21 @@ protocol AnchorStore {
     func revoke(expected: UUID) throws
 }
 
+// A control request is local to one invocation, bound to one selected
+// store. No endpoint, account, opaque slot id or command is published.
+final class WorkerControl {
+    let request: Data
+    let exchange: (UInt8, Data) throws -> Data
+    var dispatched = false
+    var response: Data?
+    var asked = Set<UInt8>()
+
+    init(request: Data, exchange: @escaping (UInt8, Data) throws -> Data) {
+        self.request = request
+        self.exchange = exchange
+    }
+}
+
 struct CustodyChannel {
     private enum Selection: Equatable {
         case fresh
@@ -45,7 +60,7 @@ struct CustodyChannel {
 
     // Both endpoints are private, connected and close-on-exec. Only the
     // verified child inherits a duplicate as its standard input.
-    static func run(store: any AnchorStore, launch: (FileHandle) throws -> Void) throws {
+    static func run(store: any AnchorStore, control: WorkerControl? = nil, launch: (FileHandle) throws -> Void) throws {
         var pair = [Int32](repeating: -1, count: 2)
         #if os(macOS)
         let kind = SOCK_STREAM
@@ -73,23 +88,68 @@ struct CustodyChannel {
             throw error
         }
         var channel = CustodyChannel(store: store)
-        try channel.serve(host.fileDescriptor)
+        try channel.serve(host.fileDescriptor, control: control)
     }
 
-    // Wait for an idle worker without polling. After its first byte, impose
-    // one absolute deadline on the complete frame, even with fragmented I/O.
-    mutating func serve(_ fd: Int32) throws {
+    private func sendControl(_ fd: Int32, _ kind: UInt8, _ data: inout Data) throws {
+        guard data.count <= 8192 else { throw CustodyFailure.unavailable }
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        var header = Data([2, kind, UInt8(data.count >> 8), UInt8(data.count & 255)])
+        try transfer(fd, &header, receiving: false, deadline: deadline)
+        if !data.isEmpty { try transfer(fd, &data, receiving: false, deadline: deadline) }
+    }
+
+    private func handle(_ control: WorkerControl, _ fd: Int32, _ kind: UInt8,
+                        _ size: Int, _ deadline: UInt64) throws {
+        guard (1...5).contains(kind), control.asked.insert(kind).inserted,
+              kind == 1 || size <= 8192 else { throw CustodyFailure.unavailable }
+        var data = Data(count: size)
+        defer { data.resetBytes(in: 0..<size) }
+        if size > 0 { try transfer(fd, &data, receiving: true, deadline: deadline) }
+        if kind == 1 {
+            control.response = data
+            return
+        }
+        var reply = try control.exchange(kind, data)
+        defer { reply.resetBytes(in: 0..<reply.count) }
+        try sendControl(fd, kind, &reply)
+    }
+
+    // A verified invocation has a bounded lifetime, including terminal EOF.
+    // Once a frame starts, its complete transfer shares a five-second deadline.
+    mutating func serve(_ fd: Int32, control: WorkerControl? = nil) throws {
+        let end = DispatchTime.now().uptimeNanoseconds + 180_000_000_000
+        if let control {
+            var data = control.request
+            try sendControl(fd, 0, &data)
+            control.dispatched = true
+        }
         while true {
+            if let control {
+                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let now = DispatchTime.now().uptimeNanoseconds
+                guard now < end else { throw CustodyFailure.unavailable }
+                let remaining = Int32((end - now + 999_999) / 1_000_000)
+                guard poll(&ready, 1, control.response == nil ? remaining : min(remaining, 5000)) > 0
+                else { throw CustodyFailure.unavailable }
+            }
             var version: UInt8 = 0
             let n = recv(fd, &version, 1, 0)
-            if n == 0 { return }
-            guard n == 1 else { throw CustodyFailure.unavailable }
+            if n == 0 {
+                guard control == nil || control?.response != nil else { throw CustodyFailure.unavailable }
+                return
+            }
+            guard n == 1, control?.response == nil else { throw CustodyFailure.unavailable }
             let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
             do {
-                guard version == 1 else { throw CustodyFailure.unavailable }
+                guard version == 1 || (version == 2 && control != nil) else { throw CustodyFailure.unavailable }
                 var header = Data(count: 3)
                 try transfer(fd, &header, receiving: true, deadline: deadline)
                 let size = Int(header[1]) * 256 + Int(header[2])
+                if version == 2, let control {
+                    try handle(control, fd, header[0], size, deadline)
+                    continue
+                }
                 switch (header[0], size) {
                 case (1, 0):
                     try read(fd, deadline)

@@ -101,8 +101,8 @@ struct KeychainAnchorStore: AnchorStore {
     }
 }
 
-// Reserved sibling only. No arbitrary command, argument, environment or
-// verifier can be supplied to the session adapter. There is no shipped worker.
+// Verified sibling only. No arbitrary command, argument, environment or
+// verifier can be supplied to the session adapter.
 private struct SignedCustodyWorker: CustodyIdentity {
     let installation: Installation
     let requirement: SecRequirement
@@ -145,21 +145,26 @@ private struct SignedCustodyWorker: CustodyIdentity {
 }
 
 enum DeviceCustody {
-    private static func installed(_ session: Session) throws -> KeychainAnchorStore {
-        guard let caps = session.capabilities else { throw CustodyFailure.unavailable }
-        let binding = try CustodyBinding(home: session.installation.home, workspace: caps.workspace,
-                                         incarnation: caps.incarnation, person: caps.person, device: caps.device)
-        let index = CustodyIndex(entry: try KeychainAnchorStore(binding: binding))
-        return try KeychainAnchorStore(slot: index.existing())
+    private static func worker(_ installation: Installation) throws -> ReplicaWorker {
+        try ReplicaWorker(identity: SignedCustodyWorker(installation),
+            index: { CustodyIndex(entry: try KeychainAnchorStore(binding: $0)) },
+            anchor: { try KeychainAnchorStore(slot: $0) })
     }
 
-    static func serve(_ session: Session) throws {
-        try CustodyWorker.run(identity: SignedCustodyWorker(session.installation), store: installed(session))
+    static func perform(_ session: Session, port: UInt16, action: ReplicaAction) throws -> ReplicaStatus {
+        try worker(session.installation).perform(session, port: port, action: action)
     }
 
     /// Retain the binding to the tombstone. Complete group removal independently.
     static func retire(_ session: Session) throws {
-        try CustodyChannel.retire(store: installed(session))
+        try worker(session.installation).retireLocal(session)
+    }
+
+    static func recover(_ installation: Installation, port: UInt16, generation: UInt32,
+                        kit: @escaping ReadSecret, ticket: @escaping ReadSecret,
+                        approve: @escaping (RecoveryReview) throws -> Bool) throws -> Registration {
+        try worker(installation).recover(installation, port: port, generation: generation,
+            kit: kit, ticket: ticket, approve: approve)
     }
 }
 #endif
