@@ -30,6 +30,7 @@ struct ReplicaStatus: Decodable {
     let owner, paused, unlinked, retired, preparedAppend, checkpointPending: Bool
     let members: [Member]
     let pending, eligibleTrash: UInt64
+    let recipientReviewHead: UInt64?
     let publishedGeneration: UInt32
     let publishedSeconds: UInt64?
     let progress: Progress?
@@ -64,6 +65,7 @@ enum ReplicaAction {
     case enroll(save: SaveKit)
     case status, pause(Bool), signOut, relink
     case sync(once: Bool)
+    case confirmRecipients(generation: UInt32, localHead: UInt64)
     case adopt(generation: UInt32, approve: (AdoptionReview) throws -> Bool)
     case prepare(removing: String?, rotate: SaveKit?)
     case publish(activationTicket: ReadSecret?, rotatedKit: ReadSecret?)
@@ -77,6 +79,8 @@ enum ReplicaAction {
         case .pause(let value): return ["method": "pause", "value": value]
         case .signOut: return ["method": "signOut"]
         case .relink: return ["method": "relink"]
+        case .confirmRecipients(let generation, let head):
+            return ["method": "confirmRecipients", "generation": generation, "head": head]
         case .sync(let once): return ["method": "sync", "once": once]
         case .adopt(let generation, _): return ["method": "adopt", "generation": generation]
         case .prepare(let removing, let rotate):

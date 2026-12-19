@@ -96,6 +96,10 @@ enum Action {
     },
     SignOut,
     Relink,
+    ConfirmRecipients {
+        generation: u32,
+        head: u64,
+    },
     Sync {
         once: bool,
     },
@@ -227,6 +231,7 @@ fn status(s: LocalStatus, outcome: Option<Outcome>) -> Value {
         .collect::<Vec<_>>();
     json!({"handle":s.handle,"origin":s.origin,"owner":s.owner,"members":members,
         "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
+        "recipientReviewHead":s.recipient_review_head,
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
         "publishedGeneration":s.published_generation,"publishedSeconds":s.published_seconds,
         "eligibleTrash":s.eligible_trash,"progress":progress})
@@ -293,6 +298,8 @@ fn run(req: Request, c: &mut Channel, protector: ChannelProtector) -> Result<Val
         Action::Pause { value } => d.pause(&mut w, value)?,
         Action::SignOut => d.sign_out(&mut w, &mut relay)?,
         Action::Relink => d.relink(&mut w, &relay)?,
+        Action::ConfirmRecipients { generation, head } =>
+           d.confirm_recipients(&mut w, generation, head)?,
         Action::Sync { once } => progress = Some(d.sync(&mut w, &relay, seconds, once, &|| false)?),
         Action::Adopt { generation } => d.adopt_checked(&mut w, &relay, generation, &|| false, |v| {
             let members = v.members.iter().map(|m| json!({"device":m.device,"person":m.person,"owner":m.owner})).collect::<Vec<_>>();
