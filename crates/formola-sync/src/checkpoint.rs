@@ -92,14 +92,14 @@ fn snapshot(r: &Record, w: Option<&Workspace>) -> Result<Zeroizing<Vec<u8>>> {
 fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
     let state = Zeroizing::new(serde_json::to_vec(&base.checkpoint()).map_err(|_| Error::Invalid)?);
     let json = serde_bytes::Bytes::new(&state);
-    let data = match r.profile {
+    let data = Zeroizing::new(match r.profile {
         Profile::Legacy => encode(&(2u8, &r.roster, r.serial, json))?,
         Profile::Packed => encode(&(3u8, &r.roster, r.serial, json, &r.trash))?,
-    };
+    });
     if data.len() + FRAME * 3 > ARCHIVE {
         return Err(Error::Limit);
     }
-    Ok(Zeroizing::new(data))
+    Ok(data)
 }
 #[cfg(test)]
 thread_local! {
@@ -167,7 +167,7 @@ pub(crate) fn restore(
     }
     Ok((profile, members, serial, state))
 }
-fn archive(r: &mut Record, w: Option<&Workspace>) -> Result<()> {
+fn archive(r: &mut Record, data: Zeroizing<Vec<u8>>) -> Result<()> {
     let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
     check(stage.accepted && stage.digest.is_none() && stage.frames.is_empty())?;
     let signer = r.owner()?;
@@ -181,7 +181,8 @@ fn archive(r: &mut Record, w: Option<&Workspace>) -> Result<()> {
         stage.seconds,
         signer.version,
     )?;
-    let (manifest, mut frames) = info.encrypt(signer, &snapshot(r, w)?)?;
+    let (manifest, mut frames) = info.encrypt(signer, &data)?;
+    drop(data);
     let id = random()?;
     let data = session.seal(&encode(&manifest)?, r.at.aad(r.scope.handle, 2, id, 0, 1))?;
     frames.insert(
@@ -285,7 +286,7 @@ impl Enrollment {
             roster: vec![owner],
             serial: 1,
             seconds,
-            base: Accepted::new(base)?,
+            base: Accepted::default(),
             pending: None,
             stage: Some(Stage::new(manifest_head(0), seconds)?),
             skipped: 0,
@@ -294,7 +295,12 @@ impl Enrollment {
             unlinked: false,
             retired: false,
         };
-        archive(&mut record, None)?;
+        // Both representations start from this checked local snapshot.
+        // Confirmation independently reopens the archive and reconstructs
+        // the projection from accepted rows before installing either.
+        let data = snapshot_state(&record, &base)?;
+        record.base = Accepted::new(base)?;
+        archive(&mut record, data)?;
         let digest = record
             .stage
             .as_ref()
@@ -681,7 +687,8 @@ impl Device {
             self.accept(w, &mut r, relay)?;
         }
         if r.stage.as_ref().is_none_or(|s| s.digest.is_none()) {
-            archive(&mut r, Some(w))?;
+            let data = snapshot(&r, Some(w))?;
+            archive(&mut r, data)?;
             self.flush(w, &mut r)?;
         }
         let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
@@ -801,8 +808,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let w = Workspace::create(&dir.path().join("scope.db"), "Synthetic")?;
         let relay = Relay::loopback(1234);
-        let (enroll, _) = Enrollment::prepare(&w, &relay, None, 10)?;
+        let (enroll, kit) = Enrollment::prepare(&w, &relay, None, 10)?;
         let mut r = enroll.record;
+        check_saved(&r, &kit, None)?;
         let mut guest = Member {
             pin: random()?,
             slot: random()?,
@@ -816,6 +824,11 @@ mod tests {
         let mut base = r.base.state(None)?;
         base.bind(&guest.person, &guest.device, "Test", 1)?;
         r.base = Accepted::new(base)?;
+        // Changing only the accepted rows must break independent readback.
+        assert!(matches!(
+            check_saved(&r, &kit, None),
+            Err(Error::Authentication)
+        ));
         r.roster.push(guest.clone());
         r.serial = 2;
         let new = snapshot(&r, None)?;
