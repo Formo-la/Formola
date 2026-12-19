@@ -14,6 +14,18 @@
 | Quick experiments, universal stack, unlimited logging or skipping CI | Excluded as doctrine | Bound a research exception to a question. Never convert it into production permission. |
 | Project-specific architecture, infrastructure and distribution constraints | Scoped | The adopting repository's profile records these choices and their costs. |
 
+## Simplicity and continuity
+
+Reviewed 2026-12-19. P identifies the inspected sections at fixed revisions. D identifies local policy. These are references only. No upstream files are included or required.
+
+| P · Source and observation | D · Application and limit |
+| --- | --- |
+| *Software Engineering at Google*, [time and cost](https://raw.githubusercontent.com/abseil/abseil.github.io/e9e24835cb889fe25251cb9ec6d51b79233e358d/resources/swe-book/html/ch01.html), [incremental builds and caching](https://raw.githubusercontent.com/abseil/abseil.github.io/e9e24835cb889fe25251cb9ec6d51b79233e358d/resources/swe-book/html/ch18.html) and [dependency upkeep](https://raw.githubusercontent.com/abseil/abseil.github.io/e9e24835cb889fe25251cb9ec6d51b79233e358d/resources/swe-book/html/ch21.html). Maintenance can outweigh initial savings. Reuse of compiled work depends on known inputs. | SE-10 compares the cost of a change through operation and validation. Scale, build tools and module counts from one organization do not set a general budget. |
+| [Engineering review guidance](https://raw.githubusercontent.com/google/eng-practices/3bb3ec25b3b0199f4940b1aa75f0ac5c5753301c/review/reviewer/looking-for.md) treats speculative generality and test complexity as review concerns. In [Go archive reading](https://raw.githubusercontent.com/golang/go/203c30e5a71d9c7be4c271af79364a1120c6c541/src/archive/zip/reader.go), `File.Open` encapsulates decompression and a reader that can report size and checksum failures at the end of input. | SE-10 tests what a boundary hides and what it must still expose. The example demonstrates a real responsibility. Opening the stream alone cannot prove a complete read. |
+| The [Rust tracking issue](https://raw.githubusercontent.com/rust-lang/rust/f80689d74e29de2854c17080202a458e0a690646/.github/ISSUE_TEMPLATE/tracking_issue.md) connects a proposal, steps, unknowns and implementation changes. The Kubernetes enhancement [record](https://raw.githubusercontent.com/kubernetes/enhancements/c8f520d6740301c38bc10bd590eebdaded25a627/keps/NNNN-kep-template/README.md) links an issue to tracked decisions, testing and milestones. Its [metadata](https://raw.githubusercontent.com/kubernetes/enhancements/c8f520d6740301c38bc10bd590eebdaded25a627/keps/NNNN-kep-template/kep.yaml) names ownership and status. | AG-05 uses one index with recoverable repository state. Neither template proves recovery without its service. Test interruption and the repository route separately. |
+
+The [digital book terms](https://raw.githubusercontent.com/abseil/abseil.github.io/e9e24835cb889fe25251cb9ec6d51b79233e358d/resources/swe-book.md) identify CC BY-NC-ND 4.0. Other inspected notices include [CC BY 3.0](https://raw.githubusercontent.com/google/eng-practices/3bb3ec25b3b0199f4940b1aa75f0ac5c5753301c/LICENSE), [BSD terms](https://raw.githubusercontent.com/golang/go/203c30e5a71d9c7be4c271af79364a1120c6c541/LICENSE), [MIT](https://raw.githubusercontent.com/rust-lang/rust/f80689d74e29de2854c17080202a458e0a690646/LICENSE-MIT) and [Apache 2.0](https://raw.githubusercontent.com/kubernetes/enhancements/c8f520d6740301c38bc10bd590eebdaded25a627/LICENSE). Review rights separately before redistribution.
+
 ## Host and contract evidence
 
 Reviewed 2026-12-18. P records describe specific mechanisms. D records explain the independent policy choices. No implementation or license grant is implied.

@@ -4,22 +4,53 @@
 | --- | --- | --- |
 | AG-01 B | Acknowledge the exact revision, relevant IDs and impact before substantive work. State objective, owner, permitted paths, excluded work, prerequisites, acceptance and handoff. A model name cannot establish competence. | H checks a short assignment against the contract and required expertise. M verifies the pin. |
 | AG-02 D | Search current issues, branches, code and upstream before starting. Use a separate worktree and branch or isolated checkout per independent writer. A branch alone does not isolate files. | H reviews reuse findings and an ownership map. M compares touched paths and base. |
-| AG-03 B | Designate one integration owner. Serialize edits to contracts, migrations, shared manifests, lockfiles, generated outputs and central docs. Divide one issue by producer, consumer, tests and independent review. | H approves the interface first. M checks shared file diffs, regenerated outputs and downstream fixtures on the combined head. |
+| AG-03 B | Designate one integration owner. Serialize edits to contracts, migrations, shared manifests, lockfiles, generated outputs and central docs. Assign producer, consumer, test and independent review responsibilities where they apply. | H approves the interface first. M checks shared file diffs, regenerated outputs and downstream fixtures on the combined head. |
 | AG-04 B | Recover and integrate without overwriting another contributor. Preserve unfinished work and evidence even when scope changes. | H records the old and new base and outstanding decisions. M reruns affected checks after reconciliation. |
+| AG-05 B | Keep substantial work recoverable by another contributor from durable project state. A conversation or running process can disappear before handoff. | H demonstrate recovery from an interrupted task without the original contributor. M resolve the recorded revisions and reproduce a named check in a fresh checkout. |
 | PIN-01 B | Use one immutable Bible revision and the project profile at the task's approved base. Cached material is derivative. Installed products have no runtime dependency on governance. | M verifies the entire snapshot against the reviewed pin offline, blocks mismatches, and checks release artifacts for accidental inclusion. |
 | PIN-02 B | Review and adopt revisions explicitly. Silent drift breaks reproducibility. | H signs off on scope and migration. M compares changed IDs and retests affected consumers. |
 
-## Run a short task
+## Size the handoff
 
-Record a single issue with one row per responsibility. Include base commit, allowed files, contract digest, test command, integration owner and state. Work against reviewed fixtures. Keep the working context to the entry point, changed contracts, applicable chapters and decisions. Link long evidence. Refresh the contract digest before integration. A clash goes back to the contract owner. Stop adding writers when reviews or shared files are queued.
+For a small routine change by one contributor in one session, keep the objective, base and verification with the change. No tracker is required. Apply AG-05 when work is substantial, spans sessions or involves multiple contributors or agents. Start when that becomes apparent.
 
-Use Git worktrees and the existing review queue. Build outputs and mutable test stores need per-worker locations. Git objects, refs and some settings remain shared. Inspect `git worktree list --porcelain` and `git status --short --branch`. Use `git worktree add -b change/topic ../topic HEAD` only at a free path allowed by the workspace. Keep the common branch under the integrator. Merge in dependency order, one reviewed head at a time. Retest against the latest base, including transitive consumers. A stale green branch is insufficient.
+Use one discoverable tracker. Prefer an issue if the existing system already routes assignments and reviews. A section in a tracked file works equally well, including offline. Link it from the project entry point. Do not require a hosted service. Let the tracker direct readers to the mandate and coordinator. Keep current execution state in one versioned continuation record. The same file can serve both purposes. The governing revision defines the rules. The approved mandate defines authority. Use immutable implementation references and link to evidence at the tested revisions. The title and field names below are examples.
 
-On interruption mark ownership paused. Inventory tracked changes, staged changes and untracked paths. Preserve them in place and record a safe checkpoint with the owner. Never reset, prune, clean or force an occupied tree. Use a fresh checkout to reconstruct from the last confirmed commit. Recover remaining work by reviewed patch after ownership transfers. Check for duplicate external effects. Release reservations after review.
+### Tracker template
+
+- `Tracker — <assignment>`
+- Coordinator and integration owner · `<role>`. Repository and authorized branch · `<location>`.
+- Exact mandate · `<stable reference with activation, exclusions, acceptance and stop conditions>`.
+- Governance and approved base · `<release, commit, profile and contract>`.
+- Current state and evidence · `<continuation path and relevant section>`.
+
+### Continuation template
+
+- Ownership · `<responsibility, allowed paths, dependencies, owner and pending approvals>`.
+- Verified · `<milestone, immutable implementation revision, fixture, command, observed result and evidence link>`.
+- Decisions · `<reason, rejected approaches, useful failures and limits>`.
+- Interrupted or uncertain · `<unverified edits, recovery location, pending effects and reconciliation check>`.
+- Remaining · `<actionable work, genuine external prerequisites, next safe action, owner and handoff state>`.
+
+Preserve the exact approved scope in a durable, access-controlled project record when the request would otherwise vanish. Keep an authorized copy or immutable repository reference in the checkout for recovery without the issue service. Avoid competing status lists. Update on meaningful changes to scope, decisions, ownership, results or risk, before handoff and when possible before a pause. Mark observations awaiting verification separately from verified results. Omit credentials, private reasoning, transcripts and per-command logs. Keep sensitive evidence under its own access controls. A handoff grants no new authority.
+
+## Integrate and recover
+
+Check active ownership to avoid duplicate work. Isolate independent writers under AG-02. Keep the working context to the entry point, changed contracts, applicable chapters and decisions. Use reviewed fixtures. Refresh the shared contract digest before integration. Route conflicts to the contract owner. Stop adding writers when reviews or shared files are queued.
+
+Use the existing review queue. Build outputs and mutable test stores need per-worker locations. Git objects, refs and some settings remain shared. Inspect `git worktree list --porcelain` and `git status --short --branch`. Use `git worktree add -b change/topic ../topic HEAD` only at a free path allowed by the workspace. Keep the common branch under the integrator. Merge in dependency order, one reviewed head at a time. Retest against the latest base, including transitive consumers. A stale green branch is insufficient.
+
+On discovering an interruption, mark ownership paused. Inventory tracked changes, staged changes and untracked paths. Preserve them in place and record a safe checkpoint with the owner. Never reset, prune, clean or force an occupied tree. Use a fresh checkout to reconstruct from the last verified commit. Recover remaining work by reviewed patch after ownership transfers. Check for duplicate external effects. Release reservations after review.
 
 For a shared contract, assign a single schema and fixture owner, separate production and independent consumer responsibilities, and name the integration owner for migrations and pins. A failing consumer reports the exact input version, expected and observed decisions, permitted side effects and receipt status. Preserve denied and uncertain outcomes. Route contradictory expectations to the rule owner before combining changes.
 
-A handoff contains purpose, revision, paths, contract changes, commands and observations, remaining uncertainty, pending effects and next owner. A reviewer should be able to reproduce a failure without the previous chat.
+A replacement verifies the repository, branch, actual head, ancestry, governance and worktree against the tracker before acting. Check for later commits and overlapping ownership. Inspect the recorded evidence. Distinguish a confirmed milestone from later local work. If a patch is inaccessible, mark the gap and recover from the last verified revision. Reconcile a lost response with the authoritative receipt or state before repeating an effect. Confirm ownership, then resume the next authorized step. Resolve conflicting scope before the affected action.
+
+### Check recovery
+
+When adopting or materially changing the convention, interrupt a representative synthetic task. For example, use `Tracker — Preserve blank rows` with a mandate limited to a local export and round trip. Checkpoint the fixture, leave a candidate change unverified and interrupt after a write before its reply. Give an independent replacement only a fresh checkout and the tracker. Repeat with the issue service unavailable, starting at the repository entry point.
+
+Pass when both routes recover the same scope, owner and verified base, distinguish the candidate, check the write before retry, reproduce the fixture and identify the next permitted action. Record the result and any missing context. Reuse a demonstrated route for comparable handoffs. See [coordination evidence](sources.md#simplicity-and-continuity).
 
 ## Pin a snapshot
 

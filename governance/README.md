@@ -1,38 +1,14 @@
 # Verify the Bible pin
 
-The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/2f8ce11cd1853f8b848bcc50eb3c79074b17eb61/BIBLE.md). The [lock](bible.lock) records tag `bible-v4.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
+The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/564905ad50e8e2f30082acab28e4683526551183/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
 
 Use [the offline entry point](snapshot/BIBLE.md) for routine work. The [snapshot](snapshot/README.md) is a read-only copy of upstream guidance. Its files have the same paths and bytes as the selected source. It is excluded from the product runtime.
 
 ## Verify offline
 
-Run this from the Formola repository root with Python 3. It verifies the file set and contents against the approved lock. Inspect changes to the lock and profile against the approved project base separately. A replacement lock cannot authenticate itself.
+From the project root run `python3 tools/check.py --pin-only`. The [same check](../tools/check.py) runs in preflight and CI. It verifies the reviewed source, tag, commit, format, profile, complete path set and content digest. An altered lock cannot approve itself.
 
-```sh
-python3 - <<'PY'
-import hashlib, json
-from pathlib import Path
-
-pin = json.loads(Path("governance/bible.lock").read_text(encoding="utf-8"))
-if pin["format"] != 2 or pin["snapshot"] != "governance/snapshot":
-    raise SystemExit("Unknown lock format or location")
-root = Path(pin["snapshot"])
-if root.is_symlink() or not root.is_dir() or not Path(pin["profile"]).is_file():
-    raise SystemExit("Missing or invalid profile or snapshot")
-records = []
-for item in root.rglob("*"):
-    if item.is_symlink() or not (item.is_file() or item.is_dir()):
-        raise SystemExit("Unexpected snapshot entry")
-    if item.is_file():
-        path = item.relative_to(root).as_posix().encode("utf-8")
-        value = hashlib.sha256(item.read_bytes()).hexdigest().encode("ascii")
-        records.append(path + b"\0" + value + b"\n")
-actual = hashlib.sha256(b"".join(sorted(records))).hexdigest()
-if actual != pin["sha256"]:
-    raise SystemExit("The snapshot differs from the approved lock")
-print(pin["commit"], actual)
-PY
-```
+During adoption run `python3 tools/check.py --upstream ../Bible` against an independently fetched checkout of the named origin with the release tag. This compares the peeled tag, all selected tree paths, file modes and Git blob bytes. Verify private remote ownership separately. Installed users need neither the source repository nor Python.
 
 ## Adopt a revision
 
@@ -45,3 +21,11 @@ On 18 December 2026 the integration review moved from `bible-v2.0.0` to `bible-v
 ## Adoption for Genesis 3
 
 On 18 December 2026 the project adopted `bible-v4.0.0` from `bible-v3.0.0`. The prior tag, profile and digest remain reproducible at `genesis-v2.0.0`. All 13 paths and format 2 remain unchanged. The [change record](snapshot/CHANGES.md) adds five binding rules and one default. The [foundation trace](../docs/genesis/foundation.md) assigns host fit, safe preferences, one semantic authority, machine access and independent failure tests. The Effect mandate, privacy rules and existing IDs remain in force. W0 checks the new pin and boundaries. No existing application state requires conversion. Revert adoption only as a reviewed unit including instructions, profile, lock and snapshot.
+
+## Adopt Bible 5
+
+On 19 December 2026 [the release](https://github.com/Formo-la/Bible/releases/tag/bible-v5.0.0) superseded edition 4 for current systems work. Genesis 3 and earlier [evidence](../docs/qualification/runs/integration.md) retain their original governing revisions in history. No runtime, data, protocol, schema or budget changes follow from this adoption.
+
+[SE-10 and AG-05](snapshot/CHANGES.md) add review and continuity obligations. AG-03 preserves serial ownership. The [project tracker](../docs/qualification/resume.md) replaces mandatory issue creation for this work. Two independent replacements used a fresh checkout of `5d4fa9434248ad82ef7e1d8cd466a0cd69c22546`. One started at the tracker. The other used the root README with no hosted tracker. Both recovered the exact mandate, verified baseline, coordinator, exclusions and next steps. Both ran pin and contract checks. A disposable process was terminated after leaving an unreviewed candidate. A synthetic ledger recorded an accepted operation with a lost reply. Both readers preserved the candidate and found the existing receipt without retry. The offline reader lacked Cargo on its default path. The second ran the graph check with the pinned toolchain.
+
+Revert a pin only by restoring the entire previously reviewed adoption, including its executable policy. Preserve the tracker and recheck all open work under the restored rules.

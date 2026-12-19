@@ -13,8 +13,8 @@ from copy import deepcopy
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PIN = "2f8ce11cd1853f8b848bcc50eb3c79074b17eb61"
-DIGEST = "44895c459c459059134ed746d15cd9bc6cd6b857fb7d7ebacd0f9c81f0332ec0"
+PIN = "564905ad50e8e2f30082acab28e4683526551183"
+DIGEST = "6bbbe84a33099f66e5432875b5f47faa2ed9c9ae176502c25c8b9f968b94bc5c"
 LOCAL = ROOT / "contracts/local/v2"
 LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client"}
 FOLLOW = {
@@ -54,20 +54,39 @@ def sha(contents):
     return hashlib.sha256(contents).hexdigest()
 
 
-def governance(pin):
-    expected = dict(source="https://github.com/Formo-la/Bible.git", version="4.0.0",
-                    tag="bible-v4.0.0", commit=PIN, sha256=DIGEST, format=2,
+def governance(pin, upstream=None, *, root=ROOT):
+    expected = dict(source="https://github.com/Formo-la/Bible.git", version="5.0.0",
+                    tag="bible-v5.0.0", commit=PIN, sha256=DIGEST, format=2,
                     snapshot="governance/snapshot", profile="docs/genesis/README.md")
     require(pin == expected, "unreviewed pin")
-    files = []
-    base = ROOT / pin["snapshot"]
-    require(not base.is_symlink() and (ROOT / pin["profile"]).is_file(), "invalid pin paths")
+    files = {}
+    base = root / pin["snapshot"]
+    require(not base.is_symlink() and (root / pin["profile"]).is_file(), "invalid pin paths")
     for path in base.rglob("*"):
         require(not path.is_symlink() and (path.is_file() or path.is_dir()), "unsafe entry")
         if path.is_file():
-            files.append(path.relative_to(base).as_posix().encode() + b"\0"
-                         + sha(path.read_bytes()).encode() + b"\n")
-    require(sha(b"".join(sorted(files))) == DIGEST, "snapshot mismatch")
+            files[path.relative_to(base).as_posix()] = path.read_bytes()
+    digest = sha(b"".join(sorted(name.encode() + b"\0" + sha(data).encode() + b"\n"
+                                 for name, data in files.items())))
+    require(digest == DIGEST, "snapshot mismatch")
+    if upstream is None:
+        return
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", upstream, *args])
+
+    require(git("remote", "get-url", "origin").decode().strip() == pin["source"], "wrong origin")
+    tag = "refs/tags/" + pin["tag"] + "^{commit}"
+    require(git("rev-parse", "--verify", tag).decode().strip() == PIN, "wrong release")
+    paths = ("README.md", "BIBLE.md", "AGENTS.md", "CHANGES.md", "chapters")
+    entries = git("ls-tree", "-rz", PIN, "--", *paths).split(b"\0")
+    for entry in filter(None, entries):
+        meta, name = entry.decode().split("\t", 1)
+        mode, kind, oid = meta.split()
+        require(mode == "100644" and kind == "blob" and name in files, "unexpected upstream path")
+        require(files.pop(name) == git("cat-file", "blob", oid), "upstream content mismatch")
+    require(not files, "missing upstream path")
+    print("Verified upstream tag, paths and bytes", PIN)
 
 
 def unique(pairs):
@@ -172,7 +191,10 @@ def rejects(fn, why):
 
 def verify(args):
     lock = load(ROOT / "governance/bible.lock")
-    governance(lock)
+    governance(lock, args.upstream)
+    if args.pin_only:
+        print("Verified governance snapshot", PIN)
+        return
     docs()
     schema = load(LOCAL / "schema.json")
     cases = load(LOCAL / "vectors.json")
@@ -234,6 +256,8 @@ if __name__ == "__main__":
     parser.add_argument("--break-contract", action="store_true")
     parser.add_argument("--graph", action="store_true")
     parser.add_argument("--paths", action="store_true")
+    parser.add_argument("--pin-only", action="store_true")
+    parser.add_argument("--upstream", type=pathlib.Path, help="Compare with an independent Bible checkout")
     args = parser.parse_args()
     if args.paths:
         print(json.dumps(sorted(select(sys.stdin.read().splitlines()))))

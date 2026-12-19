@@ -5,15 +5,41 @@ import itertools
 import json
 from pathlib import Path
 import tempfile
+import shutil
 
 from audit import verify_downloads
-from check import LANES, rejects, require, vectors, load, LOCAL
+from check import LANES, rejects, require, vectors, load, LOCAL, ROOT, governance
 from cost import CLI_UNITS, GRAPH_LIMITS, build, compare, compilation
 from feedback import units
 from lane import inputs, placement, plan, releases
 from selection import matrix
 import protocol
 from required import artifact, commands, verify
+
+
+def snapshot():
+    pin = load(ROOT / "governance/bible.lock")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        profile = root / pin["profile"]
+        profile.parent.mkdir(parents=True)
+        profile.touch()
+        base = shutil.copytree(ROOT / pin["snapshot"], root / pin["snapshot"])
+        check = lambda: governance(pin, root=root)
+        check()
+        extra = base / "unexpected"
+        extra.touch()
+        rejects(check, "snapshot mismatch")
+        extra.unlink()
+        book = base / "BIBLE.md"
+        original = book.read_bytes()
+        book.write_bytes(original + b" ")
+        rejects(check, "snapshot mismatch")
+        book.unlink()
+        rejects(check, "snapshot mismatch")
+        profile.write_bytes(original)
+        book.symlink_to(profile)
+        rejects(check, "unsafe entry")
 
 
 def plans():
@@ -191,6 +217,7 @@ def budgets():
 
 
 if __name__ == "__main__":
+    snapshot()
     plans()
     receipts()
     bindings()

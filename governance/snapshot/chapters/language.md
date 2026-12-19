@@ -49,6 +49,6 @@ Progress reports should add a finding, change, current activity or genuine block
 
 Start user documentation with a task and a verified example. Prefer action headings of two to five words, sentences of 8 to 18 words and paragraphs of one to three sentences. Clarity governs exceptions. Separate internals from the task. Put setup before use and document options by type and default. Label future interfaces as specifications until examples run.
 
-Comments explain reasons, invariants, sources and surprising constraints. Avoid personal attribution and line narration. At roughly 50 lines, check whether a file with unclear purpose needs a scope note. This is a review cue. Name tests by behavior.
+Comments explain reasons, invariants, sources and surprising constraints. Avoid personal attribution and line narration. When a file's purpose is unclear, check [ownership and cohesion](engineering.md#review-the-cost-of-change) and add a scope note where helpful. Name tests by behavior.
 
 Use a commit subject of at most 50 characters without a closing period. For example, "Keep blank rows during export". Move detail to the body. Omit account mentions from commits and pull requests. Link a review by purpose. Explain the observed validation, including skipped checks.
