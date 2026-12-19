@@ -129,6 +129,25 @@ final class HostTests: XCTestCase {
         }
     }
 
+    func testPastedPrivateLinkRequiresTheSelectedLocalRecord() throws {
+        let f = try Fixture()
+        let record = try f.installation.create(name: "Private")
+        let session = try f.installation.connect(workspace: record.workspace)
+        defer { session.close() }
+        let issue = uuid()
+        let link = "https://app.formo.la/open#\(record.workspace)/\(issue)"
+        XCTAssertNil(session.resolvePrivateLink(link))
+        _ = try f.create(session, issue)
+        let head = try session.status().head
+        XCTAssertEqual(session.resolvePrivateLink(link)?.issue, issue)
+        for invalid in [link + "?q=1", link + "/", link.uppercased(),
+                        link.replacingOccurrences(of: "app.", with: "user@app."),
+                        link.replacingOccurrences(of: record.workspace, with: uuid())] {
+            XCTAssertNil(session.resolvePrivateLink(invalid))
+        }
+        XCTAssertEqual(try session.status().head, head)
+    }
+
     func testCopyAndUndoRequireReview() throws {
         let f = try Fixture()
         let record = try f.installation.create(name: "Review")
