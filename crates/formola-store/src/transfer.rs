@@ -1,10 +1,10 @@
 //! Explicit no-clobber file operations. Backup retains local material.
 //! A shareable export is still sensitive plaintext.
 use super::*;
-use formola_core::rows::MAX_TRANSFER;
+use formola_core::rows::{ArchiveReader, ArchiveWriter, MAX_ARCHIVE, MAX_LINE, MAX_TRANSFER};
 use rusqlite::backup::{Backup, StepResult};
 use std::{
-    io::{Read, Write},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
     time::Instant,
 };
 use tempfile::NamedTempFile;
@@ -25,8 +25,9 @@ pub(super) fn finish(db: Connection) -> Result<()> {
     db.close().map_err(|_| Error::storage())
 }
 
-fn save(tmp: NamedTempFile, path: &Path) -> Result<()> {
+fn save(tmp: NamedTempFile, path: &Path, cancel: &dyn Fn() -> bool) -> Result<()> {
     tmp.as_file().sync_all()?;
+    check_cancel(cancel)?;
     tmp.persist_noclobber(path)
         .map_err(|e| Error::from(e.error))?;
     flush_dir(path)
@@ -46,6 +47,53 @@ fn read(source: &Path) -> Result<Vec<u8>> {
         return Err(Error::limit());
     }
     Ok(data)
+}
+
+// The frame limit must apply before read_until allocates from an untrusted
+// source. Also count bytes during the read, even if the file grows.
+fn read_archive(
+    source: &Path,
+    limit: usize,
+    fresh: State,
+    mut consume: impl FnMut(formola_core::StorageRow) -> Result<()>,
+) -> Result<()> {
+    if !source.symlink_metadata()?.is_file() {
+        return Err(Error::invalid());
+    }
+    let file = File::open(source)?;
+    if file.metadata()?.len() > limit as u64 {
+        return Err(Error::limit());
+    }
+    let suffix = Uuid::new_v4().simple().to_string()[..12].to_ascii_uppercase();
+    let mut reader = ArchiveReader::new(fresh, &suffix, clock()?)?;
+    let mut stream = BufReader::new(file);
+    let mut remaining = limit;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let size = stream
+            .by_ref()
+            .take(MAX_LINE as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if size == 0 {
+            break;
+        }
+        remaining = remaining.checked_sub(size).ok_or_else(Error::limit)?;
+        for row in reader.line(&line)? {
+            consume(row)?;
+        }
+    }
+    Ok(reader.finish()?)
+}
+
+fn fresh_state() -> Result<State> {
+    Ok(State::new(
+        &random(),
+        "Import",
+        &random(),
+        &random(),
+        &random(),
+    )?)
 }
 
 fn copy_database(src: &Connection, dest: &Path) -> Result<()> {
@@ -75,7 +123,7 @@ fn copy_database(src: &Connection, dest: &Path) -> Result<()> {
     sql::inspect(&out)?;
     sql::integrity(&out)?;
     finish(out)?;
-    save(tmp, dest)
+    save(tmp, dest, &|| false)
 }
 
 impl Workspace {
@@ -124,26 +172,129 @@ impl Workspace {
         })
     }
 
-    /// Stream a consistent portable snapshot to a new file. Includes Trash.
+    /// Stream a consistent portable v2 snapshot to a new file. Includes
+    /// Trash. The standard 128 MiB transfer limit applies.
     pub fn export(&mut self, dest: &Path) -> Result<()> {
+        self.export_cancellable(dest, &|| false)
+    }
+
+    /// Cancellation is checked before each audit and transfer step, and
+    /// again after syncing the temporary file, before publication.
+    pub fn export_cancellable(&mut self, dest: &Path, cancel: &dyn Fn() -> bool) -> Result<()> {
+        self.write_portable(dest, MAX_TRANSFER, cancel)
+    }
+
+    /// Explicit large-file profile of the same sensitive plaintext format.
+    /// The maximum file size is 1 GiB. No overwrite or partial publication.
+    pub fn export_archive(&mut self, dest: &Path) -> Result<()> {
+        self.export_archive_cancellable(dest, &|| false)
+    }
+
+    /// See [Self::export_cancellable] for the cancellation boundary.
+    pub fn export_archive_cancellable(
+        &mut self,
+        dest: &Path,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.write_portable(dest, MAX_ARCHIVE, cancel)
+    }
+
+    fn write_portable(
+        &mut self,
+        dest: &Path,
+        limit: usize,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        check_cancel(cancel)?;
         let mut tmp = NamedTempFile::new_in(sql::parent(dest))?;
-        self.inspect_state(|s| {
-            let mut sink = std::io::BufWriter::new(tmp.as_file_mut());
-            s.write_jsonl(|line| {
-                sink.write_all(line)
-                    .map_err(|_| formola_core::Error::storage_error())
-            })?;
+        self.name = self.read(|db, header| {
+            sql::integrity_cancellable(db, cancel)?;
+            let local = pages::lookup(db, "local", "0")?.ok_or_else(Error::storage)?;
+            let start = match pages::lookup(db, "history", "00000000000000000000")? {
+                Some(r) => r.history_sequence()?,
+                None => "0".into(),
+            };
+            let mut writer = ArchiveWriter::new(&local, &start)?;
+            if header.shared() {
+                let mut keys =
+                    db.prepare("SELECT * FROM records WHERE kind IN ('issue','retired')")?;
+                let mut cursor = keys.query([])?;
+                while let Some(raw) = cursor.next()? {
+                    check_cancel(cancel)?;
+                    writer.reserve(&pages::record(raw)?.reservation_key()?)?;
+                }
+            }
+            let mut sink = BufWriter::new(tmp.as_file_mut());
+            let mut remaining = limit;
+            let mut write = |bytes: Vec<u8>| -> Result<()> {
+                check_cancel(cancel)?;
+                remaining = remaining
+                    .checked_sub(bytes.len())
+                    .ok_or_else(Error::limit)?;
+                sink.write_all(&bytes)?;
+                Ok(())
+            };
+            write(writer.header()?)?;
+            let mut statement = db.prepare("SELECT * FROM records WHERE kind=? ORDER BY id")?;
+            for kind in ["person", "issue", "comment", "retired", "history"] {
+                let mut rows = statement.query([kind])?;
+                while let Some(raw) = rows.next()? {
+                    write(writer.row(&pages::record(raw)?)?)?;
+                }
+            }
+            write(writer.finish()?)?;
             sink.flush()?;
-            Ok(())
+            Ok(header.name().to_owned())
         })?;
-        Self::validate_transfer(read(tmp.path())?)?;
-        save(tmp, dest)
+        // A successful sink write alone does not validate the file.
+        read_archive(tmp.path(), limit, fresh_state()?, |_| check_cancel(cancel))?;
+        save(tmp, dest, cancel)
     }
 
     /// Consume a validated plaintext transfer in a fresh file.
     pub fn import(path: &Path, source: &Path) -> Result<Self> {
-        let state = Self::validate_transfer(read(source)?)?;
-        Self::install(path, state, None)
+        Self::read_portable(path, source, MAX_TRANSFER)
+    }
+
+    /// Consume a large portable v2 file under a fresh local identity.
+    /// A file within the archive limit may still exceed a database limit.
+    pub fn import_archive(path: &Path, source: &Path) -> Result<Self> {
+        Self::read_portable(path, source, MAX_ARCHIVE)
+    }
+
+    fn read_portable(path: &Path, source: &Path, limit: usize) -> Result<Self> {
+        let fresh = fresh_state()?;
+        // Only the empty bootstrap identity is cloned. Rows go directly to
+        // the hidden staging database. stage audits all references, records,
+        // counters and indexes before committing the no-clobber install.
+        Self::stage(path, fresh.clone(), None, |db| {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+            tx.execute("DELETE FROM records", [])?;
+            let mut bytes = 0usize;
+            let mut count = 0usize;
+            {
+                let mut insert = tx.prepare("INSERT INTO records VALUES(?,?,?,?)")?;
+                read_archive(source, limit, fresh, |row| {
+                    count += 1;
+                    bytes += row.data.len();
+                    if count > 2_000_000 || bytes > 1 << 30 || row.data.len() > 1 << 22 {
+                        return Err(Error::limit());
+                    }
+                    if row.kind == "issue" {
+                        row.project(|issue| sql::index(&tx, issue, &row.id, true))??;
+                    }
+                    let digest = sql::checksum(&row.kind, &row.id, &row.data);
+                    insert.execute(params![row.kind, row.id, row.data, digest])?;
+                    if row.kind == "local" {
+                        let head = formola_core::Segment::read(vec![row])?.head();
+                        tx.execute("UPDATE metadata SET head=? WHERE id=1", [head])?;
+                    }
+                    Ok(())
+                })?;
+            }
+            sql::clean(&tx)?;
+            sql::commit(tx)
+        })
     }
 
     /// Recover portable records from an authenticated checkpoint as a new local workspace.

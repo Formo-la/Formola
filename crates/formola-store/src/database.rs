@@ -590,6 +590,11 @@ pub(super) fn consistent(db: &Connection) -> Result<()> {
 }
 
 pub(crate) fn integrity(db: &Connection) -> Result<()> {
+    integrity_cancellable(db, &|| false)
+}
+
+pub(crate) fn integrity_cancellable(db: &Connection, cancel: &dyn Fn() -> bool) -> Result<()> {
+    check_cancel(cancel)?;
     let ok: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     if ok != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(Error::storage());
@@ -599,12 +604,14 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
         db.prepare("SELECT * FROM records WHERE kind IN ('local','person','retired')")?;
     let mut rows = initial.query([])?;
     while let Some(r) = rows.next()? {
+        check_cancel(cancel)?;
         roots.push(pages::record(r)?)
     }
     let mut audit = formola_core::rows::Audit::new(roots).map_err(|_| Error::storage())?;
     let mut refs = db.prepare("SELECT * FROM records WHERE kind IN ('issue','comment')")?;
     let mut rows = refs.query([])?;
     while let Some(r) = rows.next()? {
+        check_cancel(cancel)?;
         audit
             .reference(pages::record(r)?)
             .map_err(|_| Error::storage())?;
@@ -623,6 +630,7 @@ pub(crate) fn integrity(db: &Connection) -> Result<()> {
     let (mut n, mut bytes) = (0u64, 0u64);
     let mut projection = db.prepare("SELECT * FROM issues WHERE id=?")?;
     while let Some(raw) = data.next()? {
+        check_cancel(cancel)?;
         let record = pages::record(raw)?;
         n += 1;
         bytes += record.data.len() as u64;

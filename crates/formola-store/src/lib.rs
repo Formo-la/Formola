@@ -346,12 +346,6 @@ impl Workspace {
         tx.commit()?;
         Ok(value)
     }
-    fn inspect_state<T>(&mut self, read: impl FnOnce(&State) -> Result<T>) -> Result<T> {
-        let s = self.read(|db, _| sql::load(db))?;
-        self.name = s.name().to_owned();
-        read(&s)
-    }
-
     /// Read a consistent snapshot. `cancel` must be a nonblocking cancellation
     /// and deadline check only. It must never reenter the database.
     pub fn query(&mut self, method: &str, p: &Value, cancel: &dyn Fn() -> bool) -> Result<Value> {
