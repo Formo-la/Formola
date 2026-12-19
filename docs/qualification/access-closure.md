@@ -20,6 +20,8 @@ The [controller](../../contracts/extensions/probes/controller.py) used a private
 
 The five-package suite with Powers enabled passed 108 tests. Its one opt-in SDK test passed separately. The [store tests](../../crates/formola-store/src/grants.rs) compare encoded rows and receipts against the complete reducer after review and progress. With 64 unrelated issues, each scoped effect read fewer than 16 authoritative records. A deliberately inconsistent receipt was rejected. Enrollment between review and dispatch denied delegated and independently approved writes. A second writer invalidated a captured projection. Synthetic provider tests exercised 20 GitHub cases and 15 publication workflows, including changed audiences, pending effects, stale consent, revocation, missing provenance and lost replies.
 
+The default CLI passed the separate inventory and archive tests with Powers absent. All-target Clippy with warnings denied passed for the five packages with the CLI Powers feature enabled. A follow-up added [supervised OAuth](../../integrations/github/src/device.rs) around the fixed-origin provider interface. Stop is rechecked after the protected store returns. A credential installed during cancellation or expiry is revoked locally. A response combining a pending error with any token closes the flow. Both parsed token strings are taken into clearing buffers before validation. The HTTPS transport also clears its bounded response buffer on drop. The expanded synthetic adapter suite passed 22 cases, including Stop during vault replacement and a mixed token and pending-error reply. These controls do not prove memory erasure inside third-party parsers or revocation at the provider.
+
 ### Machine review cost
 
 The [cost probe](../../contracts/extensions/probes/grant_cost.py) ran on a shared Linux host with Rust 1.100.1, one build job and debug builds without symbols. The release fixture generator populated a temporary layout 3 store on tmpfs with seed 41, 10,000 issues and 30,000 operations. Fixture SHA-256 was `6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe`. Each timed request used a new foreground supervisor, client, grant and target. Timing started after hello and included the complete review exchange. Each confirmed result was checked by peer receipt and a separate trusted process. The baseline ran last on another unchanged issue in the same store.
@@ -30,7 +32,7 @@ The [cost probe](../../contracts/extensions/probes/grant_cost.py) ran on a share
 | Scoped path, paired run | 69.935, 20.298, 54.439, 35.830, 42.387, 30.038 | 8912, 8916, 8844, 8916, 8712, 8712 |
 | Published baseline, paired run | No complete frame by 15,026.576 | 53756 at cutoff |
 
-The paired candidate median was 39.109 ms. The baseline also exceeded the 15-second drain interval in a separate disk-backed trial. Missing replies are unknown outcomes. The 15-second observation interval does not extend the five-second service budget. These small samples compare the engineering route only. They cannot establish a release percentile, total process-tree memory, durability on physical media or a guarantee for other hardware. Client and generator identities for the paired comparison follow.
+The paired candidate median was 39.109 ms. A separate 100-issue control confirmed both replies. The scoped build took 63.183 ms and reached 8824 KiB. The baseline took 1211.127 ms and reached 11524 KiB. The baseline also exceeded the 15-second drain interval in a separate disk-backed trial. Missing replies are unknown outcomes. The 15-second observation interval does not extend the five-second service budget. These small samples compare the engineering route only. They cannot establish a release percentile, total process-tree memory, durability on physical media or a guarantee for other hardware. Client and generator identities for the paired comparison follow.
 
 | Artifact | SHA-256 |
 | --- | --- |
@@ -52,4 +54,13 @@ python3 contracts/extensions/probes/controller.py target/debug/formola
 TMPDIR=/dev/shm python3 contracts/extensions/probes/grant_cost.py target/debug/formola "$generator" M 6 "$baseline"
 ```
 
-No public endpoint, provider credentials, model session or deployment was used. A local grant cannot sandbox code with the user's operating-system authority. The existing [OpenCode startup evidence](machines.md) remains a named compatibility limitation. No generic contract was relaxed for that client. Managed-network access, authenticated enrollment for an agent, independent gate M review and actual provider authorization remain outside these local results.
+## Remaining gates
+
+No public endpoint, real provider credential, model session or deployment was used. A local grant cannot sandbox code with the user's operating-system authority.
+
+| Restricted capability | Evidence still required |
+| --- | --- |
+| Distribution of delegated access | Independent gate M review of the local supervisor, installed executable, OS identity checks, physical suspension and revocation behavior. Repeat the scoped review and lost-reply trials on each target. |
+| Managed-network access and enrolled grants | A verified device credential store, independent endpoint and network isolation review, a current authenticated Owner cut and operational certificate revocation. Keep the CLI offline. Repeat the [channel trials](../../integrations/powers/CHECKS.md) under authorized deployment conditions before opening a managed interface. |
+| Repository and publication effects | Verified [installation, vault and issuer](../../integrations/github/README.md), authorized provider accounts and separately approved [hosting](../../integrations/publication/README.md). Exercise real consent, rotation, revocation, lost-response readback and withdrawal against controlled accounts before enabling either route. |
+| Named OpenCode compatibility | The [cold discovery failure](machines.md) also occurred with an independent control before transport launch. Repeat the pinned isolated control and bridge after the upstream client corrects discovery. Require a verified, dedicated approved session before claiming support. No generic contract was relaxed. |

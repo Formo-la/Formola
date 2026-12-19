@@ -698,3 +698,71 @@ fn a_ledger_with_missing_uniqueness_constraints_is_rejected() {
     drop(db);
     assert!(matches!(Ledger::open(&path), Err(Error::Denied)));
 }
+
+#[test]
+fn stop_during_protected_install_revokes_the_late_pair() {
+    use std::cell::Cell;
+    struct BlockingVault<'a> {
+        stop: &'a Cell<bool>,
+        installed: bool,
+    }
+    impl Vault for BlockingVault<'_> {
+        fn replace(
+            &mut self,
+            _: u64,
+            _: Zeroizing<String>,
+            _: Zeroizing<String>,
+            _: Duration,
+            _: Duration,
+        ) -> Result<()> {
+            self.installed = true;
+            self.stop.set(true);
+            Ok(())
+        }
+        fn revoke_local(&mut self) {
+            self.installed = false;
+        }
+    }
+    let stop = Cell::new(false);
+    let mut vault = BlockingVault {
+        stop: &stop,
+        installed: false,
+    };
+    let mut provider = Device(1);
+    let stopped = || stop.get();
+    let mut api = Supervised::new(&mut provider, &stopped);
+    let mut flow = DeviceFlow::begin(&mut api, "app", Instant::now()).unwrap();
+    let at = flow.next_poll().unwrap();
+    assert_eq!(flow.poll(&mut api, &mut vault, at), Err(Error::Cancelled));
+    assert!(stop.get() && !vault.installed);
+    assert!(flow.user_code.is_empty() && flow.next_poll().is_none());
+    assert!(matches!(
+        DeviceFlow::begin(&mut api, "app", at),
+        Err(Error::Cancelled)
+    ));
+}
+
+#[test]
+fn mixed_pending_and_token_response_cannot_continue_or_install() {
+    struct Mixed;
+    impl OAuth for Mixed {
+        fn code(&mut self, client: &str) -> Result<Value> {
+            Device::default().code(client)
+        }
+        fn poll(&mut self, _: &str, _: &str) -> Result<Value> {
+            let mut v = pair();
+            v["error"] = json!("authorization_pending");
+            Ok(v)
+        }
+        fn subject(&mut self, _: &str) -> Result<u64> {
+            panic!("ambiguous token response must not authorize an account lookup")
+        }
+    }
+    let mut vault = Device::default();
+    let mut api = Mixed;
+    let mut flow = DeviceFlow::begin(&mut api, "app", Instant::now()).unwrap();
+    let at = flow.next_poll().unwrap();
+    assert_eq!(flow.poll(&mut api, &mut vault, at), Err(Error::Denied));
+    assert_eq!(vault.0, 0);
+    assert!(flow.next_poll().is_none());
+}

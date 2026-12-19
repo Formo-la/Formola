@@ -48,12 +48,13 @@ fn parse(mut r: ureq::http::Response<ureq::Body>) -> Result<Value> {
         409 | 422 => return Err(Error::Ambiguous),
         _ => return Err(Error::Unavailable),
     }
-    let bytes = r
-        .body_mut()
-        .with_config()
-        .limit(4 * 1024 * 1024)
-        .read_to_vec()
-        .map_err(|_| Error::Incomplete)?;
+    let bytes = Zeroizing::new(
+        r.body_mut()
+            .with_config()
+            .limit(4 * 1024 * 1024)
+            .read_to_vec()
+            .map_err(|_| Error::Incomplete)?,
+    );
     serde_json::from_slice(&bytes).map_err(|_| Error::Incomplete)
 }
 impl Transport for GitHub {
