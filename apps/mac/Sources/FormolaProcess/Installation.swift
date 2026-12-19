@@ -153,20 +153,37 @@ public struct Installation {
         else { throw ProcessFailure.incompatible }
     }
 
-    public enum CopyKind: Sendable { case portable, backup }
+    public enum CopyKind: Sendable {
+        case portable, backup, archive
 
-    /// A trusted local selection only. A destination must be new. Both formats are sensitive.
+        fileprivate var saveCommand: String {
+            switch self {
+            case .portable: return "export"
+            case .archive: return "export-archive"
+            case .backup: return "backup"
+            }
+        }
+        fileprivate var openCommand: String {
+            switch self {
+            case .portable: return "import"
+            case .archive: return "import-archive"
+            case .backup: return "restore"
+            }
+        }
+    }
+
+    /// A trusted local selection only. A destination must be new. All formats are sensitive.
     public func saveCopy(_ kind: CopyKind, workspace: String, to destination: URL) throws {
         guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
         let result: Value = try once(["--workspace", workspace, "workspace",
-                                     kind == .portable ? "export" : "backup", try path(destination, creating: true)])
+                                     kind.saveCommand, try path(destination, creating: true)])
         guard result["workspace"] == .string(workspace), result["completed"] == .bool(true)
         else { throw ProcessFailure.unknown(operation: nil) }
     }
 
     /// The engine imports or restores a separate registration with fresh identity.
     public func openCopy(_ kind: CopyKind, from source: URL) throws -> Registration {
-        try register(["workspace", kind == .portable ? "import" : "restore", try path(source, creating: false)])
+        try register(["workspace", kind.openCommand, try path(source, creating: false)])
     }
 
     // A destination need not exist. Foundation may present a canonical

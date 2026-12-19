@@ -103,6 +103,11 @@ extension Session {
     public func draft(issue: String, _ action: DraftAction = .read) throws -> DraftCheckpoint {
         guard let caps = capabilities else { throw ProcessFailure.unavailable }
         guard canonicalUUID(issue) else { throw ProcessFailure.invalid }
+        switch action {
+        case .read, .history: break
+        default:
+            guard caps.rights.contains("write") else { throw ProcessFailure.incompatible }
+        }
         var input = try action.parameters()
         input["v"] = .integer(1)
         input["incarnation"] = .string(caps.incarnation)
@@ -118,6 +123,29 @@ extension Session {
         return result
     }
 
+    /// Read the durable intent without replay. The Rust acknowledgement
+    /// checks the complete stored intent against the original operation.
+    /// An absent receipt keeps the intent pending for explicit review.
+    public func reconcileDraft(issue: String) throws -> DraftCheckpoint {
+        let stored = try draft(issue: issue)
+        guard let op = stored.draft?.pending?["op"]?.string,
+              let generation = stored.generation else { return stored }
+        do {
+            return try draft(issue: issue, .acknowledge(generation: generation, op: op))
+        } catch let failure as Failure where failure.code == "absent" && failure.outcome == "unchanged" {
+            return stored
+        }
+    }
+
+    /// Only after explicit review of this generation and operation. A racing
+    /// receipt is safe because retries always retain the exact original bytes.
+    public func retryDraft(issue: String, generation: String, operation: String) throws -> DraftCheckpoint {
+        let current = try draft(issue: issue)
+        guard current.generation == generation, let pending = current.draft?.pending,
+              pending["op"] == .string(operation) else { throw ProcessFailure.invalid }
+        return try dispatch(issue: issue, token: generation, op: operation, pending: pending)
+    }
+
     /// Dispatch only a freshly persisted intent. A prior pending op is returned
     /// unchanged for reconciliation. Draft transitions, grouping and receipt
     /// evidence are handled by Rust, including when input races a confirmation.
@@ -130,6 +158,11 @@ extension Session {
                                                         trigger: trigger, now: now, op: op))
         guard let pending = submitted.draft?.pending, pending["op"] == .string(op),
               let token = submitted.generation else { return submitted }
+        return try dispatch(issue: issue, token: token, op: op, pending: pending)
+    }
+
+    private func dispatch(issue: String, token: String, op: String,
+                          pending: [String: Value]) throws -> DraftCheckpoint {
         do {
             _ = try request("issue.update", pending, as: Receipt.self)
         } catch let failure as Failure where failure.outcome == "unchanged" {

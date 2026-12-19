@@ -85,7 +85,7 @@ final class HostTests: XCTestCase {
         let (reopened, absent) = try registry.reconcile(previous: caps, operation: uuid())
         XCTAssertNil(absent)
         reopened.close()
-        for kind in [Installation.CopyKind.portable, .backup] {
+        for kind in [Installation.CopyKind.portable, .backup, .archive] {
             let file = f.home.appendingPathComponent(uuid())
             try registry.saveCopy(kind, workspace: f.workspace, to: file)
             XCTAssertThrowsError(try registry.saveCopy(kind, workspace: f.workspace, to: file))
@@ -322,6 +322,8 @@ final class HostTests: XCTestCase {
             XCTAssertThrowsError(try session.draft(issue: issue,
                 .rejected(generation: token, op: op, unchanged: failure)))
         }
+        XCTAssertEqual(try session.reconcileDraft(issue: issue).draft?.pending, pending)
+        XCTAssertThrowsError(try session.retryDraft(issue: issue, generation: token, operation: uuid()))
         // Simulate loss of the writer between receipt and checkpoint confirmation.
         let written = try session.request("issue.update", pending, as: Receipt.self)
         session.close()
@@ -331,7 +333,9 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(try reopened.receipt(for: op, incarnation: caps.incarnation).revision, written.revision)
         let later = try reopened.draft(issue: issue, .input(generation: token, base: first.revision,
             field: .title, text: "Updated", composing: false, editedAt: 7, session: key))
-        let acknowledged = try reopened.draft(issue: issue, .acknowledge(generation: XCTUnwrap(later.generation), op: op))
+        XCTAssertNotEqual(later.generation, token)
+        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: token, operation: op))
+        let acknowledged = try reopened.reconcileDraft(issue: issue)
         XCTAssertEqual(acknowledged.draft?.title, "Updated")
         XCTAssertEqual(acknowledged.draft?.base, written.revision)
         let last = try reopened.commitDraft(issue: issue, generation: XCTUnwrap(acknowledged.generation),
@@ -346,5 +350,35 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(history.items.count, 2)
         XCTAssertEqual(history.items.first?["group"]?["before"], .string("Initial"))
         XCTAssertEqual(history.items.first?["group"]?["after"], .string("Updated"))
+    }
+}
+
+extension HostTests {
+    func testDraftRetryRacesExactCommitWithoutAnotherEffect() throws {
+        let fixture = try Fixture()
+        let owner = try fixture.installation.connect(workspace: fixture.workspace)
+        let issue = uuid()
+        let first = try fixture.create(owner, issue)
+        let edit = try owner.draft(issue: issue, .input(generation: nil, base: first.revision,
+            field: .title, text: "Recorded once", composing: false, editedAt: 1))
+        let op = uuid()
+        let submitted = try owner.draft(issue: issue, .submit(generation: XCTUnwrap(edit.generation),
+            field: .title, trigger: .enter, now: 2, op: op))
+        let token = try XCTUnwrap(submitted.generation)
+        let pending = try XCTUnwrap(submitted.draft?.pending)
+        owner.close()
+        let reopened = try fixture.installation.connect(workspace: fixture.workspace)
+        defer { reopened.close() }
+        XCTAssertEqual(try reopened.reconcileDraft(issue: issue).draft?.pending, pending)
+        let other = try fixture.installation.connect(workspace: fixture.workspace)
+        defer { other.close() }
+        let winner = try other.request("issue.update", pending, as: Receipt.self)
+        let head = try other.status().head
+        let settled = try reopened.retryDraft(issue: issue, generation: token, operation: op)
+        XCTAssertTrue(settled.draft?.settled == true)
+        XCTAssertEqual(settled.draft?.base, winner.revision)
+        XCTAssertNil(settled.draft?.pending)
+        XCTAssertEqual(try reopened.status().head, head)
+        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: token, operation: op))
     }
 }
