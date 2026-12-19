@@ -1,0 +1,412 @@
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { Batch, Inspection, Restore } from "../gen/formola_web.js";
+import {
+  deadline,
+  failure,
+  type HostError,
+  maxRows,
+  Platform,
+  strict,
+  uuid,
+  workspaceLimit,
+} from "./boundary";
+import {
+  address,
+  type Driver,
+  type Header,
+  header,
+  hex,
+  images,
+  indexStore,
+  info,
+  notify,
+  open,
+  type Projection,
+  records,
+  registry,
+  row,
+  transaction,
+  version,
+  type Workspace,
+  wasm,
+} from "./database";
+
+// Maintenance has its own cancellable scope. It never extends the wire timeout.
+const maintenanceMs = 15 * 60 * 1000;
+const chunk = 1024 * 1024;
+const incoming = "imports";
+const stores = [registry, records, incoming, indexStore, images];
+const range = (id: string) => IDBKeyRange.bound([id], [id, []]);
+type Fresh = {
+  workspace: string;
+  incarnation: string;
+  person: string;
+  device: string;
+  suffix: string;
+};
+type Stage = { fresh: Fresh; bytes: number; count: number; generation: string };
+type Mode = { stage: Stage } | { repair: true } | { export: true };
+
+function reset(db: IDBDatabase, workspace?: string) {
+  return transaction<void>(
+    db,
+    performance.now() + 30_000,
+    true,
+    ({ tx, guard, queue }) => {
+      const slots = tx.objectStore(incoming);
+      const get = slots.get(0);
+      const finish = () => {
+        if (workspace) slots.add(workspace, 0);
+        queue(undefined);
+      };
+      get.onsuccess = guard(() => {
+        const key: unknown = get.result;
+        if (key === undefined) return finish();
+        if (!Schema.is(uuid)(key)) throw failure("storage");
+        const exists = tx.objectStore(registry).getKey(key);
+        exists.onsuccess = guard(() => {
+          // Never delete data from an installed workspace, even if a marker was damaged.
+          if (exists.result !== undefined) throw failure("storage");
+          tx.objectStore(records).delete(range(key));
+          slots.delete(0);
+          finish();
+        });
+      });
+    },
+    [registry, records, incoming],
+  );
+}
+
+// Only one importer owns this origin's unpublished rows. Termination releases
+// the browser lock and leaves a durable marker for the next import to reclaim.
+const exclusive = Effect.acquireRelease(
+  Effect.callback<() => void, HostError>((resume, signal) => {
+    if (!navigator.locks) {
+      resume(Effect.fail(failure("unavailable")));
+      return;
+    }
+    const lease = Promise.withResolvers<void>();
+    navigator.locks
+      .request("formola-import", { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resume(Effect.fail(failure("busy")));
+          return;
+        }
+        if (signal.aborted) return;
+        resume(Effect.succeed(lease.resolve));
+        return lease.promise;
+      })
+      .catch(() => resume(Effect.fail(failure("unavailable"))));
+    return Effect.sync(() => lease.resolve());
+  }),
+  (release) => Effect.sync(release),
+);
+
+function append(db: IDBDatabase, stage: Stage, decoder: Restore, bytes: Uint8Array, until: number) {
+  const workspace = stage.fresh.workspace;
+  return transaction<void>(
+    db,
+    until,
+    true,
+    ({ tx, guard, queue, dispose }) => {
+      const check = tx.objectStore(registry).getKey(workspace);
+      check.onsuccess = guard(() => {
+        if (check.result !== undefined) throw failure("denied");
+        const batch = wasm(() => decoder.feed(bytes));
+        dispose(() => batch.free());
+        const store = tx.objectStore(records);
+        for (let r = batch.pop(); r; r = batch.pop()) {
+          const kind = r.kind(),
+            id = r.key(),
+            digest = r.digest(workspace),
+            data = r.take();
+          stage.bytes += data.byteLength;
+          if (++stage.count > maxRows || stage.bytes > workspaceLimit) throw failure("limit");
+          store.add({ workspace, kind, id, digest, data });
+        }
+        queue(undefined);
+      });
+    },
+    [records, registry],
+  );
+}
+
+export function restore(cache: Projection, input: Blob, allocate: (crypto: Crypto) => Fresh) {
+  return deadline(
+    Effect.scoped(
+      Effect.gen(function* () {
+        if (!(input instanceof Blob) || !input.size) return yield* failure("invalid");
+        if (input.size > workspaceLimit) return yield* failure("limit");
+        yield* exclusive;
+        const host = yield* Platform;
+        const db = yield* open(host.database, cache);
+        const fresh = allocate(host.crypto);
+        const { workspace, person, device, incarnation, suffix } = fresh;
+        const stage = { fresh, bytes: 0, count: 0, generation: host.crypto.randomUUID() };
+        const until = performance.now() + maintenanceMs;
+        yield* reset(db, workspace);
+        return yield* Effect.gen(function* () {
+          let consumed = false;
+          const decoder = yield* Effect.acquireRelease(
+            Effect.sync(
+              () =>
+                new Restore(
+                  workspace,
+                  person,
+                  device,
+                  incarnation,
+                  suffix,
+                  BigInt(Math.floor(Date.now() / 1000)),
+                ),
+            ),
+            (reader) =>
+              Effect.sync(() => {
+                if (!consumed) reader.free();
+              }),
+          );
+          for (let start = 0; start < input.size; start += chunk) {
+            const data = yield* Effect.tryPromise({
+              try: () => input.slice(start, start + chunk).arrayBuffer(),
+              catch: () => failure("storage"),
+            });
+            if (data.byteLength !== Math.min(chunk, input.size - start))
+              return yield* failure("storage");
+            yield* append(db, stage, decoder, new Uint8Array(data), until);
+          }
+          const result = yield* scan(db, cache, workspace, { stage }, until, () => {
+            consumed = true;
+            decoder.finish();
+          });
+          if (result instanceof Blob) return yield* failure("internal");
+          return result;
+        }).pipe(Effect.onError(() => reset(db).pipe(Effect.ignore)));
+      }),
+    ),
+    maintenanceMs,
+  );
+}
+
+export function archive(cache: Projection, workspace: string, repair: boolean) {
+  return deadline(
+    Effect.gen(function* () {
+      yield* strict(uuid, workspace);
+      const host = yield* Platform;
+      const db = yield* open(host.database, cache);
+      return yield* scan(
+        db,
+        cache,
+        workspace,
+        repair ? { repair: true } : { export: true },
+        performance.now() + maintenanceMs,
+      );
+    }),
+    maintenanceMs,
+  );
+}
+
+type Output = Blob | Workspace;
+function scan(
+  db: IDBDatabase,
+  cache: Projection,
+  workspace: string,
+  mode: Mode,
+  until: number,
+  finish?: () => void,
+) {
+  return transaction<Output>(
+    db,
+    until,
+    !("export" in mode),
+    (d) => {
+      const catalog = d.tx.objectStore(registry);
+      const get = catalog.get(workspace);
+      get.onsuccess = d.guard(() => {
+        wasm(() => finish?.());
+        if ("stage" in mode) {
+          if (get.result !== undefined) throw failure("denied");
+          const marker = d.tx.objectStore(incoming).get(0);
+          marker.onsuccess = d.guard(() => {
+            if (marker.result !== workspace) throw failure("storage");
+            audit(d, cache, workspace, mode, mode.stage);
+          });
+          return;
+        }
+        if (get.result === undefined) throw failure("absent");
+        const h = header(get.result);
+        if (h.workspace !== workspace || h.format !== version) throw failure("storage");
+        audit(d, cache, workspace, mode, h);
+      });
+    },
+    stores,
+  );
+}
+
+// Perform both passes in the same immutable snapshot. No promise crosses a
+// request turn. Neither registration nor archive bytes escape before completion.
+function audit(
+  d: Driver<Output>,
+  cache: Projection,
+  workspace: string,
+  mode: Mode,
+  h: Header | Stage,
+) {
+  cache.invalidate();
+  const store = d.tx.objectStore(records);
+  const check = store.count(range(workspace));
+  check.onsuccess = d.guard(() => {
+    if (check.result !== h.count) throw failure("storage");
+  });
+  let meta: Batch | undefined = new Batch();
+  let first: Batch | undefined = new Batch();
+  let inspect: Inspection | undefined;
+  const chunks: Blob[] = [];
+  const emit = (buffer: Uint8Array) => {
+    if (buffer.length) chunks.push(new Blob([buffer as Uint8Array<ArrayBuffer>]));
+  };
+  d.dispose((ok) => {
+    meta?.free();
+    first?.free();
+    inspect?.free();
+    if (ok && !("export" in mode)) {
+      cache.invalidate();
+      notify();
+    }
+  });
+  let count = 0,
+    bytes = 0;
+  const read = (
+    kinds: string[],
+    visitor: (rows: Batch) => void,
+    done: () => void,
+    initial?: Batch,
+    one = false,
+  ) => {
+    const visit = (last?: string) => {
+      const kind = kinds[0];
+      if (!kind) return done();
+      const limit = one ? 1 : kind === "history" ? 16 : 128;
+      const req = store.getAll(
+        IDBKeyRange.bound(
+          last === undefined ? [workspace, kind] : [workspace, kind, last],
+          [workspace, kind, []],
+          last !== undefined,
+        ),
+        limit,
+      );
+      req.onsuccess = d.guard(() => {
+        const group = initial ?? new Batch();
+        let id: string | undefined;
+        try {
+          for (const raw of req.result) {
+            const r = row(raw, workspace, version);
+            const digest = r.digest;
+            if (r.kind !== kind || !digest) throw failure("storage");
+            id = r.id;
+            wasm(() => group.push_verified(workspace, kind, r.id, r.data, digest));
+            if (!initial && visitor === consume) {
+              count++;
+              bytes += r.data.length;
+            }
+          }
+        } catch (e) {
+          if (!initial) group.free();
+          throw e;
+        }
+        if (!initial) wasm(() => visitor(group));
+        if (!one && req.result.length === limit) return visit(id);
+        kinds.shift();
+        visit();
+      });
+    };
+    visit();
+  };
+  const consume = (batch: Batch) => emit(inspect?.inspect(batch) ?? new Uint8Array());
+  const start = () => {
+    if (!meta || !first) throw failure("storage");
+    const base = meta,
+      head = first;
+    meta = undefined;
+    first = undefined;
+    const cursor = wasm(() => new Inspection(base, head, !("export" in mode)));
+    inspect = cursor;
+    const actual = header({
+      ...JSON.parse(cursor.metadata()),
+      count: h.count,
+      bytes: h.bytes,
+      generation: h.generation,
+      format: version,
+    });
+    if (
+      actual.workspace !== workspace ||
+      actual.incarnation !== ("fresh" in h ? h.fresh.incarnation : h.incarnation) ||
+      (!("fresh" in h) &&
+        (actual.name !== h.name ||
+          actual.sample !== h.sample ||
+          actual.prefix !== h.prefix ||
+          actual.head !== h.head))
+    )
+      throw failure("storage");
+    read(
+      ["issue", "comment"],
+      (batch) => cursor.references(batch),
+      () => {
+        emit(wasm(() => cursor.begin()));
+        read(
+          ["local", "person", "issue", "comment", "retired", "history", "receipt", "event"],
+          consume,
+          () => {
+            if (count !== h.count || bytes !== h.bytes) throw failure("storage");
+            if ("export" in mode) {
+              if (!("seal" in h) || !h.seal) throw failure("storage");
+              const seal = Uint8Array.from(h.seal.match(/../g) ?? [], (s) =>
+                Number.parseInt(s, 16),
+              );
+              inspect = undefined;
+              emit(wasm(() => cursor.finish(h.generation, seal)));
+              d.queue(new Blob(chunks, { type: "application/x-ndjson" }));
+              return;
+            }
+            inspect = undefined;
+            const index = wasm(() => cursor.rebuild());
+            try {
+              const pages = wasm(() => index.changes());
+              try {
+                const table = wasm(() => index.addresses());
+                const seal = hex(wasm(() => index.root(workspace, h.generation, actual.head)));
+                if (!("fresh" in h) && h.seal !== seal) throw failure("storage");
+                const manifest = d.tx.objectStore(indexStore),
+                  content = d.tx.objectStore(images);
+                manifest.delete(range(workspace));
+                content.delete(range(workspace));
+                for (let r = pages.pop(); r; r = pages.pop()) {
+                  const key = r.key(),
+                    digest = address(table, Number(key));
+                  content.add(r.take(), [workspace, key, hex(digest)]);
+                  manifest.add(digest, [workspace, key]);
+                }
+                const next = { ...actual, seal, addressed: true };
+                const catalog = d.tx.objectStore(registry);
+                if ("stage" in mode) {
+                  catalog.add(next);
+                  d.tx.objectStore(incoming).delete(0);
+                } else catalog.put(next);
+                d.queue(info(actual));
+              } finally {
+                pages.free();
+              }
+            } finally {
+              index.free();
+            }
+          },
+        );
+      },
+    );
+  };
+  read(
+    ["local", "person", "retired"],
+    consume,
+    () => read(["history"], consume, start, first, true),
+    meta,
+  );
+}

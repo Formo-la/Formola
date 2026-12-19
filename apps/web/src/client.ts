@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import init, { can_browse, Engine, fault, requires_write } from "../gen/formola_web.js";
 import { faultCodes, integrity } from "../gen/version";
+import { archive, restore } from "./archive";
 import {
   classify,
   deadline,
@@ -18,8 +19,8 @@ import {
   reply,
   setup,
   strict,
-  uuid,
   transferLimit,
+  uuid,
 } from "./boundary";
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
 import { commit, type DraftTrigger, type DraftView, draft } from "./drafts";
@@ -95,6 +96,9 @@ const undoResult = Schema.Struct({
   ),
 });
 export interface DeviceClient extends Client {
+  importArchive(input: Blob, signal?: AbortSignal): Promise<Result<Workspace>>;
+  exportArchive(workspace: string, signal?: AbortSignal): Promise<Result<Blob>>;
+  rebuildDirectory(workspace: string, signal?: AbortSignal): Promise<Result<Workspace>>;
   removeSample(
     workspace: string,
     incarnation: string,
@@ -272,12 +276,16 @@ const client = (): DeviceClient => {
   const lifetime = new AbortController();
   let busy = false;
   let listening = false;
-  const invoke = async <A>(task: Task<A>, signal?: AbortSignal): Promise<Result<A>> => {
+  const invoke = async <A>(
+    task: Task<A>,
+    signal?: AbortSignal,
+    oneShot = true,
+  ): Promise<Result<A>> => {
     if (busy) return run(Effect.fail(failure("busy")), signal);
     const both = signal ? AbortSignal.any([signal, lifetime.signal]) : lifetime.signal;
     busy = true;
     try {
-      const result = await run(task, both);
+      const result = await run(task, both, oneShot);
       if (!result.ok && result.error.recovery !== "export_free_space") {
         // The code and unknown outcome are the only inputs to this trusted
         // binding. Reuse the Rust protocol's full recovery vocabulary.
@@ -342,6 +350,32 @@ const client = (): DeviceClient => {
     });
   }
   const handle: DeviceClient = {
+    importArchive: async (input, signal) => {
+      const result = await invoke(restore(cache, input, allocate), signal, false);
+      if (!result.ok && result.error.outcome === "unknown")
+        return { ok: false, error: { ...result.error, recovery: "check_registry" } };
+      return result;
+    },
+    exportArchive: (workspace, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          const result = yield* archive(cache, workspace, false);
+          if (!(result instanceof Blob)) return yield* failure("internal");
+          return result;
+        }),
+        signal,
+        false,
+      ),
+    rebuildDirectory: (workspace, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          const result = yield* archive(cache, workspace, true);
+          if (result instanceof Blob) return yield* failure("internal");
+          return result;
+        }),
+        signal,
+        false,
+      ),
     removeSample: (workspace, incarnation, head, signal) =>
       invoke(
         Effect.gen(function* () {

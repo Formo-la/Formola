@@ -11,7 +11,15 @@ import {
   verified,
 } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
-import { failure, HostError, maxRows, Platform, transferLimit, uuid, workspaceLimit } from "./boundary";
+import {
+  failure,
+  HostError,
+  maxRows,
+  Platform,
+  transferLimit,
+  uuid,
+  workspaceLimit,
+} from "./boundary";
 
 const databaseName = "formola-local";
 export const version = 2;
@@ -399,13 +407,13 @@ function applyDelta<A>(
 }
 
 export const wasm = <T>(run: () => T): T => {
-      try {
-        return run();
-      } catch (error) {
-        if (typeof error === "string" && faultCodes.has(error)) throw failure(error);
-        throw error;
-      }
-    };
+  try {
+    return run();
+  } catch (error) {
+    if (typeof error === "string" && faultCodes.has(error)) throw failure(error);
+    throw error;
+  }
+};
 
 export type Job<A> = {
   workspace: string;
@@ -678,7 +686,7 @@ export function execute<A>(job: Job<A>) {
         return wasm(() => history_length(workspace, tail.id, tail.data, digest));
       };
       const load = (partial: boolean, plan: boolean) => {
-        if(!partial && h.bytes>transferLimit) throw failure("limit");
+        if (!partial && h.bytes > transferLimit) throw failure("limit");
         const from = partial ? [workspace, plan ? "local" : "issue"] : [workspace];
         const to = partial ? [workspace, "person", []] : [workspace, []];
         const loading = new Batch();

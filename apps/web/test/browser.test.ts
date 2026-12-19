@@ -123,6 +123,99 @@ const createPayload = (incarnation: string) => ({
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
   it.effect(
+    "staged archive restores exact bytes, rejects a damaged tail, and repairs only reproducible directory images",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page } = yield* launch;
+        yield* visit(page, origin);
+        const outcome = yield* Effect.promise(() =>
+          page.evaluate(async () => {
+            const client = window.client;
+            const sample = await client.sample();
+            if (!sample.ok) throw new Error(sample.error.code);
+            const id = sample.value.workspace;
+            const raw = await client.exportWorkspace(id);
+            const exportResult = await client.exportArchive(id);
+            if (!raw.ok || !exportResult.ok)
+              throw new Error(JSON.stringify([raw.ok, exportResult.ok || exportResult.error]));
+            const data = exportResult.value;
+            const equal = (await data.text()) === new TextDecoder().decode(raw.value);
+            const restored = await client.importArchive(data);
+            if (!restored.ok) throw new Error(`restore ${restored.error.code}`);
+            const malformed = await client.importArchive(data.slice(0, -1));
+            const ws = restored.value.workspace;
+            const verified = await client.exportWorkspace(ws);
+            const streamed = await client.exportArchive(ws);
+            const match =
+              verified.ok &&
+              streamed.ok &&
+              (await streamed.value.text()) === new TextDecoder().decode(verified.value);
+            const request = <T>(r: IDBRequest<T>) =>
+              new Promise<T>((resolve, reject) => {
+                r.onsuccess = () => resolve(r.result);
+                r.onerror = () => reject(new Error("request"));
+              });
+            const db = await request(indexedDB.open("formola-local"));
+            const records = db.transaction(["pages", "imports"]);
+            const ids = request(
+              records.objectStore("pages").getAllKeys(IDBKeyRange.bound([ws], [ws, []])),
+            );
+            const abandoned = await request(records.objectStore("imports").count());
+            const key = (await ids)[0];
+            if (!key) throw new Error("missing page");
+            await request(
+              db
+                .transaction("pages", "readwrite")
+                .objectStore("pages")
+                .put(new Uint8Array([0]), key),
+            );
+            db.close();
+            client.close();
+            const reopened = await window.adapter.openClient();
+            if (!reopened.ok) throw new Error(reopened.error.code);
+            const c = reopened.value;
+            const list = () =>
+              c.request(
+                ws,
+                new TextEncoder().encode(
+                  JSON.stringify({ v: 2, id: "check", method: "issue.list", params: {} }),
+                ),
+              );
+            const damaged = await list();
+            const backup = await c.exportArchive(ws);
+            const fixed = await c.rebuildDirectory(ws);
+            const result = await list();
+            const catalog = await c.list();
+            c.close();
+            return {
+              equal,
+              match,
+              malformed,
+              abandoned,
+              damaged,
+              backup: backup.ok,
+              fixed: fixed.ok,
+              result: result.ok,
+              items: catalog.ok && catalog.value.items.length,
+            };
+          }),
+        );
+        expect(outcome).toMatchObject({
+          equal: true,
+          match: true,
+          malformed: { ok: false },
+          abandoned: 0,
+          damaged: { ok: false, error: { code: "storage" } },
+          backup: true,
+          fixed: true,
+          result: true,
+          items: 2,
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
     "trusted previews, conditional Undo and sample removal preserve private edits",
     () =>
       Effect.gen(function* () {
@@ -985,7 +1078,23 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const current = () =>
                 request(db.transaction("records").objectStore("records").get(key));
               const old = await current();
+              const proto = IDBObjectStore.prototype;
+              const one = proto.get,
+                many = proto.getAll;
+              let reads = 0,
+                pages = 0;
+              proto.get = function (key) {
+                if (this.name === "pages") reads++;
+                return one.call(this, key);
+              };
+              proto.getAll = function (key, limit) {
+                if (this.name === "pages") pages++;
+                return many.call(this, key, limit);
+              };
               const valid = await update(base, "Different");
+              proto.get = one;
+              proto.getAll = many;
+              if (reads !== 1 || pages !== 0) throw new Error("unrelated directory image read");
               if (!valid.ok) throw new Error(valid.error.code);
               const latest = await current();
               const chunk = [workspace, "01"];
@@ -998,6 +1107,9 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const shard = await send(create);
               await put("directory", saved, chunk);
               await put("records", old);
+              const snapshot = await window.client.exportArchive(workspace);
+              if (snapshot.ok || snapshot.error.code !== "storage")
+                throw new Error("stale archive accepted");
               const read = await send({ v: 2, id: "x", method: "issue.get", params: { issue } });
               const overwrite = await update(base, "Overwrite");
               await put("records", latest);
