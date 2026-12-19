@@ -15,7 +15,9 @@ final class JourneyTests: XCTestCase {
             throw XCTSkip("Set TEST_HELPER to a built formola CLI")
         }
         helper = URL(fileURLWithPath: path)
-        root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("formola-journey-\(newID())")
+        // Under home: macOS temporary paths sit behind /private, which the helper and the
+        // preference store resolve differently.
+        root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".formola-tests/\(newID())")
         for folder in ["data", "profile"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -161,6 +163,34 @@ final class JourneyTests: XCTestCase {
         let third = await launch()
         XCTAssertEqual(try row(try XCTUnwrap(third.workspace), "COR-127").title, "Show who last changed the title, with the time")
         await third.finish()
+    }
+
+    func testPauseCommitsTitle() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        let document = workspace.open(target.issue)
+        await document.load()
+        document.title = "Restore focus after capture and search"
+        document.edit(.title)
+        for _ in 0..<60 where document.saveState != .saved || document.detail?.title != document.title {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "Restore focus after capture and search")
+        await app.finish()
+    }
+
+    func testAppearancePersistsAndResets() async throws {
+        let app = await launch()
+        XCTAssertNil(app.appearance.problem)
+        app.appearance.update { $0.density = .compact }
+        XCTAssertNil(app.appearance.problem)
+        let again = await launch()
+        XCTAssertTrue(again.appearance.compact)
+        again.appearance.reset()
+        XCTAssertFalse(again.appearance.compact)
+        let third = await launch()
+        XCTAssertFalse(third.appearance.compact)
     }
 
     func testEscapeRestoresConfirmedTitle() async throws {

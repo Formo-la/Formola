@@ -41,6 +41,7 @@ struct IssueWindow: View {
             }
         }
         .frame(minWidth: 520, idealWidth: 720, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+        .ignoresSafeArea(edges: .top)
         .background(Palette.floor)
     }
 
@@ -57,14 +58,14 @@ struct IssueWindow: View {
                     Button { ui.sheet = .share(row) } label: {
                         Label("Share", systemImage: "square.and.arrow.up").font(look.ui(12, .medium))
                     }
-                    .buttonStyle(Secondary())
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.ink2)
                     .help("Share  ⌘L")
                 }
             }
             .padding(.trailing, 12)
         }
-        .frame(height: 38)
-        .ignoresSafeArea(edges: .top)
+        .frame(height: 30)
         .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
     }
 }
@@ -326,7 +327,7 @@ struct EventLine: View {
     static func describe(_ changed: [String]) -> String {
         let fields = Set(changed)
         if fields.contains("title"), fields.contains("life"), fields.count >= 5 { return "created the issue" }
-        if fields == ["life"] { return "moved it to or from Trash" }
+        if fields == ["life"] { return "updated it" }
         let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
                                        "body": "the description", "assignee": "the assignee", "due": "the due date",
                                        "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
@@ -367,7 +368,7 @@ struct TabBar: View {
         let selected = document.id == active.id
         return HStack(spacing: 7) {
             StatusMark(status: document.detail?.state, size: 12)
-            Text(document.key).font(look.mono(11.5)).foregroundStyle(Palette.ink2)
+            Text(document.detail == nil ? "Opening" : document.key).font(look.mono(11.5)).foregroundStyle(Palette.ink2)
             Text(document.detail?.title ?? "").font(look.ui(12)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
                 .lineLimit(1).frame(maxWidth: 140, alignment: .leading)
             Button { workspace.close(document.id) } label: {
@@ -375,7 +376,7 @@ struct TabBar: View {
                     .frame(width: 16, height: 16).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Close \(document.key)")
+            .accessibilityLabel("Close \(document.detail == nil ? "issue" : document.key)")
         }
         .padding(.horizontal, 9)
         .frame(height: 28)

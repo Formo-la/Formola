@@ -54,6 +54,7 @@ public final class IssueDocument: Identifiable {
     private var inputTask: Task<Void, Never>?
     private var pauseTask: Task<Void, Never>?
     private var dirty: Set<DraftField> = []
+    private var lastEdit: UInt64 = 0
 
     init(id: String, workspace: WorkspaceModel) {
         self.id = id
@@ -148,6 +149,7 @@ public final class IssueDocument: Identifiable {
     public func edit(_ field: DraftField, composing: Bool = false) {
         guard workspace.canWrite else { return }
         dirty.insert(field)
+        lastEdit = nowMilliseconds()
         if saveState != .stale { saveState = .unsaved }
         if editing == nil { editing = newID() }
         inputTask?.cancel()
@@ -158,8 +160,9 @@ public final class IssueDocument: Identifiable {
         }
         pauseTask?.cancel()
         guard !composing else { return }
+        // The engine accepts a pause commit two seconds after the last keystroke.
         pauseTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            try? await Task.sleep(for: .milliseconds(2100))
             guard !Task.isCancelled else { return }
             await self?.commit(field, .pause)
         }
@@ -169,7 +172,7 @@ public final class IssueDocument: Identifiable {
         guard let detail else { return }
         let text = field == .title ? title : body
         let action = DraftAction.input(generation: generation, base: base ?? detail.revision, field: field, text: text,
-                                       composing: composing, editedAt: nowMilliseconds(), session: editing)
+                                       composing: composing, editedAt: max(lastEdit, 1), session: editing)
         let issue = id
         do {
             let result = try await engine.run { try $0.draft(issue: issue, action) }
@@ -207,10 +210,13 @@ public final class IssueDocument: Identifiable {
                 saveState = .uncertain
                 return
             }
-            let current = field == .title ? title : body
-            if current == submitted { dirty.remove(field) }
-            saveState = dirty.isEmpty ? .saved : .unsaved
+            // Saved only when the stored record now holds what was submitted. The engine
+            // can decline a commit, for example a pause that came too early.
             await refresh()
+            let stored = field == .title ? detail?.title : detail?.body
+            let current = field == .title ? title : body
+            if stored == submitted, current == submitted { dirty.remove(field) }
+            saveState = dirty.isEmpty ? .saved : .unsaved
             workspace.signal()
         } catch let failure as Failure where failure.code == "stale" {
             saveState = .stale

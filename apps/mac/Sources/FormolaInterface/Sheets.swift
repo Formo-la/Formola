@@ -168,12 +168,18 @@ struct DeleteSheet: View {
     let workspace: WorkspaceModel
     let done: () -> Void
 
+    /// The preview also lists comments; only issues are counted here.
+    private var subIssues: [DeletePreview.Item] {
+        preview.items.filter { $0.kind == "issue" && $0.target != row.issue }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SheetTitle(text: preview.total > 1 ? "Delete \(row.key) and \(preview.total - 1) more?" : "Delete \(row.key)?")
+            SheetTitle(text: subIssues.isEmpty ? "Delete \(row.key)?"
+                       : "Delete \(row.key) and \(subIssues.count) sub-issue\(subIssues.count == 1 ? "" : "s")\(preview.next == nil ? "" : " or more")?")
             Note(text: "It goes to Trash with its plan and discussion. You can restore it from Trash.")
-            if preview.total > 1 {
-                Note(text: preview.items.compactMap(\.key).joined(separator: ", "), color: Palette.ink3)
+            if !subIssues.isEmpty {
+                Note(text: subIssues.compactMap(\.key).joined(separator: ", "), color: Palette.ink3)
             }
             HStack {
                 Spacer()

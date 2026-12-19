@@ -60,17 +60,6 @@ struct SelectionTools: View {
         }
         .padding(.horizontal, 10)
         .padding(.bottom, 8)
-        .overlay(alignment: .top) {
-            if let menu = ui.menu {
-                ChoiceMenu(title: menu.title, choices: choices(menu), close: { ui.menu = nil })
-                    .frame(width: 236)
-                    .frame(maxWidth: .infinity, alignment: menu == .more ? .trailing : .leading)
-                    .padding(.horizontal, 12)
-                    .alignmentGuide(.top) { $0[.bottom] + 6 }
-                    .transition(.opacity)
-            }
-        }
-        .animation(look.animation(100), value: ui.menu)
     }
 
     @ViewBuilder private var selected: some View {
@@ -116,76 +105,78 @@ struct SelectionTools: View {
         .accessibilityHint(available ? "" : Words.selectOne)
     }
 
-    private func choices(_ menu: ToolMenu) -> [Choice] {
-        let ids = Array(workspace.selection)
-        let rows = workspace.selectedRows
-        switch menu {
-        case .status:
-            return IssueStatus.allCases.enumerated().map { index, status in
-                Choice(title: Words.status(status.rawValue), icon: .status(status), hint: "\(index + 1)",
-                       current: rows.count == 1 && rows[0].state == status) {
-                    Task { await workspace.setStatus(status, for: ids) }
-                }
+}
+
+@MainActor
+func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Choice] {
+    let ids = Array(workspace.selection)
+    let rows = workspace.selectedRows
+    switch menu {
+    case .status:
+        return IssueStatus.allCases.enumerated().map { index, status in
+            Choice(title: Words.status(status.rawValue), icon: .status(status), hint: "\(index + 1)",
+                   current: rows.count == 1 && rows[0].state == status) {
+                Task { await workspace.setStatus(status, for: ids) }
             }
-        case .priority:
-            return Priority.allCases.enumerated().map { index, priority in
-                Choice(title: Words.priority(priority.rawValue), icon: .priority(priority), hint: "\(index + 1)",
-                       current: rows.count == 1 && rows[0].rank == priority) {
-                    Task { await workspace.setPriority(priority, for: ids) }
-                }
-            }
-        case .assign:
-            var list = [Choice(title: "Assign to me", icon: .symbol("person"), enabled: workspace.me != nil) {
-                Task { await workspace.assign(workspace.me, for: ids) }
-            }]
-            list += workspace.people.filter { !$0.me }.map { person in
-                Choice(title: person.name, icon: .person(person), current: rows.count == 1 && rows[0].assignee == person.person) {
-                    Task { await workspace.assign(person, for: ids) }
-                }
-            }
-            list.append(Choice(title: "Unassigned", icon: .symbol("person.slash")) { Task { await workspace.assign(nil, for: ids) } })
-            list.append(Choice(title: "Add a person…", icon: .symbol("person.badge.plus"), enabled: false,
-                               note: "Adding people needs sync, which isn't available in this build yet."))
-            return list
-        case .due:
-            let calendar = Calendar.current
-            let today = calendar.startOfDay(for: Date())
-            let dates: [(String, Date)] = [("Today", today), ("Tomorrow", calendar.date(byAdding: .day, value: 1, to: today)!),
-                                           ("In a week", calendar.date(byAdding: .day, value: 7, to: today)!)]
-            return dates.map { name, date in
-                Choice(title: name, icon: .symbol("calendar"), hint: Words.shortDate(Words.iso(date))) {
-                    Task { await workspace.setDue(date, for: ids) }
-                }
-            } + [
-                Choice(title: "Pick a date…", icon: .symbol("calendar.badge.plus")) { ui.sheet = .pickDue(ids) },
-                Choice(title: "No due date", icon: .symbol("calendar.badge.minus")) { Task { await workspace.setDue(nil, for: ids) } },
-            ]
-        case .label:
-            guard let row = workspace.single else { return [] }
-            return workspace.labels.map { label in
-                Choice(title: label, icon: .symbol(row.labels.contains(label) ? "checkmark" : "tag"), current: row.labels.contains(label)) {
-                    Task { await workspace.toggleLabel(label, for: row) }
-                }
-            } + [Choice(title: "New label…", icon: .symbol("plus")) { ui.sheet = .newLabel(row) }]
-        case .more:
-            let single = workspace.single
-            let cycles = workspace.settings?.cycles.enabled == true
-            return [
-                Choice(title: "Assign", icon: .symbol("person"), hint: "A", submenu: true) { ui.menu = .assign },
-                Choice(title: "Label", icon: .symbol("tag"), enabled: single != nil, note: single == nil ? Words.selectOne : nil,
-                       submenu: true) { ui.menu = .label },
-                Choice(title: "Due", icon: .symbol("calendar"), hint: "D", submenu: true) { ui.menu = .due },
-                Choice(title: "Cycle", icon: .symbol("arrow.triangle.2.circlepath"), enabled: false,
-                       note: cycles ? "Moving between cycles isn't available in this build yet." : "Cycles are off. Turn them on in Settings."),
-                Choice(title: "Duplicate", icon: .symbol("plus.square.on.square"), enabled: false,
-                       note: "Duplicating isn't available in this build yet."),
-                Choice(title: "Delete…", icon: .symbol("trash"), hint: "⌘⌫", enabled: single != nil && workspace.canWrite,
-                       note: single == nil ? Words.selectOne : nil, danger: true) {
-                    guard let single else { return }
-                    Task { await confirmDelete(single, workspace: workspace, ui: ui) }
-                },
-            ]
         }
+    case .priority:
+        return Priority.allCases.enumerated().map { index, priority in
+            Choice(title: Words.priority(priority.rawValue), icon: .priority(priority), hint: "\(index + 1)",
+                   current: rows.count == 1 && rows[0].rank == priority) {
+                Task { await workspace.setPriority(priority, for: ids) }
+            }
+        }
+    case .assign:
+        var list = [Choice(title: "Assign to me", icon: .symbol("person"), enabled: workspace.me != nil) {
+            Task { await workspace.assign(workspace.me, for: ids) }
+        }]
+        list += workspace.people.filter { !$0.me }.map { person in
+            Choice(title: person.name, icon: .person(person), current: rows.count == 1 && rows[0].assignee == person.person) {
+                Task { await workspace.assign(person, for: ids) }
+            }
+        }
+        list.append(Choice(title: "Unassigned", icon: .symbol("person.slash")) { Task { await workspace.assign(nil, for: ids) } })
+        list.append(Choice(title: "Add a person…", icon: .symbol("person.badge.plus"), enabled: false,
+                           note: "Adding people needs sync, which isn't available in this build yet."))
+        return list
+    case .due:
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let dates: [(String, Date)] = [("Today", today), ("Tomorrow", calendar.date(byAdding: .day, value: 1, to: today)!),
+                                       ("In a week", calendar.date(byAdding: .day, value: 7, to: today)!)]
+        return dates.map { name, date in
+            Choice(title: name, icon: .symbol("calendar"), hint: Words.shortDate(Words.iso(date))) {
+                Task { await workspace.setDue(date, for: ids) }
+            }
+        } + [
+            Choice(title: "Pick a date…", icon: .symbol("calendar.badge.plus")) { ui.sheet = .pickDue(ids) },
+            Choice(title: "No due date", icon: .symbol("calendar.badge.minus")) { Task { await workspace.setDue(nil, for: ids) } },
+        ]
+    case .label:
+        guard let row = workspace.single else { return [] }
+        return workspace.labels.map { label in
+            Choice(title: label, icon: .symbol(row.labels.contains(label) ? "checkmark" : "tag"), current: row.labels.contains(label)) {
+                Task { await workspace.toggleLabel(label, for: row) }
+            }
+        } + [Choice(title: "New label…", icon: .symbol("plus")) { ui.sheet = .newLabel(row) }]
+    case .more:
+        let single = workspace.single
+        let cycles = workspace.settings?.cycles.enabled == true
+        return [
+            Choice(title: "Assign", icon: .symbol("person"), hint: "A", submenu: true) { ui.menu = .assign },
+            Choice(title: "Label", icon: .symbol("tag"), enabled: single != nil, note: single == nil ? Words.selectOne : nil,
+                   submenu: true) { ui.menu = .label },
+            Choice(title: "Due", icon: .symbol("calendar"), hint: "D", submenu: true) { ui.menu = .due },
+            Choice(title: "Cycle", icon: .symbol("arrow.triangle.2.circlepath"), enabled: false,
+                   note: cycles ? "Moving between cycles isn't available in this build yet." : "Cycles are off. Turn them on in Settings."),
+            Choice(title: "Duplicate", icon: .symbol("plus.square.on.square"), enabled: false,
+                   note: "Duplicating isn't available in this build yet."),
+            Choice(title: "Delete…", icon: .symbol("trash"), hint: "⌘⌫", enabled: single != nil && workspace.canWrite,
+                   note: single == nil ? Words.selectOne : nil, danger: true) {
+                guard let single else { return }
+                Task { await confirmDelete(single, workspace: workspace, ui: ui) }
+            },
+        ]
     }
 }
 
@@ -230,10 +221,10 @@ struct Choice: Identifiable {
 struct ChoiceMenu: View {
     let title: String
     let choices: [Choice]
+    let command: MenuCommand?
     let close: () -> Void
     @Environment(\.look) private var look
     @State private var highlighted = 0
-    @FocusState private var focused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -251,22 +242,17 @@ struct ChoiceMenu: View {
         .padding(5)
         .slab(Palette.panel, radius: 11)
         .shadow(color: .black.opacity(0.6), radius: 18, y: 8)
-        .focusable()
-        .focused($focused)
-        .focusEffectDisabled()
         .onAppear {
-            focused = true
             highlighted = choices.firstIndex(where: \.current) ?? choices.firstIndex(where: \.enabled) ?? 0
         }
-        .onKeyPress(.downArrow) { step(1); return .handled }
-        .onKeyPress(.upArrow) { step(-1); return .handled }
-        .onKeyPress(.return) { if choices.indices.contains(highlighted) { pick(choices[highlighted]) }; return .handled }
-        .onKeyPress(.escape) { close(); return .handled }
-        .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-            guard let number = Int(press.characters), let index = choices.firstIndex(where: { $0.hint == "\(number)" })
-            else { return .ignored }
-            pick(choices[index])
-            return .handled
+        .onChange(of: command) { _, command in
+            guard let command else { return }
+            switch command.kind {
+            case .move(let delta): step(delta)
+            case .choose: if choices.indices.contains(highlighted) { pick(choices[highlighted]) }
+            case .digit(let number):
+                if let choice = choices.first(where: { $0.hint == "\(number)" }) { pick(choice) }
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)

@@ -24,12 +24,14 @@ struct ListWindow: View {
             segments
             if ui.capturing { capture }
             list
+                .overlay(alignment: .bottom) { menu }
             if !workspace.selection.isEmpty {
                 SelectionTools(workspace: workspace, ui: ui, open: open)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             footer
         }
+        .ignoresSafeArea(edges: .top)
         .animation(look.animation(160), value: workspace.selection.isEmpty)
         .overlay(alignment: .bottom) { toast }
         .overlay(alignment: .top) {
@@ -47,6 +49,7 @@ struct ListWindow: View {
             if capturing { captureFocused = true } else { listFocused = true }
         }
         .onChange(of: ui.commands) { _, showing in if !showing { listFocused = true } }
+        .onChange(of: ui.menu) { _, _ in if !ui.commands, !ui.capturing { listFocused = true } }
     }
 
     // MARK: Header
@@ -69,7 +72,6 @@ struct ListWindow: View {
             .padding(.trailing, 10)
         }
         .frame(height: 30)
-        .ignoresSafeArea(edges: .top)
     }
 
     private var header: some View {
@@ -205,12 +207,17 @@ struct ListWindow: View {
             .focusable()
             .focused($listFocused)
             .focusEffectDisabled()
-            .onKeyPress(.downArrow) { move(1, proxy); return .handled }
-            .onKeyPress(.upArrow) { move(-1, proxy); return .handled }
-            .onKeyPress(.space) { toggleFocused(); return .handled }
-            .onKeyPress(.return) { openFocused(); return .handled }
+            .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
+            .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
+            .onKeyPress(.space) { if ui.menu == nil { toggleFocused() }; return .handled }
+            .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
             .onKeyPress(.escape) { return escape() }
             .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
+            .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+                guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
+                menuKey(.digit(number))
+                return .handled
+            }
             .accessibilityLabel("Issues")
         }
     }
@@ -298,6 +305,22 @@ struct ListWindow: View {
                 .id(toast.id)
         }
     }
+
+    /// The open menu sits just above the toolbar, by the tool that opened it.
+    @ViewBuilder private var menu: some View {
+        if let menu = ui.menu, !workspace.selection.isEmpty {
+            ChoiceMenu(title: menu.title, choices: toolChoices(menu, workspace: workspace, ui: ui),
+                       command: ui.menuCommand, close: { ui.menu = nil })
+                .frame(width: 236)
+                .frame(maxWidth: .infinity, alignment: menu == .more ? .trailing : .leading)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 6)
+                .transition(.opacity)
+                .id(menu)
+        }
+    }
+
+    private func menuKey(_ kind: MenuCommand.Kind) { ui.menuCommand = MenuCommand(kind: kind) }
 
     // MARK: Selection and keys
 

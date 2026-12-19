@@ -38,6 +38,11 @@ jobs:
         run: python3 tools/fonts.py
       - name: Build the app
         run: swift build --package-path apps/mac --product Formola
+      - name: Build a release app, which cannot contain the development helper path
+        run: |
+          swift build -c release --package-path apps/mac --product Formola
+          ls -l apps/mac/.build/release/Formola
+          if strings apps/mac/.build/release/Formola | grep -q FORMOLA_DEVELOPMENT_HELPER; then exit 1; fi
       - name: Run model and interface journeys on the real helper
         env:
           TEST_HELPER: ${{ github.workspace }}/target/debug/formola

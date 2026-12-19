@@ -489,8 +489,9 @@ public final class WorkspaceModel {
         case .saved:
             selection.remove(row.issue)
             close(row.issue)
-            let others = preview.total - 1
-            let message = others > 0 ? "Moved \(row.key) and \(others) more to Trash" : "Moved \(row.key) to Trash"
+            let others = preview.items.filter { $0.kind == "issue" && $0.target != row.issue }.count
+            let message = others > 0 ? "Moved \(row.key) and \(others) sub-issue\(others == 1 ? "" : "s") to Trash"
+                : "Moved \(row.key) to Trash"
             toast = Toast(message: message, action: .undo([UndoIntent(issue: row.issue, original: op, op: newID())]))
         case .failed(let message): show(message)
         case .uncertain: break

@@ -28,7 +28,7 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 ## Verified
 
 - Linux x86_64, Swift 6.1.2, helper from `cargo build --locked -p formola-cli` at the branch head. `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter ModelTests` ran 9 journeys against the real helper with 0 failures: first run, sample and reopen, segments as engine queries, tools with Undo and restart persistence, stale rejection, create, delete and restore, a draft surviving a restart then saving, Escape, a comment and journal reconciliation of a committed and a lost write.
-- The first real runs found two interface defects, now fixed: overlapping refreshes dropped the newer list, and a recovered draft marked unchanged fields as unsaved. Snapshots now apply by view sequence.
+- The first real runs found interface defects, now fixed: overlapping refreshes dropped the newer list; a recovered draft marked unchanged fields as unsaved; a pause commit sent before the engine's two-second rule was declined yet shown as saved. A field is now saved only when the re-read record holds the submitted text.
 - `python3 tools/check.py` and `python3 tools/audit.py` pass. Fonts are fetched by `tools/fonts.py` from the SUR-04 pin and verified by size and SHA-256, because the audit admits no binary files.
 
 ## Decisions
@@ -56,6 +56,7 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Duplicate | No operation defines what a copy carries | Disabled in More |
 | Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |
 | Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
+| One canonical path rule | The helper requires `realpath` paths. `DevicePreferences` compares with Foundation's `resolvingSymlinksInPath`, which drops `/private` on macOS. A preference folder under `/private/var` is refused | Production folders in Application Support are unaffected. Tests use a folder under home |
 | Signed helper | Release builds need the distribution team constant (W11) | A release build says it can't verify its helper and opens no data. Debug builds accept `FORMOLA_DEVELOPMENT_HELPER` only |
 
 ## Remaining

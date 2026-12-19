@@ -16,6 +16,14 @@ final class ListUI {
     var menu: ToolMenu?
     var commands = false
     var capturing = false
+    /// Keys for an open menu arrive through the list, which keeps focus.
+    var menuCommand: MenuCommand?
+}
+
+struct MenuCommand: Equatable {
+    enum Kind: Equatable { case move(Int), choose, digit(Int) }
+    let kind: Kind
+    let id = UUID()
 }
 
 /// Every Formola window. The executable supplies the trusted installation.

@@ -18,7 +18,9 @@ final class InterfaceTests: XCTestCase {
             throw XCTSkip("Set TEST_HELPER to a built formola CLI")
         }
         helper = URL(fileURLWithPath: path)
-        root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("formola-ui-\(newID())")
+        // Under home: macOS temporary paths sit behind /private, which the helper and the
+        // preference store resolve differently.
+        root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".formola-tests/\(newID())")
         for folder in ["data", "profile"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
@@ -77,7 +79,8 @@ final class InterfaceTests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
         let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: bounds))
-        view.cacheDisplay(in: bounds, to: rep)
+        // Draw system controls in the window's dark appearance, as on screen.
+        window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: bounds, to: rep) }
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         try data.write(to: evidence.appendingPathComponent("\(name).png"))
     }
@@ -107,6 +110,41 @@ final class InterfaceTests: XCTestCase {
     }
 
     private static let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
+
+    /// Opening and first layout through the real helper, for the gate R record. These are
+    /// in-process times on a shared runner, not physical display latency.
+    func testOpeningTimes() async throws {
+        let clock = ContinuousClock()
+        let installation = Installation(executable: helper, home: root.appendingPathComponent("data"))
+        let cold = AppModel(installation: installation, profile: root.appendingPathComponent("profile"))
+        let coldOpen = await clock.measure {
+            await cold.start()
+            await cold.openSample()
+        }
+        XCTAssertEqual(cold.workspace?.phase, .ready)
+        let started = clock.now
+        let host = NSHostingView(rootView: RootView(app: cold, ui: ListUI()))
+        host.frame = CGRect(x: 0, y: 0, width: 380, height: 680)
+        host.layoutSubtreeIfNeeded()
+        host.display()
+        let firstLayout = clock.now - started
+        await cold.finish()
+
+        let warm = AppModel(installation: installation, profile: root.appendingPathComponent("profile"))
+        let warmOpen = await clock.measure { await warm.start() }
+        XCTAssertEqual(warm.workspace?.phase, .ready)
+        let target = try XCTUnwrap(warm.workspace?.rows.first { $0.key == "COR-124" })
+        let write = await clock.measure { await warm.workspace?.setPriority(.high, for: [target.issue]) }
+        await warm.finish()
+
+        func ms(_ duration: Duration) -> Double {
+            Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
+        }
+        let report: [String: Double] = ["coldOpenSampleMs": ms(coldOpen), "firstLayoutMs": ms(firstLayout),
+                                        "warmReopenMs": ms(warmOpen), "priorityWriteAndRefreshMs": ms(write)]
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: evidence.appendingPathComponent("timings.json"))
+    }
 
     func testFirstRunScreen() async throws {
         let app = AppModel(installation: Installation(executable: helper, home: root.appendingPathComponent("data")),
@@ -158,7 +196,9 @@ final class InterfaceTests: XCTestCase {
         XCTAssertTrue(wait { ui.menu == .priority }, "P opens Priority")
         try snapshot(window, "09-keyboard-priority")
         press(window, "1", code: 18)
-        XCTAssertTrue(wait { workspace.rows.first { $0.issue == issue }?.priority == "urgent" }, "1 chooses Urgent")
+        XCTAssertTrue(wait { workspace.rows.first { $0.issue == issue }?.priority == "urgent" },
+                      "1 chooses Urgent. Menu: \(String(describing: ui.menu)). Toast: \(workspace.toast?.message ?? "none")")
+        XCTAssertNil(ui.menu, "Choosing closes the menu")
         try snapshot(window, "10-keyboard-urgent")
         press(window, "\u{1b}", code: 53)
         XCTAssertTrue(wait { workspace.selection.isEmpty }, "Escape clears the selection")
