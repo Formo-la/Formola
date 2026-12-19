@@ -1,6 +1,6 @@
 # Systems qualification
 
-**Hold the systems layer for production interface implementation.** A local, synthetic client can use the [integration contract](handoff.md). The initial resource failure has a demonstrated structural fix and two long traces completed. Remaining engineering work includes the high browser memory and latency, enrolled replication and key lifecycle, incomplete client bridges, cold OpenCode discovery, cross-host compatibility and release measurements. Do not ask an interface owner to implement those semantics. No public service, provider connection, real enrollment, distribution or deployment is approved.
+**Keep production interface work and release gated.** The [continuation](continuation.md) records the new implementation and measurements. Use the [current dispositions](reassessment.md) with the [integration contract](handoff.md) for synthetic offline clients. The browser, Swift host, private recovery and enrolled replica internals have changed. Remaining risks include cold and tail costs, full maintenance operations, live enrollment and custody, provider grants and installed host evidence. The systems owner retains those gaps.
 
 ## Evidence map
 
@@ -8,7 +8,7 @@ The starting private revision was [fd4e1fc](https://github.com/Formo-la/Formola/
 
 | Question | Review and falsification |
 | --- | --- |
-| Which requirements apply and what can be claimed? | [Status by requirement, parity decision and release claim](trace.md) |
+| Which requirements apply and what can be claimed? | [Historical status](trace.md) and [updated decisions by requirement, parity and claim](reassessment.md) |
 | What can a future client actually call? | [Build, fixtures, contracts, observation, cancellation, recovery and disabled actions](handoff.md) |
 | Can independent clients reach consistent decisions? | [Domain review and Rust examples](domain.md), [independent process oracle](../../tests/qualification.py), [local storage](storage.md) |
 | What happened at 100, 10,000 and 100,000 issues? | [Performance record](performance.md), [workload](../../tests/capacity.py), [concurrency](../../tests/stress.py) |
@@ -26,7 +26,9 @@ The independent domain, client, service, machine, replication and build reviews 
 * The [dependency graph](ci.md) retains the optional network and cryptography stacks outside the 55-package default CLI closure. RustSec, lock integrity, duplicate versions, licenses and dependency-change controls were checked independently. A supplemental local scan compared the five npm locks, 209 names and 233 version pairs against the [GitHub-reviewed advisory snapshot](https://github.com/github/advisory-database/commit/0d2b908f502cd2bdf95aff69a68a116fdc3d9b9d). The archive SHA-256 was `e47d3808c67653970d1b150e10202b5c80569c4db07c3e7806f310b0f04cada7`. No match appeared in 11,126 non-withdrawn npm affected records using explicit versions and introduced, fixed, last-affected and limit boundaries. The supplemental Python version comparison is approximate for npm prereleases. It is a bounded snapshot screen. Recheck current advisories, including unreviewed reports and platform tools, before distribution.
 * Remaining **external** prerequisites include dedicated LNX and MAC hardware, Safari, Apple signing and notarization, provider scopes and authentic accounts, a separately authorized pilot with operator and billing evidence, and independent security and rights review. Treat incomplete code, failed measurements, missing clocks and unavailable host adapters as engineering holds even if provider access later becomes available.
 
-## Publication and decision
+## First qualification through `22c7b4d`
+
+This section preserves the initial evidence and its decision. The [continuation](continuation.md) supersedes affected findings.
 
 | Revision | Independently checked scope |
 | --- | --- |
@@ -36,7 +38,7 @@ The independent domain, client, service, machine, replication and build reviews 
 
 The [register](trace.md) separates 80 systems decisions, 122 parity rows, six groups of governing rules and 28 claims. Its 236 assessments include 43 verified slices, 119 partial, eight inadequately verified, five incorrect, two missing, nine externally blocked and 50 outside the non-visual scope. No whole row was graded simulation-only. Local provider simulations are identified as such and receive no production credit. The five incorrect entries include one compatibility criterion and four claim decisions. The two missing entries concern public source and install channels. This distribution is not a readiness score.
 
-Keep the following holds with the systems owners.
+The first qualification assigned the following holds to the systems owners.
 
 * **Data and performance.** Use the checked SQLite paths for durable native work. Do not infer complete workspace memory from the helper. The filtered page, distant search, warm launch and build observations vary beyond budget. Full in-memory states, replication checkpoints, large graphs and browser hydration remain costly. Keep [the raw timing series](runs/native.md) and [CI findings](ci.md) attached to further changes.
 * **Browser and native hosts.** The real Chromium exercise works without a reachable server. Opening and editing are too expensive at M. Unsupported cross-host drafts, key storage, replica lifecycle, enrollment, durable observation and client bridges remain systems concerns. Do not start the shell to conceal gaps or ask it to implement missing policies.
