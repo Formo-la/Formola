@@ -24,7 +24,7 @@ import {
 
 const databaseName = "formola-local";
 export const version = 2;
-const databaseVersion = 5;
+const databaseVersion = 6;
 export const images = "pages";
 const shards = 64;
 const shard = (n: number) => String(n).padStart(2, "0");
@@ -49,7 +49,7 @@ const headerShape = Schema.Struct({
   generation: uuid,
   format: Schema.Literals([1, version]),
   bytes: Schema.Int,
-  addressed: Schema.optionalKey(Schema.Literal(true)),
+  addressed: Schema.optionalKey(Schema.Literals([true, "keys"])),
   packed: Schema.optionalKey(Schema.Literal(true)),
   count: Schema.Int,
   seal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
@@ -130,6 +130,7 @@ export function open(factory: IDBFactory | undefined, cache: Projection) {
       // The key paths are unchanged. Refuse v1 writers after this point,
       // but convert each legacy workspace only during its next real edit.
       // A v4 writer must not drop the packed base during a partial edit.
+      // A v5 writer still expects a second digest manifest.
       if (event.oldVersion >= 4) return;
       request.result.createObjectStore(images);
       request.result.createObjectStore("imports");
@@ -511,6 +512,7 @@ function applyDelta<A>(
   nextRecord: () => ReturnType<Engine["next_record"]>,
   token: string,
   seal: string,
+  sizes: Map<string, number> | undefined,
 ) {
   const store = d.tx.objectStore(records);
   const snapshot = !initial?.seal;
@@ -547,24 +549,32 @@ function applyDelta<A>(
         continue;
       }
       const key = [meta.workspace, kind, id];
+      // Only the physical entry is replaced. A base hit had a verified
+      // point miss and therefore contributes zero bytes to the old entry.
+      const replace = (size: number) => {
+        if (initial.packed && kind === "issue" && !data.byteLength) throw failure("incompatible");
+        bytes += data.byteLength - size;
+        count += Number(!!data.byteLength) - Number(!!size);
+        if (!data.byteLength) store.delete(key).onsuccess = completed;
+        else if (!size) store.add(next).onsuccess = completed;
+        else store.put(next).onsuccess = completed;
+      };
+      if (sizes) {
+        const location = JSON.stringify([kind, id]);
+        const known = sizes.get(location);
+        if (known !== undefined) {
+          sizes.delete(location);
+          replace(known);
+          continue;
+        }
+      }
       const before = store.get(key);
       before.onsuccess = d.guard(() => {
-        if (before.result !== undefined) {
-          const old = row(before.result, meta.workspace, version);
-          if (!old.digest || !verified(meta.workspace, kind, id, old.data, old.digest))
-            throw failure("storage");
-          count--;
-          bytes -= old.data.byteLength;
-        }
-        // Domain deletion is a tombstone. Never expose a superseded base
-        // value if a future operation requests physical erasure.
-        if (initial.packed && kind === "issue" && !data.byteLength) throw failure("incompatible");
-        if (data.byteLength === 0) store.delete(key).onsuccess = completed;
-        else {
-          store.put(next).onsuccess = completed;
-          count++;
-          bytes += data.byteLength;
-        }
+        if (before.result === undefined) return replace(0);
+        const old = row(before.result, meta.workspace, version);
+        if (!old.digest || !verified(meta.workspace, kind, id, old.data, old.digest))
+          throw failure("storage");
+        replace(old.data.byteLength);
       });
     }
     if (base.length) {
@@ -590,7 +600,7 @@ function applyDelta<A>(
       bytes,
       count,
       seal,
-      addressed: true,
+      addressed: "keys",
     });
   };
   page();
@@ -742,6 +752,8 @@ export function execute<A>(job: Job<A>) {
     const range = IDBKeyRange.bound([workspace], [workspace, []]);
     const pages = d.tx.objectStore(indexStore);
     const blobs = d.tx.objectStore(images);
+    // Never share observations across transactions or keep the row bytes.
+    const sizes = job.token ? new Map<string, number>() : undefined;
     let previous: Uint8Array | undefined;
     const ready = (handle: Engine, prior?: Header) => {
       engine = handle;
@@ -835,8 +847,8 @@ export function execute<A>(job: Job<A>) {
         batch = rows;
         const index = directory ?? new Directory();
         directory = index;
+        if (prior && prior.addressed !== "keys") pages.delete(range);
         if (!prior?.addressed) {
-          pages.delete(range);
           blobs.delete(range);
           index.rewrite();
         }
@@ -866,7 +878,6 @@ export function execute<A>(job: Job<A>) {
             }
             const digest = address(next, slot);
             blobs.add(bytes, [workspace, key, hex(digest)]);
-            pages.put(digest, [workspace, key]);
           }
         } finally {
           dirty.free();
@@ -880,6 +891,7 @@ export function execute<A>(job: Job<A>) {
           () => wasm(() => handle.next_record(rows)),
           generation,
           seal,
+          sizes,
         );
       } else token = prior.generation;
       d.queue(result);
@@ -928,44 +940,48 @@ export function execute<A>(job: Job<A>) {
           if (!hit || job.token) previous = wasm(() => index.addresses());
         };
         if (!hit || job.token) {
-          const keys = pages.getAllKeys(range, shards + 1);
-          const payloads = h.addressed ? blobs.getAllKeys(range, shards + 1) : undefined;
-          const rows = h.addressed ? pages.getAll(range, shards + 1) : undefined;
+          // The ordered image keys are the manifest. The old addressed
+          // format has a second copy. Check both until a real edit commits.
+          const source = h.addressed ? blobs : pages;
+          const keys = source.getAllKeys(range, shards + 1);
+          const legacy = h.addressed === true;
+          const mirror = legacy ? pages.getAllKeys(range, shards + 1) : undefined;
+          const rows = legacy ? pages.getAll(range, shards + 1) : undefined;
           const validate = () => {
             manifest();
             const table = previous;
-            if (!table || keys.result.length !== shards) throw failure("storage");
             if (
-              h.addressed &&
-              (rows?.result.length !== shards || payloads?.result.length !== shards)
+              !table ||
+              keys.result.length !== shards ||
+              (legacy && (rows?.result.length !== shards || mirror?.result.length !== shards))
             )
               throw failure("storage");
             for (const [i, key] of keys.result.entries()) {
               if (
                 !Array.isArray(key) ||
-                key.length !== 2 ||
+                key.length !== (h.addressed ? 3 : 2) ||
                 key[0] !== workspace ||
                 key[1] !== shard(i)
               )
                 throw failure("storage");
-              if (!rows || !payloads) continue;
+              if (h.addressed && key[2] !== hex(address(table, i))) throw failure("storage");
+              if (!rows || !mirror) continue;
               const stored: unknown = rows.result[i];
-              const position = payloads.result[i];
+              const position = mirror.result[i];
               if (
                 !(stored instanceof Uint8Array) ||
                 stored.length !== 32 ||
                 !Array.isArray(position) ||
-                position.length !== 3 ||
+                position.length !== 2 ||
                 position[0] !== workspace ||
                 position[1] !== key[1] ||
-                position[2] !== hex(stored) ||
-                !stored.every((value, j) => value === table[32 * i + j])
+                hex(stored) !== key[2]
               )
                 throw failure("storage");
             }
           };
-          if (hit && rows) {
-            rows.onsuccess = d.guard(validate);
+          if (hit && h.addressed) {
+            (rows ?? keys).onsuccess = d.guard(validate);
           } else {
             // Read the legacy flat directory until a successful edit converts
             // it atomically. Cold readers authenticate every page in order.
@@ -975,7 +991,7 @@ export function execute<A>(job: Job<A>) {
                 [workspace, shard(start)],
                 [workspace, shard(start + group - 1), []],
               );
-              const chunks = (h.addressed ? blobs : pages).getAll(part, group + 1);
+              const chunks = source.getAll(part, group + 1);
               chunks.onsuccess = d.guard(() => {
                 if (chunks.result.length !== group) throw failure("storage");
                 for (const [i, data] of chunks.result.entries()) {
@@ -1022,6 +1038,8 @@ export function execute<A>(job: Job<A>) {
               ? loading.push_verified(workspace, item.kind, item.id, item.data, item.digest)
               : loading.push(item.kind, item.id, item.data),
           );
+          if (plan && item.digest && sizes)
+            sizes.set(JSON.stringify([item.kind, item.id]), logical ? 0 : item.data.byteLength);
           return [workspace, item.kind, item.id];
         };
         const complete = () => {

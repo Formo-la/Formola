@@ -207,9 +207,9 @@ work synchronously in the active callback. Individual request success remains
 provisional. Return receipts only on strict readwrite transaction completion.
 Drop speculative state on abort. A connection may refuse a blocked upgrade.
 
-The database opens at version 5 with `workspaces`, `records`, `directory`,
+The database opens at version 6 with `workspaces`, `records`, `directory`,
 `drafts`, `preferences`, `pages` and `imports`. Version 4 added the last
-two stores. Version 5 fences writers unaware of packed issues. The authority codec remains format 2. Earlier
+two stores. Version 5 fences writers unaware of packed issues. Version 6 fences writers requiring a second digest table. The authority codec remains format 2. Earlier
 origins remain readable. The first successful edit of an unindexed workspace
 checks its snapshot in Rust and installs all records and projections in the
 same transaction. Format 1 has no prior digests. Export before upgrading.
@@ -258,9 +258,11 @@ search masks, parent and comment references, deletion groups and up to 101
 history positions per issue. The extra position distinguishes 100 entries
 from a truncated result. A generation-bound digest covers the ordered
 shard hashes. Format 2 origins with the prior flat directory stay readable
-and convert inside their next successful write. Each new manifest has 64
-ordered SHA-256 entries. Immutable images are keyed by workspace, shard
-and digest. A cold reader checks every page and its address before using
+and convert inside their next successful write. A v5 addressed workspace
+also verifies the old directory against all 64 image keys before dropping
+the duplicate rows on a successful edit. New workspaces use the ordered
+image keys themselves as the manifest. Each key binds workspace, shard
+and SHA-256 digest. A cold reader checks every page and its address before using
 the projection. The explicit client retains one authenticated-by-checksum
 generation. A writer rechecks the complete manifest and image key set,
 verifies any image it replaces and serializes only dirty buckets. All

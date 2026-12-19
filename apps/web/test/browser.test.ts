@@ -778,17 +778,22 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const send = (packet: unknown) =>
                 window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
               const retry = await send(first);
-              const put = IDBObjectStore.prototype.put;
-              IDBObjectStore.prototype.put = function (value: unknown, key?: IDBValidKey) {
-                const result = put.call(this, value, key);
-                if (this.name === "directory") {
-                  IDBObjectStore.prototype.put = put;
-                  result.addEventListener("success", () => this.transaction.abort());
+              let interrupted = false;
+              const add = IDBObjectStore.prototype.add;
+              IDBObjectStore.prototype.add = function (value: unknown, key?: IDBValidKey) {
+                const result = add.call(this, value, key);
+                if (this.name === "pages") {
+                  IDBObjectStore.prototype.add = add;
+                  result.addEventListener("success", () => {
+                    interrupted = true;
+                    this.transaction.abort();
+                  });
                 }
                 return result;
               };
               const abort = await send(second);
-              IDBObjectStore.prototype.put = put;
+              IDBObjectStore.prototype.add = add;
+              if (!interrupted) throw new Error("missed upgrade interruption");
               const unchanged = await window.client.list();
               const commit = await send(second);
               if (!commit.ok) throw new Error("commit");
@@ -815,8 +820,10 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               );
               if (!checkpoint.ok) throw new Error(checkpoint.error.code);
               const upgraded = await request(indexedDB.open("formola-local"));
-              const corrupt = upgraded.transaction("directory", "readwrite");
-              corrupt.objectStore("directory").delete([workspace, "01"]);
+              const corrupt = upgraded.transaction("pages", "readwrite");
+              corrupt
+                .objectStore("pages")
+                .delete(IDBKeyRange.bound([workspace, "01"], [workspace, "01", []]));
               await complete(corrupt);
               upgraded.close();
               const opened = await window.adapter.openClient();
@@ -1208,7 +1215,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             ({ workspace, op }) =>
               new Promise<boolean>((resolve) => {
-                const open = indexedDB.open("formola-local", 5);
+                const open = indexedDB.open("formola-local", 6);
                 open.onerror = () => resolve(false);
                 open.onsuccess = () => {
                   const db = open.result;
@@ -1318,7 +1325,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           second.evaluate(
             () =>
               new Promise<boolean>((resolve) => {
-                const upgrade = indexedDB.open("formola-local", 6);
+                const upgrade = indexedDB.open("formola-local", 7);
                 upgrade.onblocked = upgrade.onerror = () => resolve(false);
                 upgrade.onsuccess = () => {
                   upgrade.result.close();
@@ -1434,9 +1441,17 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const one = proto.get,
                 many = proto.getAll;
               let reads = 0,
+                issueReads = 0,
                 pages = 0;
               proto.get = function (key) {
                 if (this.name === "pages") reads++;
+                if (
+                  this.name === "records" &&
+                  Array.isArray(key) &&
+                  key[1] === "issue" &&
+                  key[2] === issue
+                )
+                  issueReads++;
                 return one.call(this, key);
               };
               proto.getAll = function (key, limit) {
@@ -1446,9 +1461,37 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const valid = await update(base, "Different");
               proto.get = one;
               proto.getAll = many;
+              if (issueReads !== 1) throw new Error("edited issue must be verified exactly once");
               if (reads !== 1 || pages !== 0) throw new Error("unrelated directory image read");
               if (!valid.ok) throw new Error(valid.error.code);
               const latest = await current();
+              const span = IDBKeyRange.bound([workspace], [workspace, []]);
+              const manifest = () =>
+                request(db.transaction("directory").objectStore("directory").count(span));
+              if (await manifest()) throw new Error("redundant digest table");
+              const addresses = await request(
+                db.transaction("pages").objectStore("pages").getAllKeys(span),
+              );
+              if (addresses.length !== 64) throw new Error("missing addresses");
+              // Recreate the previous addressed format. A damaged mirror
+              // must block a write, and an abort must leave it intact.
+              const catalog = await request(
+                db.transaction("workspaces").objectStore("workspaces").get(workspace),
+              );
+              if (catalog.addressed !== "keys") throw new Error("old header");
+              const writer = db.transaction(["directory", "workspaces"], "readwrite");
+              for (const address of addresses) {
+                if (!Array.isArray(address) || typeof address[2] !== "string")
+                  throw new Error("address");
+                const hash = address[2];
+                const digest = new Uint8Array(
+                  Array.from({ length: 32 }, (_, i) =>
+                    Number.parseInt(hash.slice(2 * i, 2 * i + 2), 16),
+                  ),
+                );
+                writer.objectStore("directory").add(digest, address.slice(0, 2));
+              }
+              await request(writer.objectStore("workspaces").put({ ...catalog, addressed: true }));
               const chunk = [workspace, "01"];
               const saved = await request(
                 db.transaction("directory").objectStore("directory").get(chunk),
@@ -1475,6 +1518,39 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 params: { issue },
               });
               const list = await window.client.list();
+              const rev = restored.ok ? restored.value.result.revision : undefined;
+              if (!rev) throw new Error("readback");
+              let interrupted = false;
+              const remove = proto.delete;
+              try {
+                proto.delete = function (key) {
+                  const done = remove.call(this, key);
+                  if (this.name === "directory")
+                    done.onsuccess = () => {
+                      interrupted = true;
+                      this.transaction.abort();
+                    };
+                  return done;
+                };
+                if ((await update(rev, "Interrupted")).ok) throw new Error("accepted abort");
+              } finally {
+                proto.delete = remove;
+              }
+              if (!interrupted || (await manifest()) !== 64)
+                throw new Error("lost legacy verification");
+              const converted = await update(rev, "Converted");
+              if (!converted.ok || (await manifest()) !== 0) throw new Error("conversion");
+              const oldWriter = indexedDB.open("formola-local", 5);
+              if (
+                !(await new Promise<boolean>((resolve) => {
+                  oldWriter.onerror = () => resolve(oldWriter.error?.name === "VersionError");
+                  oldWriter.onsuccess = () => {
+                    oldWriter.result.close();
+                    resolve(false);
+                  };
+                }))
+              )
+                throw new Error("obsolete writer");
               db.close();
               return { shard, read, overwrite, restored, list };
             },
@@ -1546,15 +1622,20 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const blocked = await window.client.list();
               old.close();
               const initial = await window.client.list();
+              let interrupted = false;
               const add = IDBObjectStore.prototype.add;
-              IDBObjectStore.prototype.add = function (data: unknown) {
-                const result = add.call(this, data);
+              IDBObjectStore.prototype.add = function (data: unknown, key?: IDBValidKey) {
+                const result = add.call(this, data, key);
                 IDBObjectStore.prototype.add = add;
-                result.addEventListener("success", () => this.transaction.abort());
+                result.addEventListener("success", () => {
+                  interrupted = true;
+                  this.transaction.abort();
+                });
                 return result;
               };
               const aborted = await send(create);
               IDBObjectStore.prototype.add = add;
+              if (!interrupted) throw new Error("missed upgrade interruption");
               const unchanged = await window.client.list();
               const ack = await send(create);
               const downgrade = await request(indexedDB.open(name, 1)).then(
@@ -1624,7 +1705,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open("formola-local", 5);
+                const request = indexedDB.open("formola-local", 6);
                 request.onerror = () => reject(new Error("open"));
                 request.onsuccess = () => resolve(request.result);
               });

@@ -617,14 +617,13 @@ function audit(
                   const key = r.key(),
                     digest = address(table, Number(key));
                   content.add(r.take(), [workspace, key, hex(digest)]);
-                  manifest.add(digest, [workspace, key]);
                 }
                 const next = header({
                   ...actual,
                   ...(h.packed || compact ? { packed: true } : {}),
                   ...(compact ? { count: count + keyDelta, bytes: bytes - superseded } : {}),
                   seal,
-                  addressed: true,
+                  addressed: "keys",
                 });
                 if (compact) {
                   const physical = d.tx.objectStore(records).count(range(workspace));
