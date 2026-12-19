@@ -21,22 +21,58 @@ struct SettingsView: View {
     }
 }
 
+/// A settings page in the canvas style: quiet headings over flat panels.
 private struct Pane<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
-        Form { content() }.formStyle(.grouped).scrollContentBackground(.hidden).frame(minHeight: 300)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) { content() }
+                .padding(20)
+        }
+        .frame(minHeight: 320)
+        .background(Palette.floor)
+    }
+}
+
+private struct Section<Content: View>: View {
+    @Environment(\.look) private var look
+    let title: String
+    var footer: String?
+    @ViewBuilder let content: () -> Content
+
+    init(_ title: String, footer: String? = nil, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.footer = footer
+        self.content = content
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased()).font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .slab(Palette.panel, radius: 12)
+            if let footer { Text(footer).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
+        }
+        .font(look.ui(13))
+        .foregroundStyle(Palette.ink)
     }
 }
 
 private struct Unavailable: View {
+    @Environment(\.look) private var look
     let title: String
     let reason: String
     var body: some View {
-        LabeledContent {
-            Text("Off").foregroundStyle(.secondary)
-        } label: {
-            Text(title)
-            Text(reason)
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(look.ui(13)).foregroundStyle(Palette.ink)
+                Text(reason).font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer()
+            Text("Off").font(look.ui(12)).foregroundStyle(Palette.ink3)
         }
         .accessibilityElement(children: .combine)
     }
@@ -61,8 +97,8 @@ struct AppearancePane: View {
                     Text("System").tag(Appearance.Face.system)
                 }
                 LabeledContent("Theme") { Text("Dark") }
-                if let problem = appearance.problem { Text(problem).foregroundStyle(.orange) }
-                Button("Reset appearance") { appearance.reset() }
+                if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
+                Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
             }
             Section("Quick capture") {
                 Unavailable(title: "Quick capture", reason: "A shortcut that opens capture from any app isn't available in this build yet.")
@@ -80,8 +116,10 @@ struct WorkspacePane: View {
         Pane {
             if let workspace = app.workspace {
                 Section("Workspace") {
-                    TextField("Name", text: $name)
-                        .onSubmit { Task { await workspace.rename(name) } }
+                    LabeledContent("Name") {
+                        TextField("", text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
+                            .onSubmit { Task { await workspace.rename(name) } }
+                    }
                         .disabled(workspace.settings?.owner != true)
                     LabeledContent("Issue keys") { Text("\(workspace.prefix)-1, \(workspace.prefix)-2, …") }
                     LabeledContent("Saved") { Text(Words.savedHere) }
@@ -90,14 +128,13 @@ struct WorkspacePane: View {
                         .disabled(workspace.settings?.owner != true)
                 }
                 Section("Your data") {
-                    Button("Export a copy…") { export() }
-                    Text("The copy is plain text. Anyone with the file can read your issues.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    if let message { Text(message).font(.callout) }
+                    Button("Export a copy…") { export() }.buttonStyle(Secondary())
+                    Text("The copy is plain text. Anyone with the file can read your issues.").foregroundStyle(Palette.ink2)
+                    if let message { Text(message).foregroundStyle(Palette.ink2) }
                 }
                 .onAppear { name = workspace.settings?.name ?? workspace.name }
             } else {
-                Text("Open a workspace to see its settings.").foregroundStyle(.secondary)
+                Text("Open a workspace to see its settings.").foregroundStyle(Palette.ink3)
             }
         }
     }
@@ -116,13 +153,9 @@ struct PowersPane: View {
 
     var body: some View {
         Pane {
-            Section {
+            Section("Powers", footer: "Powers are optional. Turning one off never changes your issues.") {
                 Unavailable(title: "GitHub", reason: "Link pull requests to issues. Connecting GitHub isn't available in this build yet.")
                 Unavailable(title: "Agents", reason: "Send an agent to an issue. Agents aren't available in this build yet.")
-            } header: {
-                Text("Powers")
-            } footer: {
-                Text("Powers are optional. Turning one off never changes your issues.")
             }
         }
     }
@@ -139,7 +172,7 @@ struct AccountPane: View {
                         HStack(spacing: 10) {
                             Avatar(person: person, size: 22)
                             Text(person.name)
-                            if person.me { Text("You").foregroundStyle(.secondary) }
+                            if person.me { Text("You").foregroundStyle(Palette.ink3) }
                         }
                     }
                     Unavailable(title: "Add a person", reason: "Inviting people needs sync, which isn't available in this build yet.")

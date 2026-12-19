@@ -31,9 +31,27 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - The first real runs found interface defects, now fixed: overlapping refreshes dropped the newer list; a recovered draft marked unchanged fields as unsaved; a pause commit sent before the engine's two-second rule was declined yet shown as saved. A field is now saved only when the re-read record holds the submitted text.
 - `python3 tools/check.py` and `python3 tools/audit.py` pass. Fonts are fetched by `tools/fonts.py` from the SUR-04 pin and verified by size and SHA-256, because the audit admits no binary files.
 
+- macOS 15.8.3 arm64 runner (`macos-15-arm64` image 20261215.0602), Xcode 16.4, Swift 6.1.2, helper from `cargo build --locked -p formola-cli`. [Run 50445500493](https://github.com/Formo-la/Formola/actions/runs/50445500493) on `interface/mac-shell`: 11 model journeys and 6 interface tests passed. The interface tests host the real views over the real helper in windows, save pictures and drive the list by keyboard: Down, Down, Space selects, P opens Priority, 1 sets Urgent through the engine, Escape clears. The issue window saves a title after the two-second pause. The release build is 5,033,832 bytes and contains no development helper path.
+- The repository's Systems workflow passed on the same branch head, including the macOS lane, which runs every Swift test through `tests/native.py`.
+- Pictures from each run were reviewed against the canvas. Fixed after review: menus opened over the toolbar, Delete counted comments as issues, the issue title bar was too tall. Native grouped forms drew light in offscreen pictures, so Settings now uses the canvas sections around native controls.
+
+## Gate R for the Mac
+
+Provisional selection, recorded under [the comparison](../genesis/research/comparison.md). R stays open for distribution.
+
+| Item | Record |
+| --- | --- |
+| Choice and range | SwiftUI scenes and views with AppKit text views, menus, sheets and windows. macOS 14 and later. |
+| Builds and rights | Apple SDK only. No third-party Swift packages. Inter, Geist Mono and Instrument Serif under OFL 1.1, fetched by `tools/fonts.py` from the SUR-04 pin and verified by SHA-256, notices beside them. |
+| UX-08 mappings | Title and description use `NSTextView`: spelling, text services, undo and marked text, with composition reported to the draft. Menu bar commands carry the decision 36 keys. Rows have native context menus. Real choices use native sheets. Printable keys act only in the focused list. A 2 pt focus outline is separate from the selection ring. Rows, tools and menus have spoken names and toasts are announced. |
+| UX-09 | Density, Reduce motion and Typeface persist on this Mac through `DevicePreferences` and reset together. A system motion reduction wins. Dark is the only scheme, so no chooser. |
+| Contract trace | One `Session` per workspace on a serial queue. Each action is a negotiated v2 method or a trusted device call. No domain rule, query semantics or persistence in Swift. |
+| Measured, runner, in process | Cold open with sample 49 ms, first layout 25 ms, warm reopen 17 ms, priority write and refresh 6 ms. Shared runner, debug helper, not display latency. |
+| Owed before R can close | Rune RN1 matched pair on a Mac. VoiceOver and Full Keyboard Access with a person. Japanese and Arabic input on hardware. Input to paint latency, idle redraws and wakeups under PERF-03. Signed bundle cold launch. Independent human observation of the Core journey. |
+
 ## Decisions
 
-- Gate R for Mac: start with SwiftUI and AppKit, the provisional baseline in [the comparison](../genesis/research/comparison.md). Switching to Rune requires a demonstrated task failure of the baseline. Evidence and limits go in the next section once measured.
+- Gate R for Mac: SwiftUI and AppKit, the provisional baseline. No task failure of the baseline was found, so Rune was not trialled. The owner authorized shell work with the remaining R evidence owed.
 - The canvas keys and the More slot replace the old appendix (decision 36).
 - The engine's synthetic sample still uses the earlier Core titles. The canvas shows a neutral shop project. The interface shows whatever the engine returns.
 
