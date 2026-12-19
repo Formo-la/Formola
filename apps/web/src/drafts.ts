@@ -68,30 +68,6 @@ const receiptShape = Schema.Struct({
   digest: Schema.Uint8Array,
 });
 
-function receipt(cache: Projection, workspace: string, op: string, until: number) {
-  return Effect.gen(function* () {
-    const host = yield* Platform;
-    const db = yield* open(host.database, cache);
-    return yield* transaction<Uint8Array | undefined>(db, until, false, ({ tx, guard, queue }) => {
-      const get = tx.objectStore("records").get([workspace, "receipt", op]);
-      get.onsuccess = guard(() => {
-        const row: unknown = get.result;
-        if (row === undefined) return queue(undefined);
-        if (
-          !Schema.is(receiptShape)(row) ||
-          row.workspace !== workspace ||
-          row.id !== op ||
-          row.data.byteLength > frameLimit ||
-          row.digest.byteLength !== 32 ||
-          !verified(workspace, "receipt", op, row.data, row.digest)
-        )
-          throw failure("storage");
-        queue(row.data);
-      });
-    });
-  });
-}
-
 function lookup(
   cache: Projection,
   workspace: string,
@@ -142,20 +118,41 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         cmd.action === "input" && cmd.generation === null
           ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
           : "null";
-      const proof = cmd.op ? yield* receipt(cache, workspace, cmd.op, until) : undefined;
       const host = yield* Platform;
-      const db=yield* open(host.database,cache);
+      const db = yield* open(host.database, cache);
       const key = [workspace, cmd.incarnation, cmd.issue];
       return yield* transaction<DraftView>(
         db,
         until,
         cmd.action !== "read",
         ({ tx, guard, queue }) => {
-          const present=tx.objectStore("workspaces").get(workspace);
-          present.onsuccess=guard(()=>{
-            if(!present.result || present.result.incarnation!==cmd.incarnation) throw failure("stale");
+          const present = tx.objectStore("workspaces").get(workspace);
+          present.onsuccess = guard(() => {
+            if (!present.result || present.result.incarnation !== cmd.incarnation)
+              throw failure("stale");
           });
-          const store=tx.objectStore("drafts");
+          // Check receipt and private generation in the same serialization
+          // order as workspace commits, including rejection and op reuse.
+          const op = cmd.op;
+          let proof: Uint8Array | undefined;
+          if (op) {
+            const evidence = tx.objectStore("records").get([workspace, "receipt", op]);
+            evidence.onsuccess = guard(() => {
+              const row: unknown = evidence.result;
+              if (row === undefined) return;
+              if (
+                !Schema.is(receiptShape)(row) ||
+                row.workspace !== workspace ||
+                row.id !== op ||
+                row.data.byteLength > frameLimit ||
+                row.digest.byteLength !== 32 ||
+                !verified(workspace, "receipt", op, row.data, row.digest)
+              )
+                throw failure("storage");
+              proof = row.data;
+            });
+          }
+          const store = tx.objectStore("drafts");
           const get = store.get(key);
           get.onsuccess = guard(() => {
             const previous: unknown = get.result;
@@ -200,7 +197,7 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
             }
           });
         },
-        ["drafts","workspaces"],
+        ["drafts", "workspaces", "records"],
       );
     }),
   );

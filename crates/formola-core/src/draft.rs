@@ -458,8 +458,9 @@ impl Evidence<'_> {
         let Some(bytes) = self.receipt else {
             return Ok(None);
         };
-        let mut r: Receipt = serde_json::from_slice(bytes).map_err(|_| CORRUPT)?;
-        if r.value["op"] != op.as_str() {
+        let r: Receipt = serde_json::from_slice(bytes).map_err(|_| CORRUPT)?;
+        let mut value = r.response();
+        if value["op"] != op.as_str() {
             return Err(CORRUPT);
         }
         if r.actor != self.owner["person"]
@@ -468,8 +469,8 @@ impl Evidence<'_> {
         {
             return Ok(None);
         }
-        r.value["durability"] = json!("local");
-        Ok(Some(r.value))
+        value["durability"] = json!("local");
+        Ok(Some(value))
     }
 }
 

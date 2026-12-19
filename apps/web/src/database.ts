@@ -1,7 +1,14 @@
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { Batch, Directory, type Engine, history_length, verified } from "../gen/formola_web.js";
+import {
+  Batch,
+  Directory,
+  type Engine,
+  history_length,
+  settled_draft,
+  verified,
+} from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
 
@@ -137,7 +144,7 @@ export function transaction<A>(
   until: number,
   write: boolean,
   start: (driver: Driver<A>) => void,
-  stores = [registry, records, indexStore],
+  stores = [registry, records, indexStore, "drafts"],
 ) {
   return Effect.callback<A, HostError>((resume, signal) => {
     let tx: IDBTransaction;
@@ -376,6 +383,7 @@ export type Job<A> = {
   workspace: string;
   token: string | undefined;
   verify?: boolean;
+  remove?: { incarnation: string; head: string };
   browse?: boolean;
   packet?: Uint8Array;
   until: number;
@@ -435,6 +443,44 @@ export function execute<A>(job: Job<A>) {
       )
         throw failure("storage");
       const result = wasm(() => job.decide(handle, meta));
+      if (job.remove) {
+        if (!prior || !job.token || !job.verify || handle.partial() || !meta.sample)
+          throw failure("denied");
+        if (meta.incarnation !== job.remove.incarnation || before !== job.remove.head)
+          throw failure("stale");
+        const storeDrafts = d.tx.objectStore("drafts");
+        const cursor = storeDrafts.openCursor(range);
+        let inspected = 0;
+        cursor.onsuccess = d.guard(() => {
+          const entry = cursor.result;
+          if (entry) {
+            const key = entry.key;
+            const value: unknown = entry.value;
+            if (
+              ++inspected > 64 ||
+              !Array.isArray(key) ||
+              key.length !== 3 ||
+              key[1] !== incarnation ||
+              !Schema.is(uuid)(key[2]) ||
+              !(value instanceof Uint8Array) ||
+              value.length > 512 * 1024
+            )
+              throw failure("storage");
+            const issue = key[2];
+            if (!wasm(() => settled_draft(value, workspace, incarnation, issue)))
+              throw failure("conflict");
+            entry.continue();
+            return;
+          }
+          storeDrafts.delete(range);
+          store.delete(range);
+          pages.delete(range);
+          d.tx.objectStore(registry).delete(workspace);
+          token = job.token;
+          d.queue(result);
+        });
+        return;
+      }
       if (!prior || handle.head() !== before) {
         const generation = job.token;
         if (!generation) throw failure("internal");

@@ -123,6 +123,113 @@ const createPayload = (incarnation: string) => ({
 
 layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) => {
   it.effect(
+    "trusted previews, conditional Undo and sample removal preserve private edits",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const sample = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.sample())),
+        );
+        const { workspace, incarnation } = sample;
+        const first = createPayload(incarnation);
+        const issue = first.params.issue;
+        const a = unwrap(yield* send(page, workspace, first));
+        const op = crypto.randomUUID();
+        const b = unwrap(
+          yield* send(page, workspace, {
+            v: 2,
+            id: "b",
+            method: "issue.update",
+            params: {
+              op,
+              issue,
+              incarnation,
+              expected: a.result.revision,
+              patch: { title: "Latest" },
+            },
+          }),
+        );
+        const results = yield* Effect.promise(() =>
+          page.evaluate(
+            async ({ workspace, issue, incarnation, op, base, head }) => {
+              if (typeof base !== "string" || typeof head !== "string")
+                throw new Error("invalid receipt");
+              const encode = (data: object) => new TextEncoder().encode(JSON.stringify(data));
+              const client = window.client;
+              const copy = await client.copyPreview(workspace, {
+                issue,
+                expected: base,
+                viewSequence: head,
+                historyLimit: 1,
+              });
+              const undo = await client.prepareUndo(
+                workspace,
+                encode({ incarnation, items: [{ issue, original: op, op: crypto.randomUUID() }] }),
+              );
+              const prefix = { v: 1, incarnation, issue };
+              const draft = await window.adapter.editDraft(
+                client,
+                workspace,
+                encode({
+                  ...prefix,
+                  action: "input",
+                  base,
+                  generation: null,
+                  text: "Original draft",
+                  composing: false,
+                  field: "title",
+                  editedAt: "2000",
+                  session: crypto.randomUUID(),
+                }),
+              );
+              const stale = await client.removeSample(workspace, incarnation, "0");
+              const refused = await client.removeSample(workspace, incarnation, head);
+              if (!draft.ok) throw new Error(draft.error.code);
+              const discard = await window.adapter.editDraft(
+                client,
+                workspace,
+                encode({ ...prefix, action: "discard", generation: draft.value.generation }),
+              );
+              const removed = await client.removeSample(workspace, incarnation, head);
+              const after = await client.list();
+              const replay = await client.removeSample(workspace, incarnation, head);
+              const other = await client.create({ name: "Ordinary" });
+              if (!other.ok) throw new Error("create");
+              const ordinary = await client.removeSample(
+                other.value.workspace,
+                other.value.incarnation,
+                other.value.head,
+              );
+              return { copy, undo, stale, refused, discard, removed, after, replay, ordinary };
+            },
+            { workspace, issue, incarnation, op, base: b.result.revision, head: b.result.sequence },
+          ),
+        );
+        expect(unwrap(results.copy).text).toContain("Latest");
+        expect(unwrap(results.undo).items).toMatchObject([
+          {
+            original: op,
+            issue,
+            command: {
+              method: "issue.update",
+              params: { expected: b.result.revision, patch: { title: "Synthetic" } },
+            },
+          },
+        ]);
+        expect(results).toMatchObject({
+          stale: { ok: false, error: { code: "stale" } },
+          refused: { ok: false, error: { code: "conflict" } },
+          discard: { ok: true },
+          removed: { ok: true },
+          after: { ok: true, value: { items: [] } },
+          replay: { ok: false, error: { code: "absent" } },
+          ordinary: { ok: false, error: { code: "denied" } },
+        });
+      }),
+    120_000,
+  );
+  it.effect(
     "device choices reject stale and unknown writes and preserve future records",
     () =>
       Effect.gen(function* () {

@@ -22,15 +22,14 @@ import {
   workspaceLimit,
 } from "./boundary";
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
-
-import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
 import { commit, type DraftTrigger, type DraftView, draft } from "./drafts";
+import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
 
 export { schemaDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
 export type { Workspace } from "./database";
-export type { Appearance, AppearanceChange, StoredAppearance } from "./preferences";
 export type { DraftTrigger, DraftView } from "./drafts";
+export type { Appearance, AppearanceChange, StoredAppearance } from "./preferences";
 
 const services = Layer.merge(platform, noLogs);
 type Task<A> = Effect.Effect<A, HostError, Platform>;
@@ -62,7 +61,49 @@ export interface Client {
   close(): void;
 }
 
+const copyInput = Schema.Struct({
+  issue: uuid,
+  expected: uuid,
+  viewSequence: Schema.String.check(Schema.isPattern(/^(0|[1-9][0-9]{0,19})$/)),
+  historyLimit: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 })),
+  ),
+});
+const copyResult = Schema.Struct({
+  text: Schema.String,
+  provisional: Schema.Boolean,
+  historyTruncated: Schema.Boolean,
+});
+const undoResult = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      issue: uuid,
+      original: uuid,
+      op: uuid,
+      command: Schema.optionalKey(
+        Schema.Struct({ method: Schema.String, params: Schema.JsonObject }),
+      ),
+      error: Schema.optionalKey(Schema.String),
+    }),
+  ),
+});
 export interface DeviceClient extends Client {
+  removeSample(
+    workspace: string,
+    incarnation: string,
+    head: string,
+    signal?: AbortSignal,
+  ): Promise<Result<void>>;
+  copyPreview(
+    workspace: string,
+    input: typeof copyInput.Type,
+    signal?: AbortSignal,
+  ): Promise<Result<typeof copyResult.Type>>;
+  prepareUndo(
+    workspace: string,
+    input: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<Result<typeof undoResult.Type>>;
   appearance(change?: AppearanceChange, signal?: AbortSignal): Promise<Result<StoredAppearance>>;
 }
 const clock = () => BigInt(Math.floor(Date.now() / 1000));
@@ -255,7 +296,62 @@ const client = (): DeviceClient => {
       return { ok: false, error: { ...installed.error, recovery: "check_registry" } };
     return installed;
   };
-  const handle:DeviceClient = {
+  function inspect(workspace: string, decide: (engine: Engine) => string) {
+    return Effect.gen(function* () {
+      yield* strict(uuid, workspace);
+      return yield* execute({
+        workspace,
+        token: undefined,
+        cache,
+        verify: true,
+        until: performance.now() + 30_000,
+        decide,
+      });
+    });
+  }
+  const handle: DeviceClient = {
+    removeSample: (workspace, incarnation, head, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          yield* strict(uuid, workspace);
+          yield* strict(uuid, incarnation);
+          if (typeof head !== "string" || !/^(0|[1-9][0-9]{0,19})$/.test(head))
+            return yield* failure("invalid");
+          const { crypto } = yield* Platform;
+          return yield* execute({
+            workspace,
+            token: crypto.randomUUID(),
+            cache,
+            verify: true,
+            remove: { incarnation, head },
+            until: performance.now() + 30_000,
+            decide: () => undefined,
+          });
+        }),
+        signal,
+      ),
+    copyPreview: (workspace, input, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          const q = yield* strict(copyInput, input);
+          const raw = yield* inspect(workspace, (engine) =>
+            engine.copy_preview(q.issue, q.expected, q.viewSequence, q.historyLimit),
+          );
+          return yield* strict(copyResult, JSON.parse(raw));
+        }),
+        signal,
+      ),
+    prepareUndo: (workspace, input, signal) =>
+      invoke(
+        Effect.gen(function* () {
+          if (!(input instanceof Uint8Array) || input.length >= 256 * 1024)
+            return yield* failure("invalid");
+          const bytes = new Uint8Array(input);
+          const raw = yield* inspect(workspace, (engine) => engine.prepare_undo(bytes));
+          return yield* strict(undoResult, JSON.parse(raw));
+        }),
+        signal,
+      ),
     appearance: (change, signal) => invoke(appearance(cache, change), signal),
     list: (after, signal) =>
       invoke(

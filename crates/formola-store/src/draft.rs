@@ -88,10 +88,24 @@ impl Workspace {
         } else {
             Value::Null
         };
-        let receipt = if let Some(op) = request["op"].as_str().filter(|x| valid_id(x)) {
-            self.read(|db, _| pages::lookup(db, "receipt", op))?
+        // Serialize the absence check with concurrent workspace writers.
+        // Keep the reservation through the durable checkpoint replacement.
+        // The transaction never mutates authority or advances its floor.
+        let op = request["op"].as_str().filter(|x| valid_id(x));
+        let reserved = if op.is_some() {
+            self.check_file()?;
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            self.identity.check(&tx)?;
+            pages::header(&tx)?;
+            Some(tx)
         } else {
             None
+        };
+        let receipt = match (&reserved, op) {
+            (Some(tx), Some(op)) => pages::lookup(tx, "receipt", op)?,
+            _ => None,
         };
         let (view, update) = draft::transition(
             request,

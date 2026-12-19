@@ -174,6 +174,18 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
         _ => {}
     }
     let packet = match items {
+        [action @ ("copy-preview" | "prepare-undo")] if machine && selected.is_some() => {
+            let input = read_one()?;
+            if cancel.load(Ordering::Acquire) {
+                return Err(Fault::new("cancelled"));
+            }
+            let mut workspace = registry.workspace(selected.as_deref())?;
+            return Ok(if *action == "copy-preview" {
+                workspace.copy_preview(&input)?
+            } else {
+                workspace.prepare_undo(&input)?
+            });
+        }
         ["draft"] if machine && selected.is_some() => {
             let input = read_one()?;
             if cancel.load(Ordering::Acquire) {
@@ -312,7 +324,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         return ExitCode::SUCCESS;
     }

@@ -607,16 +607,7 @@ pub(super) fn query(
                     }
                 }
                 if method == "issue.history" {
-                    let mut stmt=db.prepare_cached("SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')=? ORDER BY id DESC LIMIT 100")?;
-                    let mut data = stmt.query([id])?;
-                    let mut history = vec![];
-                    while let Some(r) = data.next()? {
-                        history.push(record(r)?)
-                    }
-                    for (n, mut v) in history.into_iter().rev().enumerate() {
-                        v.id = format!("{n:020}");
-                        rows.push(v)
-                    }
+                    history(db, &mut rows, &id, 100)?;
                 }
             }
         }
@@ -659,4 +650,82 @@ pub(super) fn purge(db: &Connection, now: u64) -> Result<usize> {
         sql::save(db, cut.head, cut.rows, |_| Err(Error::storage()), true)?;
     }
     Ok(cut.count)
+}
+
+impl Workspace {
+    /// Return text for local review. The host does not touch the clipboard.
+    pub fn copy_preview(&self, request: &Value) -> Result<Value> {
+        use formola_core::{IssueId, Revision, preview::CopyMode};
+        if !request.as_object().is_some_and(|map| {
+            map.keys().all(|k| {
+                matches!(
+                    k.as_str(),
+                    "issue" | "expected" | "viewSequence" | "historyLimit"
+                )
+            })
+        }) {
+            return Err(Error::invalid());
+        }
+        let field = |key: &str| request[key].as_str().ok_or_else(Error::invalid);
+        let issue = IssueId::parse(field("issue")?)?;
+        let expected = Revision::parse(field("expected")?)?;
+        let sequence = field("viewSequence")?
+            .parse::<u64>()
+            .map_err(|_| Error::invalid())?;
+        if sequence.to_string() != field("viewSequence")? {
+            return Err(Error::invalid());
+        }
+        let mode = match request.get("historyLimit") {
+            Some(limit) => CopyMode::ForAi {
+                history_limit: limit
+                    .as_u64()
+                    .filter(|v| (1..=100).contains(v))
+                    .ok_or_else(Error::invalid)? as u8,
+            },
+            None => CopyMode::Markdown,
+        };
+        self.read(|db, _| {
+            let mut rows = base(db)?;
+            issues(
+                db,
+                &mut rows,
+                std::iter::once(issue.as_str().to_owned()),
+                true,
+            )?;
+            if let CopyMode::ForAi { history_limit } = mode {
+                history(db, &mut rows, issue.as_str(), history_limit + 1)?;
+            }
+            let preview = decode(rows)?.copy_preview(
+                &Context::local("", 0),
+                &issue,
+                &expected,
+                sequence,
+                mode,
+            )?;
+            Ok(
+                json!({"text":preview.text,"provisional":preview.provisional,
+                "historyTruncated":preview.history_truncated}),
+            )
+        })
+    }
+
+    /// Resolve from the authenticated local actor's receipts and original
+    /// event witnesses. This call is read-only and never runs the commands.
+    pub fn prepare_undo(&mut self, request: &Value) -> Result<Value> {
+        self.inspect_state(|s| Ok(s.prepare_undo(&Context::local("", 0), request)?))
+    }
+}
+
+fn history(db: &Connection, rows: &mut Vec<StorageRow>, id: &str, limit: u8) -> Result<()> {
+    let mut stmt=db.prepare_cached("SELECT * FROM records WHERE kind='history' AND json_extract(CAST(payload AS TEXT),'$.issue')=? ORDER BY id DESC LIMIT ?")?;
+    let mut data = stmt.query(params![id, limit])?;
+    let mut history = Vec::new();
+    while let Some(r) = data.next()? {
+        history.push(record(r)?)
+    }
+    for (n, mut v) in history.into_iter().rev().enumerate() {
+        v.id = format!("{n:020}");
+        rows.push(v)
+    }
+    Ok(())
 }

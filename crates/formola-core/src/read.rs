@@ -1107,3 +1107,18 @@ impl Segment {
         self.0.deletion_group(id)
     }
 }
+
+/// Review-only output for trusted hosts. Include the issue's plan, ancestry
+/// and at least 101 most recent matching history rows for a 100-row AI limit.
+impl Segment {
+    pub fn copy_preview(
+        &self,
+        c: &Context,
+        issue: &IssueId,
+        expected: &Revision,
+        view_sequence: u64,
+        mode: preview::CopyMode,
+    ) -> Result<preview::CopyPreview> {
+        self.0.copy_preview(c, issue, expected, view_sequence, mode)
+    }
+}
