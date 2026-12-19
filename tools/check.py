@@ -19,6 +19,10 @@ LOCAL = ROOT / "contracts/local/v2"
 LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client"}
 FOLLOW = {
     "core": {"store", "protocol"},
+    # Swift drives the real private replica worker and loopback relay.
+    # A Worker-only edit does not change either native executable.
+    "replica": {"accounts", "mac"},
+    "self-host": {"relay", "mac"},
     "publication": {"publication-client","accounts"},
     # The account and publication drivers open real workspaces in the Worker suite.
     "store": {"relay", "native", "powers", "web", "mac"},
@@ -31,12 +35,12 @@ ROUTES = {
     "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
     "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
-    "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"accounts",
+    "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"replica",
     "services/accounts/":"accounts", "services/publication/":"publication",
-    "services/relay/":"relay", "services/self-host/":"relay",
+    "services/relay/":"relay", "services/self-host/":"self-host",
     "services/boundary.ts":"relay", "services/host-schema.ts":"relay",
     "services/build-policy.sh":"relay","services/capacity.py":"relay","services/verify.py":"relay",
-    "contracts/sync/":"relay", "contracts/hosted/":"relay",
+    "contracts/sync/":"replica", "contracts/hosted/":"replica",
     "contracts/extensions/":"powers","contracts/machine/":"powers","integrations/powers/":"powers",
     "integrations/github/":"powers", "tests/qualification.py":"native",
     "tests/headless.py":"native", "tests/native.py":"mac", "tests/stress.py":"native",
@@ -198,11 +202,15 @@ def verify(args):
     require(changed(b"apps/web/client.ts\0apps/mac/Package.swift\0") == {"web","mac"}, "git path decoding")
     require(changed(b"docs/old\0crates/formola-core/src/lib.rs\0") == select(["crates/formola-core/src/lib.rs"]), "rename fan-out")
     require(select(["apps/web/src/main.ts"]) == {"web"}, "web fan-out")
-    require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client"}, "relay closure")
+    require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client","mac"}, "relay closure")
     require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers"}, "cli closure")
     require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client"}, "service scope")
-    for joined in ["crates/formola-sync/src/accounts.rs","crates/formola-sync/src/exchange.rs","integrations/publication/src/https.rs"]:
-        require(select([joined]) == select(["services/relay/src/index.ts"]), "missing client and Worker exchange")
+    remote = select(["services/relay/src/index.ts"])
+    require(select(["integrations/publication/src/https.rs"]) == remote, "missing publication client")
+    for joined in ["crates/formola-sync/src/accounts.rs","crates/formola-sync/src/exchange.rs",
+                   "crates/formola-sync/src/bin/formola-sync.rs","services/self-host/src/main.rs",
+                   "contracts/hosted/relay.json"]:
+        require(select([joined]) == remote | {"mac"}, "missing private worker or Worker exchange")
     from lane import placement
     for change in [LANES, {"sync"}, {"sync","relay"}, set()]:
         placed = placement(change)

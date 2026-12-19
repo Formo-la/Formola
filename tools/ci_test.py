@@ -55,6 +55,16 @@ def plans():
     require(["python3","tests/qualification.py"] in
             [s["command"] for s in plan("rust", {"native"})], "missing independent consumer")
 
+    apple = plan("mac", {"mac"})
+    require([s["command"] for s in apple[-3:]] == [
+        ["cargo","build","--locked","-p","formola-cli"],
+        ["cargo","build","--locked","-p","formola-sync","-p","formola-self-host","--bins"],
+        ["python3","tests/native.py"],
+    ] and apple[-1]["extra"] == {
+        "TEST_SYNC_WORKER":"@target/debug/formola-sync",
+        "TEST_SYNC_RELAY":"@target/debug/formola-self-host",
+    }, "missing independent CLI or private worker exercise")
+
 
 def sample(steps):
     return [dict(step, actual=step["expected"], seconds=.25, sampled_tree_rss=10,
@@ -81,6 +91,7 @@ def receipts():
         rejects(lambda: replay({**good,**change}), error)
     for change, error in [
         ({"command":["true"]},"unexpected command"), ({"actual":1},"unexpected actual"),
+        ({"extra":{}},"unexpected extra"),
         ({"expected":1, "actual":1},"unexpected expected"), ({"seconds":float("nan")},"duration")
     ]:
         bad = deepcopy(good)

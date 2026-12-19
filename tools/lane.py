@@ -196,8 +196,12 @@ def plan(group, selected, *, products=None, scheduled=False):
         npm("apps/web","check","test")
         step("node","apps/web/test/raster.mjs")
     elif group == "mac":
+        # Preserve a minimal helper build before selecting optional dependencies.
         cargo("build","cli")
-        step("python3","tests/native.py")
+        cargo("build","sync","self-host",suffix=("--bins",))
+        step("python3","tests/native.py",extra={
+            "TEST_SYNC_WORKER":"@target/debug/formola-sync",
+            "TEST_SYNC_RELAY":"@target/debug/formola-self-host"})
     if group == "rust" and "native" in selected and scheduled:
         # Reuse the package job's remapped release units for the stress binaries.
         step("cargo","build","--locked","-p","formola-cli","-p","formola-store",
@@ -221,7 +225,7 @@ def resolve(value):
 
 def inputs():
     files = sp.check_output(["git", "ls-files", "-z", "--", "Cargo.lock", "rust-toolchain.toml",
-                             "governance/bible.lock", "contracts", "tools", ".github",
+                             "governance/bible.lock", "contracts", "tools", ".github", ".cargo",
                              "*/package-lock.json"], cwd=ROOT)
     return {p: hashlib.sha256((ROOT/p).read_bytes()).hexdigest()
             for p in files.decode().split("\0") if p}
