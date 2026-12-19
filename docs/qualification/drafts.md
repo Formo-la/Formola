@@ -4,7 +4,7 @@
 
 ## Host calls
 
-Use [Workspace::edit_draft](../../crates/formola-store/src/draft.rs) for a trusted native host, `formola draft --workspace UUID --json` for a trusted process, or [editDraft](../../apps/web/src/client.ts) for an open browser client. The process requires one LF-terminated JSON object on stdin and returns a fresh envelope ID. The browser takes UTF-8 bytes and returns a typed result. No local-v2 request method, delegated channel, HTTP endpoint, shell restoration record or replicated row carries the checkpoint.
+The [trusted desktop parent](../../apps/cli/README.md#internal-native-option) keeps its bound helper session for draft actions and review. Preserve the operation ID on a lost submission or checkpoint reply. Use [Workspace::edit_draft](../../crates/formola-store/src/draft.rs) for a trusted native host, `formola draft --workspace UUID --json` for a trusted process, or [editDraft](../../apps/web/src/client.ts) for an open browser client. The process requires one LF-terminated JSON object on stdin and returns a fresh envelope ID. The browser takes UTF-8 bytes and returns a typed result. No local-v2 request method, delegated channel, HTTP endpoint, shell restoration record or replicated row carries the checkpoint.
 
 Every command includes `v` equal to 1, `action`, `incarnation` and `issue`. Both identifiers are lowercase canonical UUIDv4. All changing actions include the current `generation` from a prior successful call. Only an initial input supplies explicit null. A stale generation cannot replace a newer one, including across tabs or helper processes. On timeout, cancellation or loss of the checkpoint reply, read the same issue before attempting another change. A missing recovery entry is never evidence of a workspace commit.
 

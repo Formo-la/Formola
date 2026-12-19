@@ -1,5 +1,7 @@
 # Systems readiness after internal remediation
 
+Historical checkpoint at `af33b6b`. See [the subsequent integration decision](simplification.md) and [client contract](handoff.md).
+
 **HOLD for unrestricted creative integration and release.** A checked local contract is available for isolated synthetic use. The systems team retains the performance failures and disabled capabilities below. Passing component checks does not qualify the complete clients. Keep the [client handoff](handoff.md) as the only entry point for integration.
 
 The starting point was [5000037](https://github.com/Formo-la/Formola/commit/5000037b096b03ca8a44a9360123a2ec36c1a193). The first integrated revision [4af8cc2](https://github.com/Formo-la/Formola/commit/4af8cc2ee02b043f0c7434e256ad1fd45ded8bd1) joined the engine, hosts, replica, services and access paths. [cfdeb85](https://github.com/Formo-la/Formola/commit/cfdeb8571646a430bc2447a0326f4b4915734f0e) added the local editor, private routes and final browser storage changes. The current implementation [1fb2de3](https://github.com/Formo-la/Formola/commit/1fb2de387b572aa6f80f662cdb008b9f12e8be4b) also includes the dense-page regression and [sync lease fix](#synchronization-lease-lifetime). All changes descend from private main. The [governance pin](../../governance/bible.lock), [Genesis](../genesis/README.md), [requirements](trace.md) and [budgets](../genesis/budgets.md) stand. The scope excludes visual surfaces, enrollment with real accounts, releases, distribution, deployments and the independent experimental branch.

@@ -1,10 +1,10 @@
 # Systems qualification
 
-**Start with the [current systems decision](closure.md) and the [single client handoff](handoff.md).** The [continuation](continuation.md) and [earlier reassessment](reassessment.md) preserve historical measurements and requirement grades. Current dispositions supersede only the named scopes.
+**Start with the [current systems decision](simplification.md) and the [single client handoff](handoff.md).** The [continuation](continuation.md) and [earlier reassessment](reassessment.md) preserve historical measurements and requirement grades. Current dispositions supersede only the named scopes.
 
 ## Evidence map
 
-The starting private revision was [fd4e1fc](https://github.com/Formo-la/Formola/commit/fd4e1fcf1cb9074270fff9e1212dea0a56473bf3). Keep the [Genesis 3.0.0 profile](../genesis/README.md), [Bible 4.0.0 lock](../../governance/bible.lock), [work assignments](../genesis/work.md), [original budgets](../genesis/budgets.md) and [claim register](../genesis/claims.md). The [previous implementation results](../systems/results.md) and archived samples describe earlier builds. They are useful controls. No original sample has been replaced.
+The starting private revision was [fd4e1fc](https://github.com/Formo-la/Formola/commit/fd4e1fcf1cb9074270fff9e1212dea0a56473bf3). Keep the [Genesis 3.0.0 profile](../genesis/README.md), [current Bible 5.0.0 lock](../../governance/bible.lock), [work assignments](../genesis/work.md), [original budgets](../genesis/budgets.md) and [claim register](../genesis/claims.md). The [previous implementation results](../systems/results.md) and archived samples describe earlier builds. They are useful controls. No original sample has been replaced.
 
 | Question | Review and falsification |
 | --- | --- |

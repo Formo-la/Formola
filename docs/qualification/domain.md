@@ -4,7 +4,7 @@ The tested local path can create and edit issues, preserve a conflicting title t
 
 ## Scope and ownership
 
-The independent review started at `fd4e1fcf1cb9074270fff9e1212dea0a56473bf3` with [Genesis 3.0.0](../genesis/README.md) and [Bible 4.0.0](../../governance/snapshot/BIBLE.md) at `2f8ce11cd1853f8b848bcc50eb3c79074b17eb61`. The initial `python3 tools/check.py` passed. The reviewed local v2 schema SHA-256 was `b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee`.
+The independent review started at `fd4e1fcf1cb9074270fff9e1212dea0a56473bf3` with [Genesis 3.0.0](../genesis/README.md) and [Bible 4.0.0](https://github.com/Formo-la/Bible/blob/2f8ce11cd1853f8b848bcc50eb3c79074b17eb61/BIBLE.md) at `2f8ce11cd1853f8b848bcc50eb3c79074b17eb61`. The initial `python3 tools/check.py` passed. The reviewed local v2 schema SHA-256 was `b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee`.
 
 The independent reviewer owned this record, [domain tests](../../crates/formola-core/tests/domain.rs) and [the cross-consumer workflow](../../tests/qualification.py). The integration owner extended that assignment to reducer repairs, pure Rust helpers and [direct store tests](../../crates/formola-store/tests/workflow.rs). The integration owner retained ownership of SQLite, query refactoring, shared contracts and combined verification. Only local synthetic records were used. No credentials, product graphics or external writes were needed.
 

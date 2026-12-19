@@ -1,6 +1,6 @@
 # Local authority, agent access and recovery
 
-The reference is Formola `5000037b096b03ca8a44a9360123a2ec36c1a193` with Genesis 3.0.0 and the pinned [Bible 4.0.0](../../governance/README.md). The December 19, 2026 work covers MA-01 through MA-04, EXT-01 through EXT-03, API-02 through API-05, HOST-08 and HOST-09 under ARC-06, SE-08, SE-09, PRIV-01 through PRIV-05 and QA-07. The changed surfaces are the Rust segment and SQLite store, CLI, Powers, publication client and independent probes. The initial pin and negative controls passed before edits.
+The reference is Formola `5000037b096b03ca8a44a9360123a2ec36c1a193` with Genesis 3.0.0 and the pinned [Bible 4.0.0](https://github.com/Formo-la/Bible/blob/2f8ce11cd1853f8b848bcc50eb3c79074b17eb61/BIBLE.md). The December 19, 2026 work covers MA-01 through MA-04, EXT-01 through EXT-03, API-02 through API-05, HOST-08 and HOST-09 under ARC-06, SE-08, SE-09, PRIV-01 through PRIV-05 and QA-07. The changed surfaces are the Rust segment and SQLite store, CLI, Powers, publication client and independent probes. The initial pin and negative controls passed before edits.
 
 ## Authority at commit
 

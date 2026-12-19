@@ -1,6 +1,6 @@
 # Foundation amendment
 
-Genesis 3.0.0 · 18 December 2026 · Documentation release. The [record](genesis.md) identifies both starting commits. [Decisions 28 through 33](decisions.md) govern earlier recommendations where they differ. The [profile](README.md) and the adopted [Bible 4.0.0](../../governance/README.md) are one reviewed baseline.
+Genesis 3.0.0 · 18 December 2026 · Documentation release. The [record](genesis.md) identifies both starting commits. [Decisions 28 through 33](decisions.md) govern earlier recommendations where they differ. The [profile](README.md) and the adopted [Bible 4.0.0](https://github.com/Formo-la/Bible/blob/2f8ce11cd1853f8b848bcc50eb3c79074b17eb61/BIBLE.md) are one reviewed baseline.
 
 ## Why a major revision
 

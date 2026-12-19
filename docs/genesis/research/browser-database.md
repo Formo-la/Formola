@@ -1,6 +1,6 @@
 # DATA-05 revisited on 19 December 2026
 
-[Storage contract](../storage.md) · [prior platform evidence](platform.md) · [decision register](../decisions.md) · [disposable consumer](../../../apps/web/tools/comparison/compare.mjs)
+[Measured trials](../../qualification/runs/simplify-browser.md) · [Storage contract](../storage.md) · [prior platform evidence](platform.md) · [decision register](../decisions.md) · [disposable consumer](../../../apps/web/tools/comparison/compare.mjs)
 
 ## What a shared database would buy
 
