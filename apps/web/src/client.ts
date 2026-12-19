@@ -120,7 +120,15 @@ function allocate(crypto: Crypto): Slot {
 function createEngine(slot: Slot, spec: NewWorkspace) {
   const { workspace, incarnation, person, device, suffix } = slot;
   if ("input" in spec)
-    return Engine.import_jsonl(spec.input, workspace, person, device, incarnation, suffix, clock());
+    return Engine.import_stream(
+      spec.input,
+      workspace,
+      person,
+      device,
+      incarnation,
+      suffix,
+      clock(),
+    );
   if ("sample" in spec) return Engine.sample(workspace, person, device, incarnation);
   return Engine.create(workspace, spec.name, person, device, incarnation);
 }
@@ -134,9 +142,10 @@ const foreign = <A>(run: () => A) =>
     },
   });
 
-// The generated binding snapshots into Wasm before returning to the host.
+// The adapter consumes the input synchronously in bounded chunks. Reject shared backing.
 function transfer(source: Uint8Array): Effect.Effect<Uint8Array, HostError> {
-  if (!(source instanceof Uint8Array) || !source.length) return Effect.fail(failure("invalid"));
+  if (!(source instanceof Uint8Array) || !(source.buffer instanceof ArrayBuffer) || !source.length)
+    return Effect.fail(failure("invalid"));
   if (source.length > workspaceLimit) return Effect.fail(failure("limit"));
   return Effect.succeed(source);
 }

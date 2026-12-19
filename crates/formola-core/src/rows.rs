@@ -501,15 +501,52 @@ impl State {
         if bytes.len() > MAX_TRANSFER {
             return Err(LIMIT);
         }
-        let mut lines = bytes.split_inclusive(|b| *b == b'\n');
-        let header: Header = decode(read_line(lines.next().ok_or(INVALID)?)?)?;
+        Self::read_jsonl(bytes, workspace, person, device, incarnation, suffix)
+    }
+
+    /// Stream untrusted portable input. Bound a line before decoding, hash
+    /// exactly the validated source bytes and expose nothing until EOF.
+    pub fn read_jsonl(
+        mut source: impl std::io::BufRead,
+        workspace: &str,
+        person: &str,
+        device: &str,
+        incarnation: &str,
+        suffix: &str,
+    ) -> Result<Self> {
+        use std::io::{BufRead, Read};
+        let mut size = 0_usize;
+        let mut line = Vec::new();
+        let mut digest = Sha256::new();
+        let mut next = || -> Result<(Value, bool)> {
+            line.clear();
+            let n = source
+                .by_ref()
+                .take((MAX_LINE + 1) as u64)
+                .read_until(b'\n', &mut line)
+                .map_err(|_| Error::storage_error())?;
+            size += n;
+            if size > MAX_TRANSFER {
+                return Err(LIMIT);
+            }
+            let value = read_line(&line)?;
+            let last = source
+                .fill_buf()
+                .map_err(|_| Error::storage_error())?
+                .is_empty();
+            if !last {
+                digest.update(&line);
+            }
+            Ok((value, last))
+        };
+        let header: Header = decode(next()?.0)?;
         if header.format != "formola" || header.schema != 2 {
             return Err(Error("incompatible"));
         }
         if !valid_id(&header.workspace) || header.workspace == workspace {
             return Err(INVALID);
         }
-        let entry: Entry = decode(read_line(lines.next().ok_or(INVALID)?)?)?;
+        let entry: Entry = decode(next()?.0)?;
         if entry.kind != "workspace" || entry.id != header.workspace {
             return Err(INVALID);
         }
@@ -532,11 +569,11 @@ impl State {
         let mut imported_ids = BTreeSet::new();
         let mut counts = BTreeMap::from([("workspace".to_owned(), 1_u64)]);
         let mut keys = BTreeSet::new();
-        let mut iter = lines.peekable();
-        while let Some(line) = iter.next() {
-            if iter.peek().is_none() {
-                let digest = Sha256::digest(&bytes[..bytes.len() - line.len()]);
-                let trailer = read_line(line)?;
+        loop {
+            let (line, last) = next()?;
+            if last {
+                let digest = digest.finalize();
+                let trailer = line;
                 if trailer != json!({"counts":counts,"sha256":hex::encode(digest)}) {
                     return Err(INVALID);
                 }
@@ -554,7 +591,7 @@ impl State {
                 }
                 return state.finish_import(suffix, &p.prefix, issued, keys);
             }
-            let Entry { kind, id, value } = decode(read_line(line)?)?;
+            let Entry { kind, id, value } = decode(line)?;
             let order = ["person", "issue", "comment", "retired", "history"]
                 .iter()
                 .position(|s| *s == kind)
@@ -615,7 +652,6 @@ impl State {
                 }
             }
         }
-        Err(INVALID)
     }
 
     fn finish_import(

@@ -10,7 +10,9 @@ use std::{
 
 const SHARDS: usize = 64;
 type DigestBytes = [u8; 32];
-#[derive(Serialize, Deserialize)]
+// Only the private derived cache uses positional fields. Keep semantic
+// field names in memory and in the authoritative records.
+#[derive(Deserialize)]
 struct Item {
     key: String,
     sequence: u64,
@@ -26,6 +28,28 @@ struct Item {
     group: Option<String>,
     comments: Vec<String>,
     history: Vec<(usize, u8)>,
+}
+
+impl Serialize for Item {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        (
+            &self.key,
+            &self.sequence,
+            &self.live,
+            &self.deleted,
+            &self.terms,
+            &self.status,
+            &self.priority,
+            &self.assignee,
+            &self.cycle,
+            &self.parent,
+            &self.labels,
+            &self.group,
+            &self.comments,
+            &self.history,
+        )
+            .serialize(s)
+    }
 }
 
 impl From<formola_core::rows::IndexedIssue<'_>> for Item {

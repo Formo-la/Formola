@@ -6,6 +6,8 @@
 //! `hydrate` with arbitrary records. Use `import_jsonl` instead.
 #![forbid(unsafe_code)]
 mod draft;
+#[cfg(target_arch = "wasm32")]
+mod transfer;
 
 mod bridge;
 
