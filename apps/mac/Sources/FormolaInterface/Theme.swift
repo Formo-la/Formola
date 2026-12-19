@@ -81,9 +81,14 @@ extension EnvironmentValues {
 
 /// Registers the bundled faces once and builds weighted fonts from their axes.
 enum Typeface {
+    /// An app bundle carries the fonts in Contents/Resources/Fonts. `swift run` and tests use
+    /// the package resource bundle, which is only touched outside an app bundle because its
+    /// generated accessor stops the process when the bundle is missing.
     @MainActor static func register() {
-        guard let urls = Bundle.module.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts") else { return }
-        for url in urls { CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) }
+        let urls = Bundle.main.bundleURL.pathExtension == "app"
+            ? Bundle.main.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts")
+            : Bundle.module.urls(forResourcesWithExtension: "ttf", subdirectory: "Fonts")
+        for url in urls ?? [] { CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil) }
     }
 
     static func font(_ family: String, size: CGFloat, weight: Font.Weight) -> Font {

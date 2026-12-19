@@ -80,6 +80,7 @@ private struct Unavailable: View {
 
 struct AppearancePane: View {
     let appearance: AppearanceModel
+    @Environment(\.build) private var build
 
     var body: some View {
         Pane {
@@ -99,6 +100,13 @@ struct AppearancePane: View {
                 Text("Formola uses the dark appearance on this version.").foregroundStyle(Palette.ink3)
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
+            }
+            Section("This build") {
+                Text(build.label)
+                if build.isDevelopment {
+                    Text("Unsigned and not notarized. Development builds keep their data in their own folder, separate from a release.")
+                        .foregroundStyle(Palette.ink3)
+                }
             }
             Section("Quick capture") {
                 Unavailable(title: "Quick capture", reason: "A shortcut that opens capture from any app isn't available in this build yet.")
@@ -225,6 +233,10 @@ struct TrashWindow: View {
                     }
                     .padding(.horizontal, 8)
                 }
+            }
+            if app.workspace?.trashPartial == true {
+                Text("Showing the most recent 1,000 deleted issues.").font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                    .padding(.horizontal, 14)
             }
             Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)

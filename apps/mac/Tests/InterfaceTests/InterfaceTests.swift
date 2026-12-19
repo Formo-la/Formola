@@ -223,6 +223,10 @@ final class InterfaceTests: XCTestCase {
         XCTAssertTrue(waited4, "A pause commits the title")
         XCTAssertEqual(document.detail?.title, "Sync conflicts when editing offline on two Macs")
         try snapshot(window, "12-issue-saved")
+        UserDefaults.standard.set(true, forKey: "properties")
+        await settle(0.5)
+        try snapshot(window, "12b-issue-properties")
+        UserDefaults.standard.set(false, forKey: "properties")
         await app.finish()
     }
 

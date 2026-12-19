@@ -177,7 +177,7 @@ struct DeleteSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetTitle(text: subIssues.isEmpty ? "Delete \(row.key)?"
                        : "Delete \(row.key) and \(subIssues.count) sub-issue\(subIssues.count == 1 ? "" : "s")\(preview.next == nil ? "" : " or more")?")
-            Note(text: "It goes to Trash with its plan and discussion. You can restore it from Trash.")
+            Note(text: "It goes to Trash with its plan and discussion. You can restore it from Trash for at least 30 days. Trash shows the date for each issue.")
             if !subIssues.isEmpty {
                 Note(text: subIssues.compactMap(\.key).joined(separator: ", "), color: Palette.ink3)
             }
@@ -268,13 +268,16 @@ struct PendingSheet: View {
                     HStack(spacing: 8) {
                         Button("Check again") { Task { await workspace.check(write.op) } }.buttonStyle(Secondary())
                         Button("Send again") { Task { await workspace.retry(write.op) } }.buttonStyle(Secondary())
+                            .disabled(!workspace.absent.contains(write.op))
+                            .help(workspace.absent.contains(write.op) ? "Send the same change once more" : "Check again first")
                         Button("Forget") { workspace.forget(write.op) }.buttonStyle(Secondary(danger: true))
                     }
                 }
                 .padding(10)
                 .slab(Palette.raised, radius: 9)
             }
-            if workspace.pending.isEmpty { Note(text: "Nothing left to check.", color: Palette.done) }
+            if workspace.pending.isEmpty { Note(text: "Nothing left to check.") }
+            if workspace.disconnected { Note(text: "Formola's helper stopped. Reopen the workspace to check these.", color: Palette.progress) }
             HStack { Spacer(); Button("Done", action: done).buttonStyle(Secondary()).keyboardShortcut(.defaultAction) }
         }
     }

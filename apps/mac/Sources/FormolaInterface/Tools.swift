@@ -122,7 +122,7 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
     case .priority:
         return Priority.allCases.enumerated().map { index, priority in
             Choice(title: Words.priority(priority.rawValue), icon: .priority(priority), hint: "\(index + 1)",
-                   current: rows.count == 1 && rows[0].rank == priority) {
+                   current: rows.count == 1 && rows[0].level == priority) {
                 Task { await workspace.setPriority(priority, for: ids) }
             }
         }
@@ -306,6 +306,7 @@ struct RowMenu: View {
     let ui: ListUI
     let row: IssueRow
     let open: (String) -> Void
+    @Environment(\.openWindow) private var openWindow
 
     private var targets: [String] {
         workspace.selection.contains(row.issue) ? Array(workspace.selection) : [row.issue]
@@ -313,6 +314,7 @@ struct RowMenu: View {
 
     var body: some View {
         Button("Open") { open(row.issue) }
+        Button("Open in New Window") { openWindow(id: WindowID.single, value: row.issue) }
         Divider()
         Menu("Status") {
             ForEach(IssueStatus.allCases, id: \.self) { status in
@@ -381,6 +383,8 @@ struct ToastView: View {
     private func act() {
         switch toast.action {
         case .undo(let intents): Task { await workspace.undo(intents) }
+        case let .restoreComment(issue, comment, revision):
+            Task { await workspace.documents.first { $0.id == issue }?.restore(comment: comment, revision: revision) }
         case .open(let issue): open(issue)
         case .check(let op): Task { await workspace.check(op) }
         case nil: break

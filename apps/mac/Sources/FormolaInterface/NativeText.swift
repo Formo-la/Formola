@@ -17,6 +17,8 @@ struct NativeText: NSViewRepresentable {
     var onEdit: (_ composing: Bool) -> Void = { _ in }
     var onCommit: (DraftTrigger) -> Void = { _ in }
     var onEscape: () -> Void = {}
+    /// Command-Return in this field only, for example Send in the reply composer.
+    var onCommandReturn: (() -> Void)?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -53,6 +55,7 @@ struct NativeText: NSViewRepresentable {
         view.insertionPointColor = color
         view.isEditable = editable
         view.placeholder = placeholder
+        view.commandReturn = onCommandReturn
         view.setAccessibilityLabel(label)
     }
 
@@ -99,6 +102,16 @@ struct NativeText: NSViewRepresentable {
 
 final class PlaceholderTextView: NSTextView {
     var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
+    var commandReturn: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let commandReturn, window?.firstResponder === self, event.keyCode == 36,
+           event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
+            commandReturn()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)

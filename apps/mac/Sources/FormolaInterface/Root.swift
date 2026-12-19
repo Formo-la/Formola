@@ -6,6 +6,7 @@ import SwiftUI
 enum WindowID {
     static let list = "list"
     static let issue = "issue"
+    static let single = "issue-window"
     static let trash = "trash"
 }
 
@@ -26,21 +27,57 @@ struct MenuCommand: Equatable {
     let id = UUID()
 }
 
+/// Which build is running. Development and debug builds say so on screen.
+public struct BuildInfo: Sendable {
+    public enum Channel: String, Sendable { case production, development, debug }
+    public let channel: Channel
+    public let version: String
+    public let commit: String?
+
+    public init(channel: Channel, version: String, commit: String?) {
+        self.channel = channel
+        self.version = version
+        self.commit = commit
+    }
+
+    public var isDevelopment: Bool { channel != .production }
+
+    /// "Development build 0.1.0-dev.12 · 1a2b3c4". Never called a release.
+    public var label: String {
+        let base = channel == .production ? "Formola \(version)"
+            : channel == .development ? "Development build \(version)" : "Local debug build"
+        return commit.map { "\(base) · \(String($0.prefix(7)))" } ?? base
+    }
+}
+
+private struct BuildKey: EnvironmentKey {
+    static let defaultValue = BuildInfo(channel: .production, version: "", commit: nil)
+}
+
+extension EnvironmentValues {
+    var build: BuildInfo {
+        get { self[BuildKey.self] }
+        set { self[BuildKey.self] = newValue }
+    }
+}
+
 /// Every Formola window. The executable supplies the trusted installation.
 public struct FormolaScenes: Scene {
     let app: AppModel
+    let build: BuildInfo
     @State private var ui = ListUI()
     @State private var issueUI = ListUI()
 
-    @MainActor public init(app: AppModel, delegate: Delegate) {
+    @MainActor public init(app: AppModel, delegate: Delegate, build: BuildInfo) {
         self.app = app
+        self.build = build
         delegate.app = app
         Typeface.register()
     }
 
     public var body: some Scene {
         Window("Formola", id: WindowID.list) {
-            RootView(app: app, ui: ui)
+            RootView(app: app, ui: ui).environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 380, height: 680)
@@ -48,11 +85,17 @@ public struct FormolaScenes: Scene {
         .commands { FormolaCommands(app: app, ui: ui, issueUI: issueUI) }
 
         Window("Issue", id: WindowID.issue) {
-            Themed(app: app) { IssueWindow(app: app, ui: issueUI) }
+            Themed(app: app) { IssueWindow(app: app, ui: issueUI) }.environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 720, height: 640)
         .windowResizability(.contentMinSize)
+
+        WindowGroup("Issue", id: WindowID.single, for: String.self) { $issue in
+            Themed(app: app) { SingleIssueWindow(app: app, issue: issue) }.environment(\.build, build)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 640, height: 600)
 
         Window("Trash", id: WindowID.trash) {
             Themed(app: app) { TrashWindow(app: app) }
@@ -60,7 +103,7 @@ public struct FormolaScenes: Scene {
         .defaultSize(width: 460, height: 520)
 
         Settings {
-            Themed(app: app) { SettingsView(app: app) }
+            Themed(app: app) { SettingsView(app: app) }.environment(\.build, build)
         }
     }
 }

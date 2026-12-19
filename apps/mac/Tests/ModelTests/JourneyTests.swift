@@ -221,6 +221,133 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    func testPlanEditing() async throws {
+        let (app, workspace) = try await sample()
+        let parent = try row(workspace, "COR-128")
+        let document = workspace.open(parent.issue)
+        await document.load()
+        let before = document.plan.map(\.key)
+        XCTAssertEqual(before.count, 3)
+
+        await document.move(try XCTUnwrap(document.plan.last), by: -1)
+        XCTAssertEqual(document.plan.map(\.key), [before[0], before[2], before[1]])
+
+        let added = await document.addSubIssue(title: "Tests for stacked codes")
+        XCTAssertTrue(added)
+        XCTAssertEqual(document.plan.last?.title, "Tests for stacked codes")
+        XCTAssertEqual(document.plan.count, 4)
+
+        let first = try XCTUnwrap(document.plan.first)
+        await document.removeFromPlan(first)
+        XCTAssertFalse(document.plan.contains { $0.issue == first.issue })
+        let detached = try await workspace.engine.call("issue.get", ["issue": .string(first.issue)], as: IssueDetail.self)
+        XCTAssertNil(detached.parent, "Removing from the plan keeps the issue")
+        await app.finish()
+    }
+
+    func testOwnCommentEditDeleteAndRestore() async throws {
+        let (app, workspace) = try await sample()
+        let document = workspace.open(try row(workspace, "COR-128").issue)
+        await document.load()
+        func comments() -> [Comment] {
+            document.discussion.compactMap { if case let .comment(comment) = $0 { comment } else { nil } }
+        }
+        let mine = try XCTUnwrap(comments().first(where: document.mine))
+        let theirs = try XCTUnwrap(comments().first { !document.mine($0) })
+        let refused = await document.edit(theirs, body: "Not mine to change")
+        XCTAssertFalse(refused)
+        XCTAssertEqual(workspace.toast?.message, "You don't have permission to do that here.")
+
+        let edited = await document.edit(mine, body: "Checked: the recovered title is right.")
+        XCTAssertTrue(edited)
+        let updated = try XCTUnwrap(comments().first { $0.comment == mine.comment })
+        XCTAssertEqual(updated.body, "Checked: the recovered title is right.")
+
+        await document.delete(updated)
+        XCTAssertFalse(comments().contains { $0.comment == mine.comment }, "A deleted comment leaves the Discussion")
+        XCTAssertTrue(comments().contains { $0.comment == theirs.comment }, "Other comments still load")
+        guard case let .restoreComment(_, comment, revision)? = workspace.toast?.action else { return XCTFail("Delete offers Undo") }
+        await document.restore(comment: comment, revision: revision)
+        XCTAssertTrue(comments().contains { $0.comment == mine.comment })
+        await app.finish()
+    }
+
+    /// Another writer changes the title while I type. The commit is stale, typing goes on
+    /// being kept, and Keep my text saves my version on top of theirs.
+    func testStaleDraftKeepMyText() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        let document = workspace.open(target.issue)
+        await document.load()
+        document.title = "Restore focus after capture, mine"
+        document.edit(.title)
+        try await Task.sleep(for: .milliseconds(400))
+        let fresh = try await workspace.engine.call("issue.get", ["issue": .string(target.issue)], as: IssueDetail.self)
+        let _: WriteReceipt = try await workspace.engine.call("issue.update", workspace.engine.write([
+            "issue": .string(target.issue), "expected": .string(fresh.revision),
+            "patch": .object(["title": .string("Restore focus after capture, theirs")])], op: newID()))
+        await document.commit(.title, .enter)
+        XCTAssertEqual(document.saveState, .stale)
+        XCTAssertEqual(document.detail?.title, "Restore focus after capture, theirs")
+
+        document.title = "Restore focus after capture, mine and more"
+        document.edit(.title)
+        try await Task.sleep(for: .milliseconds(400))
+        XCTAssertEqual(document.saveState, .stale, "Typing during review stays in the draft")
+
+        await document.keepDraft()
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "Restore focus after capture, mine and more")
+        await app.finish()
+    }
+
+    func testStaleDraftUseLatest() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        let document = workspace.open(target.issue)
+        await document.load()
+        document.body = "My description"
+        document.edit(.body)
+        try await Task.sleep(for: .milliseconds(400))
+        let fresh = try await workspace.engine.call("issue.get", ["issue": .string(target.issue)], as: IssueDetail.self)
+        let _: WriteReceipt = try await workspace.engine.call("issue.update", workspace.engine.write([
+            "issue": .string(target.issue), "expected": .string(fresh.revision),
+            "patch": .object(["body": .string("Their description")])], op: newID()))
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .stale)
+        XCTAssertEqual(document.staleFields, [.body])
+        await document.useLatest()
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.body, "Their description")
+        await app.finish()
+
+        // The discarded draft does not come back.
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace).open(target.issue)
+        await reopened.load()
+        XCTAssertEqual(reopened.body, "Their description")
+        XCTAssertEqual(reopened.saveState, .saved)
+        await again.finish()
+    }
+
+    /// A stopped helper refuses before sending: nothing is journaled, work stops and Reopen recovers.
+    func testStoppedHelperAndReopen() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-124")
+        workspace.engine.close()
+        try await Task.sleep(for: .milliseconds(200))
+        await workspace.setPriority(.urgent, for: [target.issue])
+        XCTAssertTrue(workspace.disconnected)
+        XCTAssertTrue(workspace.pending.isEmpty, "A refused write is not left pending")
+        XCTAssertNotEqual(workspace.toast?.message, Words.lostReply)
+        await app.reopen()
+        let reopened = try XCTUnwrap(app.workspace)
+        XCTAssertFalse(reopened.disconnected)
+        await reopened.setPriority(.urgent, for: [target.issue])
+        XCTAssertEqual(try row(reopened, "COR-124").priority, "urgent")
+        await app.finish()
+    }
+
     func testEscapeRestoresConfirmedTitle() async throws {
         let (app, workspace) = try await sample()
         let target = try row(workspace, "COR-123")
@@ -278,6 +405,9 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(Set(reopened.pending.map(\.op)), [committed, lost])
         await reopened.check(committed)
         XCTAssertEqual(reopened.toast?.message, "The change was saved: Set priority of COR-124 to High.")
+        await reopened.retry(lost)
+        XCTAssertTrue(reopened.pending.contains { $0.op == lost }, "Send again does nothing before Check again")
+        XCTAssertEqual(try row(reopened, "COR-124").priority, "high")
         await reopened.check(lost)
         XCTAssertEqual(reopened.pending.map(\.op), [lost], "An absent receipt keeps the intent for review")
         await reopened.retry(lost)

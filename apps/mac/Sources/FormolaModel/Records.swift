@@ -39,8 +39,11 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     public let recovery: Recovery?
 
     public var id: String { issue }
+    /// Position among siblings in a plan, chosen by the client and checked by the engine.
+    public let rank: String?
+
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
-    public var rank: Priority? { Priority(rawValue: priority) }
+    public var level: Priority? { Priority(rawValue: priority) }
     public var needsReview: Bool { !conflicts.isEmpty }
 }
 
@@ -95,12 +98,12 @@ public struct IssueDetail: Decodable, Sendable, Equatable {
     public let cycle: Int?
 
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
-    public var rank: Priority? { Priority(rawValue: priority) }
+    public var level: Priority? { Priority(rawValue: priority) }
 
     public var row: IssueRow {
         IssueRow(issue: issue, key: key, title: title, status: status, priority: priority, assignee: assignee,
                  due: due, labels: labels, revision: revision, parent: parent, pullRequest: pullRequest,
-                 life: life, conflicts: conflicts, recovery: nil)
+                 life: life, conflicts: conflicts, recovery: nil, rank: nil)
     }
 }
 
@@ -122,18 +125,42 @@ public struct Person: Decodable, Sendable, Identifiable, Equatable {
 public struct Page<Item: Decodable & Sendable>: Decodable, Sendable {
     public let items: [Item]
     public let next: String?
+    public let viewSequence: String?
+}
+
+/// Items gathered by following `next` up to a bound. `partial` says more remain.
+public struct Paged<Item: Sendable>: Sendable {
+    public let items: [Item]
+    public let partial: Bool
+    public let viewSequence: String?
 }
 
 public struct Comment: Decodable, Sendable, Identifiable, Equatable {
     public let comment: String
     public let author: String
-    public let body: String
+    /// Absent once a comment is deleted.
+    public let body: String?
     public let replyTo: String?
     public let plusOne: [String]
     public let life: String
     public let revision: String
     public let source: String
     public var id: String { comment }
+
+    private enum Keys: String, CodingKey { case comment, author, body, replyTo, plusOne, life, revision, source }
+
+    /// A deleted comment keeps its identity but carries no body, mentions or reactions.
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Keys.self)
+        comment = try fields.decode(String.self, forKey: .comment)
+        author = try fields.decode(String.self, forKey: .author)
+        body = try fields.decodeIfPresent(String.self, forKey: .body)
+        replyTo = try fields.decodeIfPresent(String.self, forKey: .replyTo)
+        plusOne = try fields.decodeIfPresent([String].self, forKey: .plusOne) ?? []
+        life = try fields.decode(String.self, forKey: .life)
+        revision = try fields.decode(String.self, forKey: .revision)
+        source = try fields.decode(String.self, forKey: .source)
+    }
 }
 
 public struct HistoryEvent: Decodable, Sendable, Identifiable, Equatable {
@@ -153,6 +180,8 @@ public struct WriteReceipt: Decodable, Sendable, Equatable {
     public let issue: String?
     public let key: String?
     public let revision: String
+    /// Comment writes also return the comment's new revision.
+    public let commentRevision: String?
     public let changed: [String]
     public let durability: String
 }

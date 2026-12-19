@@ -9,6 +9,7 @@ struct ListWindow: View {
     let workspace: WorkspaceModel
     let ui: ListUI
     @Environment(\.look) private var look
+    @Environment(\.build) private var build
     @Environment(\.openWindow) private var openWindow
     @State private var focus: String?
     @State private var anchor: String?
@@ -50,6 +51,7 @@ struct ListWindow: View {
         }
         .onChange(of: ui.commands) { _, showing in if !showing { listFocused = true } }
         .onChange(of: ui.menu) { _, _ in if !ui.commands, !ui.capturing { listFocused = true } }
+        .onChange(of: workspace.visibleRows.map(\.issue)) { old, _ in keepFocus(previous: old) }
     }
 
     // MARK: Header
@@ -277,8 +279,14 @@ struct ListWindow: View {
 
     private var footer: some View {
         HStack(spacing: 7) {
-            Circle().fill(Palette.ink3).frame(width: 6, height: 6)
-            Text(Words.savedHere)
+            Circle().fill(workspace.disconnected ? Palette.signal : Palette.ink3).frame(width: 6, height: 6)
+            if workspace.disconnected {
+                Text("Formola's helper stopped.")
+                Button("Reopen") { Task { await app.reopen() } }.buttonStyle(.plain).foregroundStyle(Palette.ink)
+            } else {
+                // "Saved" only after a confirmed write; before that, just the place.
+                Text(workspace.savedOnce ? Words.savedHere : "On this Mac")
+            }
             if !workspace.pending.isEmpty {
                 Button(workspace.pending.count == 1 ? "1 change to check" : "\(workspace.pending.count) changes to check") {
                     ui.sheet = .pending
@@ -286,6 +294,10 @@ struct ListWindow: View {
                 .buttonStyle(.plain).foregroundStyle(Palette.progress)
             }
             Spacer()
+            if build.isDevelopment {
+                Text("Development build").foregroundStyle(Palette.progress)
+                    .help(build.label + ". Unsigned and not notarized. Not a release.")
+            }
             if let open = workspace.openCount { Text("\(open) open") }
         }
         .font(look.ui(11.5))
@@ -377,7 +389,8 @@ struct ListWindow: View {
 
     /// Printable shortcuts act only here, with no text field or menu holding the key.
     private func letter(_ press: KeyPress) -> KeyPress.Result {
-        guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        // Unshifted letters only, and object actions need a selection, not just focus.
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option, .shift]) else { return .ignored }
         switch press.characters.lowercased() {
         case "n": startCapture()
         case "s": showMenu(.status)
@@ -390,9 +403,19 @@ struct ListWindow: View {
     }
 
     private func showMenu(_ menu: ToolMenu) {
-        if workspace.selection.isEmpty, let focus { workspace.selection = [focus] }
         guard !workspace.selection.isEmpty else { return }
         ui.menu = menu
+    }
+
+    /// When the focused row leaves the list, focus the next row, then the previous one,
+    /// then New issue.
+    private func keepFocus(previous ids: [String]) {
+        guard let focus, !workspace.visibleRows.contains(where: { $0.issue == focus }),
+              let index = ids.firstIndex(of: focus) else { return }
+        let remaining = Set(workspace.visibleRows.map(\.issue))
+        let next = ids[(index + 1)...].first(where: remaining.contains) ?? ids[..<index].last(where: remaining.contains)
+        self.focus = next
+        if next == nil { startCapture() }
     }
 
     private func open(_ issue: String) {
@@ -426,7 +449,7 @@ struct IssueRowView: View {
                 Text(hint).font(look.ui(11)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                     .help(Words.shortDate(due))
             }
-            if row.rank == .urgent || row.rank == .high { PriorityMark(priority: row.rank) }
+            if row.level == .urgent || row.level == .high { PriorityMark(priority: row.level) }
             if working { ProgressView().controlSize(.mini) }
             Avatar(person: person)
         }
@@ -448,7 +471,7 @@ struct IssueRowView: View {
 
     private var label: String {
         var parts = [row.key, row.title, Words.status(row.status)]
-        if row.rank == .urgent || row.rank == .high { parts.append(Words.priority(row.priority)) }
+        if row.level == .urgent || row.level == .high { parts.append(Words.priority(row.priority)) }
         if let person { parts.append("assigned to \(person.name)") }
         if let due = row.due { parts.append("due \(Words.shortDate(due))") }
         if row.needsReview { parts.append("review conflict") }

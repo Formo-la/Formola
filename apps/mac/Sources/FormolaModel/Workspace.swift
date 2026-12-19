@@ -30,6 +30,7 @@ public final class WorkspaceModel {
     public struct Toast: Identifiable, Equatable {
         public enum Action: Equatable {
             case undo([UndoIntent])
+            case restoreComment(issue: String, comment: String, revision: String)
             case open(String)
             case check(String)
         }
@@ -39,7 +40,7 @@ public final class WorkspaceModel {
 
         public var actionTitle: String? {
             switch action {
-            case .undo: "Undo"
+            case .undo, .restoreComment: "Undo"
             case .open: "Open"
             case .check: "Check again"
             case nil: nil
@@ -61,6 +62,13 @@ public final class WorkspaceModel {
     public private(set) var status: WorkspaceStatus?
     public private(set) var toast: Toast?
     public private(set) var pending: [PendingWrite] = []
+    /// Pending writes that Check again found without a receipt. Only these may be resent.
+    public private(set) var absent: Set<String> = []
+    /// The helper stopped. Further work needs Reopen.
+    public private(set) var disconnected = false
+    /// A write was confirmed in this session, so "Saved" is backed by evidence.
+    public private(set) var savedOnce = false
+    public private(set) var trashPartial = false
     public private(set) var working: Set<String> = []
     public private(set) var documents: [IssueDocument] = []
     public private(set) var viewSequence = "0"
@@ -135,10 +143,11 @@ public final class WorkspaceModel {
     /// concurrent edit is skipped.
     public func start() async {
         pending = journal.load()
-        async let people: Page<Person>? = try? engine.call("people.list", ["limit": .integer(100)])
-        async let settings: WorkspaceSettings? = try? engine.call("workspace.settings")
-        self.people = await people?.items ?? []
-        self.settings = await settings
+        // Observe before the first snapshot so no outside change is missed.
+        await engine.observe()
+        let people: Paged<Person>? = try? await pages("people.list", [:])
+        self.people = people?.items ?? []
+        settings = try? await engine.call("workspace.settings")
         await reload()
         await restoreTabs()
         listen()
@@ -170,7 +179,8 @@ public final class WorkspaceModel {
             guard !changes.items.isEmpty || changes.next != nil else { return }
             let touched = Set(changes.items.compactMap { $0["issue"]?.string })
             await reload()
-            for document in documents where touched.contains(document.id) { await document.refresh() }
+            // With more changes than one page, any open document may be behind.
+            for document in documents where changes.next != nil || touched.contains(document.id) { await document.refresh() }
         } catch {
             await reload()
         }
@@ -245,14 +255,36 @@ public final class WorkspaceModel {
         }
     }
 
-    /// Issues whose text matches, open or done, for the command field.
+    /// Issues whose text matches, open or done, for the command field. A short or empty
+    /// page with `next` is not the end, so pages are followed up to a bound.
     public func find(_ text: String) async -> [IssueRow] {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return Array(visibleRows.prefix(8)) }
-        let page: ListPage? = try? await engine.call("issue.list", [
-            "text": .string(String(trimmed.prefix(240))), "groupBy": .string("none"),
-            "sortBy": .string("latestChange"), "showDone": .bool(true), "limit": .integer(20)])
-        return page?.items ?? []
+        var params: [String: Value] = ["text": .string(String(trimmed.prefix(240))), "groupBy": .string("none"),
+                                       "sortBy": .string("latestChange"), "showDone": .bool(true), "limit": .integer(20)]
+        var found: [IssueRow] = []
+        for _ in 0..<20 {
+            guard let page: ListPage = try? await engine.call("issue.list", params) else { break }
+            found += page.items
+            guard found.count < 20, let next = page.next else { break }
+            params["cursor"] = .string(next)
+        }
+        return Array(found.prefix(20))
+    }
+
+    /// Follows `next` up to `limit` pages of 100. Never sums or infers an end early.
+    func pages<Item: Decodable & Sendable>(_ method: String, _ params: [String: Value], limit: Int = 10) async throws -> Paged<Item> {
+        var request = params.merging(["limit": .integer(100)]) { current, _ in current }
+        var items: [Item] = []
+        var sequence: String?
+        for _ in 0..<limit {
+            let page: Page<Item> = try await engine.call(method, request)
+            items += page.items
+            sequence = sequence ?? page.viewSequence
+            guard let next = page.next else { return Paged(items: items, partial: false, viewSequence: sequence) }
+            request["cursor"] = .string(next)
+        }
+        return Paged(items: items, partial: true, viewSequence: sequence)
     }
 
     // MARK: Changing issues
@@ -316,9 +348,12 @@ public final class WorkspaceModel {
                 messages.append(describe(row))
             case .failed(let message):
                 problems.append(message)
+                if disconnected { break }
             case .uncertain:
                 problems.append(Words.lostReply)
             }
+            // After an uncertain or lost connection, stop: the rest would only fail or race.
+            if disconnected { break }
         }
         report(saved: saved, messages: messages, problems: problems, total: targets.count)
         await reload()
@@ -355,24 +390,50 @@ public final class WorkspaceModel {
     /// Journals the exact intent, sends it once and keeps it if the reply is lost.
     func send(_ method: String, _ params: [String: Value], op: String, summary: String,
               issue: String?) async -> Outcome {
+        guard !disconnected else { return .failed(Words.failure(ProcessFailure.unavailable)) }
         let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
                                  summary: summary)
         do { try journal.add(write) } catch { return .failed("Formola couldn't record the change safely. Nothing changed.") }
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
+        return await dispatch(write)
+    }
+
+    /// Sends a journaled write. The journal entry goes only when the outcome is known.
+    private func dispatch(_ write: PendingWrite) async -> Outcome {
         do {
-            let receipt: WriteReceipt = try await engine.call(method, params)
-            journal.remove(op)
+            let receipt: WriteReceipt = try await engine.call(write.method, write.params)
+            journal.remove(write.op)
+            pending = journal.load()
+            savedOnce = true
             return .saved(receipt)
         } catch let failure as Failure where failure.outcome == "unchanged" {
-            journal.remove(op)
-            return .failed(Words.failure(failure))
-        } catch {
+            journal.remove(write.op)
             pending = journal.load()
-            toast = Toast(message: Words.lostReply, action: .check(op))
-            return .uncertain
+            return .failed(Words.failure(failure))
+        } catch ProcessFailure.unknown {
+            return lost(write)
+        } catch let failure as Failure {
+            _ = failure
+            return lost(write)
+        } catch {
+            // Refused before anything was sent: unavailable, incompatible, invalid or untrusted.
+            journal.remove(write.op)
+            pending = journal.load()
+            if case ProcessFailure.unavailable = error { connectionLost() }
+            return .failed(Words.failure(error))
         }
     }
+
+    private func lost(_ write: PendingWrite) -> Outcome {
+        pending = journal.load()
+        connectionLost()
+        toast = Toast(message: Words.lostReply, action: .check(write.op))
+        return .uncertain
+    }
+
+    /// The helper's session ends after a lost reply. Reopen reconnects and checks receipts.
+    func connectionLost() { disconnected = true }
 
     /// Looks up the original operation. Absent means not saved yet; never resend blindly.
     public func check(_ op: String) async {
@@ -381,9 +442,11 @@ public final class WorkspaceModel {
             let _: WriteReceipt = try await engine.call("operation.get", [
                 "op": .string(op), "incarnation": .string(write.incarnation)])
             journal.remove(op)
+            absent.remove(op)
             show("The change was saved: \(write.summary).")
         } catch let failure as Failure where failure.code == "absent" {
-            show("The change wasn't saved yet: \(write.summary). Send it again to retry.")
+            absent.insert(op)
+            show("The change wasn't saved: \(write.summary). You can send it again.")
         } catch {
             show(Words.failure(error))
         }
@@ -391,17 +454,21 @@ public final class WorkspaceModel {
         await reload()
     }
 
-    /// Sends the identical recorded intent after the person reviews it.
+    /// Sends the identical recorded intent, only after Check again found no receipt.
     public func retry(_ op: String) async {
-        guard let write = pending.first(where: { $0.op == op }) else { return }
-        journal.remove(op)
-        _ = await send(write.method, write.params, op: write.op, summary: write.summary, issue: write.params["issue"]?.string)
-        pending = journal.load()
+        guard absent.contains(op), let write = pending.first(where: { $0.op == op }) else { return }
+        absent.remove(op)
+        switch await dispatch(write) {
+        case .saved: show("Saved: \(write.summary).")
+        case .failed(let message): show("Not saved: \(write.summary). \(message)")
+        case .uncertain: break
+        }
         await reload()
     }
 
     public func forget(_ op: String) {
         journal.remove(op)
+        absent.remove(op)
         pending = journal.load()
     }
 
@@ -436,6 +503,7 @@ public final class WorkspaceModel {
     }
 
     public func show(_ message: String) { toast = Toast(message: message, action: nil) }
+    func offer(_ message: String, undo: Toast.Action) { toast = Toast(message: message, action: undo) }
     public func dismissToast() { toast = nil }
 
     /// The engine's Markdown for one issue. Nothing touches the clipboard here.
@@ -513,9 +581,12 @@ public final class WorkspaceModel {
         switch await send("issue.delete", params, op: op, summary: "Delete \(row.key)", issue: row.issue) {
         case .saved:
             selection.remove(row.issue)
-            close(row.issue)
+            documents.removeAll { $0.id == row.issue }
+            if activeDocument == row.issue { activeDocument = documents.last?.id }
+            saveTabs()
             let others = preview.items.filter { $0.kind == "issue" && $0.target != row.issue }.count
-            let message = others > 0 ? "Moved \(row.key) and \(others) sub-issue\(others == 1 ? "" : "s") to Trash"
+            let more = preview.next == nil ? "" : " or more"
+            let message = others > 0 ? "Moved \(row.key) and \(others)\(more) sub-issue\(others == 1 && more.isEmpty ? "" : "s") to Trash"
                 : "Moved \(row.key) to Trash"
             toast = Toast(message: message, action: .undo([UndoIntent(issue: row.issue, original: op, op: newID())]))
         case .failed(let message): show(message)
@@ -525,9 +596,17 @@ public final class WorkspaceModel {
     }
 
     public func trash() async throws -> [IssueRow] {
-        let page: ListPage = try await engine.call("issue.list", ["view": .string("trash"), "groupBy": .string("none"),
-                                                                  "sortBy": .string("latestChange"), "limit": .integer(100)])
-        return page.items
+        var params: [String: Value] = ["view": .string("trash"), "groupBy": .string("none"),
+                                       "sortBy": .string("latestChange"), "limit": .integer(100)]
+        var rows: [IssueRow] = []
+        for _ in 0..<10 {
+            let page: ListPage = try await engine.call("issue.list", params)
+            rows += page.items
+            guard let next = page.next else { trashPartial = false; return rows }
+            params["cursor"] = .string(next)
+        }
+        trashPartial = true
+        return rows
     }
 
     public func restore(_ row: IssueRow) async -> Bool {
@@ -569,10 +648,25 @@ public final class WorkspaceModel {
         return document
     }
 
-    public func close(_ issue: String) {
-        guard let index = documents.firstIndex(where: { $0.id == issue }) else { return }
-        let document = documents.remove(at: index)
-        Task { await document.finish() }
+    /// The shared document for an issue, for a separate window. It also appears as a tab.
+    public func document(_ issue: String) -> IssueDocument {
+        if let existing = documents.first(where: { $0.id == issue }) { return existing }
+        let document = IssueDocument(id: issue, workspace: self)
+        documents.append(document)
+        if activeDocument == nil { activeDocument = issue }
+        saveTabs()
+        Task { await document.load() }
+        return document
+    }
+
+    /// Commits first. A tab whose work can't be secured stays open and says why.
+    public func close(_ issue: String) async {
+        guard let document = documents.first(where: { $0.id == issue }) else { return }
+        guard await document.finish() else {
+            activeDocument = issue
+            return show("\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
+        }
+        documents.removeAll { $0.id == issue }
         if activeDocument == issue { activeDocument = documents.last?.id }
         saveTabs()
     }

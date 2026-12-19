@@ -49,6 +49,11 @@ struct FormolaCommands: Commands {
                 .disabled(target == nil)
             Divider()
             Button("Delete…") {
+                // In text, Command-Delete keeps its editing meaning.
+                if NSApp.keyWindow?.firstResponder is NSText {
+                    NSApp.sendAction(#selector(NSResponder.deleteToBeginningOfLine(_:)), to: nil, from: nil)
+                    return
+                }
                 guard let workspace, case let (row, ui)? = target else { return }
                 Task { await confirmDelete(row, workspace: workspace, ui: ui) }
             }

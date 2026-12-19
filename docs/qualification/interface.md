@@ -36,6 +36,36 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - The repository's Systems workflow passed on the same branch head, including the macOS lane, which runs every Swift test through `tests/native.py`.
 - Pictures from each run were reviewed against the canvas. Fixed after review: menus opened over the toolbar, Delete counted comments as issues, the issue title bar was too tall. Native grouped forms drew light in offscreen pictures, so Settings now uses the canvas sections around native controls.
 
+## Independent review of PR 6
+
+A separate reviewer read the committed branch at `d2bc807` against the handoff contract, the adapter, UX and COPY rules and Bible 5.0.0. Each finding was checked against the code and the engine before fixing.
+
+| Finding | Resolution | Evidence |
+| --- | --- | --- |
+| Blocker: after a stale commit, Keep my text and Use latest both failed and later typing was lost | Draft calls now run in order and take the generation and base from every reply. A stale result re-reads the draft so typing is still checkpointed. Keep my text discards and restarts the draft on the latest revision, as the engine requires | `testStaleDraftKeepMyText`, `testStaleDraftUseLatest` |
+| False "changed while you were editing" from an old generation or base | Same serial chain and adoption | Same journeys |
+| No recovery after a lost reply or stopped helper | Refusals before sending are failures and leave no journal entry. Lost replies keep the entry, stop the batch and mark the workspace disconnected. The footer offers Reopen | `testStoppedHelperAndReopen` |
+| A pending draft could never be resent | Check again reconciles like a reopen. After it confirms no receipt, Send again resubmits the same operation through `retryDraft` | Model code path; no fixture loses a draft reply |
+| Send again was offered before any check | It is enabled only after Check again finds no receipt, keeps the entry until the outcome is known and reports it | `testJournalChecksTheOriginalOperation` |
+| ⌘⌫ and ⌘↵ took text-editing keys | Delete forwards ⌘⌫ to a focused text view. ⌘↵ sends only from the reply field | Interface review |
+| The footer always said "Saved on this Mac" | "On this Mac" until a write is confirmed in this session | Interface review |
+| `next` ignored in search, Trash, people, comments and history | Pages are followed up to a bound and the views say when results are partial | Model code path |
+| Outside changes showed late | `observeRegistry` runs before the first snapshot. Open documents refresh when the change feed has more pages | Model code path |
+| Focus lost when a row left the list | Focus moves to the next row, then the previous one, then New issue | Interface review |
+| Letters acted without a selection, and with Shift | They now need a selection and ignore Shift | Keyboard journey |
+| Closing a tab hid a failed commit | The tab stays open and says why | Model code path |
+| Stale panel showed only the title, tab and token accessibility, delete wording | Both versions shown, tabs are buttons, the assignee token reads the full name, Delete states the 30-day window | Interface review |
+
+A probe also found that a deleted comment has no body, which would have emptied the Discussion. Comments now decode without one. `testOwnCommentEditDeleteAndRestore` covers it.
+
+## Development builds
+
+Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
+
+- `tools/mac-development.sh` builds **Formola Development.app** with `-DFORMOLA_DEVELOPMENT` and the release helper, records the helper's SHA-256 in Info.plist, ad-hoc signs it and zips it. `.github/workflows/development.yml` runs it on pull requests as a check and on `main` to publish a 90-day artifact named `Formola-Development-<version>-macos-arm64`, version `0.1.0-dev.<run>`.
+- The development channel keeps data in `Application Support/Formola Development`, shows "Development build" in the list and its version and commit in Settings, and refuses a helper whose digest differs. CI opens the sample through the packaged helper and checks that a swapped helper is refused.
+- It is not a release: no tag, no GitHub release, no signing identity, no notarization, no Sparkle or update channel. The production channel is unchanged and still needs the W11 team constant, signed helper, custody review, accessibility evidence and release qualification. Production builds cannot compile the development or debug helper paths.
+
 ## Gate R for the Mac
 
 Provisional selection, recorded under [the comparison](../genesis/research/comparison.md). R stays open for distribution.
@@ -80,6 +110,7 @@ Each item below stays visible and unavailable in the interface, with its reason.
 
 ## Remaining
 
-- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet), plan editing with `plan.move`, comment edit and delete, the Properties drawer, the Quick capture shortcut and Open in new window.
+- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet) and the Quick capture shortcut.
+- Added 19 December: plan editing (add a sub-issue, move up and down, remove from the plan) through `issue.create` and `plan.move`, editing, deleting and restoring your own comments, the Properties inspector, Open in New Window. The engine refuses edits to someone else's comment, and the interface offers them only on your own.
 - Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
 - Next safe action: read the latest `Mac interface` workflow run on `interface/mac-shell`, fix compile or test failures, review the uploaded pictures against the canvas.

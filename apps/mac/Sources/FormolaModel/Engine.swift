@@ -63,6 +63,13 @@ public final class Engine: @unchecked Sendable {
         params.merging(["op": .string(op), "incarnation": .string(incarnation)]) { new, _ in new }
     }
 
+    /// Signals on registry and floor-file changes from other processes (macOS only).
+    public func observe() async {
+        #if os(macOS)
+        _ = try? await run { try $0.observeRegistry() }
+        #endif
+    }
+
     public func close() {
         queue.async { self.session.close() }
     }
