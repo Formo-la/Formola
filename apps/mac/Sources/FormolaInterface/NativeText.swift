@@ -59,14 +59,15 @@ struct NativeText: NSViewRepresentable {
         view.setAccessibilityLabel(label)
     }
 
+    /// Measures the text for the offered width without touching the live layout, so the
+    /// view wraps to its frame and grows with its lines.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlaceholderTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? 480
-        guard let container = nsView.textContainer, let manager = nsView.layoutManager else { return nil }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
-        manager.ensureLayout(for: container)
-        let used = manager.usedRect(for: container).height
-        let line = manager.defaultLineHeight(for: font)
-        return CGSize(width: width, height: ceil(max(used, line)))
+        let width = max(proposal.width ?? 480, 40)
+        let sample = nsView.string.isEmpty ? " " : nsView.string + (nsView.string.hasSuffix("\n") ? " " : "")
+        let bounds = NSAttributedString(string: sample, attributes: [.font: font])
+            .boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),
+                          options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return CGSize(width: width, height: ceil(bounds.height) + 2)
     }
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {

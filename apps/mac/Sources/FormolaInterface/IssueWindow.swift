@@ -481,7 +481,7 @@ struct TabBar: View {
             Spacer(minLength: 8)
             HStack(spacing: 6) {
                 Circle().fill(active.saveState == .saved ? Palette.ink3 : Palette.progress).frame(width: 6, height: 6)
-                Text(active.saveState == .saved ? Words.savedHere : active.saveState.words)
+                Text(active.saveState != .saved ? active.saveState.words : workspace.savedOnce ? Words.savedHere : "On this Mac")
             }
             .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
             .padding(.trailing, 14)
