@@ -390,6 +390,62 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
     120_000,
   );
   it.effect(
+    "compaction resumes inside a base interval with more than 128 sparse issues",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const source = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Dense" }))),
+        );
+        const add = (workspace: string, incarnation: string, n: number) => {
+          const payload = createPayload(incarnation);
+          payload.params.issue = `000000ee-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+          return send(page, workspace, payload);
+        };
+        for (const i of [1, 64, 132]) unwrap(yield* add(source.workspace, source.incarnation, i));
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(async (id) => {
+              const archive = await window.client.exportArchive(id);
+              if (!archive.ok) throw Error("archive");
+              return window.client.importArchive(archive.value);
+            }, source.workspace),
+          ),
+        );
+        for (let i = 2; i < 132; i++) if (i !== 64) unwrap(yield* add(workspace, incarnation, i));
+        const totals = {
+          v: 2,
+          id: "dense",
+          method: "issue.count",
+          params: { showDone: true, text: "Synthetic" },
+        };
+        expect(unwrap(yield* send(page, workspace, totals)).result.counts).toMatchObject({
+          total: 132,
+        });
+        const equal = yield* Effect.promise(() =>
+          page.evaluate(async (id) => {
+            const c = window.client;
+            const before = await c.exportArchive(id);
+            const result = await c.compactIssues(id);
+            const after = await c.exportArchive(id);
+            return (
+              result.ok &&
+              before.ok &&
+              after.ok &&
+              (await before.value.text()) === (await after.value.text())
+            );
+          }, workspace),
+        );
+        expect(equal).toBe(true);
+        yield* visit(page, origin);
+        expect(unwrap(yield* send(page, workspace, totals)).result.counts).toMatchObject({
+          total: 132,
+        });
+      }),
+    120_000,
+  );
+  it.effect(
     "staged archive restores exact bytes, rejects a damaged tail, and repairs only reproducible directory images",
     () =>
       Effect.gen(function* () {

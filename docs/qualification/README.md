@@ -1,6 +1,6 @@
 # Systems qualification
 
-**Keep production interface work and release gated.** The [continuation](continuation.md) records the new implementation and measurements. Use the [current dispositions](reassessment.md) with the [integration contract](handoff.md) for synthetic offline clients. The browser, Swift host, private recovery and enrolled replica internals have changed. Remaining risks include cold and tail costs, full maintenance operations, live enrollment and custody, provider grants and installed host evidence. The systems owner retains those gaps.
+**Start with the [current systems decision](closure.md) and the [single client handoff](handoff.md).** The [continuation](continuation.md) and [earlier reassessment](reassessment.md) preserve historical measurements and requirement grades. Current dispositions supersede only the named scopes.
 
 ## Evidence map
 
