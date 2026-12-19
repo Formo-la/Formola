@@ -220,27 +220,32 @@ impl Directory {
 
     pub fn update(&mut self, engine: &Engine, batch: &Batch) -> Result<()> {
         self.memo = Rc::default();
-        for row in batch.rows.iter().filter(|row| row.kind == "issue") {
-            self.dirty[shard(&row.id)] = true;
-            if row.data.is_empty() {
-                self.items.remove(&row.id);
+        let changed = batch
+            .rows
+            .iter()
+            .filter(|row| row.kind == "issue")
+            .map(|r| (&r.id, r.data.is_empty()));
+        for (id, removed) in changed.chain(batch.deferred.iter().map(|id| (id, false))) {
+            self.dirty[shard(id)] = true;
+            if removed {
+                self.items.remove(id);
             } else {
                 let item = match &engine.0 {
-                    View::Complete(s) => s.indexed_issue(&row.id),
-                    View::Browse(s, ..) => s.indexed_issue(&row.id),
+                    View::Complete(s) => s.indexed_issue(id),
+                    View::Browse(s, ..) => s.indexed_issue(id),
                 }
                 .map_err(code)?;
                 let mut updated: Item = item.into();
                 updated.group = match &engine.0 {
-                    View::Complete(s) => s.deletion_group(&row.id),
-                    View::Browse(s, ..) => s.deletion_group(&row.id),
+                    View::Complete(s) => s.deletion_group(id),
+                    View::Browse(s, ..) => s.deletion_group(id),
                 }
                 .map(String::from);
-                if let Some(old) = self.items.remove(&row.id) {
+                if let Some(old) = self.items.remove(id) {
                     updated.comments = old.comments;
                     updated.history = old.history;
                 }
-                self.items.insert(row.id.clone(), updated);
+                self.items.insert(id.clone(), updated);
             }
         }
         let mut base = None;
@@ -800,6 +805,29 @@ mod tests {
         let mut builder = Directory::new();
         builder.update(&full, &rows).unwrap();
         let chunks = builder.changes().unwrap();
+        // Streaming the large bodies must leave each physical record and
+        // every generation-bound index shard byte-for-byte unchanged.
+        let mut deferred = full.write_batch(true).unwrap();
+        assert!(!deferred.deferred.is_empty());
+        assert!(!deferred.rows.iter().any(|r| r.kind == "issue"));
+        let mut streamed = Directory::new();
+        streamed.update(&full, &deferred).unwrap();
+        let pages = streamed.changes().unwrap();
+        assert_eq!(pages.rows.len(), chunks.rows.len());
+        for (a, b) in pages.rows.iter().zip(&chunks.rows) {
+            assert_eq!((&a.id, &a.data), (&b.id, &b.data));
+        }
+        let mut physical = BTreeMap::new();
+        while let Some(Row(r)) = full.next_record(&mut deferred).unwrap() {
+            assert!(physical.insert((r.kind, r.id), r.data).is_none());
+        }
+        assert_eq!(physical.len(), rows.rows.len());
+        for row in &rows.rows {
+            assert_eq!(
+                physical.get(&(row.kind.clone(), row.id.clone())),
+                Some(&row.data)
+            );
+        }
         let mut directory = Directory::new();
         for row in &chunks.rows {
             directory.load(&row.data).unwrap();

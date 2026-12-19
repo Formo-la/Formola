@@ -83,6 +83,7 @@ pub fn verified(workspace: &str, kind: &str, id: &str, data: &[u8], digest: &[u8
 #[wasm_bindgen]
 #[derive(Default)]
 pub struct Batch {
+    deferred: Vec<String>,
     rows: Vec<StorageRow>,
     bytes: usize,
     packed: bool,
@@ -453,6 +454,28 @@ impl Engine {
     }
 
     pub fn batch(&self, initial: bool) -> Result<Batch> {
+        self.collect(initial, false)
+    }
+
+    /// Never materialize every encoded issue alongside the decoded state.
+    /// The transaction owns this immutable view until the final IDB callback.
+    pub fn write_batch(&self, initial: bool) -> Result<Batch> {
+        self.collect(initial, true)
+    }
+    pub fn next_record(&self, batch: &mut Batch) -> Result<Option<Row>> {
+        if let Some(id) = batch.deferred.pop() {
+            let row = self.complete()?.snapshot_issue(&id).map_err(code)?;
+            batch.bytes = batch
+                .bytes
+                .checked_add(row.data.len())
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or("limit")?;
+            return Ok(Some(Row(row)));
+        }
+        Ok(batch.pop())
+    }
+    fn collect(&self, initial: bool, defer: bool) -> Result<Batch> {
+        let mut deferred = Vec::new();
         let mut rows = if let View::Browse(_, _, Some(plan)) = &self.0 {
             if initial {
                 return Err("read_only".into());
@@ -460,12 +483,15 @@ impl Engine {
             plan.delta.take().ok_or("read_only")?
         } else if initial {
             let mut packed = Snapshot::default();
-            self.complete()?
-                .visit_rows(|row| {
-                    packed.push(row);
-                    Ok(())
-                })
-                .map_err(code)?;
+            let collect = |row| {
+                packed.push(row);
+                Ok(())
+            };
+            if defer {
+                deferred = self.complete()?.snapshot_keys(collect).map_err(code)?;
+            } else {
+                self.complete()?.visit_rows(collect).map_err(code)?;
+            }
             packed.rows
         } else {
             self.complete()?.delta().map_err(code)?
@@ -480,10 +506,11 @@ impl Engine {
             }
             bytes = bytes.checked_add(row.data.len()).ok_or("limit")?;
         }
-        if rows.len() > MAX_ROWS || bytes > MAX_BYTES {
+        if rows.len() + deferred.len() > MAX_ROWS || bytes > MAX_BYTES {
             return Err("limit".into());
         }
         Ok(Batch {
+            deferred,
             rows,
             bytes,
             packed: true,

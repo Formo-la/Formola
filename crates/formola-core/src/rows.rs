@@ -132,6 +132,29 @@ impl State {
     /// encoded copy. Rows carry private identity and are not an export. Write
     /// into a new generation and discard the entire staging area on failure.
     pub fn visit_rows(&self, mut sink: impl FnMut(StorageRow) -> Result<()>) -> Result<()> {
+        self.visit_partition(&mut sink, None)
+    }
+
+    /// Separate the large issue bodies from the other snapshot rows. Use
+    /// snapshot_issue on this same immutable state for every returned key.
+    pub fn snapshot_keys(
+        &self,
+        mut sink: impl FnMut(StorageRow) -> Result<()>,
+    ) -> Result<Vec<String>> {
+        let mut keys = Vec::with_capacity(self.issues.len());
+        self.visit_partition(&mut sink, Some(&mut keys))?;
+        Ok(keys)
+    }
+
+    pub fn snapshot_issue(&self, key: &str) -> Result<StorageRow> {
+        StorageRow::encoded("issue", key, Some(self.issues.get(key).ok_or(ABSENT)?))
+    }
+
+    fn visit_partition(
+        &self,
+        sink: &mut dyn FnMut(StorageRow) -> Result<()>,
+        keys: Option<&mut Vec<String>>,
+    ) -> Result<()> {
         sink(self.metadata()?)?;
         macro_rules! add {
             ($kind:literal,$table:ident) => {
@@ -141,7 +164,11 @@ impl State {
             };
         }
         add!("person", people);
-        add!("issue", issues);
+        if let Some(keys) = keys {
+            keys.extend(self.issues.keys().cloned());
+        } else {
+            add!("issue", issues);
+        }
         add!("comment", comments);
         add!("retired", retired);
         add!("receipt", receipts);

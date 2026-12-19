@@ -328,7 +328,7 @@ function applyDelta<A>(
   d: Driver<A>,
   initial: Header | undefined,
   meta: Workspace,
-  batch: Batch,
+  nextRecord: () => ReturnType<Engine["next_record"]>,
   token: string,
   seal: string,
 ) {
@@ -343,7 +343,7 @@ function applyDelta<A>(
   });
   const page = () => {
     for (let i = 0; i < 128; i++) {
-      const record = batch.pop();
+      const record = nextRecord();
       if (!record) break;
       const kind = record.kind();
       const id = record.key();
@@ -496,7 +496,7 @@ export function execute<A>(job: Job<A>) {
         if (!generation) throw failure("internal");
         token = generation;
         const snapshot = !prior?.seal;
-        const rows = wasm(() => handle.batch(snapshot));
+        const rows = wasm(() => handle.write_batch(snapshot));
         batch = rows;
         const index = directory ?? new Directory();
         directory = index;
@@ -517,7 +517,7 @@ export function execute<A>(job: Job<A>) {
           d,
           prior,
           { ...meta, head, name: handle.name(), sample: handle.is_sample() },
-          rows,
+          () => wasm(() => handle.next_record(rows)),
           generation,
           seal,
         );
