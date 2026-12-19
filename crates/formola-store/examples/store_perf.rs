@@ -100,7 +100,7 @@ fn main() -> Result<()> {
                 times.push(start.elapsed().as_micros())
             }
         }
-        if i % 100 == 0 {
+        if i.is_multiple_of(100) {
             max_wal = max_wal.max(size(&path, "-wal"));
         }
     }
