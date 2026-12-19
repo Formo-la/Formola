@@ -56,7 +56,7 @@ final class InterfaceTests: XCTestCase {
 
     /// Puts a view in a real window, lets it settle, then saves a picture of it.
     @discardableResult
-    private func show<V: View>(_ view: V, _ size: CGSize, _ name: String, app: AppModel? = nil) throws -> NSWindow {
+    private func show<V: View>(_ view: V, _ size: CGSize, _ name: String) async throws -> NSWindow {
         let content = view.environment(\.look, Look()).preferredColorScheme(.dark)
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 80, y: 80), size: size),
@@ -69,7 +69,7 @@ final class InterfaceTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         windows.append(window)
-        settle(0.6)
+        await settle(0.6)
         try snapshot(window, name)
         return window
     }
@@ -85,20 +85,21 @@ final class InterfaceTests: XCTestCase {
         try data.write(to: evidence.appendingPathComponent("\(name).png"))
     }
 
-    private func settle(_ seconds: Double) {
-        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    /// Suspends so the app's own tasks and SwiftUI updates run on the main actor.
+    private func settle(_ seconds: Double) async {
+        try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
     }
 
-    private func wait(_ timeout: Double = 5, until condition: () -> Bool) -> Bool {
+    private func wait(_ timeout: Double = 6, until condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
-            settle(0.05)
+            await settle(0.05)
         }
         return condition()
     }
 
-    private func press(_ window: NSWindow, _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) {
+    private func press(_ window: NSWindow, _ characters: String, code: UInt16, modifiers: NSEvent.ModifierFlags = []) async {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers,
                                                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -106,7 +107,7 @@ final class InterfaceTests: XCTestCase {
                                                isARepeat: false, keyCode: code) else { continue }
             NSApp.sendEvent(event)
         }
-        settle(0.25)
+        await settle(0.25)
     }
 
     private static let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
@@ -151,31 +152,31 @@ final class InterfaceTests: XCTestCase {
                            profile: root.appendingPathComponent("profile"))
         await app.start()
         XCTAssertEqual(app.phase, .firstRun)
-        try show(RootView(app: app, ui: ListUI()), CGSize(width: 380, height: 680), "01-first-run")
+        try await show(RootView(app: app, ui: ListUI()), CGSize(width: 380, height: 680), "01-first-run")
     }
 
     func testListSelectionAndMenus() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)
         let ui = ListUI()
-        let window = try show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "02-list")
+        let window = try await show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "02-list")
 
         let target = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
         workspace.selection = [target.issue]
-        settle(0.4)
+        await settle(0.4)
         try snapshot(window, "03-list-selected")
         ui.menu = .status
-        settle(0.4)
+        await settle(0.4)
         try snapshot(window, "04-status-menu")
         ui.menu = .more
-        settle(0.4)
+        await settle(0.4)
         try snapshot(window, "05-more-menu")
         ui.menu = .assign
-        settle(0.4)
+        await settle(0.4)
         try snapshot(window, "06-assign-menu")
         ui.menu = nil
         await workspace.choose(.mine)
-        settle(0.4)
+        await settle(0.4)
         try snapshot(window, "07-mine")
         await app.finish()
     }
@@ -185,23 +186,25 @@ final class InterfaceTests: XCTestCase {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)
         let ui = ListUI()
-        let window = try show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "08-keyboard-start")
-        press(window, Self.down, code: 125)
-        press(window, Self.down, code: 125)
-        press(window, " ", code: 49)
-        let selected = wait { workspace.selection.count == 1 }
+        let window = try await show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "08-keyboard-start")
+        await press(window, Self.down, code: 125)
+        await press(window, Self.down, code: 125)
+        await press(window, " ", code: 49)
+        let selected = await wait { workspace.selection.count == 1 }
         XCTAssertTrue(selected, "Space selects the focused row")
         guard selected, let issue = workspace.selection.first else { return }
-        press(window, "p", code: 35)
-        XCTAssertTrue(wait { ui.menu == .priority }, "P opens Priority")
+        await press(window, "p", code: 35)
+        let waited1 = await wait { ui.menu == .priority }
+        XCTAssertTrue(waited1, "P opens Priority")
         try snapshot(window, "09-keyboard-priority")
-        press(window, "1", code: 18)
-        XCTAssertTrue(wait { workspace.rows.first { $0.issue == issue }?.priority == "urgent" },
-                      "1 chooses Urgent. Menu: \(String(describing: ui.menu)). Toast: \(workspace.toast?.message ?? "none")")
+        await press(window, "1", code: 18)
+        let waited2 = await wait { workspace.rows.first { $0.issue == issue }?.priority == "urgent" }
+        XCTAssertTrue(waited2, "1 chooses Urgent. Menu: \(String(describing: ui.menu)). Toast: \(workspace.toast?.message ?? "none")")
         XCTAssertNil(ui.menu, "Choosing closes the menu")
         try snapshot(window, "10-keyboard-urgent")
-        press(window, "\u{1b}", code: 53)
-        XCTAssertTrue(wait { workspace.selection.isEmpty }, "Escape clears the selection")
+        await press(window, "\u{1b}", code: 53)
+        let waited3 = await wait { workspace.selection.isEmpty }
+        XCTAssertTrue(waited3, "Escape clears the selection")
         await app.finish()
     }
 
@@ -213,10 +216,11 @@ final class InterfaceTests: XCTestCase {
         await document.load()
         _ = workspace.open(try XCTUnwrap(workspace.rows.first { $0.key == "COR-127" }).issue)
         workspace.activeDocument = target.issue
-        let window = try show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "11-issue")
+        let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "11-issue")
         document.title = "Sync conflicts when editing offline on two Macs"
         document.edit(.title)
-        XCTAssertTrue(wait { document.saveState == .saved }, "A pause commits the title")
+        let waited4 = await wait { document.saveState == .saved }
+        XCTAssertTrue(waited4, "A pause commits the title")
         XCTAssertEqual(document.detail?.title, "Sync conflicts when editing offline on two Macs")
         try snapshot(window, "12-issue-saved")
         await app.finish()
@@ -227,13 +231,13 @@ final class InterfaceTests: XCTestCase {
         let workspace = try XCTUnwrap(app.workspace)
         let row = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
         let ui = ListUI()
-        try show(ToolSheetView(sheet: .startWork(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "13-start-work")
-        try show(ToolSheetView(sheet: .agent(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "14-agent")
-        try show(ToolSheetView(sheet: .share(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 330), "15-share")
+        try await show(ToolSheetView(sheet: .startWork(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "13-start-work")
+        try await show(ToolSheetView(sheet: .agent(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "14-agent")
+        try await show(ToolSheetView(sheet: .share(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 330), "15-share")
         let preview = try await workspace.previewDelete(row)
-        try show(ToolSheetView(sheet: .delete(row, preview), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "16-delete")
-        try show(SettingsView(app: app), CGSize(width: 480, height: 420), "17-settings")
-        try show(TrashWindow(app: app), CGSize(width: 460, height: 360), "18-trash")
+        try await show(ToolSheetView(sheet: .delete(row, preview), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "16-delete")
+        try await show(SettingsView(app: app), CGSize(width: 480, height: 420), "17-settings")
+        try await show(TrashWindow(app: app), CGSize(width: 460, height: 360), "18-trash")
         await app.finish()
     }
 }

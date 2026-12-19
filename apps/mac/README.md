@@ -1,6 +1,10 @@
 # Connect a native workspace
 
-`FormolaProcess` is a Swift package with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+
+## Run the interface
+
+The `Formola` app target is a SwiftUI and AppKit shell over this package. [The interface record](../../docs/qualification/interface.md) lists what it does, what stays unavailable and why. On a Mac with Xcode 16, run `cargo build --locked -p formola-cli` and `python3 tools/fonts.py`, then `FORMOLA_DEVELOPMENT_HELPER=$PWD/target/debug/formola FORMOLA_DEVELOPMENT_HOME=$HOME/.formola-development swift run --package-path apps/mac Formola`. Both variables exist only in debug builds. A release build requires the signed helper inside its bundle and opens no workspace until distribution supplies the team constant. `FormolaModel` holds the interface state and builds on Linux too. Run its journeys and, on macOS, the interface tests against a real helper with `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'`. Pictures of the real views go to `.local/evidence/mac-ui`.
 
 ## Open a local session
 
