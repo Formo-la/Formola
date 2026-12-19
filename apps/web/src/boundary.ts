@@ -10,8 +10,9 @@ import * as Schema from "effect/Schema";
 
 export const frameLimit = 256 * 1024;
 
-export const workspaceLimit = 64 * 1024 * 1024;
-export const maxRows = 100_000;
+export const transferLimit = 64 * 1024 * 1024;
+export const workspaceLimit = 1024 * 1024 * 1024;
+export const maxRows = 2_000_000;
 const maxDepth = 16;
 const id = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{1,64}$/));
 export const uuid = Schema.String.check(

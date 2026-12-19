@@ -19,7 +19,7 @@ import {
   setup,
   strict,
   uuid,
-  workspaceLimit,
+  transferLimit,
 } from "./boundary";
 import { execute, list, Projection, type Workspace, waitForChange } from "./database";
 import { commit, type DraftTrigger, type DraftView, draft } from "./drafts";
@@ -153,7 +153,7 @@ const foreign = <A>(run: () => A) =>
 function transfer(source: Uint8Array): Effect.Effect<Uint8Array, HostError> {
   if (!(source instanceof Uint8Array) || !(source.buffer instanceof ArrayBuffer) || !source.length)
     return Effect.fail(failure("invalid"));
-  if (source.length > workspaceLimit) return Effect.fail(failure("limit"));
+  if (source.length > transferLimit) return Effect.fail(failure("limit"));
   return Effect.succeed(source);
 }
 

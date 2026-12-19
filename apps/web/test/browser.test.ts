@@ -329,6 +329,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const rows = request(from.objectStore("records").getAll());
               const h = await request(from.objectStore("workspaces").get(workspace));
               delete h.seal;
+              delete h.addressed;
               db.close();
               await request(indexedDB.deleteDatabase("formola-local"));
               const legacy = indexedDB.open("formola-local", 2);
@@ -762,7 +763,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             ({ workspace, op }) =>
               new Promise<boolean>((resolve) => {
-                const open = indexedDB.open("formola-local", 3);
+                const open = indexedDB.open("formola-local", 4);
                 open.onerror = () => resolve(false);
                 open.onsuccess = () => {
                   const db = open.result;
@@ -872,7 +873,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           second.evaluate(
             () =>
               new Promise<boolean>((resolve) => {
-                const upgrade = indexedDB.open("formola-local", 4);
+                const upgrade = indexedDB.open("formola-local", 5);
                 upgrade.onblocked = upgrade.onerror = () => resolve(false);
                 upgrade.onsuccess = () => {
                   upgrade.result.close();
@@ -1070,6 +1071,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               const old = await request(legacy);
               const write = old.transaction(["records", "workspaces"], "readwrite");
               delete header.seal;
+              delete header.addressed;
               write.objectStore("workspaces").add({ ...header, format: 1 });
               for (const { workspace, kind, id, data } of rows)
                 write.objectStore("records").add({ workspace, kind, id, data });
@@ -1155,7 +1157,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           page.evaluate(
             async ({ workspace, packet }) => {
               const db = await new Promise<IDBDatabase>((resolve, reject) => {
-                const request = indexedDB.open("formola-local", 3);
+                const request = indexedDB.open("formola-local", 4);
                 request.onerror = () => reject(new Error("open"));
                 request.onsuccess = () => resolve(request.result);
               });

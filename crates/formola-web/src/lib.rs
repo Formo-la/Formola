@@ -19,7 +19,10 @@ use wasm_bindgen::prelude::*;
 
 mod directory;
 pub use directory::Directory;
-const MAX_ROWS: usize = 100_000;
+// Transfer batches, physical records and logical history have independent
+// bounds. Even a one-byte entry cannot exceed the archive byte ceiling.
+const MAX_ROWS: usize = 2_000_000;
+const MAX_HISTORY: usize = formola_core::rows::MAX_ARCHIVE;
 const HISTORY_PAGE: usize = 64;
 const MAX_BYTES: usize = 64 << 20;
 type Result<T> = std::result::Result<T, String>;
@@ -76,6 +79,13 @@ fn checksum(workspace: &str, kind: &str, id: &str, data: &[u8]) -> [u8; 32] {
 #[wasm_bindgen]
 pub fn verified(workspace: &str, kind: &str, id: &str, data: &[u8], digest: &[u8]) -> bool {
     checksum(workspace, kind, id, data) == digest
+}
+
+/// Bind a cache preimage to its previously checked content address even
+/// after the in-memory projection has moved on to the new generation.
+#[wasm_bindgen]
+pub fn checked_page(data: &[u8], address: &[u8]) -> bool {
+    Sha256::digest(data).as_slice() == address
 }
 
 /// Opaque durable records, loaded only from the selected origin store.
@@ -216,7 +226,7 @@ fn history_end(id: &str) -> Result<usize> {
         return Err("storage".into());
     }
     let index = id.parse::<usize>().map_err(|_| "storage")?;
-    if index >= MAX_ROWS {
+    if index >= MAX_HISTORY {
         return Err("limit".into());
     }
     Ok(index + 1)
@@ -701,7 +711,7 @@ mod tests {
             assert_eq!(row.data, item(i).data);
         }
         assert!(unpack_history(vec![item(1)]).is_err());
-        assert!(unpack_history(vec![item(MAX_ROWS)]).is_err());
+        assert!(unpack_history(vec![item(MAX_HISTORY)]).is_err());
         let mut missing = pack_history((0..130).map(item).collect());
         missing.remove(1);
         assert!(unpack_history(missing).is_err());

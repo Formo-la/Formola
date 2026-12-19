@@ -254,6 +254,21 @@ impl Directory {
         Ok(checksum(workspace, generation, head, self.digests.as_flattened()).to_vec())
     }
 
+    /// Only sealed pages have a content address. The entire ordered address
+    /// table is bound to the workspace, generation and head by root().
+    pub fn addresses(&self) -> Result<Vec<u8>> {
+        if self.dirty.contains(&true) {
+            return Err("storage".into());
+        }
+        Ok(self.digests.as_flattened().to_vec())
+    }
+
+    /// A verified legacy directory has no separate address table yet.
+    /// Publish all pages once within the first committing edit.
+    pub fn rewrite(&mut self) {
+        self.dirty.fill(true);
+    }
+
     /// Check durable page bytes on a warm write without reparsing the index.
     pub fn verify_page(&self, page: usize, bytes: &[u8]) -> Result<()> {
         if page >= SHARDS

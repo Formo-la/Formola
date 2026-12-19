@@ -3,6 +3,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import {
   Batch,
+  checked_page,
   Directory,
   type Engine,
   history_length,
@@ -10,17 +11,21 @@ import {
   verified,
 } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
-import { failure, HostError, maxRows, Platform, uuid, workspaceLimit } from "./boundary";
+import { failure, HostError, maxRows, Platform, transferLimit, uuid, workspaceLimit } from "./boundary";
 
 const databaseName = "formola-local";
-const version = 2;
-const databaseVersion = 3;
-const indexStore = "directory";
-function hex(bytes: Uint8Array) {
+export const version = 2;
+const databaseVersion = 4;
+export const images = "pages";
+const shards = 64;
+const shard = (n: number) => String(n).padStart(2, "0");
+export const address = (digests: Uint8Array, n: number) => digests.slice(32 * n, 32 * (n + 1));
+export const indexStore = "directory";
+export function hex(bytes: Uint8Array) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
-const registry = "workspaces";
-const records = "records";
+export const registry = "workspaces";
+export const records = "records";
 
 const headerShape = Schema.Struct({
   workspace: uuid,
@@ -32,15 +37,20 @@ const headerShape = Schema.Struct({
   generation: uuid,
   format: Schema.Literals([1, version]),
   bytes: Schema.Int,
+  addressed: Schema.optionalKey(Schema.Literal(true)),
   count: Schema.Int,
   seal: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
 });
-type Header = typeof headerShape.Type;
-export type Workspace = Omit<Header, "generation" | "format" | "bytes" | "count" | "seal">;
+export type Header = typeof headerShape.Type;
+export type Workspace = Omit<
+  Header,
+  "generation" | "format" | "bytes" | "count" | "seal" | "addressed"
+>;
 
-function header(value: unknown): Header {
+export function header(value: unknown): Header {
   if (
     !Schema.is(headerShape)(value) ||
+    (value.addressed && !value.seal) ||
     (value.format === 1 && value.seal !== undefined) ||
     value.count < 1 ||
     value.count > maxRows ||
@@ -51,7 +61,7 @@ function header(value: unknown): Header {
   return value;
 }
 
-function info({ workspace, name, incarnation, prefix, head, sample }: Workspace): Workspace {
+export function info({ workspace, name, incarnation, prefix, head, sample }: Workspace): Workspace {
   return { workspace, name, incarnation, prefix, head, sample };
 }
 
@@ -105,6 +115,9 @@ export function open(factory: IDBFactory | undefined, cache: Projection) {
       }
       // The key paths are unchanged. Refuse v1 writers after this point,
       // but convert each legacy workspace only during its next real edit.
+      request.result.createObjectStore(images);
+      request.result.createObjectStore("imports");
+      if (event.oldVersion >= 3) return;
       request.result.createObjectStore(indexStore);
       request.result.createObjectStore("drafts");
       request.result.createObjectStore("preferences");
@@ -133,7 +146,7 @@ export function open(factory: IDBFactory | undefined, cache: Projection) {
 // No promise, logger or unrelated effect may cross this callback turn.
 // The result is delivered only on transaction completion. Discard projection
 // changes on abort, even when individual requests have already succeeded.
-type Driver<A> = {
+export type Driver<A> = {
   tx: IDBTransaction;
   queue: (result: A) => void;
   guard: <E>(fn: (arg: E) => void) => (arg: E) => void;
@@ -144,7 +157,7 @@ export function transaction<A>(
   until: number,
   write: boolean,
   start: (driver: Driver<A>) => void,
-  stores = [registry, records, indexStore, "drafts"],
+  stores = [registry, records, indexStore, images, "drafts"],
 ) {
   return Effect.callback<A, HostError>((resume, signal) => {
     let tx: IDBTransaction;
@@ -252,7 +265,7 @@ export function list(cache: Projection, until: number, cursor?: string) {
   );
 }
 
-function row(value: unknown, workspace: string, format: Header["format"]) {
+export function row(value: unknown, workspace: string, format: Header["format"]) {
   if (
     typeof value !== "object" ||
     value === null ||
@@ -267,7 +280,7 @@ function row(value: unknown, workspace: string, format: Header["format"]) {
     !("data" in value) ||
     !(value.data instanceof Uint8Array) ||
     !value.data.length ||
-    value.data.byteLength > workspaceLimit
+    value.data.byteLength > transferLimit
   )
     throw failure("storage");
   const digest = "digest" in value ? value.digest : undefined;
@@ -380,10 +393,19 @@ function applyDelta<A>(
     if (bytes > workspaceLimit || count > maxRows) throw failure("limit");
     d.tx
       .objectStore(registry)
-      .put({ ...meta, generation: token, format: version, bytes, count, seal });
+      .put({ ...meta, generation: token, format: version, bytes, count, seal, addressed: true });
   };
   page();
 }
+
+export const wasm = <T>(run: () => T): T => {
+      try {
+        return run();
+      } catch (error) {
+        if (typeof error === "string" && faultCodes.has(error)) throw failure(error);
+        throw error;
+      }
+    };
 
 export type Job<A> = {
   workspace: string;
@@ -418,17 +440,11 @@ export function execute<A>(job: Job<A>) {
         notify();
       }
     });
-    const wasm = <T>(run: () => T): T => {
-      try {
-        return run();
-      } catch (error) {
-        if (typeof error === "string" && faultCodes.has(error)) throw failure(error);
-        throw error;
-      }
-    };
     const store = d.tx.objectStore(records);
     const range = IDBKeyRange.bound([workspace], [workspace, []]);
     const pages = d.tx.objectStore(indexStore);
+    const blobs = d.tx.objectStore(images);
+    let previous: Uint8Array | undefined;
     const ready = (handle: Engine, prior?: Header) => {
       engine = handle;
       const incarnation = create?.incarnation ?? prior?.incarnation;
@@ -487,6 +503,7 @@ export function execute<A>(job: Job<A>) {
           storeDrafts.delete(range);
           store.delete(range);
           pages.delete(range);
+          blobs.delete(range);
           d.tx.objectStore(registry).delete(workspace);
           token = job.token;
           d.queue(result);
@@ -502,13 +519,38 @@ export function execute<A>(job: Job<A>) {
         batch = rows;
         const index = directory ?? new Directory();
         directory = index;
-        if (snapshot) pages.delete(range);
+        if (!prior?.addressed) {
+          pages.delete(range);
+          blobs.delete(range);
+          index.rewrite();
+        }
         wasm(() => index.update(handle, rows));
         const dirty = wasm(() => index.changes());
         try {
+          const next = wasm(() => index.addresses());
           for (let page = dirty.pop(); page; page = dirty.pop()) {
             const key = page.key();
-            pages.put(page.take(), [workspace, key]);
+            const slot = Number(key);
+            const bytes = page.take();
+            if (prior?.addressed) {
+              if (!previous) throw failure("storage");
+              const old = address(previous, slot);
+              const location = [workspace, key, hex(old)];
+              const read = blobs.get(location);
+              read.onsuccess = d.guard(() => {
+                const value: unknown = read.result;
+                if (
+                  !(value instanceof Uint8Array) ||
+                  value.byteLength > transferLimit ||
+                  !checked_page(value, old)
+                )
+                  throw failure("storage");
+              });
+              blobs.delete(location);
+            }
+            const digest = address(next, slot);
+            blobs.add(bytes, [workspace, key, hex(digest)]);
+            pages.put(digest, [workspace, key]);
           }
         } finally {
           dirty.free();
@@ -550,48 +592,76 @@ export function execute<A>(job: Job<A>) {
         const hit = cache.take(h.generation);
         const index = hit ?? new Directory();
         directory = index;
+        // A compact, ordered manifest is the durable index. Its root is bound
+        // to this generation. Cache images only supply bytes at a checked
+        // address. Never decode unknown bytes before verification or reuse
+        // a prior generation on an abort.
+        const manifest = () => {
+          if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
+            throw failure("storage");
+          previous = wasm(() => index.addresses());
+        };
         if (!hit || job.token) {
-          const shard = (n: number) => String(n).padStart(2, "0");
-          const ids = pages.getAllKeys(range, 65);
-          ids.onsuccess = d.guard(() => {
+          const keys = pages.getAllKeys(range, shards + 1);
+          const payloads = h.addressed ? blobs.getAllKeys(range, shards + 1) : undefined;
+          const rows = h.addressed ? pages.getAll(range, shards + 1) : undefined;
+          const validate = () => {
+            manifest();
+            const table = previous;
+            if (!table || keys.result.length !== shards) throw failure("storage");
             if (
-              ids.result.length !== 64 ||
-              ids.result.some(
-                (key, i) =>
-                  !Array.isArray(key) ||
-                  key.length !== 2 ||
-                  key[0] !== workspace ||
-                  key[1] !== shard(i),
-              )
+              h.addressed &&
+              (rows?.result.length !== shards || payloads?.result.length !== shards)
             )
               throw failure("storage");
-          });
-          // Validate the stored bytes even when a cached directory supplies
-          // the expected hashes. Enqueue bounded reads before the row reads.
-          // IndexedDB dispatches successes in request order in this transaction.
-          const group = 8;
-          for (let start = 0; start < 64; start += group) {
-            const part = IDBKeyRange.bound(
-              [workspace, shard(start)],
-              [workspace, shard(start + group - 1)],
-            );
-            const chunks = pages.getAll(part, group + 1);
-            chunks.onsuccess = d.guard(() => {
-              if (chunks.result.length !== group) throw failure("storage");
-              for (const [i, data] of chunks.result.entries()) {
-                if (!(data instanceof Uint8Array) || data.length > workspaceLimit)
-                  throw failure("storage");
-                wasm(() => (hit ? index.verify_page(start + i, data) : index.load(data)));
-              }
+            for (const [i, key] of keys.result.entries()) {
               if (
-                start + group === 64 &&
-                wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal
+                !Array.isArray(key) ||
+                key.length !== 2 ||
+                key[0] !== workspace ||
+                key[1] !== shard(i)
               )
                 throw failure("storage");
-            });
+              if (!rows || !payloads) continue;
+              const stored: unknown = rows.result[i];
+              const position = payloads.result[i];
+              if (
+                !(stored instanceof Uint8Array) ||
+                stored.length !== 32 ||
+                !Array.isArray(position) ||
+                position.length !== 3 ||
+                position[0] !== workspace ||
+                position[1] !== key[1] ||
+                position[2] !== hex(stored) ||
+                position[2] !== hex(address(table, i))
+              )
+                throw failure("storage");
+            }
+          };
+          if (hit && rows) {
+            rows.onsuccess = d.guard(validate);
+          } else {
+            // Read the legacy flat directory until a successful edit converts
+            // it atomically. Cold readers authenticate every page in order.
+            const group = 8;
+            for (let start = 0; start < shards; start += group) {
+              const part = IDBKeyRange.bound(
+                [workspace, shard(start)],
+                [workspace, shard(start + group - 1), []],
+              );
+              const chunks = (h.addressed ? blobs : pages).getAll(part, group + 1);
+              chunks.onsuccess = d.guard(() => {
+                if (chunks.result.length !== group) throw failure("storage");
+                for (const [i, data] of chunks.result.entries()) {
+                  if (!(data instanceof Uint8Array) || data.length > transferLimit)
+                    throw failure("storage");
+                  wasm(() => (hit ? index.verify_page(start + i, data) : index.load(data)));
+                }
+                if (start + group === shards) validate();
+              });
+            }
           }
-        } else if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
-          throw failure("storage");
+        } else manifest();
       }
       const history =
         indexed || browse
@@ -608,6 +678,7 @@ export function execute<A>(job: Job<A>) {
         return wasm(() => history_length(workspace, tail.id, tail.data, digest));
       };
       const load = (partial: boolean, plan: boolean) => {
+        if(!partial && h.bytes>transferLimit) throw failure("limit");
         const from = partial ? [workspace, plan ? "local" : "issue"] : [workspace];
         const to = partial ? [workspace, "person", []] : [workspace, []];
         const loading = new Batch();
