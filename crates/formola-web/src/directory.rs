@@ -95,8 +95,10 @@ impl Directory {
         Ok(encoded)
     }
     fn encode(keys: &BTreeSet<(&str, &str)>) -> Result<Option<String>> {
-        if keys.len() > 1024 {
-            return Ok(None);
+        // The host transports in groups of 64. A long discussion or
+        // subtree must not force unrelated history into a full hydration.
+        if keys.len() > MAX_ROWS {
+            return Err("limit".into());
         }
         let encoded = serde_json::to_string(keys).map_err(|_| "storage")?;
 
@@ -516,8 +518,14 @@ impl Directory {
         self.stage(plan, encoded)
     }
 
-    pub fn required(&self, id: &str) -> bool {
-        self.items.contains_key(id)
+    pub fn required(&self, kind: &str, id: &str) -> bool {
+        match kind {
+            "issue" => self.items.contains_key(id),
+            "comment" => self.index.comment(id).is_some(),
+            // Explicit history IDs always come from checked page offsets.
+            "history" => true,
+            _ => false,
+        }
     }
 
     pub fn history_start(&self) -> Option<usize> {
@@ -916,6 +924,7 @@ mod tests {
                     .len(),
             )
         };
+        index::ORDERED.set(0);
         for params in [
             json!({}),
             json!({"assignee":null,"cycle":null}),
@@ -925,12 +934,21 @@ mod tests {
         ] {
             assert_eq!(measure(&mut d, "issue.count", params), (0, 0));
         }
+        assert_eq!(index::ORDERED.get(), 0);
         for params in [
             json!({}),
             json!({"groupBy":"none","sortBy":"key"}),
             json!({"priority":"urgent"}),
         ] {
+            index::ORDERED.set(0);
+            measure(&mut d, "issue.list", params.clone());
+            assert!((1..n).contains(&index::ORDERED.get()));
+            if params.get("groupBy").is_none() {
+                assert!(index::ORDERED.get() < n / 2);
+            }
+            index::ORDERED.set(0);
             let (visited, loaded) = measure(&mut d, "issue.list", params);
+            assert_eq!(index::ORDERED.get(), 0);
             assert_eq!(loaded, 50);
             assert!(visited <= 55, "too many visited {visited}");
         }
@@ -1171,6 +1189,29 @@ mod tests {
         assert_eq!(d.index.comment(&id(21)), Some(id(12).as_str()));
     }
 
+    #[test]
+    fn large_discussion_stays_on_its_own_issue() {
+        let state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &id(4)).unwrap();
+        let mut d = super::cost::fixture(10);
+        let owner = id(9);
+        for i in 100..1200 {
+            d.comment(&owner, &id(i)).unwrap();
+        }
+        let list = packet("comment.list", &json!({"issue":owner,"limit":1}));
+        let keys = d
+            .prepare(&state.batch(true).unwrap(), &list)
+            .unwrap()
+            .unwrap();
+        let selected: Vec<(String, String)> = serde_json::from_str(&keys).unwrap();
+        assert_eq!(selected.len(), 1101);
+        for (kind, key) in selected {
+            assert!(d.required(&kind, &key));
+            assert!(kind == "comment" || (kind == "issue" && key == owner));
+        }
+        assert!(!d.required("comment", &id(1200)));
+        assert!(!d.required("receipt", &owner));
+        assert!(d.required("history", "00000000000000000001"));
+    }
     #[test]
     fn exact_and_digest_witnesses_reject_old_bytes_when_a_shard_changes_size() {
         let mut d = Directory::new();

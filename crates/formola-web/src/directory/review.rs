@@ -84,8 +84,8 @@ impl Directory {
             {
                 let deps = event.undo_dependencies().map_err(code)?;
                 events.extend(deps.events);
-                if events.len() > 512 {
-                    return Ok(None);
+                if events.len() > MAX_ROWS {
+                    return Err("limit".into());
                 }
                 if let Some(scope) = deps.scope {
                     for member in self.scope(id, scope == "restore", true) {

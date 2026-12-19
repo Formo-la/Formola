@@ -86,35 +86,70 @@ impl PartialEq for Rank {
 }
 impl Eq for Rank {}
 
-// A human key, comment, or rare label typically maps to just one address.
-// Avoid reserving a tree node per order for each of those singletons.
+// Keep the ID tree eagerly for counts, intersections and text counts.
+// Secondary order is paid for only by readers that actually request it.
+// An initialized order remains current through every individual edit.
 enum Members {
     One(Rc<Entry>),
-    Many(Box<[BTreeSet<Rank>]>),
+    Many(Box<Posting>),
 }
 
-const ORDERS: [Order; 3] = [Order::Id, Order::Recent, Order::Key];
+struct Posting {
+    ids: BTreeSet<Rank>,
+    recent: std::cell::OnceCell<BTreeSet<Rank>>,
+    keys: std::cell::OnceCell<BTreeSet<Rank>>,
+}
+
+impl Posting {
+    fn active(&mut self) -> impl Iterator<Item = (Order, &mut BTreeSet<Rank>)> {
+        [
+            (Order::Id, Some(&mut self.ids)),
+            (Order::Recent, self.recent.get_mut()),
+            (Order::Key, self.keys.get_mut()),
+        ]
+        .into_iter()
+        .filter_map(|(order, set)| Some((order, set?)))
+    }
+
+    fn tree(&self, order: Order) -> &BTreeSet<Rank> {
+        let cell = match order {
+            Order::Id => return &self.ids,
+            Order::Recent => &self.recent,
+            Order::Key => &self.keys,
+        };
+        cell.get_or_init(|| {
+            #[cfg(test)]
+            ORDERED.set(ORDERED.get() + self.ids.len());
+            let mut tree = BTreeSet::new();
+            for r in &self.ids {
+                tree.insert(Rank(order, r.1.clone()));
+            }
+            tree
+        })
+    }
+}
+
+#[cfg(test)]
+thread_local! { pub(super) static ORDERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 impl Members {
     fn len(&self) -> usize {
         match self {
             Self::One(_) => 1,
-            Self::Many(trees) => trees[0].len(),
+            Self::Many(trees) => trees.ids.len(),
         }
     }
 
-    fn insert(&mut self, row: &Rc<Entry>, sorted: bool) -> Result<()> {
-        let orders = if sorted { &ORDERS[..] } else { &ORDERS[..1] };
+    fn insert(&mut self, row: &Rc<Entry>) -> Result<()> {
         if let Self::One(first) = self {
-            *self = Self::Many(
-                orders
-                    .iter()
-                    .map(|&o| BTreeSet::from([Rank(o, first.clone())]))
-                    .collect(),
-            );
+            *self = Self::Many(Box::new(Posting {
+                ids: BTreeSet::from([Rank(Order::Id, first.clone())]),
+                recent: Default::default(),
+                keys: Default::default(),
+            }));
         }
         if let Self::Many(trees) = self {
-            for (tree, &o) in trees.iter_mut().zip(orders) {
+            for (o, tree) in trees.active() {
                 if !tree.insert(Rank(o, row.clone())) {
                     return Err("storage".into());
                 }
@@ -128,13 +163,13 @@ impl Members {
             Self::One(old) if old.id == row.id => Ok(true),
             Self::One(_) => Err("storage".into()),
             Self::Many(trees) => {
-                for (tree, &o) in trees.iter_mut().zip(&ORDERS) {
+                for (o, tree) in trees.active() {
                     if !tree.remove(&Rank(o, row.clone())) {
                         return Err("storage".into());
                     }
                 }
-                if trees[0].len() == 1 {
-                    *self = Self::One(trees[0].first().ok_or("storage")?.1.clone());
+                if trees.ids.len() == 1 {
+                    *self = Self::One(trees.ids.first().ok_or("storage")?.1.clone());
                 }
                 Ok(false)
             }
@@ -142,21 +177,27 @@ impl Members {
     }
 
     fn scan(&self, order: Order, after: Option<&Rc<Entry>>) -> impl Iterator<Item = &Rc<Entry>> {
-        let (single, range) = match self {
-            Self::One(row) => (
-                after
-                    .is_none_or(|a| order.compare(row, a).is_gt())
-                    .then_some(row),
-                None,
-            ),
-            Self::Many(trees) => {
-                let lower = after.map_or(Unbounded, |a| Excluded(Rank(order, a.clone())));
-                (None, Some(trees[order as usize].range((lower, Unbounded))))
-            }
-        };
-        let rows = single
-            .into_iter()
-            .chain(range.into_iter().flatten().map(|r| &r.1));
+        let after = after.cloned();
+        let rows = std::iter::once_with(move || {
+            // Do not construct a secondary tree for a status that a grouped
+            // window never reaches.
+            let (single, range) = match self {
+                Self::One(row) => (
+                    after
+                        .is_none_or(|a| order.compare(row, &a).is_gt())
+                        .then_some(row),
+                    None,
+                ),
+                Self::Many(trees) => {
+                    let lower = after.map_or(Unbounded, |a| Excluded(Rank(order, a)));
+                    (None, Some(trees.tree(order).range((lower, Unbounded))))
+                }
+            };
+            single
+                .into_iter()
+                .chain(range.into_iter().flatten().map(|r| &r.1))
+        })
+        .flatten();
         #[cfg(test)]
         let rows = rows.inspect(|_| VISITS.set(VISITS.get() + 1));
         rows
@@ -165,7 +206,7 @@ impl Members {
     fn contains(&self, row: &Rc<Entry>) -> bool {
         match self {
             Self::One(only) => only.id == row.id,
-            Self::Many(trees) => trees[0].contains(&Rank(Order::Id, row.clone())),
+            Self::Many(trees) => trees.ids.contains(&Rank(Order::Id, row.clone())),
         }
     }
 }
@@ -205,7 +246,6 @@ impl Index {
     }
 
     fn put(&mut self, key: Column, row: &Rc<Entry>) -> Result<()> {
-        let sorted = matches!(key, Column::Filter(..));
         let unique = matches!(key, Column::Human(_) | Column::Comment(_));
         match self.columns.entry(key) {
             std::collections::btree_map::Entry::Vacant(v) => {
@@ -213,7 +253,7 @@ impl Index {
                 Ok(())
             }
             std::collections::btree_map::Entry::Occupied(mut o) if !unique => {
-                o.get_mut().insert(row, sorted)
+                o.get_mut().insert(row)
             }
             _ => Err("storage".into()),
         }
@@ -354,7 +394,7 @@ impl Index {
                     for row in first.scan(Order::Id, None) {
                         if rest.iter().all(|s| s.contains(row)) {
                             match &mut next[pos] {
-                                Some(set) => set.insert(row, true)?,
+                                Some(set) => set.insert(row)?,
                                 slot @ None => *slot = Some(Members::One(row.clone())),
                             }
                         }
