@@ -258,7 +258,7 @@ struct TrashWindow: View {
             Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
         }
-        .frame(minWidth: 380, minHeight: 320)
+        .frame(width: WindowSize.trash.width, height: WindowSize.trash.height)
         .background(Palette.floor)
         .task(id: app.workspace?.viewSequence) { await load() }
     }

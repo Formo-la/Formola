@@ -64,6 +64,8 @@ PR 6 merged into `main` as `0b754d8` with a merge commit after the Mac interface
 
 PR 7 (Quick capture) merged as `6eeed5f` after the same three workflows passed. Its push to `main` published `Formola-Development-0.1.0-dev.6-macos-arm64` from [run 50457355963](https://github.com/Formo-la/Formola/actions/runs/50457355963). Each later change to the Mac app or engine on `main` publishes the next `0.1.0-dev.<run>`.
 
+Windows have fixed sizes under decision 37 (owner request, 19 December). Scenes use content-size resizability, so they can't be resized or zoomed. The interface tests host views at the same sizes. Resizing in the running app is checked by hand in a development build, since the tests don't open the scenes.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

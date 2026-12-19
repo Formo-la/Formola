@@ -143,7 +143,7 @@ struct SingleIssueWindow: View {
                 Quiet(text: "This issue isn't open in a workspace.")
             }
         }
-        .frame(minWidth: 460, idealWidth: 640, minHeight: 400, idealHeight: 600)
+        .frame(width: WindowSize.single.width, height: WindowSize.single.height)
         .task(id: issue) { document = issue.flatMap { app.workspace?.document($0) } }
         .ignoresSafeArea(edges: .top)
         .background(Palette.floor)

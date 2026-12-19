@@ -3,6 +3,14 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
+/// Windows keep the approved sizes and can't be resized (owner decision 37).
+enum WindowSize {
+    static let list = CGSize(width: 380, height: 680)
+    static let issue = CGSize(width: 720, height: 640)
+    static let single = CGSize(width: 640, height: 600)
+    static let trash = CGSize(width: 460, height: 520)
+}
+
 enum WindowID {
     static let list = "list"
     static let issue = "issue"
@@ -80,27 +88,25 @@ public struct FormolaScenes: Scene {
             RootView(app: app, ui: ui).environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 380, height: 680)
-        .windowResizability(.contentMinSize)
+        .windowResizability(.contentSize)
         .commands { FormolaCommands(app: app, ui: ui, issueUI: issueUI) }
 
         Window("Issue", id: WindowID.issue) {
             Themed(app: app) { IssueWindow(app: app, ui: issueUI) }.environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 720, height: 640)
-        .windowResizability(.contentMinSize)
+        .windowResizability(.contentSize)
 
         WindowGroup("Issue", id: WindowID.single, for: String.self) { $issue in
             Themed(app: app) { SingleIssueWindow(app: app, issue: issue) }.environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 640, height: 600)
+        .windowResizability(.contentSize)
 
         Window("Trash", id: WindowID.trash) {
             Themed(app: app) { TrashWindow(app: app) }
         }
-        .defaultSize(width: 460, height: 520)
+        .windowResizability(.contentSize)
 
         Settings {
             Themed(app: app) { SettingsView(app: app) }.environment(\.build, build)
@@ -131,7 +137,7 @@ struct RootView: View {
     var body: some View {
         Themed(app: app) {
             content
-                .frame(minWidth: 340, idealWidth: 380, maxWidth: .infinity, minHeight: 480, idealHeight: 680, maxHeight: .infinity)
+                .frame(width: WindowSize.list.width, height: WindowSize.list.height)
                 .background(Palette.floor)
         }
         .task {

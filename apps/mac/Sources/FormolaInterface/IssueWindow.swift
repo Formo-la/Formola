@@ -47,7 +47,7 @@ struct IssueWindow: View {
                 Quiet(text: "Open an issue from the list. Select it and press Return.")
             }
         }
-        .frame(minWidth: 520, idealWidth: 720, maxWidth: .infinity, minHeight: 420, idealHeight: 640, maxHeight: .infinity)
+        .frame(width: WindowSize.issue.width, height: WindowSize.issue.height)
         .ignoresSafeArea(edges: .top)
         .background(Palette.floor)
     }
