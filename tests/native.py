@@ -15,6 +15,10 @@ PEER = r'''
 import json, os, sys, time
 from pathlib import Path
 mode = Path(sys.argv[0]).name
+if mode == "uncertain-copy":
+    error = {"code": "storage", "outcome": "unknown", "retryable": False, "recovery": "check_receipt"}
+    print(json.dumps({"v": 2, "id": "1", "error": error}), flush=True)
+    sys.exit(7)
 if mode == "trailing":
     result = {k: caps[k] for k in ("workspace", "incarnation")}
     result.update(name="Other", prefix="OTH")
@@ -77,7 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
     data = subprocess.check_output([CLI, "serve", "--stdio"], env=env,
                                    input=json.dumps(hello).encode() + b"\n", timeout=15)
     caps = json.loads(data)["result"]
-    for name in ["limits", "missing", "trailing", "write-blocked", "stalled", "eof",
+    for name in ["limits", "missing", "trailing", "uncertain-copy", "write-blocked", "stalled", "eof",
                  "cancel", "committed", "cursor", "replay"]:
         peer = home / name
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\n" + PEER)

@@ -9,7 +9,16 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[cfg(test)]
+thread_local! {
+    static FAIL_SYNC: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 pub(super) fn flush_dir(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    if FAIL_SYNC.with_borrow(|p| p.as_deref() == Some(path)) {
+        return Err(Error::storage());
+    }
     #[cfg(unix)]
     File::open(sql::parent(path))?.sync_all()?;
     #[cfg(not(unix))]
@@ -28,9 +37,21 @@ pub(super) fn finish(db: Connection) -> Result<()> {
 fn save(tmp: NamedTempFile, path: &Path, cancel: &dyn Fn() -> bool) -> Result<()> {
     tmp.as_file().sync_all()?;
     check_cancel(cancel)?;
+    publish(tmp, path, || Ok(()))
+}
+
+// The destination is visible as soon as the link succeeds. Any subsequent
+// failure needs reconciliation, even if syncing the directory itself failed.
+pub(super) fn publish<T>(
+    tmp: NamedTempFile,
+    path: &Path,
+    finish: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     tmp.persist_noclobber(path)
         .map_err(|e| Error::from(e.error))?;
     flush_dir(path)
+        .and_then(|()| finish())
+        .map_err(|e| Error { unknown: true, ..e })
 }
 
 fn read(source: &Path) -> Result<Vec<u8>> {
@@ -351,4 +372,37 @@ impl Workspace {
         copy_database(&db, backup)?;
         sql::migrate(&mut db)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn lost_directory_sync_is_unknown_only_after_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("origin");
+    let mut w = Workspace::create(&path, "Core").unwrap();
+    let export = dir.path().join("archive");
+    FAIL_SYNC.set(Some(export.clone()));
+    let error = w.export_archive(&export).unwrap_err();
+    assert!(export.is_file());
+    assert_eq!(error.code(), "storage");
+    assert!(error.unknown());
+    let retry = w.export_archive(&export).unwrap_err();
+    assert_eq!(retry.code(), "conflict");
+    assert!(!retry.unknown());
+
+    let copy = dir.path().join("copy");
+    FAIL_SYNC.set(Some(copy.clone()));
+    let error = Workspace::import_archive(&copy, &export).err().unwrap();
+    assert!(copy.is_file());
+    assert_eq!(error.code(), "storage");
+    assert!(error.unknown());
+    FAIL_SYNC.set(None);
+
+    let db = sql::open(&copy, false).unwrap();
+    let id: String = db
+        .query_row("SELECT workspace FROM metadata", [], |r| r.get(0))
+        .unwrap();
+    drop(db);
+    assert_ne!(id, w.workspace());
+    Workspace::open(&copy, &id).unwrap().verify().unwrap();
 }

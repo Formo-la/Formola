@@ -55,6 +55,7 @@ impl Error {
         self.code
     }
     /// When true, reconcile by operation ID before trying any further write.
+    /// For file transfers, inspect the destination and registration first.
     pub fn unknown(&self) -> bool {
         self.unknown
     }
@@ -201,15 +202,13 @@ impl Workspace {
         staged.as_file().sync_all()?;
         continuity::Floor::new(path, &location, state.workspace(), state.incarnation())
             .create(1)?;
-        staged
-            .persist_noclobber(path)
-            .map_err(|e| Error::from(e.error))?;
-        transfer::flush_dir(path)?;
-        // A just-forked child can hold the old description until exec.
-        // Release the exclusive lease before taking a new shared one.
-        guard.unlock()?;
-        drop(guard);
-        Self::open(path, state.workspace())
+        transfer::publish(staged, path, || {
+            // A just-forked child can hold the old description until exec.
+            // Release the exclusive lease before taking a new shared one.
+            guard.unlock()?;
+            drop(guard);
+            Self::open(path, state.workspace())
+        })
     }
 
     /// Open an installed workspace. Refuses copied databases and unsupported schemas.

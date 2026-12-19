@@ -112,6 +112,23 @@ final class HostTests: XCTestCase {
         }
     }
 
+    func testCopyOutcomesSurviveTheHelperBoundary() throws {
+        let fixture = try Fixture()
+        let destination = fixture.home.appendingPathComponent(uuid())
+        XCTAssertEqual(Installation.transferTimeout, .seconds(600))
+        let uncertain = fixture.peer("uncertain-copy")
+        XCTAssertThrowsError(try uncertain.saveCopy(.archive, workspace: fixture.workspace, to: destination)) {
+            guard let failure = $0 as? Failure else { return XCTFail("Lost the helper outcome") }
+            XCTAssertEqual(failure.code, "storage")
+            XCTAssertEqual(failure.outcome, "unknown")
+            XCTAssertFalse(failure.retryable)
+        }
+        XCTAssertThrowsError(try fixture.peer("trailing").saveCopy(
+            .archive, workspace: fixture.workspace, to: destination)) {
+            guard case ProcessFailure.unknown(operation: nil) = $0 else { return XCTFail("Lost copy outcome") }
+        }
+    }
+
     func testCopyAndUndoRequireReview() throws {
         let f = try Fixture()
         let record = try f.installation.create(name: "Review")

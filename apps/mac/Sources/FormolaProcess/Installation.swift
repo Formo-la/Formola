@@ -126,8 +126,9 @@ public struct Installation {
         return registration
     }
 
-    private func register(_ arguments: [String], input: [String: Value]? = nil) throws -> Registration {
-        let entry: Registration = try once(arguments, input: input)
+    private func register(_ arguments: [String], input: [String: Value]? = nil,
+                          timeout: Duration = .seconds(30)) throws -> Registration {
+        let entry: Registration = try once(arguments, input: input, timeout: timeout)
         guard entry.valid else { throw ProcessFailure.unknown(operation: nil) }
         return entry
     }
@@ -172,18 +173,24 @@ public struct Installation {
         }
     }
 
+    // Private file transfers can audit and stream an entire workspace. Use
+    // the transfer ceiling without changing ordinary local v2 deadlines.
+    static let transferTimeout: Duration = .seconds(600)
+
     /// A trusted local selection only. A destination must be new. All formats are sensitive.
     public func saveCopy(_ kind: CopyKind, workspace: String, to destination: URL) throws {
         guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
         let result: Value = try once(["--workspace", workspace, "workspace",
-                                     kind.saveCommand, try path(destination, creating: true)])
+                                     kind.saveCommand, try path(destination, creating: true)],
+                                     timeout: Self.transferTimeout)
         guard result["workspace"] == .string(workspace), result["completed"] == .bool(true)
         else { throw ProcessFailure.unknown(operation: nil) }
     }
 
     /// The engine imports or restores a separate registration with fresh identity.
     public func openCopy(_ kind: CopyKind, from source: URL) throws -> Registration {
-        try register(["workspace", kind.openCommand, try path(source, creating: false)])
+        try register(["workspace", kind.openCommand, try path(source, creating: false)],
+                     timeout: Self.transferTimeout)
     }
 
     // A destination need not exist. Foundation may present a canonical
@@ -225,11 +232,12 @@ public struct Installation {
         else { throw ProcessFailure.unknown(operation: nil) }
     }
 
-    func once<R: Decodable>(_ arguments: [String], input: [String: Value]? = nil) throws -> R {
+    func once<R: Decodable>(_ arguments: [String], input: [String: Value]? = nil,
+                            timeout: Duration = .seconds(30)) throws -> R {
         let frame = try input.map { try Child.frame($0) }
         let child = try Child(self, arguments: arguments + ["--json"])
         defer { child.stop() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         do {
             if let frame { try child.send(frame, deadline) }
             child.finishInput()
@@ -241,6 +249,8 @@ public struct Installation {
                 guard status == 0 else { throw ProcessFailure.incompatible }
                 return result
             } catch let failure as Failure where status == failure.exitStatus {
+                // A valid helper error can itself report an unknown outcome,
+                // including a file linked before directory sync failed.
                 throw failure
             } catch { throw ProcessFailure.incompatible }
         } catch let failure as Failure { throw failure }
