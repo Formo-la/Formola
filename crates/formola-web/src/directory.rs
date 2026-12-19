@@ -1,7 +1,10 @@
 //! Transaction-local read sets for IndexedDB. The directory is derived solely
 //! from checked engine rows. It supplies keys, never field values or decisions.
 use super::*;
-use formola_core::{CountMemo, Selection, Window};
+use formola_core::{Selection, Window};
+use std::cell::RefCell;
+mod index;
+use index::{Entry, Index, Intersection, Order};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -62,30 +65,18 @@ impl Directory {
         let mut scope = BTreeSet::from([id]);
         if restore {
             if let Some(group) = self.items.get(id).and_then(|r| r.group.as_ref()) {
-                scope.extend(
-                    self.items
-                        .iter()
-                        .filter(|(_, r)| r.group.as_ref() == Some(group))
-                        .map(|(k, _)| k.as_str()),
-                );
+                scope.extend(self.index.restores(group));
             }
         } else if descendants {
-            let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-            for (child, item) in &self.items {
-                if let Some(parent) = item.parent.as_deref() {
-                    children.entry(parent).or_default().push(child)
-                }
-            }
             let mut queue = vec![id];
             while let Some(parent) = queue.pop() {
-                for child in children.remove(parent).unwrap_or_default() {
+                for child in self.index.children(parent) {
                     if scope.insert(child) {
                         queue.push(child)
                     }
                 }
             }
         }
-
         scope
     }
     fn paths<'a>(&'a self, keys: &mut BTreeSet<(&'static str, &'a str)>, mut issues: Vec<&'a str>) {
@@ -188,16 +179,6 @@ fn shard(id: &str) -> usize {
 }
 
 impl Item {
-    fn matches(&self, q: &Selection, p: &Value) -> bool {
-        (if q.trash { self.deleted } else { self.live })
-            && q.statuses.contains(&self.status.as_str())
-            && (q.priority.is_empty() || self.priority == q.priority)
-            && (p.get("assignee").is_none() || self.assignee.as_deref() == q.assignee.as_str())
-            && (p.get("cycle").is_none() || self.cycle == p["cycle"].as_i64())
-            && p["label"]
-                .as_str()
-                .is_none_or(|s| self.labels.iter().any(|l| l == s))
-    }
     fn number(&self) -> Option<(&str, u64)> {
         self.key
             .split_once('-')
@@ -216,7 +197,10 @@ pub struct Directory {
     dirty: [bool; SHARDS],
     bytes: usize,
     loaded: usize,
-    memo: Rc<CountMemo>,
+    index: Index,
+    combined: Intersection,
+    list_seek: Resume,
+    count_seek: Resume,
     pending: Option<Plan>,
 }
 
@@ -234,10 +218,11 @@ impl Directory {
         }
         let page: Vec<(String, Item)> = serde_json::from_slice(bytes).map_err(|_| "storage")?;
         for (id, row) in page {
-            if self.items.len() >= MAX_ROWS
-                || shard(&id) != self.loaded
-                || self.items.insert(id, row).is_some()
-            {
+            if self.items.len() >= MAX_ROWS || shard(&id) != self.loaded {
+                return Err("storage".into());
+            }
+            self.index.change(&id, &row, false, true)?;
+            if self.items.insert(id, row).is_some() {
                 return Err("storage".into());
             }
         }
@@ -295,7 +280,9 @@ impl Directory {
     }
 
     pub fn update(&mut self, engine: &Engine, batch: &Batch) -> Result<()> {
-        self.memo = Rc::default();
+        self.list_seek = Resume::default();
+        self.count_seek = Resume::default();
+        self.combined = Intersection::default();
         let changed = batch
             .rows
             .iter()
@@ -303,9 +290,11 @@ impl Directory {
             .map(|r| (&r.id, r.data.is_empty()));
         for (id, removed) in changed.chain(batch.deferred.iter().map(|id| (id, false))) {
             self.dirty[shard(id)] = true;
-            if removed {
-                self.items.remove(id);
-            } else {
+            let old = self.items.remove(id);
+            if let Some(previous) = &old {
+                self.index.change(id, previous, true, removed)?;
+            }
+            if !removed {
                 let item = match &engine.0 {
                     View::Complete(s) => s.indexed_issue(id),
                     View::Browse(s, ..) => s.indexed_issue(id),
@@ -317,7 +306,8 @@ impl Directory {
                     View::Browse(s, ..) => s.deletion_group(id),
                 }
                 .map(String::from);
-                if let Some(old) = self.items.remove(id) {
+                self.index.change(id, &updated, false, false)?;
+                if let Some(old) = old {
                     updated.comments = old.comments;
                     updated.history = old.history;
                 }
@@ -342,6 +332,7 @@ impl Directory {
                 .ok_or("storage")?;
                 let item = self.items.get_mut(owner).ok_or("storage")?;
                 if let Err(pos) = item.comments.binary_search(&row.id) {
+                    self.index.add_comment(&row.id, owner, item)?;
                     item.comments.insert(pos, row.id.clone());
                     self.dirty[shard(owner)] = true;
                 }
@@ -375,18 +366,17 @@ impl Directory {
         Ok(())
     }
 
-    /// Emit just the changed buckets. Group once on a rebuild.
+    /// Membership is ordered by issue ID, preserving the serialized bytes
+    /// without walking the other buckets after a local edit.
     pub fn changes(&mut self) -> Result<Batch> {
-        let mut pages: [Vec<_>; SHARDS] = std::array::from_fn(|_| Vec::new());
-        for (id, item) in &self.items {
-            let key = shard(id);
-            if self.dirty[key] {
-                pages[key].push((id, item))
-            }
-        }
         let mut changed = Batch::new();
-        for (key, page) in pages.into_iter().enumerate() {
+        for key in 0..SHARDS {
             if self.dirty[key] {
+                let page = self
+                    .index
+                    .bucket(key)
+                    .map(|id| Ok((id, self.items.get(id).ok_or("storage")?)))
+                    .collect::<Result<Vec<_>>>()?;
                 let bytes = serde_json::to_vec(&page).map_err(|_| "storage")?;
                 (self.digests[key], self.witnesses[key]) = Self::evidence(&bytes);
                 self.dirty[key] = false;
@@ -448,23 +438,14 @@ impl Directory {
             | "issue.restore"
             | "comment.list"
             | "comment.alternatives" => {
-                let id = p["issue"].as_str().or_else(|| {
-                    let key = p["key"].as_str()?;
-                    self.items
-                        .iter()
-                        .find(|(_, r)| r.key == key)
-                        .map(|(id, _)| id.as_str())
-                });
+                let id = p["issue"]
+                    .as_str()
+                    .or_else(|| self.index.human(p["key"].as_str()?));
                 if m == "comment.alternatives"
                     && let Some(comment) = p["comment"].as_str()
                 {
                     keys.insert(("comment", comment));
-                    issues.extend(
-                        self.items
-                            .iter()
-                            .filter(|(_, item)| item.comments.iter().any(|id| id == comment))
-                            .map(|(id, _)| id.as_str()),
-                    );
+                    issues.extend(self.index.comment(comment));
                 }
                 if let Some(id) = id {
                     issues.push(id);
@@ -492,12 +473,7 @@ impl Directory {
                             }
                         }
                     } else if matches!(m, "issue.get" | "plan.list") {
-                        issues.extend(
-                            self.items
-                                .iter()
-                                .filter(|(_, r)| r.parent.as_deref() == Some(id))
-                                .map(|(k, _)| k.as_str()),
-                        );
+                        issues.extend(self.index.children(id));
                     }
                 }
             }
@@ -684,109 +660,102 @@ impl Default for Directory {
             dirty: [true; SHARDS],
             bytes: 0,
             loaded: 0,
-            memo: Rc::default(),
+            index: Index::default(),
+            combined: Intersection::default(),
+            list_seek: Resume::default(),
+            count_seek: Resume::default(),
             pending: None,
         }
     }
 }
 
 impl Directory {
-    fn window(&self, q: Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
-        let mut counts = [0; 6];
-        let mask = q.mask();
-        if m == "issue.count" && !q.search.is_empty() {
-            let end = q.count_end().map_err(code)?;
-            let (mut last, sums, mut scanned) = self
-                .memo
-                .resume(p)
-                .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
-            let mut ids = Vec::new();
-            let mut more = false;
-            use std::ops::Bound::{Excluded, Unbounded};
-            for (id, r) in self.items.range((Excluded(last.clone()), Unbounded)) {
-                if !r.matches(&q, p) {
-                    continue;
-                }
-                if scanned == end {
-                    more = true;
-                    break;
-                }
-                last.clone_from(id);
-                scanned += 1;
-                if r.terms & mask == mask {
-                    ids.push((0, id.clone()));
-                }
-            }
-            if q.start > scanned {
-                return Err("cursor_reset".into());
-            }
-            plan.count = Some(Count {
-                selection: q,
-                seen: 0,
-                memo: self.memo.clone(),
-                last,
-            });
-            return Ok(Window {
-                total: scanned + usize::from(more),
-                end: scanned,
-                counts: Some(sums),
-                ids,
-            });
-        }
-        let mut candidates = Vec::new();
-        for (id, r) in &self.items {
-            if r.matches(&q, p) {
-                let status = Selection::position(&r.status).map_err(code)?;
-                counts[status] += 1;
-                if m != "issue.count" {
-                    candidates.push((if q.group { status } else { 0 }, id, r));
-                }
-            }
-        }
-        let total = counts.iter().sum();
+    fn window(&mut self, q: Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
+        // The core has already checked authorization, filters and cursor.
+        let view = self.index.select(&mut self.combined, &q, p)?;
+        let total = view.counts.iter().sum();
+        let search = !q.search.is_empty();
+        let count = m == "issue.count";
         let mut w = Window {
             total,
             end: total,
-            counts: q.search.is_empty().then_some(counts),
+            counts: (!search).then_some(view.counts),
             ids: Vec::new(),
         };
-        if m == "issue.count" {
+        if count && !search {
             return Ok(w);
         }
-        let (start, n) = if q.search.is_empty() {
-            (q.start, q.limit)
-        } else if q.bounded(m, total) {
-            (q.start, 100)
-        } else {
-            (0, 100)
-        };
+
+        let small = search && !count && !q.bounded(m, total);
+        let start = if small { 0 } else { q.start };
         if start > total {
             return Err("cursor_reset".into());
         }
-        w.end = total.min(start.saturating_add(n));
-        let order = |a: &(usize, &String, &Item), b: &(usize, &String, &Item)| {
-            a.0.cmp(&b.0)
-                .then_with(|| {
-                    if q.by_key {
-                        a.2.number().cmp(&b.2.number())
-                    } else {
-                        b.2.sequence.cmp(&a.2.sequence)
-                    }
-                })
-                .then_with(|| a.1.cmp(b.1))
+        w.end = total.min(if count {
+            q.count_end().map_err(code)?
+        } else {
+            start.saturating_add(if search { 100 } else { q.limit })
+        });
+        let memo = if count {
+            &self.count_seek
+        } else {
+            &self.list_seek
         };
-        if w.end < total {
-            candidates.select_nth_unstable_by(w.end, order);
-        }
-        if start > 0 && start < w.end {
-            candidates[..w.end].select_nth_unstable_by(start, order);
-        }
-        let page = &mut candidates[start..w.end];
-        page.sort_unstable_by(order);
-        for (offset, (_, id, row)) in page.iter().enumerate() {
+        let prior = memo.borrow();
+        let resume = prior
+            .as_ref()
+            .filter(|h| p["cursor"] == h.token)
+            .and_then(|h| {
+                let next = start.checked_sub(h.begin)?.checked_sub(1)?;
+                Some((h.rows.get(next)?, h.sums))
+            });
+        // Counts resume a verified subtotal or replay the entire prefix.
+        // A cold list can skip its offset, since it has no such subtotal.
+        let offset = if count || resume.is_some() { 0 } else { start };
+        let take = if count && resume.is_none() {
+            w.end
+        } else {
+            w.end - start
+        };
+        let order = if count {
+            Order::Id
+        } else if q.by_key {
+            Order::Key
+        } else {
+            Order::Recent
+        };
+        let mask = q.mask();
+        let mut visited = 0;
+        // A frame or a short result limit may cut a text page at any
+        // candidate, even one that failed the mask. Retain their order keys
+        // until the next request supplies the validated continuation offset.
+        // For counts only the final key is needed, even on a cold replay.
+        let mut rows = Vec::with_capacity(if count { 1 } else { take });
+        for row in view
+            .scan(order, q.group && !count, resume.map(|h| h.0), offset)
+            .take(take)
+        {
             if row.terms & mask == mask {
-                w.ids.push((offset, (*id).clone()));
+                w.ids
+                    .push((if count { 0 } else { visited }, row.id.clone()));
             }
+            visited += 1;
+            if !small && (!count || visited == take) {
+                rows.push(row.clone());
+            }
+        }
+        if visited != take {
+            return Err("storage".into());
+        }
+        if !rows.is_empty() {
+            plan.seek = Some((memo.clone(), rows));
+        }
+        if count {
+            w.counts = Some(resume.and_then(|h| h.1).unwrap_or_default());
+            plan.count = Some(Count {
+                selection: q,
+                seen: 0,
+            });
         }
         Ok(w)
     }
@@ -795,8 +764,14 @@ impl Directory {
 struct Count {
     selection: Selection,
     seen: usize,
-    memo: Rc<CountMemo>,
-    last: String,
+}
+
+type Resume = Rc<RefCell<Option<Seek>>>;
+struct Seek {
+    token: String,
+    begin: usize,
+    rows: Vec<Rc<Entry>>,
+    sums: Option<[usize; 6]>,
 }
 
 #[derive(Default)]
@@ -805,6 +780,7 @@ pub(super) struct Plan {
     pub request: Vec<u8>,
     window: Option<Window>,
     count: Option<Count>,
+    seek: Option<(Resume, Vec<Rc<Entry>>)>,
     history: Option<(usize, usize)>,
     detail: Vec<(usize, u8)>,
     pub delta: std::cell::Cell<Option<Vec<StorageRow>>>,
@@ -820,10 +796,13 @@ impl Plan {
     ) -> Result<Value> {
         if let Some(w) = &self.window {
             let result = s.list(c, m, p, w).map_err(code)?;
-            if let (Some(next), Some(count), Some(sums)) =
-                (result["next"].as_str(), &self.count, w.counts)
-            {
-                count.memo.remember(next, count.last.clone(), sums);
+            if let (Some(next), Some((memo, rows))) = (result["next"].as_str(), self.seek.take()) {
+                *memo.borrow_mut() = Some(Seek {
+                    token: next.into(),
+                    begin: w.end - rows.len(),
+                    rows,
+                    sums: w.counts,
+                });
             }
             Ok(result)
         } else if is_write(m) {
@@ -869,8 +848,283 @@ mod tests {
                     .unwrap();
             }
         }
-        d.open(b, history).unwrap()
+        d.open(b, history)
+            .unwrap_or_else(|e| panic!("{} {e}", String::from_utf8_lossy(request)))
     }
+    #[test]
+    fn warm_pages_counts_and_dirty_buckets_have_structural_bounds() {
+        let state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &id(4)).unwrap();
+        let local = state.batch(true).unwrap();
+        let n = 1024;
+        let mut d = super::cost::fixture(n);
+        let measure = |d: &mut Directory, method: &str, params: Value| {
+            index::VISITS.set(0);
+            let keys = d
+                .prepare(&local, &packet(method, &params))
+                .unwrap()
+                .unwrap();
+            (
+                index::VISITS.get(),
+                serde_json::from_str::<Vec<(String, String)>>(&keys)
+                    .unwrap()
+                    .len(),
+            )
+        };
+        for params in [
+            json!({}),
+            json!({"assignee":null,"cycle":null}),
+            json!({"priority":"urgent"}),
+            json!({"label":"red"}),
+            json!({"status":"done"}),
+        ] {
+            assert_eq!(measure(&mut d, "issue.count", params), (0, 0));
+        }
+        for params in [
+            json!({}),
+            json!({"groupBy":"none","sortBy":"key"}),
+            json!({"priority":"urgent"}),
+        ] {
+            let (visited, loaded) = measure(&mut d, "issue.list", params);
+            assert_eq!(loaded, 50);
+            assert!(visited <= 55, "too many visited {visited}");
+        }
+        let (visited, loaded) = measure(&mut d, "issue.list", json!({"text":"rare"}));
+        assert_eq!(loaded, 0);
+        assert!(visited <= 100);
+        let (visited, loaded) = measure(&mut d, "issue.count", json!({"text":"rare"}));
+        assert_eq!(loaded, 0);
+        assert!(visited <= 261);
+        let combo = json!({"priority":"urgent","label":"red"});
+        assert_eq!(measure(&mut d, "issue.count", combo.clone()), (8, 0));
+        assert_eq!(measure(&mut d, "issue.count", combo), (0, 0));
+        assert_eq!(
+            measure(&mut d, "issue.get", json!({"key":"COR-901"})),
+            (1, 1)
+        );
+        let key = shard(&id(900));
+        let expected = d.items.keys().filter(|id| shard(id) == key).count();
+        d.dirty[key] = true;
+        index::VISITS.set(0);
+        assert_eq!(d.changes().unwrap().rows.len(), 1);
+        assert_eq!(index::VISITS.get(), expected);
+        assert!(expected < n / 8);
+    }
+
+    #[test]
+    fn all_orders_counts_and_continuations_survive_indexed_edits() {
+        let inc = id(4);
+        let mut state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &inc).unwrap();
+        for i in 0..320 {
+            let issue = id(i + 1000);
+            let status = ["todo", "progress", "review", "backlog", "done", "canceled"][i % 6];
+            let label = if i % 3 == 0 { "red" } else { "blue" };
+            let assignee = if i % 7 == 0 { Some(id(2)) } else { None };
+            let msg = packet(
+                "issue.create",
+                &json!({
+                    "op":id(i+2000),"issue":issue,"incarnation":inc,
+                    "fields":{"title":if i%31==0 {"Sparse hit"} else {"Other"},
+                    "labels":[label],"priority":if i%2==1{"urgent"}else{"low"},
+                    "status":status,"assignee":assignee}
+                }),
+            );
+            state.execute(&msg, &id(i + 3000), 10).unwrap();
+        }
+        assert_eq!(state.head(), "320");
+        let mut d = Directory::new();
+        let mut rows = state.batch(true).unwrap();
+        d.update(&state, &rows).unwrap();
+        d.changes().unwrap();
+        for pass in 0..2 {
+            for (method, mut p) in [
+                ("issue.list", json!({"limit":17})),
+                (
+                    "issue.list",
+                    json!({"limit":30,"showDone":true,"sortBy":"key","groupBy":"none"}),
+                ),
+                (
+                    "issue.list",
+                    json!({"limit":11,"sortBy":"key","groupBy":"status","priority":"urgent"}),
+                ),
+                (
+                    "issue.list",
+                    json!({"limit":13,"showDone":true,"groupBy":"none","assignee":null,"priority":"urgent"}),
+                ),
+                (
+                    "issue.list",
+                    json!({"limit":13,"showDone":true,"groupBy":"none","assignee":"me","cycle":null}),
+                ),
+                (
+                    "issue.list",
+                    json!({"limit":3,"label":"blue","priority":"low","assignee":null}),
+                ),
+                (
+                    "issue.list",
+                    json!({"limit":2,"text":"sparse","groupBy":"none"}),
+                ),
+                ("issue.list", json!({"limit":1,"label":"red","text":"hit"})),
+                (
+                    "issue.list",
+                    json!({"limit":10,"text":"absent","sortBy":"key"}),
+                ),
+                ("issue.count", json!({"showDone":true,"text":"hit"})),
+                (
+                    "issue.count",
+                    json!({"label":"red","assignee":null,"priority":"low"}),
+                ),
+                ("issue.count", json!({"view":"trash"})),
+                ("issue.count", json!({"label":"absent"})),
+            ] {
+                for step in 0..100 {
+                    let msg = packet(method, &p);
+                    let mut projected = project(&mut d, &rows, &msg);
+                    let frame = state.execute(&msg, "", 0).unwrap();
+                    assert_eq!(
+                        projected.execute(&msg, "", 0).unwrap(),
+                        frame,
+                        "pass={pass}, query={p}"
+                    );
+                    let parsed: Value = serde_json::from_str(&frame).unwrap();
+                    let next = &parsed["result"]["next"];
+                    if next.is_null() {
+                        break;
+                    }
+                    p["cursor"] = next.clone();
+                    assert!(step < 99);
+                    if step == 0 {
+                        // An interleaved page can evict the hint. It may never
+                        // alter continuation semantics.
+                        d.list_seek = Resume::default();
+                        if pass == 0 {
+                            d.count_seek = Resume::default();
+                        }
+                    }
+                }
+            }
+            if pass == 0 {
+                let first: Value = serde_json::from_str(
+                    &state
+                        .execute(&packet("issue.list", &json!({})), "", 0)
+                        .unwrap(),
+                )
+                .unwrap();
+                let cursor = first["result"]["next"].as_str().unwrap();
+                let update = packet(
+                    "issue.update",
+                    &json!({
+                        "issue":id(1007),"op":id(4001),"expected":id(3007),"incarnation":inc,
+                        "patch":{"priority":"medium","labels":["blue","red"],"status":"done","assignee":null}
+                    }),
+                );
+                let mut projected = project(&mut d, &rows, &update);
+                assert_eq!(
+                    projected.execute(&update, &id(4010), 11),
+                    state.execute(&update, &id(4010), 11)
+                );
+                d.update(&projected, &projected.batch(false).unwrap())
+                    .unwrap();
+                let dirty = d.changes().unwrap();
+                assert_eq!(dirty.rows.len(), 1);
+                rows = state.batch(true).unwrap();
+                let mut fresh = Directory::new();
+                fresh.update(&state, &rows).unwrap();
+                fresh.changes().unwrap();
+                assert_eq!(
+                    d.root(&id(1), &id(8), &state.head()),
+                    fresh.root(&id(1), &id(8), &state.head())
+                );
+                assert_eq!(
+                    d.prepare(&rows, &packet("issue.list", &json!({"cursor":cursor})))
+                        .unwrap_err(),
+                    "cursor_reset"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn plan_comment_history_and_trash_match_complete_state_after_restore_and_reopen() {
+        let inc = id(4);
+        let mut state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &inc).unwrap();
+        let mut d = Directory::new();
+        let mut compare = |d: &mut Directory, m: &str, mut p: Value, n: usize| {
+            let rev = if n == 0 { String::new() } else { id(100 + n) };
+            if n > 0 {
+                p["op"] = json!(id(n));
+                p["incarnation"] = json!(inc);
+            }
+            let msg = packet(m, &p);
+            // This fixture applies each delta independently. Reconstruct
+            // those page boundaries rather than repacking the full log.
+            let mut rows = state.batch(true).unwrap();
+            rows.rows = unpack_history(rows.rows).unwrap();
+            let mut projected = project(d, &rows, &msg);
+            let frame = state.execute(&msg, &rev, 100).unwrap();
+            assert_eq!(projected.execute(&msg, &rev, 100).unwrap(), frame, "{m}");
+            let parsed: Value = serde_json::from_str(&frame).unwrap();
+            assert!(parsed.get("result").is_some(), "{m} {parsed}");
+            if n > 0 {
+                d.update(&projected, &projected.batch(false).unwrap())
+                    .unwrap();
+            }
+            parsed["result"].clone()
+        };
+        for i in 10..20 {
+            compare(
+                &mut d,
+                "issue.create",
+                json!({"issue":id(i),"fields":{"title":"Test"}}),
+                i + 20,
+            );
+        }
+        for n in 11..13 {
+            let head = if n == 11 { "10" } else { "11" };
+            compare(
+                &mut d,
+                "plan.move",
+                json!({"issue":id(n),"expected":id(120+n),"viewSequence":head,"parent":id(n-1),"rank":"0"}),
+                n + 30,
+            );
+        }
+        compare(
+            &mut d,
+            "comment.create",
+            json!({"issue":id(12),"comment":id(21),"expected":id(142),"body":"Reply"}),
+            43,
+        );
+        for (action, op) in [("delete", 44), ("restore", 45)] {
+            let root = compare(&mut d, "issue.get", json!({"key":"FIX-1"}), 0);
+            assert_eq!(root["issue"], id(10));
+            let scope = compare(
+                &mut d,
+                "issue.deletePreview",
+                json!({"issue":id(10),"action":action}),
+                0,
+            );
+            let params = json!({"issue":id(10),"scopeDigest":scope["scopeDigest"],"expected":root["revision"],"viewSequence":scope["viewSequence"],"observed":root["observed"]});
+            compare(&mut d, &format!("issue.{action}"), params, op);
+            assert_eq!(
+                compare(&mut d, "issue.count", json!({"view":"trash"}), 0)["counts"]["total"],
+                if action == "delete" { 3 } else { 0 }
+            );
+            compare(&mut d, "issue.list", json!({"view":"trash"}), 0);
+            compare(&mut d, "issue.list", json!({}), 0);
+            if action == "delete" {
+                let mut fresh = Directory::new();
+                for row in d.changes().unwrap().rows {
+                    fresh.load(&row.data).unwrap();
+                }
+                d = fresh;
+            }
+        }
+        index::VISITS.set(0);
+        compare(&mut d, "plan.list", json!({"issue":id(10)}), 0);
+        compare(&mut d, "comment.list", json!({"issue":id(12)}), 0);
+        compare(&mut d, "issue.history", json!({"issue":id(12)}), 0);
+        assert_eq!(index::VISITS.get(), 1);
+        assert_eq!(d.index.comment(&id(21)), Some(id(12).as_str()));
+    }
+
     #[test]
     fn exact_and_digest_witnesses_reject_old_bytes_when_a_shard_changes_size() {
         let mut d = Directory::new();
@@ -1098,3 +1352,6 @@ mod tests {
         assert!(handle.batch(false).is_err());
     }
 }
+
+#[cfg(test)]
+mod cost;

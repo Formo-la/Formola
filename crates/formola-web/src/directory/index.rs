@@ -1,0 +1,423 @@
+//! Rebuildable, generation-local posting lists. They contain references to
+//! ordering keys only. Loading a candidate's actual record remains mandatory.
+use super::*;
+#[cfg(test)]
+thread_local! { pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+use std::cmp::Ordering;
+use std::ops::Bound::{Excluded, Unbounded};
+
+#[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
+enum Facet {
+    All,
+    Priority(String),
+    Assignee(Option<String>),
+    Cycle(Option<i64>),
+    Label(String),
+}
+
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+enum Column {
+    Filter(bool, usize, Facet),
+    Bucket(usize),
+    Children(String),
+    Restores(String),
+    Human(String),
+    Comment(String),
+}
+
+pub(super) struct Entry {
+    pub id: String,
+    number: Option<(String, u64)>,
+    sequence: u64,
+    pub status: usize,
+    pub terms: i64,
+}
+
+impl Entry {
+    fn new(id: &str, item: &Item) -> Result<Rc<Self>> {
+        Ok(Rc::new(Self {
+            id: id.into(),
+            number: item.number().map(|(prefix, n)| (prefix.to_owned(), n)),
+            sequence: item.sequence,
+            status: Selection::position(&item.status).map_err(|_| "storage")?,
+            terms: item.terms,
+        }))
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
+pub(super) enum Order {
+    Id,
+    Recent,
+    Key,
+}
+
+impl Order {
+    fn compare(self, a: &Entry, b: &Entry) -> Ordering {
+        match self {
+            Self::Id => Ordering::Equal,
+            Self::Recent => b.sequence.cmp(&a.sequence),
+            Self::Key => a.number.cmp(&b.number),
+        }
+        .then_with(|| a.id.cmp(&b.id))
+    }
+}
+
+struct Rank(Order, Rc<Entry>);
+
+impl Ord for Rank {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0
+            .cmp(&other.0)
+            .then_with(|| self.0.compare(&self.1, &other.1))
+    }
+}
+
+impl PartialOrd for Rank {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Rank {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Rank {}
+
+// A human key, comment, or rare label typically maps to just one address.
+// Avoid reserving a tree node per order for each of those singletons.
+enum Members {
+    One(Rc<Entry>),
+    Many(Box<[BTreeSet<Rank>]>),
+}
+
+const ORDERS: [Order; 3] = [Order::Id, Order::Recent, Order::Key];
+
+impl Members {
+    fn len(&self) -> usize {
+        match self {
+            Self::One(_) => 1,
+            Self::Many(trees) => trees[0].len(),
+        }
+    }
+
+    fn insert(&mut self, row: &Rc<Entry>, sorted: bool) -> Result<()> {
+        let orders = if sorted { &ORDERS[..] } else { &ORDERS[..1] };
+        if let Self::One(first) = self {
+            *self = Self::Many(
+                orders
+                    .iter()
+                    .map(|&o| BTreeSet::from([Rank(o, first.clone())]))
+                    .collect(),
+            );
+        }
+        if let Self::Many(trees) = self {
+            for (tree, &o) in trees.iter_mut().zip(orders) {
+                if !tree.insert(Rank(o, row.clone())) {
+                    return Err("storage".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, row: &Rc<Entry>) -> Result<bool> {
+        match self {
+            Self::One(old) if old.id == row.id => Ok(true),
+            Self::One(_) => Err("storage".into()),
+            Self::Many(trees) => {
+                for (tree, &o) in trees.iter_mut().zip(&ORDERS) {
+                    if !tree.remove(&Rank(o, row.clone())) {
+                        return Err("storage".into());
+                    }
+                }
+                if trees[0].len() == 1 {
+                    *self = Self::One(trees[0].first().ok_or("storage")?.1.clone());
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    fn scan(&self, order: Order, after: Option<&Rc<Entry>>) -> impl Iterator<Item = &Rc<Entry>> {
+        let (single, range) = match self {
+            Self::One(row) => (
+                after
+                    .is_none_or(|a| order.compare(row, a).is_gt())
+                    .then_some(row),
+                None,
+            ),
+            Self::Many(trees) => {
+                let lower = after.map_or(Unbounded, |a| Excluded(Rank(order, a.clone())));
+                (None, Some(trees[order as usize].range((lower, Unbounded))))
+            }
+        };
+        let rows = single
+            .into_iter()
+            .chain(range.into_iter().flatten().map(|r| &r.1));
+        #[cfg(test)]
+        let rows = rows.inspect(|_| VISITS.set(VISITS.get() + 1));
+        rows
+    }
+
+    fn contains(&self, row: &Rc<Entry>) -> bool {
+        match self {
+            Self::One(only) => only.id == row.id,
+            Self::Many(trees) => trees[0].contains(&Rank(Order::Id, row.clone())),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Index {
+    columns: BTreeMap<Column, Members>,
+}
+
+impl Index {
+    fn ids(&self, key: Column) -> impl Iterator<Item = &str> {
+        self.columns
+            .get(&key)
+            .into_iter()
+            .flat_map(|rows| rows.scan(Order::Id, None))
+            .map(|r| r.id.as_str())
+    }
+
+    pub fn children(&self, id: &str) -> impl Iterator<Item = &str> {
+        self.ids(Column::Children(id.into()))
+    }
+
+    pub fn restores(&self, group: &str) -> impl Iterator<Item = &str> {
+        self.ids(Column::Restores(group.into()))
+    }
+
+    pub fn bucket(&self, key: usize) -> impl Iterator<Item = &str> {
+        self.ids(Column::Bucket(key))
+    }
+
+    pub fn human(&self, key: &str) -> Option<&str> {
+        self.ids(Column::Human(key.into())).next()
+    }
+
+    pub fn comment(&self, key: &str) -> Option<&str> {
+        self.ids(Column::Comment(key.into())).next()
+    }
+
+    fn put(&mut self, key: Column, row: &Rc<Entry>) -> Result<()> {
+        let sorted = matches!(key, Column::Filter(..));
+        let unique = matches!(key, Column::Human(_) | Column::Comment(_));
+        match self.columns.entry(key) {
+            std::collections::btree_map::Entry::Vacant(v) => {
+                v.insert(Members::One(row.clone()));
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(mut o) if !unique => {
+                o.get_mut().insert(row, sorted)
+            }
+            _ => Err("storage".into()),
+        }
+    }
+
+    pub fn add_comment(&mut self, key: &str, owner: &str, item: &Item) -> Result<()> {
+        self.put(Column::Comment(key.into()), &Entry::new(owner, item)?)
+    }
+
+    /// Comment ownership does not change on an ordinary edit. Visit those
+    /// edges only when indexing a new issue or removing the entire record.
+    pub fn change(&mut self, id: &str, item: &Item, remove: bool, comments: bool) -> Result<()> {
+        let row = Entry::new(id, item)?;
+        let mut change = |key| {
+            if remove {
+                if self.columns.get_mut(&key).ok_or("storage")?.remove(&row)? {
+                    self.columns.remove(&key);
+                }
+                Ok(())
+            } else {
+                self.put(key, &row)
+            }
+        };
+        change(Column::Bucket(shard(id)))?;
+        change(Column::Human(item.key.clone()))?;
+        if let Some(parent) = &item.parent {
+            change(Column::Children(parent.clone()))?;
+        }
+        if let Some(group) = &item.group {
+            change(Column::Restores(group.clone()))?;
+        }
+        if comments {
+            for key in &item.comments {
+                change(Column::Comment(key.clone()))?;
+            }
+        }
+        for (trash, visible) in [(false, item.live), (true, item.deleted)] {
+            if !visible {
+                continue;
+            }
+            let mut add = |facet| change(Column::Filter(trash, row.status, facet));
+            add(Facet::All)?;
+            add(Facet::Priority(item.priority.clone()))?;
+            add(Facet::Cycle(item.cycle))?;
+            add(Facet::Assignee(item.assignee.clone()))?;
+            for label in &item.labels {
+                add(Facet::Label(label.clone()))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(PartialEq)]
+struct Scope {
+    status: Vec<&'static str>,
+    trash: bool,
+    filters: Vec<Facet>,
+}
+
+impl Scope {
+    fn selected(q: &Selection, p: &Value) -> Self {
+        let mut filters = Vec::new();
+        if !q.priority.is_empty() {
+            filters.push(Facet::Priority(q.priority.clone()));
+        }
+        if p.get("assignee").is_some() {
+            filters.push(Facet::Assignee(q.assignee.as_str().map(String::from)));
+        }
+        if p.get("cycle").is_some() {
+            filters.push(Facet::Cycle(p["cycle"].as_i64()));
+        }
+        if let Some(label) = p["label"].as_str() {
+            filters.push(Facet::Label(label.into()));
+        }
+        Self {
+            status: q.statuses.clone(),
+            trash: q.trash,
+            filters,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Intersection(Option<(Scope, [Option<Members>; 6])>);
+
+pub(super) struct View<'a> {
+    pub counts: [usize; 6],
+    groups: Vec<(usize, &'a Members)>,
+}
+
+impl Index {
+    pub fn select<'a>(
+        &'a self,
+        memo: &'a mut Intersection,
+        q: &Selection,
+        p: &Value,
+    ) -> Result<View<'a>> {
+        let scope = Scope::selected(q, p);
+        let reuse = memo.0.as_ref().is_some_and(|(saved, _)| saved == &scope);
+        let mut counts = [0; 6];
+        let mut groups = Vec::with_capacity(q.statuses.len());
+        let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
+        let mut combined = false;
+        let mut rest = Vec::new();
+        'status: for status in &scope.status {
+            let pos = Selection::position(status).map_err(code)?;
+            let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
+            let Some(all) = get(Facet::All) else { continue };
+            let mut first = all;
+            rest.clear();
+            for filter in &scope.filters {
+                let Some(rows) = get(filter.clone()) else {
+                    continue 'status;
+                };
+                // Within a single life/status partition, an equal-sized
+                // posting covers that entire partition.
+                if rows.len() == all.len() {
+                    continue;
+                }
+                if rows.len() < first.len() {
+                    if first.len() != all.len() {
+                        rest.push(first);
+                    }
+                    first = rows;
+                } else {
+                    rest.push(rows);
+                }
+            }
+            if rest.is_empty() {
+                counts[pos] = first.len();
+                groups.push((pos, first));
+            } else {
+                combined = true;
+                if !reuse {
+                    // Exact AND needs only the narrowest posting. Cache one
+                    // such intersection for repeated pages in this generation.
+                    for row in first.scan(Order::Id, None) {
+                        if rest.iter().all(|s| s.contains(row)) {
+                            match &mut next[pos] {
+                                Some(set) => set.insert(row, true)?,
+                                slot @ None => *slot = Some(Members::One(row.clone())),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if combined {
+            if !reuse {
+                memo.0 = Some((scope, next));
+            }
+            for (pos, rows) in memo.0.as_ref().ok_or("storage")?.1.iter().enumerate() {
+                if let Some(rows) = rows {
+                    counts[pos] = rows.len();
+                    groups.push((pos, rows));
+                }
+            }
+            groups.sort_unstable_by_key(|g| g.0);
+        }
+        Ok(View { counts, groups })
+    }
+}
+
+impl View<'_> {
+    /// Merge at most six ordered postings. Whole status groups can be
+    /// skipped by cardinality. A sequential page seeks by the final candidate
+    /// of its predecessor, including negatives rejected by the text mask.
+    pub fn scan<'a>(
+        &'a self,
+        order: Order,
+        grouped: bool,
+        after: Option<&Rc<Entry>>,
+        mut offset: usize,
+    ) -> impl Iterator<Item = &'a Rc<Entry>> {
+        let mut cursors = Vec::new();
+        for &(pos, members) in &self.groups {
+            if grouped {
+                if let Some(last) = after {
+                    if pos < last.status {
+                        continue;
+                    }
+                } else if cursors.is_empty() && offset >= members.len() {
+                    offset -= members.len();
+                    continue;
+                }
+            }
+            let bound = after.filter(|r| !grouped || pos == r.status);
+            cursors.push(members.scan(order, bound).peekable());
+        }
+        std::iter::from_fn(move || {
+            let mut best = None;
+            for (i, cursor) in cursors.iter_mut().enumerate() {
+                if let Some(&candidate) = cursor.peek()
+                    && best.is_none_or(|(_, old)| order.compare(candidate, old).is_lt())
+                {
+                    best = Some((i, candidate.as_ref()));
+                    if grouped {
+                        break;
+                    }
+                }
+            }
+            cursors[best?.0].next()
+        })
+        .skip(offset)
+    }
+}

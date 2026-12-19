@@ -21,12 +21,7 @@ impl Directory {
             "copy" => {
                 let id = value["issue"].as_str().ok_or("invalid")?;
                 let mut members = vec![id];
-                members.extend(
-                    self.items
-                        .iter()
-                        .filter(|(_, r)| r.parent.as_deref() == Some(id))
-                        .map(|(k, _)| k.as_str()),
-                );
+                members.extend(self.index.children(id));
                 self.paths(&mut keys, members);
                 if !value["historyLimit"].is_null()
                     && let Some(item) = self.items.get(id)
