@@ -432,13 +432,7 @@ impl Relay {
                 404 if op != "receive" => Error::Continuity,
                 409 => Error::Conflict,
                 413 => Error::Limit,
-                429 => Error::Throttled(
-                    serde_json::from_slice::<Value>(&b)
-                        .ok()
-                        .and_then(|v| v["retryAfter"].as_u64())
-                        .unwrap_or(60)
-                        .clamp(1, 86400),
-                ),
+                429 => throttle(&b),
                 404 if op == "receive" => Error::Waiting,
                 400 => Error::Invalid,
                 _ => Error::Unknown,
@@ -454,6 +448,30 @@ impl Relay {
         Ok(b)
     }
 }
+// Only a complete v1 throttle can authorize a delayed resend. Distinguish
+// omitted retryAfter from an explicit zero, null or conflicting field.
+fn throttle(body: &[u8]) -> Error {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Throttle {
+        v: u8,
+        error: String,
+        #[serde(default, deserialize_with = "positive")]
+        retry_after: u64,
+    }
+    fn positive<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u64, D::Error> {
+        Ok(std::num::NonZeroU64::deserialize(d)?.get())
+    }
+    // Serde structs can also accept positional arrays.
+    if !body.trim_ascii_start().starts_with(b"{") {
+        return Error::Unknown;
+    }
+    match serde_json::from_slice::<Throttle>(body) {
+        Ok(t) if t.v == 1 && t.error == "throttled" => Error::Throttled(t.retry_after),
+        _ => Error::Unknown,
+    }
+}
+
 #[derive(Serialize, Deserialize, zeroize::ZeroizeOnDrop)]
 pub(crate) struct Access {
     pub handle: Hash,
@@ -473,6 +491,39 @@ impl Access {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn throttle_requires_one_unambiguous_v1_object() {
+        use serde_json::json;
+        assert_eq!(
+            throttle(br#"{"v":1,"error":"throttled"}"#),
+            Error::Throttled(0)
+        );
+        for seconds in [1, 60, 86_400, 86_401] {
+            let body = json!({"v":1,"error":"throttled","retryAfter":seconds});
+            assert_eq!(
+                throttle(body.to_string().as_bytes()),
+                Error::Throttled(seconds)
+            );
+        }
+        for bad in [
+            "",
+            "{}",
+            "[1, \"throttled\", 1]",
+            r#"{"v":1,"retryAfter":1}"#,
+            r#"{"error":"throttled","retryAfter":1}"#,
+            r#"{"v":2,"error":"throttled","retryAfter":1}"#,
+            r#"{"v":1,"error":"unknown","retryAfter":1}"#,
+            r#"{"v":1,"error":"throttled","retryAfter":1,"retryAfter":2}"#,
+            r#"{"v":1,"error":"throttled","retryAfter":1}{}"#,
+        ] {
+            assert_eq!(throttle(bad.as_bytes()), Error::Unknown);
+        }
+        for value in [json!(0), json!(-1), json!(1.5), json!("1"), Value::Null] {
+            let body = json!({"v":1,"error":"throttled","retryAfter":value});
+            assert_eq!(throttle(body.to_string().as_bytes()), Error::Unknown);
+        }
+    }
+
     #[test]
     fn mls_context_frozen() {
         let examples: Vec<Value> =

@@ -52,6 +52,8 @@ For lost devices, the hosted account adapter can discover a candidate generation
 
 ## Local observations
 
+See [checkpoint and recovery measurements](../../docs/qualification/runs/simplify-replica.md) for paired trials, the interrupted transfer, the quota correction and remaining limits.
+
 The [qualification run](../../docs/qualification/sync.md) with the opt-in local server passed all 27 native debug tests, including the serialized account consumer, real two-device exchange and interrupted-transition restart cases. It used the frozen service bytes and emitted no test traffic outside loopback. This count excludes provider fixtures. The separate [age probe](examples/age_vectors.rs) used the uncompressed binary hybrid fixtures in the locked age 0.13.0 package. Three decrypted payloads matched their expected hashes and fourteen malformed or nonmatching inputs failed. The test compares acceptance and payloads only. It does not check each error category or demonstrate interoperability with a running second client.
 
 ```sh
@@ -64,7 +66,7 @@ cargo run --locked -p formola-sync --example age_vectors -- \
 | Result | Host action |
 | --- | --- |
 | `Waiting`, `Paused`, `Cancelled` | Continue the current consent flow when its next flight is available, or leave work pending. Never infer rollback. |
-| `Throttled(seconds)`, `Limit` | Honor the delay through `Triggers::defer_until` or stop at capacity. Preserve the outbox. |
+| `Throttled(seconds)`, `Limit` | Honor a positive delay through `Triggers::defer_until`. Zero denotes a missing delay. Require a fresh host trigger. Stop at capacity. Preserve the outbox. |
 | `Offline`, `Unknown`, `Conflict` | Reconcile the durable record with the current head. Do not issue a different Commit for an unknown transition. |
 | `Review`, `Expired`, `Revoked` | Inspect local work and identity. A denied request is insufficient evidence that another copy was erased. |
 | `Authentication`, `Invalid`, `Incompatible`, `Continuity` | Block the affected stream. Compare a trusted copy, update a compatible reader or pair afresh. Never skip a bad frame. |
@@ -82,6 +84,6 @@ cargo run --locked -p formola-sync --example age_vectors -- \
 
 ## Explicit release boundary
 
-Only disposable native local integration is authorized. A production platform protector, rollback resistance across full installation restoration, crash and erasure audits, independent crypto implementation interoperability, human comparison and accessibility, hosted HTTPS and account lifecycle integration, browser trust, real quota and performance evidence, and independent sign-off under [SY-08](../../docs/genesis/replication.md) remain necessary. The native proof buffers a bounded checkpoint in memory. During an active upload or download, an explicit throttle of at most one minute permits one retry of that page after the full delay, with at most two waits per transfer. Cancellation stops dispatch. Longer or repeated throttles return to the host. Interrupted downloads restart at the pinned generation. No guarantee is made about memory scrubbing in libraries, backups, operating-system paging or crash reports.
+Only disposable native local integration is authorized. A production platform protector, rollback resistance across full installation restoration, crash and erasure audits, independent crypto implementation interoperability, human comparison and accessibility, hosted HTTPS and account lifecycle integration, browser trust, real quota and performance evidence, and independent sign-off under [SY-08](../../docs/genesis/replication.md) remain necessary. The native proof buffers a bounded checkpoint in memory. Only active checkpoint uploads and downloads can retry one page after an explicit v1 throttle of 1–60 seconds. Allow at most two waits per transfer. Add 1–256 ms of jitter after the full delay and abandon the retry if a second has elapsed beyond that delay. Missing, longer or repeated delays return to the host. An ambiguous reply returns `Unknown`. The library checks cancellation before page dispatch, during waits, after the last download and before installing a joined device. It cannot interrupt a request, decryption or hydration already in progress, or undo a completed write. The native helper supplies no cancellation flag and requires consent before a recovery fork. Interrupted downloads restart at the pinned generation. No guarantee is made about memory scrubbing in libraries, backups, operating-system paging or crash reports.
 
 The operator sees addressing, opaque handles, slots, role changes, network identifiers, bearer proofs, times, lengths, digests, mailbox and membership traffic, epoch transitions, access failures and publication metadata. The pairing and recovery operator is not a trusted authority on current content. An endpoint, recovery-key holder with an archive or authorized participant can disclose plaintext. Removed participants may retain older content and keys. No metadata privacy, remote erasure, universal freshness, availability or compromise recovery guarantee follows from using standard libraries.

@@ -34,6 +34,7 @@ pub enum Error {
     Revoked,
     Expired,
     Waiting,
+    /// Retry delay in seconds. Zero means no delay was supplied. Wait for a fresh trigger.
     Throttled(u64),
     Unknown,
     Domain(&'static str),

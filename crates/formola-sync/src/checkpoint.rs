@@ -29,12 +29,18 @@ pub(crate) fn transfer_page<T>(
     match send() {
         Err(Error::Throttled(seconds @ 1..=60)) if *waits < 2 => {
             *waits += 1;
-            let until = Instant::now() + Duration::from_secs(seconds);
+            let start = Instant::now();
+            let minimum = Duration::from_secs(seconds);
+            let delay = minimum + Duration::from_millis(1 + u64::from(random::<1>()?[0]));
             loop {
                 if cancel() {
                     return Err(Error::Cancelled);
                 }
-                let Some(left) = until.checked_duration_since(Instant::now()) else {
+                let elapsed = start.elapsed();
+                if elapsed >= minimum + Duration::from_secs(1) {
+                    return Err(Error::Throttled(seconds));
+                }
+                let Some(left) = delay.checked_sub(elapsed) else {
                     return send();
                 };
                 std::thread::sleep(left.min(Duration::from_millis(100)));
@@ -836,7 +842,12 @@ mod tests {
     #[test]
     fn only_short_explicit_throttles_can_resume_a_checkpoint_page() {
         let mut waits = 0;
-        for fault in [Error::Unknown, Error::Offline, Error::Throttled(61)] {
+        for fault in [
+            Error::Unknown,
+            Error::Offline,
+            Error::Throttled(0),
+            Error::Throttled(61),
+        ] {
             let mut calls = 0;
             assert_eq!(
                 transfer_page(&mut waits, &|| false, || {
@@ -879,7 +890,7 @@ mod tests {
             }
         });
         assert_eq!((reply, waits, calls), (Ok(7), 1, 2));
-        assert!(start.elapsed() >= Duration::from_secs(1));
+        assert!(start.elapsed() >= Duration::from_millis(1001));
     }
 
     #[test]
