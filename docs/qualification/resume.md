@@ -1,4 +1,8 @@
-# Tracker — final simplification and governance
+# Tracker — native macOS interface
+
+Current assignment, from 19 December 2026. The owner assigned the production native macOS interface. The [mandate, ownership and continuation](interface.md) are in one file. This tracker stays the single entry point. The systems assignment below is complete. Its gates remain in force.
+
+# Previous tracker — final simplification and governance
 
 The owner activated the [exact mandate](simplification-mandate.md) on 19 December 2026 after [the systems checkpoint](https://github.com/Formo-la/Formola/commit/af33b6b7de923be8a8c6e313f5ac2ca1070dbd2e). The deferred notice in that historical file is satisfied. Its [source](https://github.com/Formo-la/Formola/blob/b94d5a28568d5c64327878db45ed7b74843a1765/docs/deferred/02-final-simplification.md) is instructions only. This file is the sole project tracker and continuation. It also works offline.
 

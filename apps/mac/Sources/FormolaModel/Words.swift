@@ -1,0 +1,108 @@
+import Foundation
+import FormolaProcess
+
+/// Visible words from the language profile. Every surface reads them from here so a
+/// state has one name.
+public enum Words {
+    public static func status(_ raw: String) -> String {
+        switch IssueStatus(rawValue: raw) {
+        case .backlog: "Backlog"
+        case .todo: "Todo"
+        case .progress: "In progress"
+        case .review: "In review"
+        case .done: "Done"
+        case .canceled: "Canceled"
+        case nil: "Unknown status"
+        }
+    }
+
+    public static func priority(_ raw: String) -> String {
+        switch Priority(rawValue: raw) {
+        case .urgent: "Urgent"
+        case .high: "High"
+        case .medium: "Medium"
+        case .low: "Low"
+        case .some(.none): "No priority"
+        case nil: "Unknown priority"
+        }
+    }
+
+    public static let savedHere = "Saved on this Mac"
+    public static let saving = "Saving"
+    public static let unsaved = "Unsaved changes"
+    public static let emptyWorkspace = "No issues yet. Write down the first thing that needs doing."
+    public static let noMatches = "No matching issues"
+    public static let breathe = "Nothing here. Breathe."
+    public static let blankTitle = "Enter a title. Your draft is open."
+    public static let readOnly = "Read-only. Changes are unavailable here."
+    public static let stale = "This issue changed while you were editing."
+    public static let lostReply = "Could not confirm the save."
+    public static let rolledBack = "Could not save this issue. Your draft is open."
+    public static let createdOutside = "Created outside this filter."
+    public static let selectOne = "Select one issue"
+
+    /// A sentence for a failed request. The engine's code decides the meaning.
+    public static func failure(_ error: Error) -> String {
+        switch error {
+        case let failure as Failure:
+            switch failure.code {
+            case "stale": return stale
+            case "denied": return "You don't have permission to do that here."
+            case "read_only": return readOnly
+            case "busy": return "Formola is busy with another change. Try again in a moment."
+            case "timeout", "cancelled":
+                return failure.outcome == "unknown" ? lostReply : "That took too long. Nothing changed. Try again."
+            case "absent": return "That issue isn't here anymore."
+            case "conflict": return "This issue needs review before it can change."
+            case "limit": return "That's more than Formola can do at once."
+            case "storage": return "Storage is full. Copy your draft before closing."
+            case "key_exhausted": return "No issue keys are available. Your draft is open."
+            case "unsupported", "incompatible": return "This version of Formola can't do that with this workspace."
+            case "unavailable": return "Formola's helper stopped. Reopen the workspace to continue."
+            case "invalid": return "Formola couldn't accept that value."
+            default: return failure.outcome == "unknown" ? lostReply : "Something went wrong. Nothing changed."
+            }
+        case ProcessFailure.unknown:
+            return lostReply
+        case ProcessFailure.untrusted:
+            return "Formola can't verify its helper, so it won't open your workspaces."
+        case ProcessFailure.incompatible:
+            return "This version of Formola can't do that with this workspace."
+        case ProcessFailure.unavailable:
+            return "Formola's helper stopped. Reopen the workspace to continue."
+        default:
+            return "Something went wrong. Nothing changed."
+        }
+    }
+
+    /// "Dec 18" in the person's calendar for an ISO civil date.
+    public static func shortDate(_ iso: String) -> String {
+        guard let date = civil(iso) else { return iso }
+        return date.formatted(.dateTime.month(.abbreviated).day())
+    }
+
+    /// Relative help for a due date, shown only when late, today or within seven days.
+    public static func dueHint(_ iso: String, today: Date = Date()) -> String? {
+        guard let date = civil(iso) else { return nil }
+        let calendar = Calendar.current
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: today), to: date).day ?? 0
+        switch days {
+        case ..<0: return "Late"
+        case 0: return "Today"
+        case 1: return "Tomorrow"
+        case 2...7: return "In \(days) days"
+        default: return nil
+        }
+    }
+
+    public static func civil(_ iso: String) -> Date? {
+        let parts = iso.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return Calendar.current.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
+    }
+
+    public static func iso(_ date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}

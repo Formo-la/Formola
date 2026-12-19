@@ -1,0 +1,262 @@
+import AppKit
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+
+enum WindowID {
+    static let list = "list"
+    static let issue = "issue"
+    static let trash = "trash"
+}
+
+/// Interface state the menu bar and the list window share.
+@MainActor @Observable
+final class ListUI {
+    var sheet: ToolSheet?
+    var menu: ToolMenu?
+    var commands = false
+    var capturing = false
+}
+
+/// Every Formola window. The executable supplies the trusted installation.
+public struct FormolaScenes: Scene {
+    let app: AppModel
+    @State private var ui = ListUI()
+    @State private var issueUI = ListUI()
+
+    @MainActor public init(app: AppModel, delegate: Delegate) {
+        self.app = app
+        delegate.app = app
+        Typeface.register()
+    }
+
+    public var body: some Scene {
+        Window("Formola", id: WindowID.list) {
+            RootView(app: app, ui: ui)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 380, height: 680)
+        .windowResizability(.contentMinSize)
+        .commands { FormolaCommands(app: app, ui: ui, issueUI: issueUI) }
+
+        Window("Issue", id: WindowID.issue) {
+            Themed(app: app) { IssueWindow(app: app, ui: issueUI) }
+        }
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 720, height: 640)
+        .windowResizability(.contentMinSize)
+
+        Window("Trash", id: WindowID.trash) {
+            Themed(app: app) { TrashWindow(app: app) }
+        }
+        .defaultSize(width: 460, height: 520)
+
+        Settings {
+            Themed(app: app) { SettingsView(app: app) }
+        }
+    }
+}
+
+/// Applies device appearance and the dark window chrome to any window's content.
+struct Themed<Content: View>: View {
+    let app: AppModel
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var systemReduce
+
+    var body: some View {
+        content()
+            .environment(\.look, Look(compact: app.appearance.compact, systemFace: app.appearance.systemFace,
+                                      reduceMotion: systemReduce || app.appearance.reduceMotion))
+            .preferredColorScheme(.dark)
+            .tint(Palette.ink)
+            .background(WindowChrome())
+    }
+}
+
+struct RootView: View {
+    let app: AppModel
+    let ui: ListUI
+
+    var body: some View {
+        Themed(app: app) {
+            content
+                .frame(minWidth: 340, idealWidth: 380, maxWidth: .infinity, minHeight: 480, idealHeight: 680, maxHeight: .infinity)
+                .background(Palette.floor)
+        }
+        .task { if app.phase == .starting { await app.start() } }
+    }
+
+    @ViewBuilder private var content: some View {
+        switch app.phase {
+        case .starting:
+            Quiet(text: "Opening issues")
+        case .opening(let name):
+            Quiet(text: "Opening \(name)")
+        case .firstRun:
+            FirstRunView(app: app)
+        case .open:
+            if let workspace = app.workspace { ListWindow(app: app, workspace: workspace, ui: ui) }
+        case .failed(let message):
+            VStack(spacing: 14) {
+                Text(message).multilineTextAlignment(.center).foregroundStyle(Palette.ink2)
+                Button("Try again") { Task { await app.start() } }.buttonStyle(Primary())
+            }
+            .padding(32)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+struct Quiet: View {
+    @Environment(\.look) private var look
+    let text: String
+
+    var body: some View {
+        Text(text).font(look.ui(13)).foregroundStyle(Palette.ink3)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// One screen: a local workspace, the sample, or joining (needs sync).
+struct FirstRunView: View {
+    let app: AppModel
+    @Environment(\.look) private var look
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Spacer(minLength: 40)
+            FMark(size: 44)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Start a workspace").font(look.ui(22, .semibold)).foregroundStyle(Palette.ink)
+                Text("Your issues stay on this Mac. No account needed.").font(look.ui(13)).foregroundStyle(Palette.ink2)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Workspace name").font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+                TextField("", text: $name, prompt: Text("Core").foregroundStyle(Palette.ink3))
+                    .textFieldStyle(.plain)
+                    .font(look.ui(14))
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .slab(Palette.floor, radius: 9)
+                    .focused($focused)
+                    .onSubmit(create)
+                    .accessibilityLabel("Workspace name")
+                Button(action: create) { Text("New workspace").frame(maxWidth: .infinity) }
+                    .buttonStyle(Primary())
+                    .disabled(app.busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            if let notice = app.notice {
+                Text(notice).font(look.ui(12)).foregroundStyle(Palette.signal).accessibilityAddTraits(.updatesFrequently)
+            }
+            Divider().overlay(Palette.line2)
+            Button { Task { await app.openSample() } } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Start with a sample workspace").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                    Text("8 sample issues to try things on. Delete them any time.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(app.busy)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Join a workspace from another device").font(look.ui(13, .medium)).foregroundStyle(Palette.ink3)
+                Text("Joining needs sync, which isn't available in this build yet.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isStaticText)
+            ForEach(app.registrations, id: \.workspace) { registration in
+                Button("Open \(registration.name)") { Task { await app.open(registration) } }
+                    .buttonStyle(.plain).font(look.ui(13)).foregroundStyle(Palette.ink2)
+            }
+            Spacer(minLength: 24)
+        }
+        .padding(.horizontal, 28)
+        .onAppear { focused = true }
+    }
+
+    private func create() {
+        guard !name.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        Task { await app.create(name: name) }
+    }
+}
+
+/// White primary action. One per window.
+struct Primary: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.look) private var look
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(look.ui(13, .medium))
+            .foregroundStyle(Color.black)
+            .padding(.horizontal, 14)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(configuration.isPressed ? 0.85 : 1)))
+            .opacity(enabled ? 1 : 0.4)
+    }
+}
+
+/// Quiet bordered action.
+struct Secondary: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.look) private var look
+    var danger = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(look.ui(13, .medium))
+            .foregroundStyle(danger ? Palette.signal : Palette.ink)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(configuration.isPressed ? Palette.raised : Palette.panel))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line3, lineWidth: 1))
+            .opacity(enabled ? 1 : 0.4)
+    }
+}
+
+/// Dark, borderless title bar with native traffic lights and drag regions.
+struct WindowChrome: NSViewRepresentable {
+    func makeNSView(context: Context) -> ChromeView { ChromeView() }
+    func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
+}
+
+final class ChromeView: NSView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        configure()
+    }
+
+    func configure() {
+        guard let window else { return }
+        window.backgroundColor = .black
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.appearance = NSAppearance(named: .darkAqua)
+    }
+}
+
+/// Commits drafts before quitting. The executable installs it as the app delegate.
+@MainActor
+public final class Delegate: NSObject, NSApplicationDelegate {
+    public var app: AppModel?
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let app else { return .terminateNow }
+        Task {
+            await app.finish()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    public func applicationDidBecomeActive(_ notification: Notification) {
+        app?.workspace?.signal()
+    }
+}

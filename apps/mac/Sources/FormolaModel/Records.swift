@@ -1,0 +1,171 @@
+import Foundation
+import FormolaProcess
+
+/// Decoded replies from the local v2 contract. Unknown enum values stay as raw
+/// strings so a newer engine never breaks the list; actions on them stay off.
+public enum IssueStatus: String, CaseIterable, Sendable {
+    case backlog, todo, progress, review, done, canceled
+
+    /// The list order of open groups, then Done and Canceled.
+    public static let listOrder: [IssueStatus] = [.progress, .review, .todo, .backlog, .done, .canceled]
+    public var isOpen: Bool { self != .done && self != .canceled }
+}
+
+public enum Priority: String, CaseIterable, Sendable {
+    case urgent, high, medium, low, none
+}
+
+public struct PullRequest: Decodable, Sendable, Equatable {
+    public let number: String
+    public let state: String
+    public let simulated: Bool?
+}
+
+public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
+    public let issue: String
+    public let key: String
+    public var title: String
+    public var status: String
+    public var priority: String
+    public var assignee: String?
+    public var due: String?
+    public var labels: [String]
+    public var revision: String
+    public let parent: String?
+    public let pullRequest: PullRequest?
+    public let life: String
+    public let conflicts: [Value]
+
+    public var id: String { issue }
+    public var state: IssueStatus? { IssueStatus(rawValue: status) }
+    public var rank: Priority? { Priority(rawValue: priority) }
+    public var needsReview: Bool { !conflicts.isEmpty }
+}
+
+public struct Counts: Decodable, Sendable, Equatable {
+    public let byStatus: [String: Int]
+    public let open: Int
+    public let total: Int
+}
+
+public struct ListPage: Decodable, Sendable {
+    public let items: [IssueRow]
+    public let counts: Counts?
+    public let next: String?
+    public let viewSequence: String
+}
+
+public struct Progress: Decodable, Sendable, Equatable {
+    public let done: Int
+    public let total: Int
+}
+
+public struct IssueDetail: Decodable, Sendable, Equatable {
+    public let issue: String
+    public let key: String
+    public let title: String
+    public let body: String
+    public let status: String
+    public let priority: String
+    public let assignee: String?
+    public let due: String?
+    public let labels: [String]
+    public let revision: String
+    public let sequence: String
+    public let parent: String?
+    public let plan: Progress?
+    public let pullRequest: PullRequest?
+    public let life: String
+    public let conflicts: [Value]
+    public let cycle: Int?
+
+    public var state: IssueStatus? { IssueStatus(rawValue: status) }
+    public var rank: Priority? { Priority(rawValue: priority) }
+
+    public var row: IssueRow {
+        IssueRow(issue: issue, key: key, title: title, status: status, priority: priority, assignee: assignee,
+                 due: due, labels: labels, revision: revision, parent: parent, pullRequest: pullRequest,
+                 life: life, conflicts: conflicts)
+    }
+}
+
+public struct Person: Decodable, Sendable, Identifiable, Equatable {
+    public let person: String
+    public let name: String
+    public let me: Bool
+    public let active: Bool
+    public var id: String { person }
+
+    /// Up to two letters for the avatar. The full name is always the accessible label.
+    public var initials: String {
+        let words = name.split(whereSeparator: { $0 == " " || $0 == "-" })
+        let letters = words.count > 1 ? words.prefix(2).compactMap(\.first) : Array(name.prefix(2))
+        return String(letters).uppercased()
+    }
+}
+
+public struct Page<Item: Decodable & Sendable>: Decodable, Sendable {
+    public let items: [Item]
+    public let next: String?
+}
+
+public struct Comment: Decodable, Sendable, Identifiable, Equatable {
+    public let comment: String
+    public let author: String
+    public let body: String
+    public let replyTo: String?
+    public let plusOne: [String]
+    public let life: String
+    public let revision: String
+    public let source: String
+    public var id: String { comment }
+}
+
+public struct HistoryEvent: Decodable, Sendable, Identifiable, Equatable {
+    public let actor: String
+    public let changed: [String]
+    public let kind: String
+    public let op: String
+    public let ordinal: String
+    public let sequence: String
+    public let source: String
+    public let target: String
+    public var id: String { op + "/" + ordinal }
+}
+
+public struct WriteReceipt: Decodable, Sendable, Equatable {
+    public let op: String
+    public let issue: String?
+    public let key: String?
+    public let revision: String
+    public let changed: [String]
+    public let durability: String
+}
+
+public struct DeletePreview: Decodable, Sendable, Equatable {
+    public struct Item: Decodable, Sendable, Equatable {
+        public let key: String?
+        public let kind: String
+        public let target: String
+    }
+    public let action: String
+    public let items: [Item]
+    public let next: String?
+    public let scopeDigest: String
+    public let total: Int
+    public let viewSequence: String
+}
+
+public struct WorkspaceSettings: Decodable, Sendable, Equatable {
+    public struct Cycles: Decodable, Sendable, Equatable {
+        public let enabled: Bool
+        public let length: Int
+        public let anchor: String?
+    }
+    public let name: String
+    public let prefix: String
+    public let cycles: Cycles
+    public let owner: Bool
+    public let sample: Bool
+    public let revision: String
+}

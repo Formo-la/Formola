@@ -1,0 +1,125 @@
+import AppKit
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+
+/// Title and description use AppKit's text view directly: spelling, text services,
+/// undo and marked text behave as on any Mac, and the draft knows when an input
+/// method is still composing.
+struct NativeText: NSViewRepresentable {
+    @Binding var text: String
+    var font: NSFont
+    var color: NSColor = NSColor(Palette.ink)
+    var placeholder = ""
+    var singleLine = false
+    var label: String
+    var editable = true
+    var onEdit: (_ composing: Bool) -> Void = { _ in }
+    var onCommit: (DraftTrigger) -> Void = { _ in }
+    var onEscape: () -> Void = {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> PlaceholderTextView {
+        let view = PlaceholderTextView(usingTextLayoutManager: false)
+        view.delegate = context.coordinator
+        view.isRichText = false
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.isContinuousSpellCheckingEnabled = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.string = text
+        apply(view)
+        return view
+    }
+
+    func updateNSView(_ view: PlaceholderTextView, context: Context) {
+        context.coordinator.parent = self
+        if view.string != text, !view.hasMarkedText() {
+            view.string = text
+            view.needsDisplay = true
+        }
+        apply(view)
+    }
+
+    private func apply(_ view: PlaceholderTextView) {
+        view.font = font
+        view.textColor = color
+        view.insertionPointColor = color
+        view.isEditable = editable
+        view.placeholder = placeholder
+        view.setAccessibilityLabel(label)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlaceholderTextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 480
+        guard let container = nsView.textContainer, let manager = nsView.layoutManager else { return nil }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        manager.ensureLayout(for: container)
+        let used = manager.usedRect(for: container).height
+        let line = manager.defaultLineHeight(for: font)
+        return CGSize(width: width, height: ceil(max(used, line)))
+    }
+
+    @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: NativeText
+
+        init(_ parent: NativeText) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let view = notification.object as? NSTextView else { return }
+            parent.text = view.string
+            parent.onEdit(view.hasMarkedText())
+            view.invalidateIntrinsicContentSize()
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            parent.onCommit(.blur)
+        }
+
+        func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.insertNewline(_:)) where parent.singleLine:
+                parent.onCommit(.enter)
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onEscape()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
+
+final class PlaceholderTextView: NSTextView {
+    var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
+        let attributes: [NSAttributedString.Key: Any] = [.font: font ?? .systemFont(ofSize: 13),
+                                                         .foregroundColor: NSColor(Palette.ink3)]
+        placeholder.draw(at: NSPoint(x: textContainerInset.width, y: textContainerInset.height), withAttributes: attributes)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        needsDisplay = true
+        return super.becomeFirstResponder()
+    }
+}
+
+extension Look {
+    /// AppKit fonts for the text views, matching the SwiftUI faces.
+    func nsFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
+        guard !systemFace else { return .systemFont(ofSize: size, weight: weight) }
+        let descriptor = NSFontDescriptor(fontAttributes: [.family: "Inter", .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
+        return NSFont(descriptor: descriptor, size: size).flatMap { $0.familyName == "Inter" ? $0 : nil }
+            ?? .systemFont(ofSize: size, weight: weight)
+    }
+}
