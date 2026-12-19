@@ -1,6 +1,6 @@
 # Contract for the next client
 
-**Hold production interface implementation.** The supported integration target here is a disposable, offline local workspace at one checkout. [Qualification](README.md) and the [trace register](trace.md) delimit what has actually worked. Keep any unsupported action unavailable. Assign missing adapter support to its systems owner. A shell must never derive its own permissions, loss rules, query semantics or replica decisions.
+**Hold production interface implementation.** The supported integration target here is a disposable, offline local workspace at one checkout. [Qualification](README.md) and the [updated dispositions](reassessment.md) delimit what has actually worked. Keep any unsupported action unavailable. Assign missing adapter support to its systems owner. A shell must never derive its own permissions, loss rules, query semantics or replica decisions.
 
 ## Build a matching set
 
@@ -37,7 +37,7 @@ Use [openClient](../../apps/web/src/client.ts) in one isolated secure origin. Th
 ## Session invariants
 
 1. Use the [versioned packet corpus](../../contracts/local/v2/README.md) with the [contract](../genesis/contract.md). A one-shot setup is separate from `formola serve --stdio`. Send one UTF-8 JSON object per LF with a unique request ID, v2, method and params. Enforce 256 KiB including LF, maximum depth 16 and no duplicate members. Keep diagnostics off stdout. Start each child with `hello` carrying workspace UUID, `maxMinor: 0` and required methods. Check version, identity, incarnation, features and schema digest. The schema lists reserved operations. Only use a negotiated method under its current authority. Reject unknown required fields or unsupported semantics.
-2. Anchor selection by issue UUID. Keep key, draft, base revision, actor, pending op and intent distinct. See [the Rust helpers](domain.md) for draft ordering, grouping and controlled copy. Preserve drafts before requesting closure. They lack a universal durable cross-host bridge. Never clear later input on an earlier acknowledgment. Ask the domain for alternatives and a current revision before a resolution. Use previews for grouped deletion and restore. Do not reconstruct a plan by merging visible pages.
+2. Anchor selection by issue UUID. Keep key, draft, base revision, actor, pending op and intent distinct. Use [the private checkpoint contract](drafts.md) for input, composition, session boundaries, commit triggers and receipt reconciliation. Await the checkpoint before closure. A checkpoint is local to one installation. A transfer omits it. Request `history` for the retained typing projection. Preserve unsubmitted text on a stale revision. Never clear later input on an earlier acknowledgment. Ask the domain for alternatives and a current revision before a resolution. Use previews for grouped deletion and restore. Do not reconstruct a plan by merging visible pages.
 3. Request `issue.list` with the original query, including explicit nulls, and follow `next` through short and empty pages. For a separate `issue.count` start without an item cursor. Follow its own token until `counts` is present. Never sum pages. Render unknown totals as pending. On `cursor_reset` discard that traversal, preserve pending input and restart. Show `matchedAlternative` only for a provisional match. A retained Trash row can expose `recovery` with local Unix seconds as decimal strings for `deletedAt` and `eligibleAfter`, either nullable, `retentionPending` and `state` of `restorable` or `conflict`. Eligibility is the earliest possible purge, never a promise of wall-clock erasure. Pending means an eligibility bound is unavailable. Even when present it requires separately trusted elapsed time. A transfer can restart local grace. Check the current deletion scope on restore.
 4. Observe from the hello change cursor before populating the initial projection. Apply `changes.list` in order. Advance the stored cursor only with its associated projection. Follow every `next`. On invalidation, a receipt, focus, resume or refresh, catch up again. A reset or checkpoint requires a fresh snapshot. Keep a watcher or a pending change wait scoped to the client. Never use delivery of a notification as proof of commit.
 5. Persist the exact submitted intent, incarnation and op together before sending a mutation. A matching local receipt means local durability only. Verify grouped child receipts. Use one cancellation control naming the original request ID on supported pipes. A lost result, crash, EOF or ambiguous commit requires `operation.get` on the same installation after a compatible reopen. Absence can race a writer. Reconcile before retrying the identical request. Never create a second op to resolve an uncertain first one.
@@ -48,6 +48,19 @@ Use [openClient](../../apps/web/src/client.ts) in one isolated secure origin. Th
 | Denied, incompatible, unknown required status | Disable that action. Recheck scope and paired revisions. Never silently downgrade. |
 | Busy, read-only, timeout, limit, cancellation | Keep work pending if outcome is uncertain. Use the negotiated limits, bounded retries only after reconciliation and explicit capacity recovery. |
 | Storage damage, rollback or failed upgrade | Stop writes. Preserve database and sidecars. Use [verified repair, backup and fork](storage.md). Never reattach a restored backup as an enrolled member. |
+
+## Trusted host actions
+
+| Task | Native | Browser |
+| --- | --- | --- |
+| Open or create | [Installation](../../apps/mac/Sources/FormolaProcess/Installation.swift) and [Session](../../apps/mac/Sources/FormolaProcess/Session.swift) | [DeviceClient](../../apps/web/src/client.ts) from `openClient` |
+| Local input and recovery | [DraftAction](../../apps/mac/Sources/FormolaProcess/Draft.swift), `Workspace::edit_draft` or trusted `formola draft` | `editDraft` then the explicit `commitDraft` trigger |
+| Conditional reversal | [prepareUndo](../../apps/mac/Sources/FormolaProcess/Review.swift) or `formola prepare-undo` | `prepareUndo` |
+| Selected text | `copyPreview` or `formola copy-preview` | `copyPreview` with optional `historyLimit` |
+| Device appearance | [Private native preferences](../../apps/mac/Sources/FormolaProcess/Preferences.swift) | [appearance](../../apps/web/src/preferences.ts) |
+| Synthetic removal | [Native removal and recovery](drafts.md) | `removeSample` with incarnation and displayed head |
+
+These are trusted device calls. Do not add them to an agent manifest or infer them from the v2 method list. See [the conditional action contract](embedding.md) and [native host checks](native.md). Use the reviewed head for copies, confirm each destructive selection and dispatch each prepared inverse as its own normal command. Treat an individual error as a retained outcome. The host supplies the gesture and presents results. Rust owns the decision. No automatic clipboard, publication or remote action follows a preview.
 
 ## Disabled boundaries
 

@@ -126,7 +126,9 @@ local checkpoints. The receipt and draft checks share the transaction that
 installs the new checkpoint. The call cannot promise delivery of text still
 in a caller's memory. On an uncertain outcome reread, reconcile, and preserve
 later input. Read this data separately before recovery from a damaged index.
-Private text never enters a portable export.
+An explicit `history` review can reconstruct witnessed typing groups after
+discard. The local group archive retains identifiers rather than copied text.
+Private checkpoints never enter a portable export.
 
 `copyPreview(workspace,{issue,expected,viewSequence})` returns text and flags
 for local review. A positive `historyLimit` up to 100 explicitly requests
@@ -136,7 +138,11 @@ one to 100 `items` each containing `issue`, the `original` operation UUID and
 a fresh `op`. Review the returned per-item `command` or `error`. Submit only
 chosen conditional commands under normal receipt handling. Recheck the
 remaining selection when its head changes. Missing original witnesses prevent
-reversal. Both review calls currently check the entire browser snapshot.
+reversal. On indexed stores the bridge loads the target, children, ancestry
+and optional history for a copy. Undo first reads both operation pairs, then
+fetches their verified predecessor events and any deletion scope. An older
+workspace, an oversized read set or an ambiguous history cutoff can require
+a full read. Keep the review on one transaction.
 
 `removeSample(workspace,incarnation,head)` is a separate destructive action.
 Require explicit selection of the still-labeled sample and confirmation
@@ -167,9 +173,19 @@ During import and conversion, immutable history rows share pages of at most
 Row limits include separators. Digests, derived data, private checkpoints and
 database overhead also consume quota.
 
+A transfer must have a private, stable `Uint8Array` until the call settles.
+The adapter rejects shared backing. Rust reads up to 64 KiB per chunk and
+checks canonical lines, total bounds, trailer and references before opening
+the installation transaction. The snapshot writer keeps issue keys while
+it encodes each full issue at the time of writing. Losing any page aborts
+the entire generation. The validated state still occupies linear memory.
+A large import, explicit history reconstruction or export remains a
+different workload from an ordinary indexed request.
+
 Rust derives 64 ordered shards containing sort and filter fields, negative
-search masks, parent and comment references, deletion groups and up to 100
-history positions per issue. A generation-bound digest covers the ordered
+search masks, parent and comment references, deletion groups and up to 101
+history positions per issue. The extra position distinguishes 100 entries
+from a truncated result. A generation-bound digest covers the ordered
 shard hashes. Cold hydration checks their keys and bytes. The cache retains
 one directory under the current generation. Readers recheck the physical
 record count. Writers also check shard keys and replaced record digests.

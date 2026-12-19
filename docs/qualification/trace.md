@@ -1,5 +1,7 @@
 # Requirements and disposition
 
+This is the historical register through `22c7b4d`. Apply the [reassessment](reassessment.md) for current grades and scope.
+
 Use the [qualification record](README.md) for exact runs, commits and qualifications. The [work packages](../genesis/work.md), [parity register](../genesis/parity.md) and [pin](../../governance/README.md) remain normative. The same F identifiers occur in two namespaces. The second table uses parity F for GitHub and the first uses profile F for product commitments.
 
 V means the stated non-visual slice was exercised independently on synthetic data, including a refusal or independent oracle where relevant. U means implemented with insufficient independent evidence. P means partially implemented. I means behavior violates the stated criterion. S means a simulation or placeholder is all that is available. M means missing. E means blocked by an external prerequisite. X reserves human-facing work explicitly excluded here. No grade approves product distribution. A partial grade takes precedence over an external test blocker when engineering is also open. The check column identifies a verification surface, including the specified check for an unimplemented path. It does not assert every condition was executed.
