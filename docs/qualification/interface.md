@@ -31,7 +31,10 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - IDs: BR-01 (mark by context), O-01 (icon placements, W11), M-10 (dither only on brand objects, W11), S8-G03 (a light icon implies no light interface), UX-02, UI-02.
 - Owned paths: `apps/mac/Icon/` (sources and renders), `tools/icon.py`, `tools/mac-development.sh`, `.github/workflows/development.yml`, this record. Not owned: brand rules in `docs/genesis/brand.md`, the canvas.
 - Stop points set by the owner: confirm the ƒ source before drawing, choose the development variant before building, approve renders before merge.
-- Base: `main` at `02647ff`. Branch `interface/app-icon`.
+- Base: `main` at `02647ff`, later merged with `02bc69b`. Branch `interface/app-icon`.
+- Decided: the ƒ is the approved canvas drawing, the same path as FMark; no new ƒ. The slab moves onto Apple's 824 px grid. Development variant C, a flat amber band along the base, chosen by the owner and moved below the ƒ's tail.
+- Format: `.icns` from `iconutil`, `CFBundleIconFile` AppIcon. It needs no Xcode project and works from macOS 14. Run 50556514702 pictured it in Finder and the Dock on macOS 15.8.3 and 26.7.3; macOS 26 accepts it as a conforming icon, adds its glass edge and draws no gray box. Icon Composer's `.icon` is not needed now; forum reports show its fallback for older systems changing between Xcode releases.
+- Waiting: the owner's approval of the renders before a PR. Production light and dark stay artwork only.
 
 ## Verified
 
