@@ -1730,3 +1730,79 @@ fn portable_transfer_survives_split_unicode_and_rejects_an_interrupted_trailer()
         assert!(import(vec![Ok(&transfer[..at]), failure, Ok(&transfer[at..])]).is_err());
     }
 }
+
+#[test]
+fn staged_archive_matches_portable_contract_and_rejects_partial_transfers() {
+    use formola_core::rows::{ArchiveReader, ArchiveWriter, Audit};
+    let source = State::sample(&id(5), &id(6), &id(7), &id(8)).unwrap();
+    let bytes = source.export_jsonl().unwrap();
+    let source_rows = source.snapshot().unwrap();
+    let find = |kind: &str| source_rows.iter().find(|r| r.kind == kind).unwrap();
+    let mut writer =
+        ArchiveWriter::new(find("local"), &find("history").history_sequence().unwrap()).unwrap();
+    let mut streamed = writer.header().unwrap();
+    for k in ["person", "issue", "comment", "retired", "history"] {
+        let mut rows = source_rows
+            .iter()
+            .filter(|row| row.kind == k)
+            .collect::<Vec<_>>();
+        rows.sort_by_key(|row| &row.id);
+        for r in rows {
+            streamed.extend(writer.row(r).unwrap());
+        }
+    }
+    streamed.extend(writer.finish().unwrap());
+    assert_eq!(bytes, streamed);
+    let reader = || ArchiveReader::new(fresh(), "12345678ABCD", 888).unwrap();
+    let lines = || bytes.split_inclusive(|b| *b == b'\n');
+    let mut codec = reader();
+    let mut rows = vec![];
+    for line in lines() {
+        rows.extend(codec.line(line).unwrap());
+    }
+    codec.finish().unwrap();
+    let mut reference =
+        State::import_jsonl(&bytes, &id(1), &id(2), &id(3), &id(4), "12345678ABCD").unwrap();
+    reference.start_import_grace(888).unwrap();
+    let snapshot = State::hydrate(rows).unwrap();
+    assert_eq!(
+        snapshot.export_jsonl().unwrap(),
+        reference.export_jsonl().unwrap()
+    );
+    let select = |k: &[&str]| {
+        snapshot
+            .snapshot()
+            .unwrap()
+            .into_iter()
+            .filter(|r| k.contains(&r.kind.as_str()))
+            .collect::<Vec<_>>()
+    };
+    let mut audit = Audit::new(select(&["local", "person", "retired"])).unwrap();
+    for r in select(&["issue", "comment"]) {
+        audit.reference(r).unwrap();
+    }
+    audit.references_complete().unwrap();
+    for r in snapshot.snapshot().unwrap() {
+        audit.inspect(&r).unwrap();
+    }
+    let mut incomplete = reader();
+    let mut broken = reader();
+    let mut extra = reader();
+    let mut parts = lines().collect::<Vec<_>>();
+    let mut tail = parts.pop().unwrap().to_vec();
+    for l in parts {
+        incomplete.line(l).unwrap();
+        broken.line(l).unwrap();
+        extra.line(l).unwrap();
+    }
+    assert!(incomplete.finish().is_err());
+    extra.line(&tail).unwrap();
+    assert!(extra.line(&tail).is_err() && extra.finish().is_err());
+    let pos = tail.len() - 4;
+    tail[pos] ^= 1;
+    assert!(broken.line(&tail).is_err() && broken.finish().is_err());
+    let mut duplicate = reader();
+    let first = lines().next().unwrap();
+    duplicate.line(first).unwrap();
+    assert!(duplicate.line(first).is_err());
+}

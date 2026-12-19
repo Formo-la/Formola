@@ -73,6 +73,12 @@ fn main() -> Result<(), Error> {
     }
     let elapsed = setup.elapsed().as_micros();
     assert_eq!(state.head(), 3 * size as u64);
+    if std::env::args().nth(2).as_deref() == Some("archive") {
+        use std::io::Write;
+        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+        state.write_archive(|line| out.write_all(line).map_err(|_| Error::storage_error()))?;
+        return out.flush().map_err(|_| Error::storage_error());
+    }
     let context = Context::local("", 0);
     let counts = state.query(&context, "issue.count", &json!({"showDone":true}))?;
     assert_eq!(counts["counts"]["total"], size);

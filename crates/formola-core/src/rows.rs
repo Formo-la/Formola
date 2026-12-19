@@ -58,6 +58,7 @@ struct Local {
 /// Rebuildable indexes. They are never read as the authority for a command.
 #[derive(PartialEq, Eq)]
 pub struct IndexedIssue<'a> {
+    pub group: Option<&'a str>,
     pub key: &'a str,
     pub sequence: u64,
     pub live: bool,
@@ -77,6 +78,7 @@ impl State {
     }
     fn project(r: &Record) -> Result<IndexedIssue<'_>> {
         Ok(IndexedIssue {
+            group: r.group.as_deref(),
             key: &r.key,
             sequence: r.sequence,
             live: r.live(),
@@ -322,7 +324,9 @@ impl State {
 }
 
 pub const MAX_TRANSFER: usize = 128 * 1024 * 1024;
-const MAX_LINE: usize = 256 * 1024;
+mod transfer;
+pub use transfer::{ArchiveReader, ArchiveWriter, MAX_ARCHIVE};
+pub const MAX_LINE: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -439,7 +443,15 @@ impl State {
     }
 
     /// Stream an unencrypted portable v2 file. The sink must discard partial output on error.
-    pub fn write_jsonl(&self, mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    pub fn write_jsonl(&self, sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        self.write_bounded(MAX_TRANSFER, sink)
+    }
+    /// Explicit archive output for a streaming sink. The sink must discard
+    /// partial data on any error, including late size-limit failures.
+    pub fn write_archive(&self, sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        self.write_bounded(MAX_ARCHIVE, sink)
+    }
+    fn write_bounded(&self, limit: usize, mut sink: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
         self.validate()?;
         let mut hash = Sha256::new();
         let mut size = 0usize;
@@ -447,7 +459,7 @@ impl State {
         let mut put = |v| -> Result<()> {
             let bytes = canonical(v)?;
             size = size.checked_add(bytes.len()).ok_or(LIMIT)?;
-            if size > MAX_TRANSFER {
+            if size > limit {
                 return Err(LIMIT);
             }
             hash.update(&bytes);
@@ -499,7 +511,7 @@ impl State {
             row("history", &format!("{n:020}"), json!(h))?;
         }
         let trailer = canonical(json!({"counts":counts,"sha256":hex::encode(hash.finalize())}))?;
-        if size + trailer.len() > MAX_TRANSFER {
+        if size + trailer.len() > limit {
             return Err(LIMIT);
         }
         sink(&trailer)
@@ -771,6 +783,13 @@ pub struct Audit {
     ordinal: usize,
 }
 impl Audit {
+    pub fn summary(&self) -> (&str, &str, bool) {
+        (
+            self.state.name(),
+            self.state.prefix(),
+            self.state.is_sample(),
+        )
+    }
     pub fn binding(&self) -> (&str, &str, &str, &str, u64) {
         let s = &self.state;
         (
@@ -861,6 +880,15 @@ pub struct Recovery {
     current: Option<Record>,
 }
 impl Recovery {
+    fn rebind(&self, value: &mut Record, kind: &str) -> Result<()> {
+        check(!value.key.starts_with(&self.prefix))?;
+        value.revision = derive_id(&self.incarnation, &value.id);
+        value.deleted_at = (value.deleted()
+            && !value.live()
+            && (kind == "issue" || value.fields.contains_key("content")))
+        .then_some(self.now);
+        Ok(())
+    }
     pub fn start(
         local: StorageRow,
         mut destination: State,
@@ -899,12 +927,7 @@ impl Recovery {
         match row.kind.as_str() {
             "person" | "issue" | "comment" => {
                 let mut value: Record = row.decode()?;
-                check(!value.key.starts_with(&self.prefix))?;
-                value.revision = derive_id(&self.incarnation, &value.id);
-                value.deleted_at = (value.deleted()
-                    && !value.live()
-                    && (row.kind == "issue" || value.fields.contains_key("content")))
-                .then_some(self.now);
+                self.rebind(&mut value, &row.kind)?;
                 row.data = serde_json::to_vec(&value).map_err(|_| INVALID)?;
                 if row.kind == "issue" {
                     return Ok(Some(State::project(self.current.insert(value))?));
