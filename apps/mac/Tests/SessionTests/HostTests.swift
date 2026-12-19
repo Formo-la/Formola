@@ -302,10 +302,12 @@ final class HostTests: XCTestCase {
         let f = try Fixture()
         for mode in ["unknown-draft", "unknown-commit"] {
             let session = try f.peer(mode).connect(workspace: f.workspace)
-            try XCTAssertThrowsError(try session.commitDraft(issue: uuid(), generation: uuid(),
-                                                         field: .title, trigger: .enter, now: 1)) {
-                guard case let ProcessFailure.unknown(operation) = $0,
-                      let operation, canonicalUUID(operation) else { return XCTFail("Lost generated operation") }
+            do {
+                _ = try session.commitDraft(issue: uuid(), generation: uuid(), field: .title, trigger: .enter, now: 1)
+                XCTFail("Expected unknown device outcome")
+            } catch ProcessFailure.unknown(let pending) {
+                let operation = try XCTUnwrap(pending)
+                XCTAssertTrue(canonicalUUID(operation))
                 let observed = try String(contentsOf: f.home.appendingPathComponent(mode + ".op"), encoding: .utf8)
                 XCTAssertEqual(operation, observed)
             }
