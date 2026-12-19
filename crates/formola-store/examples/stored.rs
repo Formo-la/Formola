@@ -11,11 +11,11 @@ use seed::reference;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn resident() -> Option<u64> {
+fn memory(key: &str) -> Option<u64> {
     fs::read_to_string("/proc/self/status")
         .ok()?
         .lines()
-        .find(|s| s.starts_with("VmRSS:"))?
+        .find(|s| s.starts_with(key))?
         .split_whitespace()
         .nth(1)?
         .parse()
@@ -27,7 +27,13 @@ fn descriptors() -> Option<usize> {
 fn times(mut samples: Vec<u128>) -> Value {
     samples.sort_unstable();
     let n = samples.len();
-    json!({"n":n,"median_us":samples[(n-1)/2],"p95_us":samples[(95*n).div_ceil(100)-1],"max_us":samples[n-1]})
+    let median = samples[(n - 1) / 2];
+    let mut deviations = samples
+        .iter()
+        .map(|x| x.abs_diff(median))
+        .collect::<Vec<_>>();
+    deviations.sort_unstable();
+    json!({"n":n,"median_us":median,"mad_us":deviations[(n-1)/2],"p95_us":samples[(95*n).div_ceil(100)-1],"max_us":samples[n-1]})
 }
 
 fn main() -> Result<()> {
@@ -39,7 +45,7 @@ fn main() -> Result<()> {
         _ => return Err("usage: stored S|M|archive".into()),
     };
     let fds = descriptors();
-    let rss = resident();
+    let rss = memory("VmRSS:");
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("local.db");
     let start = Instant::now();
@@ -70,7 +76,7 @@ fn main() -> Result<()> {
     let start = Instant::now();
     let mut db = Workspace::open(&path, &workspace)?;
     let opened = start.elapsed().as_micros();
-    let open_rss = resident();
+    let open_rss = memory("VmRSS:");
     let target = IssueId::parse(&reference(1, 0))?;
     let q = Query::issue(target);
     let stale = db.read_issue(&q, &|| false)?;
@@ -151,7 +157,8 @@ fn main() -> Result<()> {
         Some(100)
     );
     assert_eq!(recent["history"]["items"][0]["group"]["after"], "Review");
-    let steady = resident();
+    let steady = memory("VmRSS:");
+    let interactive_hwm = memory("VmHWM:");
     let portable = dir.path().join("portable.jsonl");
     let start = Instant::now();
     db.export_archive(&portable)?;
@@ -201,7 +208,8 @@ fn main() -> Result<()> {
         json!({"fixture":size,"issues":count,"create_us":create,"fill_ms":fill,"checkpoint_us":checkpoint,
         "db_bytes":bytes,"reopen_us":opened,"reads":times(reads),"writes":times(writes),"history_us":history,
         "backup_ms":backup_ms,"restore_ms":restore_ms,"export_ms":export_ms,"archive_bytes":archive_bytes,"import_ms":import_ms,
-        "resident_kib":[rss,open_rss,steady,resident()],"fds":[fds,closed]})
+        "resident_kib":[rss,open_rss,steady,memory("VmRSS:")],
+        "peak_kib":[interactive_hwm,memory("VmHWM:")],"fds":[fds,closed]})
     );
     Ok(())
 }

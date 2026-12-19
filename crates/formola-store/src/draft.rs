@@ -79,10 +79,18 @@ fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
 /// A confirmed local write and the independent outcome of acknowledging
 /// it in private recovery. An acknowledgment error cannot undo the write.
 /// Reread the checkpoint and reconcile by op before sending another edit.
-#[derive(Debug)]
 pub struct DraftCommit {
     pub receipt: Value,
     pub recovery: Result<Value>,
+}
+
+// The view can contain private, unsubmitted text.
+impl std::fmt::Debug for DraftCommit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DraftCommit")
+            .field("acknowledged", &self.recovery.is_ok())
+            .finish_non_exhaustive()
+    }
 }
 
 struct DraftScope {

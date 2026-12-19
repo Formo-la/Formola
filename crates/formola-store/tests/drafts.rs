@@ -426,6 +426,8 @@ fn dispatch_from_recovery_preserves_unknown_identity_across_close_and_new_text()
         .unwrap();
     assert_eq!(db.generation().unwrap(), committed);
     assert_eq!(confirmed.receipt, receipt);
+    let diagnostic = format!("{confirmed:?}");
+    assert!(!diagnostic.contains("Later input") && !diagnostic.contains(op.as_str()));
     let view = confirmed.recovery.unwrap();
     assert_eq!(view["draft"]["title"], "Later input");
     assert_eq!(view["draft"]["base"], receipt["revision"]);

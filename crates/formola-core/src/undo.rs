@@ -170,8 +170,9 @@ impl State {
         // insufficient if the two describe different commits. Bind the
         // inverse to the local writer, the actual changed fields and their
         // surviving postimages. Missing witnesses require explicit review.
+        let sequence = record.sequence.to_string();
         if event.device != self.device
-            || after["sequence"] != record.sequence.to_string()
+            || after["sequence"].as_str() != Some(sequence.as_str())
             || after["key"] != record.key
         {
             return Err(CONFLICT);
