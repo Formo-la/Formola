@@ -19,16 +19,27 @@ def main():
     args.add_argument("--file", action="store_true", help="Use an empty transactional destination for export")
     args.add_argument("--profile", action="store_true",
                       help="Use a fresh on-disk profile and restart Chromium before each offline return")
+    args.add_argument("--compare", choices=["idb", "sqlite"], help="Matched storage experiment in a disposable profile")
+    args.add_argument("--sqlite-dist", type=Path, help="Pinned SQLite Wasm dist from the research package")
     opts = args.parse_args()
+    if opts.compare:
+        if opts.archive or opts.file:
+            args.error("Comparison uses file transfers automatically")
+        if opts.compare == "sqlite" and not opts.sqlite_dist:
+            args.error("SQLite needs --sqlite-dist")
+        opts.profile = True
     with tempfile.TemporaryDirectory() as folder:
         measure(opts, Path(folder))
 
 
 def measure(opts, folder):
     command = ["node", "test/capacity.mjs", str(opts.input.resolve()), str(opts.size)]
-    if opts.archive or opts.file:
+    if opts.compare:
+        command = ["node", "tools/comparison/compare.mjs", str(opts.input.resolve()), str(opts.size),
+                   opts.compare, str(opts.sqlite_dist or "")]
+    elif opts.archive or opts.file:
         command.append("archive")
-    if opts.file:
+    if opts.file and not opts.compare:
         command.append("file")
     samples = []
     env = os.environ.copy()
@@ -66,6 +77,9 @@ def measure(opts, folder):
     if opts.profile:
         result["idb_disk_bytes"] = sum(p.stat().st_size for p in
             (folder / "Default" / "IndexedDB").rglob("*") if p.is_file())
+    if opts.compare == "sqlite":
+        result["opfs_disk_bytes"] = sum(p.stat().st_size for p in
+            (folder / "Default" / "File System").rglob("*") if p.is_file())
     baseline = [p for a, b, _, p, _ in samples
                 if result["blankStart"] <= a and b <= result["blankEnd"]]
     tree = {"columns": ["start_ms", "end_ms", "descendants", "pss_bytes", "rss_bytes"],
@@ -75,8 +89,10 @@ def measure(opts, folder):
         tree.update({"baseline": blank, "peak_delta": max(r[3] for r in samples) - blank})
     print(json.dumps({"client": result, "process_tree": tree}, separators=(",", ":")))
     if (process.returncode or not baseline or not result.get("originClosed")
-            or (opts.profile and (result.get("restarts") != 3 or not result["idb_disk_bytes"]))
-            or result.get("unserved") != 0
+            or (opts.profile and (result.get("restarts") != (
+                (5 if opts.compare == "sqlite" else 4) if opts.compare and opts.size == 100 else 3)
+                or not result["opfs_disk_bytes" if opts.compare == "sqlite" else "idb_disk_bytes"]))
+            or (not opts.compare and result.get("unserved") != 0)
             or [s.get("before") for s in result["samples"]] != ["none", "urgent", "high"]):
         raise SystemExit("Incomplete offline or memory evidence")
 
