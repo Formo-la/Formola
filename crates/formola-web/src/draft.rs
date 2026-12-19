@@ -54,3 +54,16 @@ pub fn settled_draft(
 ) -> Result<bool> {
     formola_core::draft::settled_draft(bytes, workspace, incarnation, issue).map_err(code)
 }
+
+#[wasm_bindgen]
+impl Engine {
+    /// Materialize verified local history only for an explicit review.
+    pub fn draft_history(&self, command: &[u8], checkpoint: Option<Vec<u8>>) -> Result<String> {
+        let request = protocol::decode(command).map_err(|e| e.code())?;
+        Ok(self
+            .complete()?
+            .draft_history(&Context::local("", 0), &request, checkpoint.as_deref())
+            .map_err(code)?
+            .to_string())
+    }
+}

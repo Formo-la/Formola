@@ -8,6 +8,12 @@ public enum DraftTrigger: String, Sendable { case pause, enter, blur, close }
 public struct DraftCheckpoint: Decodable, Sendable {
     public let generation: String?
     public let draft: Text?
+    public let history: History?
+
+    public struct History: Decodable, Sendable {
+        public let items: [[String: Value]]
+        public let truncated: Bool
+    }
 
     public struct Text: Decodable, Sendable {
         public let base: String
@@ -48,6 +54,7 @@ public struct DraftCheckpoint: Decodable, Sendable {
 
 public enum DraftAction: Sendable {
     case read
+    case history(selected: String? = nil)
     case input(generation: String?, base: String, field: DraftField, text: String,
                composing: Bool, editedAt: UInt64, session: String? = nil)
     case submit(generation: String, field: DraftField, trigger: DraftTrigger, now: UInt64, op: String)
@@ -59,6 +66,13 @@ public enum DraftAction: Sendable {
     fileprivate func parameters() throws -> [String: Value] {
         switch self {
         case .read: return ["action": .string("read")]
+        case let .history(selected):
+            var request = ["action": Value.string("history")]
+            if let selected {
+                guard canonicalUUID(selected) else { throw ProcessFailure.invalid }
+                request["selected"] = .string(selected)
+            }
+            return request
         case let .input(generation, base, field, text, composing, editedAt, session):
             var input: [String: Value] = ["action": .string("input"),
                 "generation": generation.map(Value.string) ?? .null, "base": .string(base),
@@ -96,6 +110,11 @@ extension Session {
         let result: DraftCheckpoint = try installation.once(["draft", "--workspace", caps.workspace], input: input)
         guard result.valid(issue: issue, incarnation: caps.incarnation)
         else { throw ProcessFailure.unknown(operation: input["op"]?.string) }
+        if case .history = action {
+            guard let history = result.history, result.draft == nil, history.items.count <= 100,
+                  history.items.allSatisfy({ $0["issue"] == .string(issue) })
+            else { throw ProcessFailure.invalid }
+        } else if result.history != nil { throw ProcessFailure.invalid }
         return result
     }
 

@@ -46,16 +46,23 @@ impl Workspace {
         transfer::finish(conn)?;
         let directory = draft::directory(&path, incarnation)?;
         let mut settled = vec![];
+        let mut active = 0;
         for entry in fs::read_dir(&directory)? {
-            if settled.len() >= formola_core::draft::MAX_DRAFTS {
-                return Err(Error::limit());
-            }
             let entry = entry?;
             let name = entry.file_name();
-            let issue = name
-                .to_str()
-                .filter(|s| valid_id(s))
-                .ok_or_else(Error::denied)?;
+            let name = name.to_str().ok_or_else(Error::denied)?;
+            let issue = if let Some(archived) = name.strip_prefix("group-") {
+                archived
+            } else {
+                active += 1;
+                if active > formola_core::draft::MAX_DRAFTS {
+                    return Err(Error::limit());
+                }
+                name
+            };
+            if !valid_id(issue) {
+                return Err(Error::denied());
+            }
             let bytes = draft::load(&entry.path())?.ok_or_else(Error::stale)?;
             if !formola_core::draft::settled_draft(&bytes, workspace, incarnation, issue)? {
                 return Err(Error::new("conflict"));

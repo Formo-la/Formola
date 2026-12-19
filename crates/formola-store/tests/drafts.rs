@@ -129,6 +129,52 @@ fn scoped_draft_survives_reopen_and_unknown_ack_with_newer_text() {
     .unwrap();
     assert!(db.edit_draft(&read).unwrap()["draft"].is_null());
     assert_eq!(rival.edit_draft(&input).unwrap_err().code(), "stale");
+    drop(db);
+    let mut db = Workspace::open(&path, &workspace).unwrap();
+    let archive = dir.path().join(format!(
+        ".drafts-{}/group-{}",
+        db.incarnation(),
+        read["issue"].as_str().unwrap()
+    ));
+    let bytes = fs::read(archive).unwrap();
+    for private in ["Original", "Private pending input", "Later"] {
+        assert!(!String::from_utf8_lossy(&bytes).contains(private));
+    }
+    let mut history = read.clone();
+    history["action"] = json!("history");
+    let projected = db.edit_draft(&history).unwrap();
+    let shown = &projected["history"]["items"];
+    assert_eq!(shown.as_array().unwrap().len(), 2);
+    assert_eq!(shown[0]["sequence"], "3");
+    assert_eq!(shown[0]["ordinal"], "0");
+    assert_eq!(shown[0]["group"]["before"], "Original");
+    assert_eq!(shown[0]["group"]["after"], "Later");
+    assert_eq!(shown[0]["group"]["firstSequence"], "2");
+    assert_eq!(shown[0]["group"]["op"], pending["op"]);
+    let raw = db
+        .query("issue.history", &json!({"issue":read["issue"]}), &|| false)
+        .unwrap();
+    assert_eq!(raw["items"].as_array().unwrap().len(), 3);
+    input["generation"] = Value::Null;
+    input["base"] = confirmed["draft"]["base"].clone();
+    input["text"] = json!("New session");
+    let opened = db.edit_draft(&input).unwrap();
+    command["op"] = json!(id());
+    command["generation"] = opened["generation"].clone();
+    let armed = db.edit_draft(&command).unwrap();
+    db.execute("issue.update", &armed["draft"]["pending"], &|| false)
+        .unwrap();
+    db.edit_draft(&with(
+        &read,
+        &armed["generation"],
+        json!({"action":"acknowledge","op":command["op"]}),
+    ))
+    .unwrap();
+    let projected = db.edit_draft(&history).unwrap();
+    let shown = &projected["history"]["items"];
+    assert_eq!(shown.as_array().unwrap().len(), 3);
+    assert_eq!(shown[0]["group"]["before"], "Later");
+    assert_eq!(shown[1]["group"]["before"], "Original");
 }
 
 #[test]

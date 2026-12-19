@@ -1259,6 +1259,23 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         const discard = { action: "discard", generation: committed.generation };
         expect(unwrap(yield* draft(other, discard))).toEqual({ generation: null, draft: null });
         expect(unwrap(yield* draft(page, read)).draft).toBeNull();
+        yield* visit(page, origin);
+        const projection = unwrap(yield* draft(page, { action: "history" }));
+        expect(projection.history?.items).toHaveLength(2);
+        expect(projection.history?.items[0]).toMatchObject({
+          sequence: "3",
+          ordinal: "0",
+          group: { firstSequence: "2", before: "Synthetic", after: "Keep later input" },
+        });
+        const raw = unwrap(
+          yield* send(page, workspace, {
+            v: 2,
+            id: "raw",
+            method: "issue.history",
+            params: { issue },
+          }),
+        );
+        expect(raw.result.items).toHaveLength(3);
       }),
     90_000,
   );

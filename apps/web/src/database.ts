@@ -465,17 +465,19 @@ export function execute<A>(job: Job<A>) {
             const key = entry.key;
             const value: unknown = entry.value;
             if (
-              ++inspected > 64 ||
               !Array.isArray(key) ||
-              key.length !== 3 ||
-              key[1] !== incarnation ||
-              !Schema.is(uuid)(key[2]) ||
+              (key[1] === "group"
+                ? key.length !== 4 || key[2] !== incarnation
+                : ++inspected > 64 || key.length !== 3 || key[1] !== incarnation) ||
               !(value instanceof Uint8Array) ||
               value.length > 512 * 1024
             )
               throw failure("storage");
-            const issue = key[2];
-            if (!wasm(() => settled_draft(value, workspace, incarnation, issue)))
+            const issue = key.at(-1);
+            if (
+              !Schema.is(uuid)(issue) ||
+              !wasm(() => settled_draft(value, workspace, incarnation, issue))
+            )
               throw failure("conflict");
             entry.continue();
             return;

@@ -26,6 +26,9 @@ const route = Schema.Struct({
 });
 const field = Schema.Literals(["title", "body"]);
 const view = Schema.Struct({
+  history: Schema.optionalKey(
+    Schema.Struct({ items: Schema.Array(Schema.JsonObject), truncated: Schema.Boolean }),
+  ),
   generation: Schema.NullOr(uuid),
   draft: Schema.NullOr(
     Schema.Struct({
@@ -115,6 +118,39 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
       const cmd = yield* Schema.decodeUnknownEffect(route)(value).pipe(
         Effect.mapError(() => failure("invalid")),
       );
+      const host = yield* Platform;
+      const db = yield* open(host.database, cache);
+      const key = [workspace, cmd.incarnation, cmd.issue];
+      // The index is outside the active-checkpoint count. A history read
+      // resolves text only from a currently authorized workspace snapshot.
+      const archive = [workspace, "group", cmd.incarnation, cmd.issue];
+      if (cmd.action === "history") {
+        const checkpoint = yield* transaction<Uint8Array | undefined>(
+          db,
+          until,
+          false,
+          ({ tx, guard, queue }) => {
+            const store = tx.objectStore("drafts");
+            const retained = store.get(archive);
+            const active = store.get(key);
+            active.onsuccess = guard(() => {
+              const data: unknown = active.result === undefined ? retained.result : active.result;
+              if (data !== undefined && (!(data instanceof Uint8Array) || data.length > 512 * 1024))
+                throw failure("storage");
+              queue(data);
+            });
+          },
+          ["drafts"],
+        );
+        const raw = yield* execute({
+          workspace,
+          cache,
+          until,
+          token: undefined,
+          decide: (engine) => engine.draft_history(bytes, checkpoint),
+        });
+        return yield* strict(view, JSON.parse(raw));
+      }
       const owner = yield* lookup(
         cache,
         workspace,
@@ -126,9 +162,6 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         cmd.action === "input" && cmd.generation === null
           ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
           : undefined;
-      const host = yield* Platform;
-      const db = yield* open(host.database, cache);
-      const key = [workspace, cmd.incarnation, cmd.issue];
       return yield* transaction<DraftView>(
         db,
         until,
@@ -165,9 +198,11 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
             });
           }
           const store = tx.objectStore("drafts");
+          const retained =
+            cmd.action === "input" && cmd.generation === null ? store.get(archive) : undefined;
           const get = store.get(key);
           get.onsuccess = guard(() => {
-            const previous: unknown = get.result;
+            const previous: unknown = get.result === undefined ? retained?.result : get.result;
             if (
               previous !== undefined &&
               (!(previous instanceof Uint8Array) || previous.length > 512 * 1024)
@@ -186,8 +221,10 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
                 const result: unknown = JSON.parse(change.view());
                 if (!Schema.is(view)(result)) throw failure("storage");
                 const next = change.take();
-                if (next?.length === 0) store.delete(key);
-                else if (next && previous === undefined) {
+                if (next && cmd.action === "discard") {
+                  if (next.length) store.put(next, archive);
+                  store.delete(key);
+                } else if (next && get.result === undefined) {
                   const count = store.count(
                     IDBKeyRange.bound(
                       [workspace, cmd.incarnation],

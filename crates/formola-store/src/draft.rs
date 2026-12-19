@@ -50,7 +50,20 @@ fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
         fs::remove_file(path)?;
     } else {
         let dir = sql::parent(path);
-        if create && fs::read_dir(dir)?.take(draft::MAX_DRAFTS).count() >= draft::MAX_DRAFTS {
+        if create
+            && fs::read_dir(dir)?
+                .filter(|item| {
+                    !item.as_ref().is_ok_and(|entry| {
+                        entry
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with("group-"))
+                    })
+                })
+                .take(draft::MAX_DRAFTS)
+                .count()
+                >= draft::MAX_DRAFTS
+        {
             return Err(Error::limit());
         }
         let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -82,8 +95,21 @@ impl Workspace {
         let directory = directory(&self.path, self.incarnation())?;
         let _lock = sql::lease(&directory, true, ".lock")?;
         let path = directory.join(issue);
-        let previous = load(&path)?;
-        let detail = if request["action"] == "input" && previous.is_none() {
+        let archive = directory.join(format!("group-{issue}"));
+        let active = load(&path)?;
+        let create = active.is_none();
+        let previous = if create && (request["action"] == "input" || request["action"] == "history")
+        {
+            load(&archive)?
+        } else {
+            active
+        };
+        if request["action"] == "history" {
+            return self.inspect_state(|state| {
+                Ok(state.draft_history(&Context::local("", 0), request, previous.as_deref())?)
+            });
+        }
+        let detail = if request["action"] == "input" && create {
             self.query("issue.get", &json!({"issue":issue}), &|| false)?
         } else {
             Value::Null
@@ -118,7 +144,19 @@ impl Workspace {
             },
         )?;
         if let Some(bytes) = update {
-            install(&path, previous.is_none(), &bytes)?;
+            if request["action"] == "discard" {
+                // Until the active file is unlinked it shadows the index. A
+                // crash on either side always leaves the same witnessed ranges.
+                if !bytes.is_empty() {
+                    if archive.try_exists()? {
+                        sql::anchor(&archive)?;
+                    }
+                    install(&archive, false, &bytes)?;
+                }
+                install(&path, false, &[])?;
+            } else {
+                install(&path, create, &bytes)?;
+            }
         }
         Ok(view)
     }

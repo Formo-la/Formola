@@ -330,5 +330,9 @@ final class HostTests: XCTestCase {
         XCTAssertEqual(try reopened.request("issue.get", ["issue": .string(issue)], as: Value.self)["title"],
                        .string("Updated"))
         XCTAssertNil(try reopened.draft(issue: issue, .discard(generation: XCTUnwrap(last.generation))).draft)
+        let history = try XCTUnwrap(reopened.draft(issue: issue, .history()).history)
+        XCTAssertEqual(history.items.count, 2)
+        XCTAssertEqual(history.items.first?["group"]?["before"], .string("Initial"))
+        XCTAssertEqual(history.items.first?["group"]?["after"], .string("Updated"))
     }
 }

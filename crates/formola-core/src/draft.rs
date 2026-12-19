@@ -73,6 +73,7 @@ pub struct Draft {
     queued: [Option<Input>; 2],
     sent: Option<Submission>,
     group: Option<EditGroup>,
+    ranges: Vec<Value>,
 }
 
 impl Draft {
@@ -93,6 +94,7 @@ impl Draft {
             queued: [None, None],
             sent: None,
             group: None,
+            ranges: Vec::new(),
         })
     }
 
@@ -237,6 +239,24 @@ impl Draft {
                 && g.last_sequence.checked_add(1) == Some(sequence)
                 && g.revision == self.revision
         });
+        if let Some(session) = &session {
+            let mut range = json!({"field":key,"session":session,"sequence":sequence.to_string(),
+                "op":op.as_str(),"firstOp":op.as_str(),"firstSequence":sequence.to_string()});
+            if let Some(previous) = &adjacent
+                && self
+                    .ranges
+                    .last()
+                    .is_some_and(|v| v["op"] == previous.last_op.as_str())
+            {
+                let old = self.ranges.pop().ok_or(CORRUPT)?;
+                range["firstOp"] = old["firstOp"].clone();
+                range["firstSequence"] = old["firstSequence"].clone();
+            }
+            if self.ranges.len() == 100 {
+                self.ranges.remove(0);
+            }
+            self.ranges.push(range);
+        }
         self.revision = revision.clone();
         self.sent = None;
         Ok(self.group.insert(EditGroup {
@@ -308,14 +328,18 @@ impl Draft {
         let queued = self.queued.each_ref().map(|v| v.as_ref().map(entry));
         let sent = self.sent.as_ref().map(|s|
             json!({"field":s.field.key(),"input":entry(&s.input),"op":s.params["op"],"escaped":s.escaped}));
-        let mut out = vec![0u8; 32];
-        serde_json::to_writer(
-            &mut out,
-            &json!({"v":1, "owner":owner,"issue":self.issue.as_str(),
+        let mut record = json!({"v":1, "owner":owner,"issue":self.issue.as_str(),
              "generation":generation,"base":self.revision.as_str(),"confirmed":self.confirmed,
-             "disputed":self.disputed,"queued":queued,"sent":sent,"group":self.group_value()}),
-        )
-        .map_err(|_| INVALID)?;
+             "disputed":self.disputed,"queued":queued,"sent":sent,"group":self.group_value()});
+        if !self.ranges.is_empty() {
+            record["ranges"] = json!(self.ranges);
+        }
+        Self::seal(&record)
+    }
+
+    fn seal(record: &Value) -> Result<Vec<u8>> {
+        let mut out = vec![0u8; 32];
+        serde_json::to_writer(&mut out, record).map_err(|_| INVALID)?;
         if out.len() > MAX_CHECKPOINT {
             return Err(LIMIT);
         }
@@ -367,6 +391,7 @@ impl Draft {
             queued: [None, None],
             sent: None,
             group: None,
+            ranges: Vec::new(),
         };
         title(&result.confirmed[0], 240)?;
         let s = &row["sent"];
@@ -406,7 +431,43 @@ impl Draft {
                 session: Some(id(g, "session")?.to_owned()),
             });
         }
+        result.ranges = Self::ranges(row)?;
         Ok(result)
+    }
+
+    fn ranges(row: &Value) -> Result<Vec<Value>> {
+        let Some(ranges) = row.get("ranges") else {
+            return Ok(Vec::new());
+        };
+        let values = ranges.as_array().ok_or(CORRUPT)?;
+        check((1..=100).contains(&values.len()))?;
+        let mut last = 0;
+        for v in values {
+            closed(v, "session field op sequence firstOp firstSequence")?;
+            field(v)?;
+            id(v, "session")?;
+            let first = decimal(v, "firstSequence")?;
+            let end = decimal(v, "sequence")?;
+            check(
+                first > last
+                    && end >= first
+                    && (first == end) == (id(v, "op")? == id(v, "firstOp")?),
+            )?;
+            last = end;
+        }
+        Ok(values.clone())
+    }
+
+    fn retained(data: &[u8], row: &Value, owner: &Value, issue: &str) -> Result<Vec<Value>> {
+        closed(row, "v owner issue ranges")?;
+        if row["owner"] != *owner || row["issue"] != issue {
+            return Err(DENIED);
+        }
+        let ranges = Self::ranges(row)?;
+        if ranges.is_empty() || Self::seal(row)? != data {
+            return Err(CORRUPT);
+        }
+        Ok(ranges)
     }
 
     fn view(&self, generation: &Value) -> Result<Value> {
@@ -475,7 +536,8 @@ impl Evidence<'_> {
 }
 
 /// A pure transition. Install the optional checkpoint atomically before
-/// reporting the view. Empty checkpoint means explicit removal. No method in
+/// reporting the view. On discard, save only the returned nonempty range
+/// index before removing the active checkpoint. No method in
 /// this module writes workspace records or dispatches a pending command.
 pub fn transition(
     request: &Value,
@@ -510,8 +572,18 @@ pub fn transition(
                        "device":id(owner,"device")?,"incarnation":incarnation});
     let issue = id(request, "issue")?;
     let empty = || json!({"generation":null,"draft":null});
-    let (mut draft, generation) = match previous {
-        Some(data) => Draft::recover(data, &Draft::checkpoint_row(data)?, &owner, issue)?,
+    let row = previous.map(Draft::checkpoint_row).transpose()?;
+    let mut retained = Vec::new();
+    let active = match (previous, row.as_ref()) {
+        (Some(data), Some(row)) if row.get("generation").is_none() => {
+            retained = Draft::retained(data, row, &owner, issue)?;
+            None
+        }
+        (Some(data), Some(row)) => Some(Draft::recover(data, row, &owner, issue)?),
+        _ => None,
+    };
+    let (mut draft, generation) = match active {
+        Some(active) => active,
         None if action == "read" => return Ok((empty(), None)),
         None if action == "input" && request.get("generation") == Some(&Value::Null) => {
             if evidence.issue["issue"] != issue {
@@ -524,6 +596,9 @@ pub fn transition(
         }
         None => return Err(STALE),
     };
+    if !retained.is_empty() {
+        draft.ranges = retained;
+    }
     if action == "read" {
         return Ok((draft.view(&generation)?, None));
     }
@@ -543,7 +618,12 @@ pub fn transition(
             if draft.pending().is_some() {
                 return Err(CONFLICT);
             }
-            return Ok((empty(), Some(Vec::new())));
+            let archive = if draft.ranges.is_empty() {
+                Vec::new()
+            } else {
+                Draft::seal(&json!({"v":1,"owner":owner,"issue":issue,"ranges":draft.ranges}))?
+            };
+            return Ok((empty(), Some(archive)));
         }
         "submit" => {
             let now = decimal(request, "now")?;
@@ -600,5 +680,144 @@ pub fn settled_draft(
     if id(owner, "workspace")? != workspace || id(owner, "incarnation")? != incarnation {
         return Err(DENIED);
     }
+    if row.get("generation").is_none() {
+        Draft::retained(bytes, &row, owner, issue)?;
+        return Ok(true);
+    }
     Ok(Draft::recover(bytes, &row, owner, issue)?.0.settled())
+}
+
+impl State {
+    // A private range is a hint about editing intent only. Recheck every
+    // position against the local history and original device's events. An
+    // uncertain or pruned witness cannot supply text for display or undo.
+    fn witnessed_group(&self, issue: &str, last: usize, range: &Value) -> Option<(usize, Value)> {
+        let key = range["field"].as_str()?;
+        let sequence = decimal(range, "firstSequence").ok()?;
+        let width = decimal(range, "sequence").ok()?.checked_sub(sequence)?;
+        let first = last.checked_sub(usize::try_from(width).ok()?)?;
+        if self.history[first].op != range["firstOp"] || self.history[last].op != range["op"] {
+            return None;
+        }
+        for (offset, h) in self.history[first..=last].iter().enumerate() {
+            let e = self.events.get(&h.op)?;
+            if h.kind != "issue"
+                || h.target != issue
+                || h.issue.as_deref() != Some(issue)
+                || h.actor != self.person
+                || h.source != "person"
+                || h.ordinal != "0"
+                || h.changed != [key]
+                || h.sequence != sequence.checked_add(offset as u64)?.to_string()
+                || e.actor != self.person
+                || e.device != self.device
+                || e.source != "person"
+                || e.method != "issue.update"
+                || e.changes.len() != 1
+                || e.changes[0].id != issue
+                || e.changes[0].kind != "issue"
+                || e.changes[0].values.get(key).is_none()
+            {
+                return None;
+            }
+        }
+        let start = self.events.get(&self.history[first].op)?.changes.first()?;
+        let end = self.events.get(&self.history[last].op)?.changes.first()?;
+        let mut before = None;
+        for tag in start.observed.get(key)? {
+            let stored = self
+                .events
+                .get(tag)?
+                .changes
+                .iter()
+                .find(|c| c.kind == "issue" && c.id == issue)?
+                .values
+                .get(key)?
+                .as_str()?;
+            if before.is_some_and(|v| v != stored) {
+                return None;
+            }
+            before = Some(stored);
+        }
+        let mut group = range.clone();
+        group["before"] = json!(before?);
+        group["after"] = json!(end.values.get(key)?.as_str()?);
+        Some((first, group))
+    }
+
+    /// Local person-only display projection. No cursor, receipt or append
+    /// position changes. Return the last 100 displayed entries. A selected
+    /// last op requests its text even when the default byte budget is full.
+    pub fn draft_history(
+        &self,
+        context: &Context,
+        command: &Value,
+        checkpoint: Option<&[u8]>,
+    ) -> Result<Value> {
+        self.authorize(context)?;
+        if context.source != "person" {
+            return Err(DENIED);
+        }
+        closed(command, "v action issue incarnation selected")?;
+        check(command["action"] == "history" && command["v"] == 1)?;
+        if id(command, "incarnation")? != self.incarnation {
+            return Err(STALE);
+        }
+        let issue = id(command, "issue")?;
+        let record = self.issues.get(issue).ok_or(ABSENT)?;
+        if !record.live() || record.deleted() {
+            return Err(ABSENT);
+        }
+        let selected = command
+            .get("selected")
+            .map(|_| id(command, "selected"))
+            .transpose()?;
+        let ranges = if let Some(data) = checkpoint {
+            let row = Draft::checkpoint_row(data)?;
+            let owner = json!({"workspace":self.workspace,"device":self.device,"person":self.person,"incarnation":self.incarnation});
+            if row.get("generation").is_none() {
+                Draft::retained(data, &row, &owner, issue)?
+            } else {
+                Draft::recover(data, &row, &owner, issue)?.0.ranges
+            }
+        } else {
+            Vec::new()
+        };
+        let mut items = Vec::new();
+        let mut truncated = false;
+        let mut position = self.history.len();
+        let mut text_bytes = 0;
+        while let Some(last) = self.history[..position]
+            .iter()
+            .rposition(|h| h.issue.as_deref() == Some(issue))
+        {
+            if items.len() == 100 {
+                truncated = true;
+                break;
+            }
+            let h = &self.history[last];
+            let mut item = json!(h);
+            position = last;
+            if let Some(range) = ranges.iter().find(|v| v["op"] == h.op)
+                && let Some((first, group)) = self.witnessed_group(issue, last, range)
+            {
+                position = first;
+                let len = group.to_string().len();
+                item["group"] = if selected.map_or(text_bytes + len <= 128 * 1024, |op| op == h.op)
+                {
+                    text_bytes += len;
+                    group
+                } else {
+                    range.clone()
+                };
+            }
+            items.push(item);
+        }
+        let result =
+            json!({"generation":null,"draft":null,"history":{"items":items,"truncated":truncated}});
+        if result.to_string().len() > 255 * 1024 {
+            return Err(LIMIT);
+        }
+        Ok(result)
+    }
 }
