@@ -188,12 +188,20 @@ history positions per issue. The extra position distinguishes 100 entries
 from a truncated result. A generation-bound digest covers the ordered
 shard hashes. Cold hydration checks their keys and bytes. The cache retains
 one directory under the current generation. Readers recheck the physical
-record count. Writers also check shard keys and replaced record digests.
+record count. Writers also verify all 64 durable shard keys and bytes
+against the selected generation before reusing a warm projection. For each
+page up to 64 KiB Rust compares the exact bytes it sealed. This costs up
+to 4 MiB for the one retained directory. Larger pages use SHA-256. The
+recorded root stays unchanged. These checks scale with index bytes and
+require no second decoding of the index.
 Changed shards, records and header share a transaction.
 
 Rust plans a single packet and reduces verified primary rows. The host loads
 local identity, people, a checked history tail and up to 64 selected keys
-per transport group. Text counts release checked rows between groups. A cold
+per transport group. The issue sequence must match the sealed index even
+when a prior issue at the same key has a valid digest. This check also covers
+discarded text candidates, complete and unplanned indexed fallbacks.
+Text counts release checked rows between groups. A cold
 continuation can need its full prefix. Plans include ancestors, children or
 full deletion membership as appropriate. Unbounded dependency closures over
 1,024 keys and workspace policy changes retain the checked full path.
@@ -201,7 +209,11 @@ A partial engine cannot export or serve another packet. Exports always reload
 and check authoritative rows independently of the secondary directory.
 
 These checks catch accidental changes on the rows read. Cached or partial
-queries cannot attest to unseen rows. The checks cannot prevent rollback
+queries cannot attest to unseen rows. The sequence witness applies to
+issues and does not provide an independent version for every record type.
+If index verification closes the connection during draft recovery, the host
+obtains the current connection after the checked identity lookup. A failed
+lookup cannot authorize a draft read. The checks cannot prevent rollback
 or malicious rewrites by a same-origin script. On suspect data stop writes
 and restore from a known-good export into a fresh workspace. Wasm executes
 synchronously in the calling JavaScript realm. Timers cannot preempt a

@@ -119,12 +119,12 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         Effect.mapError(() => failure("invalid")),
       );
       const host = yield* Platform;
-      const db = yield* open(host.database, cache);
       const key = [workspace, cmd.incarnation, cmd.issue];
       // The index is outside the active-checkpoint count. A history read
       // resolves text only from a currently authorized workspace snapshot.
       const archive = [workspace, "group", cmd.incarnation, cmd.issue];
       if (cmd.action === "history") {
+        const db = yield* open(host.database, cache);
         const checkpoint = yield* transaction<Uint8Array | undefined>(
           db,
           until,
@@ -162,6 +162,9 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         cmd.action === "input" && cmd.generation === null
           ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
           : undefined;
+      // A failed indexed lookup closes its connection. A verified retry
+      // may have opened a different one before we reach the private store.
+      const db = yield* open(host.database, cache);
       return yield* transaction<DraftView>(
         db,
         until,

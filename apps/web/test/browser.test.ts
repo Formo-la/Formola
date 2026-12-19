@@ -360,6 +360,29 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
               IDBObjectStore.prototype.put = put;
               const unchanged = await window.client.list();
               const commit = await send(second);
+              if (!commit.ok) throw new Error("commit");
+              const prefix = {
+                v: 1,
+                incarnation: second.params.incarnation,
+                issue: second.params.issue,
+              };
+              const encode = (data: object) => new TextEncoder().encode(JSON.stringify(data));
+              const checkpoint = await window.adapter.editDraft(
+                window.client,
+                workspace,
+                encode({
+                  ...prefix,
+                  action: "input",
+                  base: commit.value.result.revision,
+                  generation: null,
+                  text: "Only in this draft",
+                  composing: false,
+                  field: "title",
+                  editedAt: "2000",
+                  session: crypto.randomUUID(),
+                }),
+              );
+              if (!checkpoint.ok) throw new Error(checkpoint.error.code);
               const upgraded = await request(indexedDB.open("formola-local"));
               const corrupt = upgraded.transaction("directory", "readwrite");
               corrupt.objectStore("directory").delete([workspace, "01"]);
@@ -372,8 +395,22 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                   workspace,
                   new TextEncoder().encode(JSON.stringify(second)),
                 );
+                const recovered = await window.adapter.editDraft(
+                  opened.value,
+                  workspace,
+                  encode({ ...prefix, action: "read" }),
+                );
                 const exported = await opened.value.exportWorkspace(workspace);
-                return { retry, abort, unchanged, commit, torn, exported: exported.ok };
+                return {
+                  retry,
+                  abort,
+                  unchanged,
+                  commit,
+                  torn,
+                  recovered,
+                  checkpoint,
+                  exported: exported.ok,
+                };
               } finally {
                 opened.value.close();
               }
@@ -382,6 +419,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           ),
         );
         expect(unwrap(output.retry)).toEqual(proof);
+        expect(output.recovered).toEqual(output.checkpoint);
         expect(output).toMatchObject({
           abort: { ok: false, error: { code: "storage", outcome: "unchanged" } },
           unchanged: { ok: true, value: { items: [{ head: proof.result.sequence }] } },
@@ -892,6 +930,96 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           stopped: { ok: false, error: { code: "cancelled" } },
           remaining: true,
           calls: 1,
+        });
+      }),
+    120_000,
+  );
+
+  it.effect(
+    "a warm writer refuses damaged shard bytes and a prior valid issue with its original digest",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Checks" })),
+          ),
+        );
+        const create = createPayload(incarnation);
+        const base = unwrap(yield* send(page, workspace, create)).result.revision;
+        const results = yield* Effect.promise(() =>
+          page.evaluate(
+            async ({ workspace, create, base }) => {
+              const request = <T>(r: IDBRequest<T>) =>
+                new Promise<T>((resolve, reject) => {
+                  r.onsuccess = () => resolve(r.result);
+                  r.onerror = () => reject(new Error("request"));
+                });
+              const db = await request(indexedDB.open("formola-local"));
+              const put = (store: string, row: unknown, key?: IDBValidKey) =>
+                new Promise<void>((resolve, reject) => {
+                  const tx = db.transaction(store, "readwrite");
+                  tx.oncomplete = () => resolve();
+                  tx.onabort = () => reject(new Error("put"));
+                  tx.objectStore(store).put(row, key);
+                });
+              const send = (packet: object) =>
+                window.client.request(workspace, new TextEncoder().encode(JSON.stringify(packet)));
+              const { issue, incarnation } = create.params;
+              const update = (expected: unknown, title: string) =>
+                send({
+                  v: 2,
+                  method: "issue.update",
+                  id: "edit",
+                  params: {
+                    incarnation,
+                    issue,
+                    expected,
+                    patch: { title },
+                    op: crypto.randomUUID(),
+                  },
+                });
+              const key = [workspace, "issue", issue];
+              const current = () =>
+                request(db.transaction("records").objectStore("records").get(key));
+              const old = await current();
+              const valid = await update(base, "Different");
+              if (!valid.ok) throw new Error(valid.error.code);
+              const latest = await current();
+              const chunk = [workspace, "01"];
+              const saved = await request(
+                db.transaction("directory").objectStore("directory").get(chunk),
+              );
+              const damaged = saved.slice();
+              damaged[0] ^= 1;
+              await put("directory", damaged, chunk);
+              const shard = await send(create);
+              await put("directory", saved, chunk);
+              await put("records", old);
+              const read = await send({ v: 2, id: "x", method: "issue.get", params: { issue } });
+              const overwrite = await update(base, "Overwrite");
+              await put("records", latest);
+              const restored = await send({
+                v: 2,
+                id: "x",
+                method: "issue.get",
+                params: { issue },
+              });
+              const list = await window.client.list();
+              db.close();
+              return { shard, read, overwrite, restored, list };
+            },
+            { workspace, create, base },
+          ),
+        );
+        const refused = { ok: false, error: { code: "storage" } };
+        expect(results).toMatchObject({
+          shard: refused,
+          read: refused,
+          overwrite: refused,
+          restored: { ok: true, value: { result: { title: "Different" } } },
+          list: { ok: true, value: { items: [{ head: "2" }] } },
         });
       }),
     120_000,

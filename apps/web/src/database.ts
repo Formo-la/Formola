@@ -450,6 +450,8 @@ export function execute<A>(job: Job<A>) {
           meta.sample !== prior.sample)
       )
         throw failure("storage");
+      const checked = directory;
+      if (checked) wasm(() => checked.verify_engine(handle));
       const result = wasm(() => job.decide(handle, meta));
       if (job.remove) {
         if (!prior || !job.token || !job.verify || !handle.removable_sample())
@@ -563,14 +565,14 @@ export function execute<A>(job: Job<A>) {
             )
               throw failure("storage");
           });
-        }
-        if (!hit) {
+          // A cached directory proves the expected hashes, not the
+          // current physical pages that would survive this transaction.
           const chunks = pages.getAll(range, 65);
           chunks.onsuccess = d.guard(() => {
-            for (const data of chunks.result) {
+            for (const [i, data] of chunks.result.entries()) {
               if (!(data instanceof Uint8Array) || data.length > workspaceLimit)
                 throw failure("storage");
-              wasm(() => index.load(data));
+              wasm(() => (hit ? index.verify_page(i, data) : index.load(data)));
             }
             if (wasm(() => hex(index.root(workspace, h.generation, h.head))) !== h.seal)
               throw failure("storage");

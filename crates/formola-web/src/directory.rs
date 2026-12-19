@@ -26,6 +26,38 @@ fn header(local: &Batch) -> Result<Segment> {
 }
 
 impl Directory {
+    fn evidence(bytes: &[u8]) -> (DigestBytes, Option<Box<[u8]>>) {
+        (
+            Sha256::digest(bytes).into(),
+            (bytes.len() <= CACHE_PAGE).then(|| Box::from(bytes)),
+        )
+    }
+
+    fn check_issue<'a>(
+        items: &'a BTreeMap<String, Item>,
+        id: &str,
+        sequence: u64,
+    ) -> Result<&'a Item> {
+        items
+            .get(id)
+            .filter(|item| item.sequence == sequence)
+            .ok_or_else(|| "storage".into())
+    }
+
+    fn check_loaded<'a>(
+        &self,
+        rows: impl ExactSizeIterator<Item = (&'a str, u64)>,
+        complete: bool,
+    ) -> Result<()> {
+        if complete && rows.len() != self.items.len() {
+            return Err("storage".into());
+        }
+        for (id, sequence) in rows {
+            Self::check_issue(&self.items, id, sequence)?;
+        }
+        Ok(())
+    }
+
     fn scope<'a>(&'a self, id: &'a str, restore: bool, descendants: bool) -> BTreeSet<&'a str> {
         let mut scope = BTreeSet::from([id]);
         if restore {
@@ -82,6 +114,9 @@ impl Directory {
 }
 
 const SHARDS: usize = 64;
+// At most 4 MiB of exact witnesses per retained directory. Fall back to
+// SHA-256 for a larger page, without changing the durable root or format.
+const CACHE_PAGE: usize = 64 * 1024;
 type DigestBytes = [u8; 32];
 // Only the private derived cache uses positional fields. Keep semantic
 // field names in memory and in the authoritative records.
@@ -177,6 +212,7 @@ impl Item {
 pub struct Directory {
     items: BTreeMap<String, Item>,
     digests: [DigestBytes; SHARDS],
+    witnesses: [Option<Box<[u8]>>; SHARDS],
     dirty: [bool; SHARDS],
     bytes: usize,
     loaded: usize,
@@ -205,7 +241,7 @@ impl Directory {
                 return Err("storage".into());
             }
         }
-        self.digests[self.loaded] = Sha256::digest(bytes).into();
+        (self.digests[self.loaded], self.witnesses[self.loaded]) = Self::evidence(bytes);
         self.dirty[self.loaded] = false;
         self.loaded += 1;
         Ok(())
@@ -216,6 +252,31 @@ impl Directory {
             return Err("storage".into());
         }
         Ok(checksum(workspace, generation, head, self.digests.as_flattened()).to_vec())
+    }
+
+    /// Check durable page bytes on a warm write without reparsing the index.
+    pub fn verify_page(&self, page: usize, bytes: &[u8]) -> Result<()> {
+        if page >= SHARDS
+            || self.dirty[page]
+            || bytes.len() > MAX_BYTES
+            || match &self.witnesses[page] {
+                Some(witness) => witness.as_ref() != bytes,
+                None => Sha256::digest(bytes).as_slice() != self.digests[page],
+            }
+        {
+            return Err("storage".into());
+        }
+        Ok(())
+    }
+
+    /// Complete and unplanned fallback reads must contain the entire issue
+    /// set. Planned segments were already checked before their handle escaped.
+    pub fn verify_engine(&self, engine: &Engine) -> Result<()> {
+        match &engine.0 {
+            View::Browse(_, _, Some(_)) => Ok(()),
+            View::Browse(s, _, None) => self.check_loaded(s.issue_sequences(), true),
+            View::Complete(s) => self.check_loaded(s.issue_sequences(), true),
+        }
     }
 
     pub fn update(&mut self, engine: &Engine, batch: &Batch) -> Result<()> {
@@ -312,9 +373,9 @@ impl Directory {
         for (key, page) in pages.into_iter().enumerate() {
             if self.dirty[key] {
                 let bytes = serde_json::to_vec(&page).map_err(|_| "storage")?;
-                self.digests[key] = Sha256::digest(&bytes).into();
-                changed.push("directory".into(), format!("{key:02}"), bytes)?;
+                (self.digests[key], self.witnesses[key]) = Self::evidence(&bytes);
                 self.dirty[key] = false;
+                changed.push("directory".into(), format!("{key:02}"), bytes)?;
             }
         }
         Ok(changed)
@@ -509,8 +570,12 @@ impl Directory {
                 return Err("storage".into());
             }
             count.seen += 1;
-            if count.selection.text_match(&row).map_err(code)? {
-                let item = self.items.get(&row.id).ok_or("storage")?;
+            let (matches, sequence) = count
+                .selection
+                .text_match_with_sequence(&row)
+                .map_err(|_| "storage")?;
+            let item = Self::check_issue(&self.items, &row.id, sequence)?;
+            if matches {
                 sums[Selection::position(&item.status).map_err(code)?] += 1;
             }
         }
@@ -588,6 +653,9 @@ impl Directory {
         }
         batch.unpack_operations();
         let segment = Segment::read(batch.rows).map_err(|_| "storage")?;
+        // A digest binds the row to its key, but an older row at that same
+        // key also has a valid digest. The sealed directory fixes its sequence.
+        self.check_loaded(segment.issue_sequences(), false)?;
         Ok(Engine(View::Browse(segment, history, Some(Box::new(plan)))))
     }
 }
@@ -597,6 +665,7 @@ impl Default for Directory {
         Self {
             items: BTreeMap::new(),
             digests: [[0; 32]; SHARDS],
+            witnesses: std::array::from_fn(|_| None),
             dirty: [true; SHARDS],
             bytes: 0,
             loaded: 0,
@@ -787,6 +856,114 @@ mod tests {
         }
         d.open(b, history).unwrap()
     }
+    #[test]
+    fn exact_and_digest_witnesses_reject_old_bytes_when_a_shard_changes_size() {
+        let mut d = Directory::new();
+        for n in [CACHE_PAGE, CACHE_PAGE + 1, CACHE_PAGE - 1] {
+            let mut bytes = vec![32; n];
+            (d.digests[0], d.witnesses[0]) = Directory::evidence(&bytes);
+            d.dirty[0] = false;
+            assert_eq!(d.witnesses[0].is_some(), n <= CACHE_PAGE);
+            d.verify_page(0, &bytes).unwrap();
+            bytes[n - 1] ^= 1;
+            assert_eq!(d.verify_page(0, &bytes).unwrap_err(), "storage");
+        }
+    }
+
+    #[test]
+    fn previous_valid_issue_and_swapped_durable_pages_fail_closed() {
+        let ws = id(1);
+        let inc = id(2);
+        let issue = id(5);
+        let mut full = Engine::create(&ws, "Fixture", &id(3), &id(4), &inc).unwrap();
+        full.execute(
+            &packet(
+                "issue.create",
+                &json!({"issue":issue,"op":id(6),
+            "incarnation":inc,"fields":{"title":"orange"}}),
+            ),
+            &id(7),
+            10,
+        )
+        .unwrap();
+        let old = full
+            .batch(true)
+            .unwrap()
+            .hydrate(&ws, &inc, &full.head())
+            .unwrap();
+        let previous = old.complete().unwrap().snapshot_issue(&issue).unwrap();
+        let digest = checksum(&ws, "issue", &issue, &previous.data);
+        full.execute(
+            &packet(
+                "issue.update",
+                &json!({"issue":issue,"op":id(8),
+            "incarnation":inc,"expected":id(7),"patch":{"title":"banana"}}),
+            ),
+            &id(9),
+            11,
+        )
+        .unwrap();
+        let latest = full.batch(true).unwrap();
+        let mut directory = Directory::new();
+        directory.update(&full, &latest).unwrap();
+        let pages = directory.changes().unwrap();
+        for page in &pages.rows {
+            let key = page.id.parse::<usize>().unwrap();
+            directory.verify_page(key, &page.data).unwrap();
+            let mut changed = page.data.clone();
+            changed[0] ^= 1;
+            assert_eq!(directory.verify_page(key, &changed).unwrap_err(), "storage");
+        }
+        assert_eq!(directory.verify_page(SHARDS, b"[]").unwrap_err(), "storage");
+        directory.verify_engine(&full).unwrap();
+        assert_eq!(directory.verify_engine(&old).unwrap_err(), "storage");
+        let load = || {
+            let mut batch = Batch::new();
+            for r in latest
+                .rows
+                .iter()
+                .filter(|r| matches!(r.kind.as_str(), "local" | "person"))
+            {
+                batch
+                    .push(r.kind.clone(), r.id.clone(), r.data.clone())
+                    .unwrap();
+            }
+            batch
+                .push_verified(
+                    &ws,
+                    "issue".into(),
+                    issue.clone(),
+                    previous.data.clone(),
+                    &digest,
+                )
+                .unwrap();
+            batch
+        };
+        let fallback = load().browse(&ws, &inc, &full.head(), 2).unwrap();
+        assert_eq!(directory.verify_engine(&fallback).unwrap_err(), "storage");
+        for (method, params) in [
+            ("issue.get", json!({"issue":issue})),
+            (
+                "issue.update",
+                json!({"issue":issue,"op":id(10),"incarnation":inc,"expected":id(7),"patch":{"title":"later"}}),
+            ),
+            ("issue.count", json!({"text":"banana"})),
+        ] {
+            let mut batch = load();
+            let keys = directory
+                .prepare(&batch, &packet(method, &params))
+                .unwrap()
+                .unwrap();
+            assert!(keys.contains(&issue));
+            if method == "issue.count" {
+                // The stale text is a non-match, so even discarded rows must be checked.
+                assert_eq!(directory.reduce(&mut batch).unwrap_err(), "storage");
+            } else {
+                assert_eq!(directory.open(batch, 2).err().as_deref(), Some("storage"));
+            }
+        }
+    }
+
     #[test]
     fn checked_directory_preserves_frames_receipts_and_packed_history() {
         let ws = id(1);

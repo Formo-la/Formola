@@ -870,11 +870,16 @@ impl Selection {
 
     /// Candidate already passed the same non-text filters in the host index.
     pub fn text_match(&self, row: &StorageRow) -> Result<bool> {
+        Ok(self.text_match_with_sequence(row)?.0)
+    }
+    /// Compare the same decoded row with an independently sealed index,
+    /// including when the text does not match.
+    pub fn text_match_with_sequence(&self, row: &StorageRow) -> Result<(bool, u64)> {
         check(row.kind == "issue")?;
         let record: Record =
             serde_json::from_slice(&row.data).map_err(|_| Error::storage_error())?;
         check(record.id == row.id)?;
-        Ok(hit(&record, &self.search).is_some())
+        Ok((hit(&record, &self.search).is_some(), record.sequence))
     }
     pub fn bounded(&self, method: &str, total: usize) -> bool {
         !self.search.is_empty() && method == "issue.list" && total > 100
@@ -1086,6 +1091,11 @@ impl Segment {
 /// Rebuildable dependency edges for hosts with opaque physical records.
 /// History positions here are relative to the supplied snapshot or segment.
 impl State {
+    pub fn issue_sequences(&self) -> impl ExactSizeIterator<Item = (&str, u64)> {
+        self.issues
+            .iter()
+            .map(|(id, record)| (id.as_str(), record.sequence))
+    }
     pub fn history_issue(&self, index: usize) -> Option<&str> {
         self.history.get(index)?.issue.as_deref()
     }
@@ -1097,6 +1107,9 @@ impl State {
     }
 }
 impl Segment {
+    pub fn issue_sequences(&self) -> impl ExactSizeIterator<Item = (&str, u64)> {
+        self.0.issue_sequences()
+    }
     pub fn history_issue(&self, index: usize) -> Option<&str> {
         self.0.history_issue(index)
     }
