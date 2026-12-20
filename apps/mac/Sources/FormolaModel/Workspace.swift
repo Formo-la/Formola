@@ -84,6 +84,10 @@ public final class WorkspaceModel {
                 if trail.count > 50 { trail.removeFirst() }
             }
             saveTabs()
+            // A tab brought forward shows what changed while it was behind another.
+            if oldValue != nil, let shown = documents.first(where: { $0.id == activeDocument }), shown.detail != nil {
+                Task { await shown.refresh() }
+            }
         }
     }
     /// Issues shown before the active one in this window, most recent last, for Back.
@@ -199,7 +203,10 @@ public final class WorkspaceModel {
             let touched = Set(changes.items.compactMap { $0["issue"]?.string })
             await reload()
             // With more changes than one page, any open document may be behind.
-            for document in documents where changes.next != nil || touched.contains(document.id) { await document.refresh() }
+            // Any change can reshape an open issue's plan, such as a sub-issue added under one
+            // of its items, so every open document re-reads. Local reads are cheap.
+            _ = touched
+            for document in documents { await document.refresh() }
         } catch {
             await reload()
         }
@@ -437,7 +444,15 @@ public final class WorkspaceModel {
         do { try journal.add(write) } catch { return .failed("Formola couldn't record the change safely. Nothing changed.") }
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
-        return await dispatch(write)
+        let outcome = await dispatch(write)
+        if case .saved = outcome { await refreshDocuments() }
+        return outcome
+    }
+
+    /// After a confirmed local write every open issue re-reads: a status, a new sub-issue
+    /// or a move can show in another issue's plan. Text being typed is never replaced.
+    func refreshDocuments() async {
+        for document in documents where document.detail != nil { await document.refresh() }
     }
 
     /// Sends a journaled write. The journal entry goes only when the outcome is known.

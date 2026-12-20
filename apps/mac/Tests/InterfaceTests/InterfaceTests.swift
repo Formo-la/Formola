@@ -421,10 +421,36 @@ final class InterfaceTests: XCTestCase {
             await document.react(comment)
         }
         let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "32-long-plan")
+        let deeper = try XCTUnwrap(child.plan.first)
+        let deeperDocument = workspace.open(deeper.issue)
+        await deeperDocument.load()
+        XCTAssertEqual(deeperDocument.ancestors.map(\.key), ["COR-128", first.key])
+        UserDefaults.standard.set(true, forKey: "properties")
+        await settle(0.6)
+        try snapshot(window, "32b-sub-sub-issue-path-and-properties")
+        UserDefaults.standard.set(false, forKey: "properties")
+        workspace.activeDocument = parent.issue
+        await settle(0.4)
         window.setContentSize(CGSize(width: 980, height: 760))
         await settle(0.4)
         try snapshot(window, "33-long-plan-wide")
         try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "34-long-plan-light", scheme: .light)
+        await app.finish()
+    }
+
+    /// In an empty workspace New issue opens the title field where the button was.
+    func testEmptyWorkspaceCapturesInPlace() async throws {
+        let app = AppModel(installation: Installation(executable: helper, home: root.appendingPathComponent("data")),
+                           profile: root.appendingPathComponent("profile"))
+        await app.start()
+        await app.create(name: "Team")
+        let workspace = try XCTUnwrap(app.workspace)
+        XCTAssertTrue(workspace.rows.isEmpty)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "35-empty-workspace")
+        ui.capturing = true
+        await settle(0.4)
+        try snapshot(window, "36-capture-in-place")
         await app.finish()
     }
 

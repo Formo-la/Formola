@@ -51,8 +51,12 @@ public final class IssueDocument: Identifiable {
 
     public nonisolated let id: String
     public private(set) var detail: IssueDetail?
-    /// The issue this one is planned under, for the way back to it.
-    public private(set) var parent: IssueRow?
+    /// The issues above this one, outermost first, for the path and the way back.
+    public private(set) var ancestors: [IssueRow] = []
+    /// The issue this one is planned under.
+    public var parent: IssueRow? { ancestors.last }
+    /// Plans of plan items opened in place, by issue, loaded when first expanded.
+    public private(set) var children: [String: [IssueRow]] = [:]
     public private(set) var plan: [IssueRow] = []
     /// Each plan item's own plan, for items that have one. Plan rows carry no child
     /// counts, so each item's plan is read separately (recorded for the systems owner).
@@ -143,12 +147,15 @@ public final class IssueDocument: Identifiable {
 
     private func loadRelated() async {
         let scope: [String: Value] = ["issue": .string(id)]
-        if let parentID = detail?.parent {
-            let parent: IssueDetail? = try? await engine.call("issue.get", ["issue": .string(parentID)])
-            self.parent = parent?.row
-        } else {
-            parent = nil
+        // Walk up a bounded number of levels; a missing or unreadable parent ends the path.
+        var ancestors: [IssueRow] = []
+        var next = detail?.parent
+        while let id = next, ancestors.count < 20, !ancestors.contains(where: { $0.issue == id }) {
+            guard let parent: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) else { break }
+            ancestors.insert(parent.row, at: 0)
+            next = parent.parent
         }
+        self.ancestors = ancestors
         let plan: Paged<IssueRow>? = try? await workspace.pages("plan.list", scope)
         let comments: Paged<Comment>? = try? await workspace.pages("comment.list", scope)
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
@@ -160,6 +167,7 @@ public final class IssueDocument: Identifiable {
                child.total > 0 { childPlans[item.issue] = child }
         }
         self.childPlans = childPlans
+        for issue in children.keys { await loadChildren(of: issue) }
         discussionPartial = comments?.partial == true || history?.partial == true
         discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
     }
@@ -188,6 +196,17 @@ public final class IssueDocument: Identifiable {
         }
         let earlier = live.filter { !placed.contains($0.comment) }.map(Entry.comment)
         return earlier + entries
+    }
+
+    /// Reads one plan item's own plan so it can open in place, with each of its items'
+    /// plan progress so deeper levels can open too.
+    public func loadChildren(of issue: String) async {
+        guard let page: Paged<IssueRow> = try? await workspace.pages("plan.list", ["issue": .string(issue)]) else { return }
+        for item in page.items.prefix(200) where childPlans[item.issue] == nil {
+            if let child: Progress = try? await engine.call("plan.list", ["issue": .string(item.issue), "limit": .integer(1)]),
+               child.total > 0 { childPlans[item.issue] = child }
+        }
+        children[issue] = page.items
     }
 
     public var timeline: [Line] { Self.group(discussion) }

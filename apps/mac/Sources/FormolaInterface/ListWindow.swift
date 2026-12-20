@@ -28,7 +28,7 @@ struct ListWindow: View {
             titleRow
             header
             segments
-            if ui.capturing { capture }
+            if ui.capturing && !captureInPlace { capture }
             list
                 .overlayPreferenceValue(StatusAnchors.self) { anchors in
                     GeometryReader { geometry in menu(anchors, geometry) }
@@ -159,6 +159,8 @@ struct ListWindow: View {
             .padding(.horizontal, 10)
             .frame(height: 34)
             .slab(Palette.raised, radius: 8)
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(captureFocused ? Palette.ink3 : Color.clear, lineWidth: 1))
             Text(captureNote ?? "Enter to create · Escape to close")
                 .font(look.ui(11.5)).foregroundStyle(captureNote == nil ? Palette.ink3 : Palette.signal)
                 .padding(.leading, 10)
@@ -166,6 +168,11 @@ struct ListWindow: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .transition(.opacity)
+    }
+
+    /// With no issues yet, the title field opens where New issue was, not at the top.
+    private var captureInPlace: Bool {
+        workspace.phase == .ready && workspace.rows.isEmpty && workspace.segment == .all
     }
 
     private func startCapture() {
@@ -189,6 +196,8 @@ struct ListWindow: View {
                 captureNote = nil
                 focus = id
                 anchor = id
+                // The field moves from the empty state to the top; keep typing in it.
+                Task { captureFocused = true }
             case .outside:
                 draft = ""
                 captureNote = nil
@@ -303,7 +312,11 @@ struct ListWindow: View {
             VStack(spacing: 12) {
                 if workspace.segment == .all {
                     Text(Words.emptyWorkspace).multilineTextAlignment(.center)
-                    Button("New issue") { startCapture() }.buttonStyle(Secondary())
+                    if ui.capturing {
+                        capture.padding(.horizontal, -12)
+                    } else {
+                        Button("New issue") { startCapture() }.buttonStyle(Secondary())
+                    }
                 } else {
                     Text(Words.noMatches)
                     Text(Words.breathe).foregroundStyle(Palette.ink3)
