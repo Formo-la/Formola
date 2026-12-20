@@ -34,7 +34,7 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - Base: `main` at `02647ff`, later merged with `02bc69b`. Branch `interface/app-icon`.
 - Decided: the ƒ is the approved canvas drawing, the same path as FMark; no new ƒ. The slab moves onto Apple's 824 px grid. Development variant C, a flat amber band along the base, chosen by the owner and moved below the ƒ's tail.
 - Format: `.icns` from `iconutil`, `CFBundleIconFile` AppIcon. It needs no Xcode project and works from macOS 14. Run 50556514702 pictured it in Finder and the Dock on macOS 15.8.3 and 26.7.3; macOS 26 accepts it as a conforming icon, adds its glass edge and draws no gray box. Icon Composer's `.icon` is not needed now; forum reports show its fallback for older systems changing between Xcode releases.
-- Waiting: the owner's approval of the renders before a PR. Production light and dark stay artwork only.
+- Approved: the owner approved the renders on 20 December 2026 (16 to 1024 px on light and dark, Finder and Dock on macOS 15 and 26). Production light and dark stay artwork only until W11.
 
 ## Verified
 
