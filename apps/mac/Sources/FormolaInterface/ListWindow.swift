@@ -12,6 +12,11 @@ struct ListWindow: View {
     @Environment(\.build) private var build
     @Environment(\.openWindow) private var openWindow
     @State private var focus: String?
+    /// The focus ring shows only while the keyboard moves through the list. A click
+    /// selects without it, and Escape puts it away.
+    @State private var keyboardFocus = false
+    /// The last row clicked and when, so a second click on it opens without delaying the first.
+    @State private var lastClick: (issue: String, time: Date)?
     @State private var anchor: String?
     @State private var draft = ""
     @State private var captureNote: String?
@@ -25,7 +30,11 @@ struct ListWindow: View {
             segments
             if ui.capturing { capture }
             list
-                .overlay(alignment: .bottom) { menu }
+                .overlayPreferenceValue(StatusAnchors.self) { anchors in
+                    GeometryReader { geometry in menu(anchors, geometry) }
+                        .animation(look.animation(100), value: ui.menu)
+                        .animation(look.animation(100), value: ui.menuAnchor)
+                }
             if !workspace.selection.isEmpty {
                 SelectionTools(workspace: workspace, ui: ui, open: open)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -34,7 +43,11 @@ struct ListWindow: View {
         }
         .ignoresSafeArea(edges: .top)
         .animation(look.animation(160), value: workspace.selection.isEmpty)
-        .overlay(alignment: .bottom) { toast }
+        .animation(look.animation(120), value: ui.capturing)
+        .overlay(alignment: .bottom) {
+            ZStack(alignment: .bottom) { toast }
+                .animation(look.animation(120), value: visibleToast?.id)
+        }
         .overlay(alignment: .top) {
             if ui.commands {
                 CommandField(app: app, workspace: workspace, ui: ui, open: open)
@@ -189,44 +202,70 @@ struct ListWindow: View {
     // MARK: List
 
     private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
-                    ForEach(workspace.groups) { group in
-                        groupHeader(group)
-                        ForEach(group.rows) { row in rowView(row) }
+        GeometryReader { visible in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        // One ForEach, one identity per row: a row that changes group moves instead
+                        // of leaving a stale copy behind in its old group.
+                        LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
+                            ForEach(lines) { line in
+                                switch line {
+                                case .header(let group): groupHeader(group)
+                                case .row(let row): rowView(row)
+                                }
+                            }
+                            if workspace.hasMore {
+                                Quiet(text: "Opening issues").frame(height: 32)
+                                    .onAppear { Task { await workspace.loadMore() } }
+                            }
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 10)
+                        .animation(look.animation(180), value: lines.map(\.id))
+                        emptyState
                     }
-                    if workspace.hasMore {
-                        Quiet(text: "Opening issues").frame(height: 32)
-                            .onAppear { Task { await workspace.loadMore() } }
-                    }
+                    // Empty space behind the rows takes the clicks the rows don't, to clear the
+                    // selection. Each row keeps its own single click.
+                    .frame(minHeight: visible.size.height, alignment: .top)
+                    .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearSelection() } }
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 10)
-                emptyState
+                .scrollContentBackground(.hidden)
+                .focusable()
+                .focused($listFocused)
+                .focusEffectDisabled()
+                .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
+                .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
+                .onKeyPress(.space) { if ui.menu == nil { keyboardFocus = true; toggleFocused() }; return .handled }
+                .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
+                .onKeyPress(.escape) { return escape() }
+                .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
+                .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+                    guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
+                    menuKey(.digit(number))
+                    return .handled
+                }
+                .accessibilityLabel("Issues")
             }
-            .scrollContentBackground(.hidden)
-            .focusable()
-            .focused($listFocused)
-            .focusEffectDisabled()
-            .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
-            .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
-            .onKeyPress(.space) { if ui.menu == nil { toggleFocused() }; return .handled }
-            .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
-            .onKeyPress(.escape) { return escape() }
-            .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
-            .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-                guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
-                menuKey(.digit(number))
-                return .handled
-            }
-            .accessibilityLabel("Issues")
         }
     }
 
+    private enum Line: Identifiable {
+        case header(WorkspaceModel.Group)
+        case row(IssueRow)
+        var id: String {
+            switch self {
+            case .header(let group): "group/" + group.id
+            case .row(let row): row.issue
+            }
+        }
+    }
+
+    private var lines: [Line] { workspace.groups.flatMap { [Line.header($0)] + $0.rows.map(Line.row) } }
+
     private func groupHeader(_ group: WorkspaceModel.Group) -> some View {
         HStack(spacing: 7) {
-            StatusMark(status: group.status, size: 12)
+            StatusMark(status: group.status, size: 12).help(group.title)
             Text(group.title).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
             Text("\(group.count)").font(look.ui(12)).foregroundStyle(Palette.ink3)
         }
@@ -240,14 +279,17 @@ struct ListWindow: View {
 
     private func rowView(_ row: IssueRow) -> some View {
         IssueRowView(row: row, person: workspace.person(row.assignee),
-                     selected: workspace.selection.contains(row.issue), focused: focus == row.issue && listFocused,
-                     working: workspace.working.contains(row.issue))
-            .id(row.issue)
+                     selected: workspace.selection.contains(row.issue),
+                     ring: keyboardFocus && focus == row.issue && listFocused,
+                     working: workspace.working.contains(row.issue),
+                     changeStatus: { changeStatus(row) })
             .contentShape(Rectangle())
-            .onTapGesture(count: 2) { open(row.issue) }
-            .onTapGesture { click(row) }
+            // One tap handler, so a single click selects at once. A double-click waits for
+            // nothing: its second click opens.
+            .onTapGesture { tap(row) }
             .contextMenu { RowMenu(workspace: workspace, ui: ui, row: row, open: open) }
             .accessibilityAction(named: "Open") { open(row.issue) }
+            .accessibilityAction(named: "Change status") { changeStatus(row) }
             .accessibilityAction { click(row) }
     }
 
@@ -308,27 +350,47 @@ struct ListWindow: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// One popup at a time: the toast steps aside while a menu or the command field is open
+    /// and comes back when it closes.
+    private var visibleToast: WorkspaceModel.Toast? {
+        ui.menu == nil && !ui.commands ? workspace.toast : nil
+    }
+
     @ViewBuilder private var toast: some View {
-        if let toast = workspace.toast {
+        if let toast = visibleToast {
             ToastView(toast: toast, workspace: workspace, open: open)
                 .padding(.horizontal, 12)
                 .padding(.bottom, workspace.selection.isEmpty ? 40 : 150)
-                .transition(.opacity)
+                .transition(.opacity.combined(with: .offset(y: 8)))
                 .id(toast.id)
         }
     }
 
-    /// The open menu sits just above the toolbar, by the tool that opened it.
-    @ViewBuilder private var menu: some View {
+    /// The open menu sits just above the toolbar, by the tool that opened it. A Status menu
+    /// opened from a row's mark sits beside that mark, below it or above when there's no room.
+    @ViewBuilder private func menu(_ anchors: [String: Anchor<CGRect>], _ geometry: GeometryProxy) -> some View {
         if let menu = ui.menu, !workspace.selection.isEmpty {
-            ChoiceMenu(title: menu.title, choices: toolChoices(menu, workspace: workspace, ui: ui),
-                       command: ui.menuCommand, close: { ui.menu = nil })
+            let choices = toolChoices(menu, workspace: workspace, ui: ui)
+            let view = ChoiceMenu(title: menu.title, choices: choices, command: ui.menuCommand, close: { ui.menu = nil })
                 .frame(width: 236)
-                .frame(maxWidth: .infinity, alignment: menu == .more ? .trailing : .leading)
-                .padding(.horizontal, 12)
-                .padding(.bottom, 6)
-                .transition(.opacity)
-                .id(menu)
+            if menu == .status, let id = ui.menuAnchor, let anchor = anchors[id] {
+                let mark = geometry[anchor]
+                let height = CGFloat(choices.count) * 29 + 9
+                let below = mark.maxY + 4 + height <= geometry.size.height
+                view
+                    .offset(x: max(8, mark.minX - 6), y: below ? mark.maxY + 4 : max(0, mark.minY - 4 - height))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: below ? .top : .bottom)))
+                    .id("anchored-" + id)
+            } else {
+                view
+                    .frame(maxWidth: .infinity, alignment: menu == .more ? .trailing : .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .bottom)))
+                    .id(menu)
+            }
         }
     }
 
@@ -336,8 +398,45 @@ struct ListWindow: View {
 
     // MARK: Selection and keys
 
+    /// A second click on the same row within the system's double-click time opens it.
+    private func tap(_ row: IssueRow) {
+        let now = Date()
+        if let lastClick, lastClick.issue == row.issue, now.timeIntervalSince(lastClick.time) <= NSEvent.doubleClickInterval {
+            self.lastClick = nil
+            workspace.selection = [row.issue]
+            anchor = row.issue
+            focus = row.issue
+            open(row.issue)
+            return
+        }
+        lastClick = (row.issue, now)
+        click(row)
+    }
+
+    /// Clicking the status mark selects that issue and opens Status beside the mark.
+    private func changeStatus(_ row: IssueRow) {
+        if ui.menu == .status, ui.menuAnchor == row.issue { ui.menu = nil; return }
+        listFocused = true
+        keyboardFocus = false
+        workspace.selection = [row.issue]
+        anchor = row.issue
+        focus = row.issue
+        ui.menu = .status
+        ui.menuAnchor = row.issue
+    }
+
+    /// A click outside the rows clears the selection and closes an open menu.
+    private func clearSelection() {
+        listFocused = true
+        ui.menu = nil
+        keyboardFocus = false
+        workspace.selection = []
+    }
+
     private func click(_ row: IssueRow) {
         listFocused = true
+        keyboardFocus = false
+        ui.menu = nil
         let flags = NSEvent.modifierFlags
         if flags.contains(.command) {
             if workspace.selection.contains(row.issue) { workspace.selection.remove(row.issue) }
@@ -364,6 +463,7 @@ struct ListWindow: View {
         let index = focus.flatMap { ids.firstIndex(of: $0) }.map { $0 + step } ?? (step > 0 ? 0 : ids.count - 1)
         let next = ids[max(0, min(ids.count - 1, index))]
         focus = next
+        keyboardFocus = true
         if NSEvent.modifierFlags.contains(.shift), let anchor, let range = range(from: anchor, to: next) {
             workspace.selection = Set(range)
         }
@@ -383,7 +483,11 @@ struct ListWindow: View {
     private func escape() -> KeyPress.Result {
         if ui.menu != nil { ui.menu = nil; return .handled }
         if ui.capturing { endCapture(); return .handled }
-        if !workspace.selection.isEmpty { workspace.selection = []; return .handled }
+        if !workspace.selection.isEmpty || keyboardFocus {
+            workspace.selection = []
+            keyboardFocus = false
+            return .handled
+        }
         return .ignored
     }
 
@@ -429,13 +533,30 @@ struct IssueRowView: View {
     let row: IssueRow
     let person: Person?
     let selected: Bool
-    let focused: Bool
+    /// The keyboard focus ring, separate from selection.
+    let ring: Bool
     let working: Bool
+    var changeStatus: () -> Void = {}
     @Environment(\.look) private var look
+    @State private var hoveringMark = false
+    /// A write that takes longer than 300 ms shows a spinner; ordinary local saves never do.
+    @State private var slow = false
 
     var body: some View {
         HStack(spacing: 9) {
-            StatusMark(status: row.state)
+            Button(action: changeStatus) {
+                StatusMark(status: row.state)
+                    .frame(width: 24, height: 24)
+                    .background {
+                        if hoveringMark { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.line2) }
+                    }
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveringMark = $0 }
+            .help("\(Words.status(row.status)). Change status  S")
+            .anchorPreference(key: StatusAnchors.self, value: .bounds) { [row.issue: $0] }
+            .padding(.horizontal, -5)
             Text(row.title)
                 .font(look.ui(13))
                 .foregroundStyle(row.state == .done || row.state == .canceled ? Palette.ink3 : Palette.ink)
@@ -450,7 +571,7 @@ struct IssueRowView: View {
                     .help(Words.shortDate(due))
             }
             if row.level == .urgent || row.level == .high { PriorityMark(priority: row.level) }
-            if working { ProgressView().controlSize(.mini) }
+            if working, slow { ProgressView().controlSize(.mini) }
             Avatar(person: person)
         }
         .padding(.horizontal, 10)
@@ -459,11 +580,20 @@ struct IssueRowView: View {
             if selected { Color.clear.slab(Palette.raised, radius: 8) }
         }
         .overlay {
-            if focused {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.white, lineWidth: 2).padding(-2)
+            // Inside the row, in the system focus color, so it covers nothing around it.
+            if ring {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
             }
         }
         .animation(look.animation(100), value: selected)
+        .animation(look.animation(100), value: ring)
+        .task(id: working) {
+            slow = false
+            guard working else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { slow = true }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
@@ -475,6 +605,15 @@ struct IssueRowView: View {
         if let person { parts.append("assigned to \(person.name)") }
         if let due = row.due { parts.append("due \(Words.shortDate(due))") }
         if row.needsReview { parts.append("review conflict") }
+        if working { parts.append("saving") }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// Where each visible row's status mark is, so its Status menu can open beside it.
+struct StatusAnchors: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue()) { $1 }
     }
 }

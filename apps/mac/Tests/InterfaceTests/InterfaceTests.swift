@@ -112,6 +112,63 @@ final class InterfaceTests: XCTestCase {
 
     private static let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
 
+    /// The window as drawn, for reading pixels.
+    private func picture(_ window: NSWindow) throws -> NSBitmapImageRep {
+        let view = try XCTUnwrap(window.contentView)
+        view.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: view.bounds, to: rep) }
+        return rep
+    }
+
+    /// The color at a point measured in points from the window's top left.
+    private func color(_ rep: NSBitmapImageRep, _ x: CGFloat, _ y: CGFloat, width: CGFloat) -> (r: Int, g: Int, b: Int) {
+        let scale = CGFloat(rep.pixelsWide) / width
+        guard let color = rep.colorAt(x: Int(x * scale), y: Int(y * scale))?.usingColorSpace(.sRGB) else { return (0, 0, 0) }
+        return (Int(color.redComponent * 255), Int(color.greenComponent * 255), Int(color.blueComponent * 255))
+    }
+
+    /// The middle of the selected row, in points from the top: the run of the raised fill
+    /// in the row's left padding, where nothing else is drawn.
+    private func selectedRowMiddle(_ window: NSWindow) throws -> CGFloat? {
+        let rep = try picture(window)
+        let width = window.contentView?.bounds.width ?? 380
+        let height = window.contentView?.bounds.height ?? 680
+        var run: [CGFloat] = []
+        for y in stride(from: CGFloat(60), to: height - 60, by: 1) {
+            let pixel = color(rep, 11, y, width: width)
+            if abs(pixel.r - 0x14) <= 6, abs(pixel.g - 0x14) <= 6, abs(pixel.b - 0x14) <= 6 { run.append(y) }
+            else if run.count >= 16 { break } else { run = [] }
+        }
+        return run.count >= 16 ? (run[0] + run[run.count - 1]) / 2 : nil
+    }
+
+    /// What the status mark of the row at this height shows, read from its lower half.
+    private func markColor(_ window: NSWindow, row y: CGFloat) throws -> String {
+        let pixel = color(try picture(window), 25, y + 3, width: window.contentView?.bounds.width ?? 380)
+        if pixel.r > 200, (130...190).contains(pixel.g), pixel.b < 90 { return "progress" }
+        if pixel.r < 140, pixel.g > 130, pixel.b > 200 { return "review" }
+        return "empty \(pixel)"
+    }
+
+    /// A left click at a point measured from the window's top left. The mouse-up is queued
+    /// first so a control that tracks the mouse finds it, and is sent if nothing took it.
+    private func click(_ window: NSWindow, x: CGFloat, y: CGFloat) {
+        guard let view = window.contentView else { return }
+        let point = view.convert(NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+        NSApp.postEvent(up, atStart: false)
+        NSApp.sendEvent(down)
+        if let queued = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
+            NSApp.sendEvent(queued)
+        }
+    }
+
     /// Opening and first layout through the real helper, for the gate R record. These are
     /// in-process times on a shared runner, not physical display latency.
     func testOpeningTimes() async throws {
@@ -205,6 +262,101 @@ final class InterfaceTests: XCTestCase {
         await press(window, "\u{1b}", code: 53)
         let waited3 = await wait { workspace.selection.isEmpty }
         XCTAssertTrue(waited3, "Escape clears the selection")
+        await app.finish()
+    }
+
+    /// A click selects at once; a status change redraws the moved row with its new mark;
+    /// the row's mark opens Status beside it. Read from the pixels on screen, not the model.
+    func testRowClicksAndStatusChanges() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "20-rows")
+        let todo = workspace.rows.filter { $0.state == .todo }
+        XCTAssertGreaterThanOrEqual(todo.count, 2, "The sample has two Todo issues")
+        guard todo.count >= 2 else { return }
+        let target = todo[0]
+
+        // Find the row on screen by selecting it, then clear and click it like a person.
+        workspace.selection = [target.issue]
+        await settle(0.4)
+        let found = try XCTUnwrap(try selectedRowMiddle(window), "The selected row is drawn")
+        workspace.selection = []
+        await settle(0.4)
+        let clock = ContinuousClock()
+        let started = clock.now
+        click(window, x: 200, y: found)
+        let selected = await wait(2) { workspace.selection == [target.issue] }
+        let elapsed = clock.now - started
+        XCTAssertTrue(selected, "A click selects the row. Selection: \(workspace.selection)")
+        XCTAssertLessThan(elapsed, .milliseconds(400), "Selecting doesn't wait out the double-click time")
+        try snapshot(window, "21-row-clicked")
+
+        // The row moves to In progress and is drawn with the new mark, twice in a row.
+        workspace.selection = [target.issue]
+        await workspace.setStatus(.progress, for: [target.issue])
+        await settle(0.5)
+        let moved = try XCTUnwrap(try selectedRowMiddle(window), "The moved row is drawn")
+        XCTAssertEqual(try markColor(window, row: moved), "progress", "The moved row shows In progress")
+        workspace.selection = [todo[1].issue]
+        await workspace.setStatus(.progress, for: [todo[1].issue])
+        await settle(0.5)
+        let second = try XCTUnwrap(try selectedRowMiddle(window), "The second moved row is drawn")
+        XCTAssertEqual(try markColor(window, row: second), "progress", "The second row shows In progress too")
+        try snapshot(window, "22-rows-moved")
+
+        // The toast steps aside while a menu is open.
+        XCTAssertNotNil(workspace.toast)
+        ui.menu = .status
+        await settle(0.4)
+        try snapshot(window, "23-menu-over-toast")
+        ui.menu = nil
+        await settle(0.4)
+
+        // Clicking the status mark opens Status beside it; 4 chooses In review.
+        workspace.selection = [target.issue]
+        await settle(0.4)
+        let markRow = try XCTUnwrap(try selectedRowMiddle(window))
+        workspace.selection = []
+        await settle(0.4)
+        click(window, x: 25, y: markRow)
+        let anchored = await wait(2) { ui.menu == .status && ui.menuAnchor == target.issue }
+        XCTAssertTrue(anchored, "Clicking the status mark opens Status for that row. Menu: \(String(describing: ui.menu))")
+        try snapshot(window, "24-status-from-mark")
+        await press(window, "4", code: 21)
+        let reviewed = await wait { workspace.rows.first { $0.issue == target.issue }?.state == .review }
+        XCTAssertTrue(reviewed, "4 in the anchored menu chooses In review")
+        await settle(0.5)
+        let reviewedRow = try XCTUnwrap(try selectedRowMiddle(window))
+        XCTAssertEqual(try markColor(window, row: reviewedRow), "review", "The row is drawn In review")
+
+        await press(window, "\u{1b}", code: 53)
+        await press(window, Self.down, code: 125)
+        try snapshot(window, "25-keyboard-ring")
+        await press(window, "\u{1b}", code: 53)
+        try snapshot(window, "26-ring-cleared")
+        await app.finish()
+    }
+
+    /// A sub-issue names its parent and offers Back; adjacent changes share one line.
+    func testSubIssueWayBackAndQuietHistory() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let parent = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
+        let parentDocument = workspace.open(parent.issue)
+        await parentDocument.load()
+        let child = try XCTUnwrap(parentDocument.plan.first)
+        let document = workspace.open(child.issue)
+        await document.load()
+        for status in [IssueStatus.progress, .review, .progress] { await workspace.setStatus(status, for: [child.issue]) }
+        await document.refresh()
+        XCTAssertEqual(document.parent?.issue, parent.issue)
+        XCTAssertEqual(workspace.backTarget?.id, parent.issue)
+        let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "27-sub-issue")
+        workspace.goBack()
+        await settle(0.4)
+        XCTAssertEqual(workspace.activeDocument, parent.issue)
+        try snapshot(window, "28-back-to-parent")
         await app.finish()
     }
 

@@ -40,6 +40,7 @@ public enum Words {
     public static let rolledBack = "Could not save this issue. Your draft is open."
     public static let createdOutside = "Created outside this filter."
     public static let selectOne = "Select one issue"
+    public static let gone = "That issue isn't here anymore."
 
     /// A sentence for a failed request. The engine's code decides the meaning.
     public static func failure(_ error: Error) -> String {
@@ -52,7 +53,7 @@ public enum Words {
             case "busy": return "Formola is busy with another change. Try again in a moment."
             case "timeout", "cancelled":
                 return failure.outcome == "unknown" ? lostReply : "That took too long. Nothing changed. Try again."
-            case "absent": return "That issue isn't here anymore."
+            case "absent": return gone
             case "conflict": return "This issue needs review before it can change."
             case "limit": return "That's more than Formola can do at once."
             case "storage": return "Storage is full. Copy your draft before closing."
@@ -73,6 +74,36 @@ public enum Words {
         default:
             return "Something went wrong. Nothing changed."
         }
+    }
+
+    /// One history event in words. History records which fields changed, not their
+    /// values or times.
+    public static func change(_ changed: [String]) -> String {
+        if isCreation(changed) { return "created the issue" }
+        if Set(changed) == ["life"] { return "updated it" }
+        return changedFields(changed).map { "changed " + $0 } ?? "changed the issue"
+    }
+
+    /// A run of changes by one person: every field once, in the order first changed.
+    public static func changes(_ events: [HistoryEvent]) -> String {
+        guard events.count > 1 else { return events.first.map { change($0.changed) } ?? "" }
+        var seen: [String] = []
+        for field in events.flatMap(\.changed) where !seen.contains(field) { seen.append(field) }
+        return changedFields(seen).map { "changed " + $0 } ?? "changed the issue"
+    }
+
+    static func isCreation(_ changed: [String]) -> Bool {
+        let fields = Set(changed)
+        return fields.contains("title") && fields.contains("life") && fields.count >= 5
+    }
+
+    private static func changedFields(_ changed: [String]) -> String? {
+        let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
+                                       "body": "the description", "assignee": "the assignee", "due": "the due date",
+                                       "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
+        let words = changed.compactMap { names[$0] }
+        guard !words.isEmpty else { return nil }
+        return words.count == 1 ? words[0] : words.dropLast().joined(separator: ", ") + " and " + words.last!
     }
 
     /// "Dec 18" in the person's calendar for an ISO civil date.

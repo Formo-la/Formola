@@ -245,6 +245,67 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Opening a sub-issue from its parent names the parent, and Back returns to it.
+    func testSubIssueLeadsBackToParent() async throws {
+        let (app, workspace) = try await sample()
+        let parent = try row(workspace, "COR-128")
+        let parentDocument = workspace.open(parent.issue)
+        await parentDocument.load()
+        XCTAssertNil(parentDocument.parent)
+        XCTAssertNil(workspace.backTarget, "Nothing to go back to yet")
+
+        let child = try XCTUnwrap(parentDocument.plan.first)
+        let childDocument = workspace.open(child.issue)
+        await childDocument.load()
+        XCTAssertEqual(childDocument.parent?.issue, parent.issue)
+        XCTAssertEqual(childDocument.parent?.key, "COR-128")
+        XCTAssertEqual(workspace.backTarget?.id, parent.issue)
+
+        workspace.goBack()
+        XCTAssertEqual(workspace.activeDocument, parent.issue)
+        XCTAssertNil(workspace.backTarget, "Back doesn't bounce between two issues")
+
+        // A Done sub-issue isn't in the list; changing it reads it first instead of skipping it.
+        XCTAssertFalse(workspace.rows.contains { $0.issue == child.issue })
+        await workspace.close(child.issue)
+        await workspace.setStatus(.review, for: [child.issue])
+        let changed = try await workspace.engine.call("issue.get", ["issue": .string(child.issue)], as: IssueDetail.self)
+        XCTAssertEqual(changed.state, .review)
+        workspace.open(parent.issue)
+
+        // Closing the active tab returns to the issue shown before it.
+        workspace.open(child.issue)
+        await workspace.close(child.issue)
+        XCTAssertEqual(workspace.activeDocument, parent.issue)
+        await app.finish()
+    }
+
+    /// Several changes in a row read as one line in the Discussion, with each kept.
+    func testAdjacentChangesShareOneLine() async throws {
+        let (app, workspace) = try await sample()
+        let created = await workspace.create(title: "Make the screen bigger")
+        guard case .visible(let issue) = created else { return XCTFail("Created outside the list: \(created)") }
+        for status in [IssueStatus.progress, .review, .progress] { await workspace.setStatus(status, for: [issue]) }
+        await workspace.setPriority(.high, for: [issue])
+        let document = workspace.open(issue)
+        await document.load()
+        XCTAssertEqual(document.history.count, 5, "Creation and four changes are all kept")
+        guard document.timeline.count == 2, case let .changes(_, first) = document.timeline[0],
+              case let .changes(_, rest) = document.timeline[1] else {
+            return XCTFail("Expected creation and one line of changes: \(document.timeline.map(\.id))")
+        }
+        XCTAssertEqual(Words.changes(first), "created the issue")
+        XCTAssertEqual(rest.count, 4)
+        XCTAssertEqual(Words.changes(rest), "changed the status and the priority")
+
+        document.reply = "Checked on a small screen."
+        await document.send()
+        await workspace.setStatus(.done, for: [issue])
+        await document.refresh()
+        XCTAssertEqual(document.timeline.count, 4, "A comment ends a run of changes")
+        await app.finish()
+    }
+
     func testOwnCommentEditDeleteAndRestore() async throws {
         let (app, workspace) = try await sample()
         let document = workspace.open(try row(workspace, "COR-128").issue)

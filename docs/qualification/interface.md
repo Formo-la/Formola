@@ -85,6 +85,31 @@ On 20 December the owner, going away, authorized approving everything to get For
 - Refused by the platform: creating a GitHub pre-release for dev.13. This session type may not create, edit or delete releases. That restriction was respected; no workflow was added to create releases instead. Development builds stay downloadable as Actions artifacts.
 - Still blocked, and not claimed: a production release needs the W11 team constant, a Developer ID signature and notarization credentials, none of which exist in the repository or CI, plus human evidence (VoiceOver, input methods, accessibility on Apple hardware, the Rune comparison) that an approval cannot substitute. No service was deployed; there are no deployment credentials and the hosted gates (SY-07, M, security review) remain open.
 
+## Owner review of dev.13, 20 December 2026
+
+The owner used `Formola-Development-0.1.0-dev.13` on macOS 26.3.1 with a small workspace and reported ten problems, each with pictures, then asked for all of them to be fixed. Branch `interface/usability-fixes` from `main` at `862ad0b`. IDs: UX-02, UX-03, UI-01 to UI-10 and the motion tokens. Owned paths: `apps/mac/Sources/FormolaInterface`, the model's Discussion and Back state, their tests, decision 38 and its lines in `design.md`.
+
+A status write and refresh takes 1 to 5 ms through the release helper on Linux and 6 ms on the macOS runner, so none of the slowness came from the engine. The change is still shown only after its receipt. Showing it any earlier would have been simulated success, and it wasn't needed.
+
+| Problem | Cause | Fix | Evidence |
+| --- | --- | --- | --- |
+| 1 · A white outline stayed on the clicked row | The keyboard focus ring followed clicks and nothing cleared it. It was drawn 2 pt outside the row | The ring shows only while the keyboard moves through the list, inside the row, in the system focus color. A click, Escape or a click on empty space puts it away | Run 2 pictures 25 and 26: the ring after Down, gone after Escape |
+| 2 · The status square read as a checkbox | The mark had no name on screen and did nothing when clicked | The mark names its status on hover and opens Set status. Rows have a Change status action. The approved squircle vocabulary stays | Run 2 picture 24 |
+| 3 · Nothing animated | Transitions had no animation driving them | The motion tokens play: status fill 160 ms, regroup 180 ms, menus 100 ms, toast 120 ms, capture 120 ms, Properties 180 ms. Reduce motion shows each final state at once | Pictures can't show motion. Owed: a look in the next development build |
+| 4 · A local change waited on a spinner | Items 6 and 7, plus a spinner shown for any write in flight | A spinner appears only if a save takes longer than 300 ms | Timing above. Owed: a look in the next development build |
+| 5 · The toast covered the open menu | Both sat at the bottom with nothing to separate them | One transient layer at a time: the toast steps aside while a menu or the command field is open and returns after | Run 2 picture 23: Status open, toast hidden |
+| 6 · A click took about a second to select | A double-tap gesture on each row made every single click wait out the double-click time | One tap handler: a click selects at once and a second click on the same row opens it | Not yet verified. In run 2 the test's mouse click opened the status mark but didn't select the row, because a tap handler on the whole scroll view competed with the row's. It moved behind the rows in `84a221a`, which no macOS run has checked yet |
+| 7 · Changed rows kept a spinner and the old mark | Rows sat in a ForEach per group with a second explicit identity. A row that changed group was shown from a stale copy | One ForEach for headings and rows, one identity each | Run 2: after each of two status changes the moved row's mark is read from the screen as In progress (picture 22) |
+| 8 · Each change pushed the reply down | Every history event had its own line | Adjacent changes by one person share one line, which opens to list them. A history-only view lists every change | `testAdjacentChangesShareOneLine` |
+| 9 · No way back from a sub-issue | Only the tab bar and Properties led back | A sub-issue names its parent above the title. The issue window has Back, which returns to the issue shown before | `testSubIssueLeadsBackToParent`, run 2 pictures 27 and 28 |
+| 10 · Clicking the status icon did nothing | The mark wasn't a control | Clicking it selects the issue and opens Set status beside the mark, or above it near the bottom | Run 2: a click on the mark opens Status beside it, and 4 then redraws the row In review (picture 24) |
+
+Also found in the pictures: Properties showed today's date for an issue with no due date. It now reads No due date, with Today, Tomorrow and In a week.
+
+Also found while testing: a status change to an issue that wasn't loaded, such as a Done sub-issue, did nothing and said nothing. It now reads the issue first. A document held its workspace `unowned`, so a load still running when a workspace closed could crash the app. The document now holds it strongly and the workspace releases its documents when it stops.
+
+Runs on `interface/usability-fixes`: [run 1](https://github.com/Formo-la/Formola/actions/runs/50583740740) compiled everything on macOS 15 and passed the 20 model journeys. The two new interface tests failed only because SwiftUI's accessibility tree isn't reachable in-process. [Run 2](https://github.com/Formo-la/Formola/actions/runs/50584219023) read rows from pixels instead and passed everything except the row click. [Run 3](https://github.com/Formo-la/Formola/actions/runs/50584479072) was not started by GitHub: "recent account payments have failed or your spending limit needs to be increased". Reruns on the head were refused the same way. On 20 December the owner told me to merge anyway, so PR 12 merged without a passing workflow. The row click (item 6) and the rest of the head are unchecked on macOS until Actions billing works and the workflows run on `main`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -101,7 +126,7 @@ Provisional selection, recorded under [the comparison](../genesis/research/compa
 | --- | --- |
 | Choice and range | SwiftUI scenes and views with AppKit text views, menus, sheets and windows. macOS 14 and later. |
 | Builds and rights | Apple SDK only. No third-party Swift packages. Inter, Geist Mono and Instrument Serif under OFL 1.1, fetched by `tools/fonts.py` from the SUR-04 pin and verified by SHA-256, notices beside them. |
-| UX-08 mappings | Title and description use `NSTextView`: spelling, text services, undo and marked text, with composition reported to the draft. Menu bar commands carry the decision 36 keys. Rows have native context menus. Real choices use native sheets. Printable keys act only in the focused list. A 2 pt focus outline is separate from the selection ring. Rows, tools and menus have spoken names and toasts are announced. |
+| UX-08 mappings | Title and description use `NSTextView`: spelling, text services, undo and marked text, with composition reported to the draft. Menu bar commands carry the decision 36 keys. Rows have native context menus. Real choices use native sheets. Printable keys act only in the focused list. A 2 pt focus ring in the system focus color shows during keyboard movement, separate from the selected fill. Rows, tools and menus have spoken names and toasts are announced. |
 | UX-09 | Density, Reduce motion and Typeface persist on this Mac through `DevicePreferences` and reset together. A system motion reduction wins. Dark is the only scheme, so no chooser. |
 | Contract trace | One `Session` per workspace on a serial queue. Each action is a negotiated v2 method or a trusted device call. No domain rule, query semantics or persistence in Swift. |
 | Measured, runner, in process | Cold open with sample 49 ms, first layout 25 ms, warm reopen 17 ms, priority write and refresh 6 ms. Shared runner, debug helper, not display latency. |

@@ -28,50 +28,84 @@ struct FMark: View {
     }
 }
 
-/// Status is the app icon's squircle filling from the bottom as work moves.
+/// Status is the app icon's squircle filling from the bottom as work moves. A change
+/// fills or drains over 160 ms (the status token); reduced motion shows the new mark at once.
 struct StatusMark: View {
     let status: IssueStatus?
     var size: CGFloat = 14
+    @Environment(\.look) private var look
 
     var body: some View {
-        Canvas { context, canvas in
-            let s = canvas.width / 16
-            let color = Palette.status(status)
-            let box = Path(roundedRect: CGRect(x: 2.6 * s, y: 2.6 * s, width: 10.8 * s, height: 10.8 * s),
-                           cornerRadius: 3.4 * s, style: .continuous)
-            switch status {
-            case .done:
-                let fill = Path(roundedRect: CGRect(x: 2 * s, y: 2 * s, width: 12 * s, height: 12 * s),
-                                cornerRadius: 4 * s, style: .continuous)
-                context.fill(fill, with: .color(color))
-                var check = Path()
-                check.move(to: CGPoint(x: 5.4 * s, y: 8.1 * s))
-                check.addLine(to: CGPoint(x: 7.2 * s, y: 9.9 * s))
-                check.addLine(to: CGPoint(x: 10.7 * s, y: 6.1 * s))
-                context.stroke(check, with: .color(Palette.panel),
-                               style: StrokeStyle(lineWidth: 1.6 * s, lineCap: .round, lineJoin: .round))
-            case .backlog:
-                context.stroke(box, with: .color(color), style: StrokeStyle(lineWidth: 1.2 * s, dash: [2.2 * s, 2.2 * s]))
-            case .canceled, nil:
-                context.stroke(box, with: .color(color), lineWidth: 1.2 * s)
-                var cross = Path()
-                cross.move(to: CGPoint(x: 5.75 * s, y: 5.75 * s))
-                cross.addLine(to: CGPoint(x: 10.25 * s, y: 10.25 * s))
-                cross.move(to: CGPoint(x: 10.25 * s, y: 5.75 * s))
-                cross.addLine(to: CGPoint(x: 5.75 * s, y: 10.25 * s))
-                context.stroke(cross, with: .color(color), style: StrokeStyle(lineWidth: 1.3 * s, lineCap: .round))
-            case .todo, .progress, .review:
-                context.stroke(box, with: .color(color), lineWidth: 1.2 * s)
-                let level: CGFloat = status == .progress ? 8 : status == .review ? 5 : 16
-                guard level < 16 else { return }
-                var inner = context
-                inner.clip(to: Path(CGRect(x: 0, y: level * s, width: canvas.width, height: canvas.height)))
-                inner.fill(Path(roundedRect: CGRect(x: 2 * s, y: 2 * s, width: 12 * s, height: 12 * s),
-                                cornerRadius: 4 * s, style: .continuous), with: .color(color))
-            }
+        let s = size / 16
+        let color = Palette.status(status)
+        ZStack {
+            RoundedRectangle(cornerRadius: 3.4 * s, style: .continuous)
+                .stroke(color, style: StrokeStyle(lineWidth: 1.2 * s, dash: status == .backlog ? [2.2 * s, 2.2 * s] : []))
+                .frame(width: 10.8 * s, height: 10.8 * s)
+            RoundedRectangle(cornerRadius: 4 * s, style: .continuous)
+                .fill(color)
+                .frame(width: 12 * s, height: 12 * s)
+                .mask(FillLevel(level: Self.level(status)))
+            StatusCheck()
+                .trim(from: 0, to: status == .done ? 1 : 0)
+                .stroke(Palette.panel, style: StrokeStyle(lineWidth: 1.6 * s, lineCap: .round, lineJoin: .round))
+                .opacity(status == .done ? 1 : 0)
+            StatusCross()
+                .trim(from: 0, to: status == .canceled || status == nil ? 1 : 0)
+                .stroke(color, style: StrokeStyle(lineWidth: 1.3 * s, lineCap: .round))
+                .opacity(status == .canceled || status == nil ? 1 : 0)
         }
         .frame(width: size, height: size)
+        .animation(look.animation(160), value: status)
         .accessibilityHidden(true)
+    }
+
+    /// How full the squircle is: half in progress, three quarters in review, full when done.
+    static func level(_ status: IssueStatus?) -> CGFloat {
+        switch status {
+        case .progress: 0.5
+        case .review: 0.75
+        case .done: 1
+        default: 0
+        }
+    }
+}
+
+/// The filled part of a status mark, from the bottom up.
+private struct FillLevel: Shape {
+    var level: CGFloat
+    var animatableData: CGFloat {
+        get { level }
+        set { level = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.maxY - rect.height * level, width: rect.width, height: rect.height * level))
+    }
+}
+
+/// The Done check on the 16-unit grid.
+private struct StatusCheck: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = rect.width / 16
+        var path = Path()
+        path.move(to: CGPoint(x: 5.4 * s, y: 8.1 * s))
+        path.addLine(to: CGPoint(x: 7.2 * s, y: 9.9 * s))
+        path.addLine(to: CGPoint(x: 10.7 * s, y: 6.1 * s))
+        return path
+    }
+}
+
+/// The Canceled cross on the 16-unit grid.
+private struct StatusCross: Shape {
+    func path(in rect: CGRect) -> Path {
+        let s = rect.width / 16
+        var path = Path()
+        path.move(to: CGPoint(x: 5.75 * s, y: 5.75 * s))
+        path.addLine(to: CGPoint(x: 10.25 * s, y: 10.25 * s))
+        path.move(to: CGPoint(x: 10.25 * s, y: 5.75 * s))
+        path.addLine(to: CGPoint(x: 5.75 * s, y: 10.25 * s))
+        return path
     }
 }
 
