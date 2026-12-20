@@ -828,3 +828,137 @@ fn catch_up() -> Result<()> {
     b.verify()?;
     Ok(())
 }
+
+// Separate test from the mailbox case. Pair directly over the two channels so
+// the enrollment test exercises the full signed group without mailbox polling.
+fn direct_join(owner: &mut Device, a: &Workspace, relay: &Relay) -> Result<(Admission, Joiner)> {
+    let mut inviter = owner.invite(a, None, "Synthetic guest")?;
+    let mut guest = Pairing::join(&inviter.code(), relay, None)?;
+    let first = guest.exchange(&[])?;
+    let second = inviter.exchange(&first)?;
+    let third = guest.exchange(&second)?;
+    guest.exchange(&inviter.exchange(&third)?)?;
+    inviter.confirm(&guest.compare()?.words)?;
+    guest.confirm(&inviter.compare()?.words)?;
+    let proof = inviter.exchange(&[])?;
+    inviter.exchange(&guest.exchange(&proof)?)?;
+    Ok((inviter.admission()?, guest.finish()?))
+}
+
+fn retry_minute<T>(mut op: impl FnMut() -> Result<T>) -> Result<T> {
+    match op() {
+        Err(Error::Throttled(n @ 1..=60)) => {
+            std::thread::sleep(Duration::from_secs(n + 1));
+            op()
+        }
+        other => other,
+    }
+}
+
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, relay) = Server::start(dir.path());
+    let mut a = Workspace::create(&dir.path().join("team.db"), "Synthetic")?;
+    let issue = new(&mut a, "First issue")?;
+    let (enroll, mut kit) = Enrollment::prepare_team(&a, &relay, 1)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    let mut guests = Vec::new();
+    for i in 2..=16 {
+        retry_minute(|| {
+            let (admit, join) = if i == 2 {
+                confirm(&mut owner, &a, &kit.handle(), &relay)?
+            } else {
+                direct_join(&mut owner, &a, &relay)?
+            };
+            owner.prepare(&mut a, &relay, admit.into(), i, false)?;
+            let receipt = retry_minute(|| owner.publish(&mut a, &relay, None, None, &|| false))?;
+            kit.advance(&receipt)?;
+            guests.push(join.install(
+                &dir.path().join(format!("{i}.db")),
+                &relay,
+                guard(),
+                &|| false,
+            )?);
+            Ok(())
+        })?;
+        owner = Device::resume(&a, owner.into_protector())?;
+        let status = owner.status(&a, i)?;
+        assert_eq!(
+            (status.members.len(), status.device_limit),
+            (i as usize, 16)
+        );
+    }
+    assert!(matches!(
+        owner.invite(&a, None, "Over cap"),
+        Err(Error::Limit)
+    ));
+    let (first, b) = &mut guests[0];
+    first.adopt(b, &relay, 16, false, &|| false)?;
+    assert_eq!(first.status(b, 16)?.members.len(), 16);
+    assert_eq!(get(b, &issue)?["title"], "First issue");
+    let offline = new(b, "Member change")?;
+    current(first, b, &relay)?;
+    retry_minute(|| current(&mut owner, &mut a, &relay))?;
+    assert_eq!(get(&mut a, &offline)?["title"], "Member change");
+    let ticket = server.ticket("recovery", &kit.handle());
+    let view = kit.retrieve_view(&relay, 16, &ticket, &|| false)?;
+    let mut fork = view.fork(&dir.path().join("fork.db"))?;
+    fork.verify()?;
+    assert_eq!(get(&mut fork, &issue)?["title"], "First issue");
+    assert!(get(&mut fork, &offline).is_err());
+    let (last, c) = guests.last_mut().unwrap();
+    retry_minute(|| owner.prepare(&mut a, &relay, Change::Remove(c.device().into()), 17, false))?;
+    kit.advance(&retry_minute(|| {
+        owner.publish(&mut a, &relay, None, None, &|| false)
+    })?)?;
+    assert_eq!(
+        last.sync(c, &relay, 18, false, &|| false),
+        Err(Error::Revoked)
+    );
+    assert_eq!(owner.status(&a, 18)?.members.len(), 15);
+    Ok(())
+}
+
+#[test]
+fn team_selection_refuses_an_ordinary_operator_before_enrollment() -> Result<()> {
+    use std::io::{Read, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let w = Workspace::create(&dir.path().join("a.db"), "Offline")?;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = Relay::loopback(listener.local_addr().unwrap().port());
+    let peer = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") && request.len() < 4096 {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let text = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(text.starts_with("post /v1/capabilities "));
+        assert!(!text.contains("authorization:") && !text.contains("x-formola-"));
+        let body=serde_json::to_vec(&json!({"v":1,"auth":"operator","frame":131072,"page":524288,"frames":64,"header":32768,
+            "operations":["activate","head","append","read","receipt","pause","transition","transitions","stage","publish","checkpoint","recovery","cleanup","retire"]})).unwrap();
+        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",4+body.len()).unwrap();
+        socket
+            .write_all(&(body.len() as u32).to_be_bytes())
+            .unwrap();
+        socket.write_all(&body).unwrap();
+    });
+    assert!(matches!(
+        Enrollment::prepare_team(&w, &relay, 1),
+        Err(Error::Incompatible)
+    ));
+    peer.join().unwrap();
+    assert!(!relay.verify()?);
+    assert_eq!(w.sync_record()?.0, 0);
+    Enrollment::prepare(&w, &relay, None, 1)?;
+    Ok(())
+}

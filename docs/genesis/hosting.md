@@ -80,6 +80,8 @@ If all Owner credentials are lost, the original slot remains occupied. Neither a
 
 ## Run another relay
 
+The [Team16 experiment](replication.md#team16-on-an-independent-relay) extends new independent groups only. Keep the common eight-device path compatible. The hosted directory and Worker do not accept this extension.
+
 HOST-02, W9. Accept a user-selected HTTPS base with a trusted certificate. Show and pin the normalized origin and base path per workspace. Reject embedded credentials, query, fragments, insecure redirects and cross-origin credential forwarding. Confirm changes and use fresh credentials. Offer private deployments without requiring a public hostname. Browser CORS and local-network restrictions are explicit compatibility gates.
 
 The common interface uses fixed versioned POST routes, identifiers and cursors in bounded bodies, opaque credentials in protected headers, and the same binary framing, limits and atomic receipts in SY-03. Discover protocol versions, operations, byte ceilings, auth mode and optional features through a read-only capabilities request before sending credentials. Reject incompatible versions. Expose stable errors for denied access, changed head, expired generation, capacity, throttling with retry delay, and unknown outcome. Catch-up, membership cut, checkpoint, recovery read and retirement use identical semantics. Account discovery and readable publication are outside this interface.

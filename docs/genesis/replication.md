@@ -6,7 +6,7 @@ Decisions 40 and 41 distinguish the current eight-device profile from a future p
 
 ## Decision and scope
 
-[Evidence RP1 through RP13 and RX1 to RX2](research/replication.md) supports these design selections. No end-to-end system has been built or audited. The [relay](hosting.md) is a sequencer and store. The Rust domain remains the only interpreter of issue changes.
+[Evidence RP1 through RP13 and RX1 to RX2](research/replication.md) supports these design selections. See the [current loopback tests](../../crates/formola-sync/src/e2e.rs) for implementation coverage. Production and independent security review remain open. The [relay](hosting.md) is a sequencer and store. The Rust domain remains the only interpreter of issue changes.
 
 | ID and status | Choice and reason | Required evidence |
 | --- | --- | --- |
@@ -64,12 +64,12 @@ These are proposed pilot ceilings, inclusive at the boundary. The service enforc
 
 | Item | Pilot limit and behavior |
 | --- | --- |
-| Group | Eight devices including exactly one owner device. A person may occupy several slots. Owner and members edit. Only the owner changes membership, cuts checkpoints or retires service state. |
+| Group | Eight devices by default, or 16 for a [new Team16 group](#team16-on-an-independent-relay). Include exactly one owner device. A person may occupy several slots. Owner and members edit. Only the owner changes membership, cuts checkpoints or retires service state. |
 | Frame | 128 KiB inclusive of envelope, up to 32 logical edits. Reduce packing before sealing if uncertain. A single over-limit edit stays local for inspection. |
 | Page or append | 512 KiB packed frame payload excluding HTTP headers, at most 64 frames. Append all or none. One in-flight request per device and workspace. |
 | Encrypted tail | Request an owner cut at 8 MiB or 8,192 frames. Stop appends at 16 MiB or 16,384 frames, whichever comes first. Reserve separate control capacity. |
 | Checkpoint | 32 MiB total, at most 512 frames including group manifest, signed recovery descriptor, recipient stanzas and any Welcome. One current generation, one staging slot and at most one inaccessible retired generation pending cleanup. Clean retired rows before reusing the stage. |
-| Control | Retain the last eight accepted encrypted owner MLS Commits, each within one frame. Bound pre-commit pause to 120 seconds and staging to 24 hours, expiring access immediately with lazy cleanup. |
+| Control | Retain the last eight accepted encrypted owner MLS Commits (16 for Team16), each within one frame. Bound pre-commit pause to 120 seconds and staging to 24 hours, expiring access immediately with lazy cleanup. |
 
 Use fixed versioned HTTPS operations for activate, head, read, append, receipt, pause, transition, stage, publish checkpoint, recovery read and retire. Checkpoint publication is distinct from publishing a public page. The [hosted and independent servers](hosting.md) must pass the same byte and failure fixtures. Keep account login outside the relay protocol. The service sees an opaque workspace handle, random per-workspace device slot, bearer authentication, generation, cursor, frame ID, length, digest and membership role when needed. Keep identifiers out of URLs. Cursor identifies generation and monotonically increasing position within it. Reject rollover. A receipt identifies the exact generation, contiguous range, frame IDs and digests. Matching IDs with different bytes fail closed.
 
@@ -87,6 +87,12 @@ P. Replace the earlier MLS-only bulk frames. MLS does not give this application 
 4. A member verifies both the pinned Owner signature and MLS sender, matches the signed descriptor to the authenticated manifest and checks every ciphertext digest, index and length. Reject truncation, missing, duplicate, reordered and trailing records. Decrypt into isolated protected staging and check the authenticated ending, schema, group and roster before adoption. The relay checks only transport structure, byte limits and ciphertext digests. A member producing another valid age file cannot supply the Owner signature.
 
 Private issue links use `https://app.formo.la/open#<opaque-workspace-id>/<opaque-issue-id>`. Parse two canonical UUIDs in the client and resolve against authorized local memberships. Never put issue keys, names, credentials, keys for decryption or searches into links, requests or referrers. The fragment is visible to page code and copied links can leak identifiers. Suppress referrers and third-party resources. Offer local workspace selection or Join without disclosing record existence to an unauthorized person.
+
+### Team16 on an independent relay
+
+Under decision 40 only a new group can select the [Team16 extension](../../contracts/sync/README.md#team16). Keep eight on ordinary enrollments, legacy groups and the hosted directory. Sixteen is a bounded trial for up to eight two-device participants. No evidence establishes a general team maximum. Preserve the same byte, daily and minute ceilings. Members joining early must be able to catch up after onboarding the rest. Retain 16 encrypted transitions, with no additional old epoch secrets. Beyond the window, require fresh pairing.
+
+Require operator capability discovery before team enrollment, compare the exact profile during pairing and verify its checkpoint and roster against the authoritative domain and MLS state. An incompatible reader must refuse the record. Establish a separate new group or keep using the old version. Never silently rewrite, downsize or transfer authority. Validate restores against the producing version. The experiment is limited to the Rust loopback harness and protected worker adapter. The hosted, public Mac and browser enrollment gates remain closed.
 
 ## SY-04 · Survive interruption
 
@@ -126,7 +132,7 @@ P. Pilot a separate MLS 1.0 group per synchronized workspace. Use RP5 and RP7 pr
 
 ### Establish authority
 
-Use exactly one Owner device and up to seven Member devices. The creating device generates new independent signing, transport, recovery and MLS material with provider and OS secure randomness. Pin its MLS signing identity, a separate checkpoint verification key and the offline recovery public recipient. An opaque device ID never substitutes for a signing key. Only authenticated Owner transitions can add or remove devices or change person bindings. A Member can edit issues, never grant membership. At eight devices refuse admission and offer Owner removal. Never evict automatically.
+Use exactly one Owner device and up to seven Member devices by default, or fifteen Members for Team16. The creating device generates new independent signing, transport, recovery and MLS material with provider and OS secure randomness. Pin its MLS signing identity, a separate checkpoint verification key and the offline recovery public recipient. An opaque device ID never substitutes for a signing key. Only authenticated Owner transitions can add or remove devices or change person bindings. A Member can edit issues, never grant membership. At the selected profile limit refuse admission and offer Owner removal. Never evict automatically.
 
 Hosted authentication uses [the account service](hosting.md). Mac and terminal use GitHub device authorization. The browser uses redirect after its release gate. The service links a numeric GitHub ID to opaque workspace and device associations for discovery and limited admission. Keep personal profile fields out of durable service records. A person may import reviewed display values into encrypted settings. Bind each hosted slot to its authenticated account alias and a separate random 256-bit device bearer, storing only its SHA-256 digest on the relay. Require a current account session and slot proof. A self-host uses its own admission and retrieval policy with the same device proof and encrypted protocol. Neither operators nor login sessions confer membership.
 
@@ -141,6 +147,10 @@ P. Use [RP10 and RP11](research/replication.md) for a trial of a TLS channel bet
 5. After the complete handshake, use the library's normal TLS exporter with experimental application label `EXPERIMENTAL-formola-pair-v2`, exact context bytes and 32-byte output. Display the first 66 bits, most significant first, as six consecutive unsigned 11-bit indices into the pinned 2,048-entry English BIP-39 list, index zero first. Display full words. This is a comparison aid, never a secret, bearer or recovery phrase. Coincidence for two independent uniform displays is 1 in 2^66. Grinding, an active intermediary or missed human comparisons invalidate that model. Require the full independent pin and verified identities too.
 6. Compare all six words in order on both devices over an independent trusted conversation. Confirm the intended person, device, access to all current records including Trash and unresolved versions, then choose They match on both screens. Stop, mismatch, timeout or reuse destroys the invitation and pending keys without joining or releasing workspace material. Verify both decisions on the same live channel. Only then perform the Owner cut. Approving pairing can have committed after that boundary. Reconcile the transition before claiming cancellation.
 7. Bind the package, device leaf, person UUID, Member role, account alias where used and new permanent writer serial in the authenticated roster and corresponding service slot. Admit through SY-05. Verify the pinned Owner, Welcome, exact approved group, bindings and fresh epoch before showing data. Consume the package once. Require a fresh invitation for a missed admission. Multiple devices can represent one person. Mine follows the local device binding. Retain historical authors and assignments when the last device leaves, with the person inactive.
+
+### Verify the owner's recovery copy
+
+Allow an explicit offline check against the currently protected owner state. Check the saved recipient, group identity, key version, descriptor floor and current signed owner receipt. Reject a retired group, pending cut, missing publication, wrong copy or rollback. Return the saved floor and current local publication separately. Name the local outbox and any known frames beyond the checkpoint. A matching kit proves neither continued remote availability nor full coverage of newer work. Update a copy only by separate consent, on independent protected media with readback. Use [a restore drill](../../crates/formola-sync/README.md#continuity-drill) before depending on it.
 
 ### Recover one checkpoint
 
@@ -166,7 +176,7 @@ Keep bearer and wrapping keys in protected platform stores. Persist sealed group
 
 ### Account for retained secrets
 
-The eight relay records are encrypted handshake messages. A stale device starts with its own current group state and advances through them. It needs no archive of eight prior epoch secrets. Discard obsolete local group state as soon as each verified transition is durably recoverable. Keep any staged receive checkpoint separate, disable sending during catch-up and delete superseded staging keys. If protected progress is lost, use fresh pairing.
+The retained relay records are encrypted handshake messages. A stale device starts with its own current group state and advances through them. It needs no archive of prior epoch secrets. Discard obsolete local group state as soon as each verified transition is durably recoverable. Keep any staged receive checkpoint separate, disable sending during catch-up and delete superseded staging keys. If protected progress is lost, use fresh pairing.
 
 RP5 separates application and handshake ratchets. The `rfc_compliant` feature includes prior epochs and serializable skipped keys. For this ordered pilot, trial `default-features = false` with `std` and `private_message` only. Verify the resolved graph excludes `prior_epoch` and `out_of_order` on every target. This restricted profile needs independent interoperability review. Never edit provider internals to wipe serialized fields. Block release if required behavior or retention limits cannot be proven. See [RP5 storage findings](research/replication.md).
 
@@ -209,7 +219,7 @@ The intended phone client is the web app. After W7's local proof and the gates b
 W8 owns protocol evidence. W7 owns browser verification, W9 both relay implementations and W12 account admission and discovery. All gates below remain pending.
 
 - Exercise hosted and self-hosted recovery with wrong key, incorrect independent pin, restored signing state, descriptor substitution, old valid checkpoint, stale receipt, conflicting generation, absent archive, interrupted rotation and complete device loss. Verify a fresh group and missing-tail warning. Reject disclosure to a removed recipient after rotation.
-- Exercise one Owner and seven Member slots, multiple leaves per person, invitation expiry, code substitution, transcript mismatch, stale package, replay, downgrade, interrupted consent and attempted account-only decryption. Review the exact exported bytes, dictionary digest, test vectors and six-word accessibility. Require independent TLS, MLS and age interoperability including malformed signatures and truncated archives.
+- Exercise one Owner and seven Member slots, the separate 16-device profile, multiple leaves per person, invitation expiry, code substitution, transcript mismatch, stale package, replay, downgrade, interrupted consent and attempted account-only decryption. Review the exact exported bytes, dictionary digest, test vectors and six-word accessibility. Require independent TLS, MLS and age interoperability including malformed signatures and truncated archives.
 - Exercise reversed edit arrival, competing resolution, unrelated changes, unchanged tag display, delete versus edit, offline restore after purge, allocator exhaustion, branch observation versus manual status, plan cycles and unauthorized policy changes. Compare the converged database and every client projection.
 - Measure automatic triggers, coalescing, long idle periods and pause under real quota pressure. Verify sign-out with active writes, expired session and offline cancellation. Deny public reads through private links.
 - Deliver 64 frames including a grouped deletion. Repeat a sibling ordinal, omit a child, crash between each pair and corrupt the last frame. Expect no partial issue changes or watermark. Compact after full acceptance but before receipt and reconcile once from the encrypted batch identity.

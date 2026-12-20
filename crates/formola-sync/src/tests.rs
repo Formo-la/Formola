@@ -111,8 +111,8 @@ fn owner_and_peer_restart_then_revoke() -> Result<()> {
     let welcome = welcome.unwrap();
     let (peer, mut b) = guest.join(handle, 2, pin, &welcome)?;
     assert!(Candidate::new()?.join(handle, 2, pin, &welcome).is_err());
-    a.verify_roster(pin, vec![pin, member])?;
-    b.verify_roster(pin, vec![pin, member])?;
+    a.verify_roster(crate::stream::Profile::Packed, pin, vec![pin, member])?;
+    b.verify_roster(crate::stream::Profile::Packed, pin, vec![pin, member])?;
     let sealed = a.seal(b"sentinel-private", vec![1])?;
     assert!(!sealed.windows(16).any(|b| b == b"sentinel-private"));
     let bytes = b.save()?;

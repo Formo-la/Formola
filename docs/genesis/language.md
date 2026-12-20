@@ -84,7 +84,7 @@ The panel reflects [SY-07](replication.md), [hosted sign-in and publication](hos
 | Canceled / failed / expired | Sign-in canceled / Could not sign in / Code expired | Continue locally or start a fresh sign-in. Expire the prior attempt. |
 | Owner authorizes joining | Add device / Invite person | Bind the intended person, device and role. The joiner selects Join a workspace, then Scan code or Enter code. Show the five-minute, single-use deadline. |
 | Pairing in progress | Compare all six words on both devices. | Verify identity separately. Require They match on both devices. Offer Stop on both devices. "The words differ. Pairing stopped." Release no workspace key on mismatch. Expired or reused invitation requires a new one. |
-| Eight devices including Owner | This workspace has 8 devices. Remove one before adding another. | On Owner open Devices. On Member identify the owner action. Never evict automatically. |
+| Full roster including Owner | This workspace has {limit} devices. Remove one before adding another. | Use the verified roster limit. On Owner open Devices. On Member identify the owner action. Never evict automatically. |
 | Sign out on this Mac | Signing out stops sync on this Mac. Your issues stay here. The server keeps its copy. | Offer Export first. "The Owner removes a Member slot separately." If offline say "Could not confirm sign-out on the server." Show session expiry and remote session controls. Localize the destination elsewhere. |
 | Remove device | Stop sending new changes to this device? Existing copies can stay on it. | Show the exact device. After confirmed removal and key transition explain the cutoff. Before that say "Removal pending". |
 

@@ -179,12 +179,21 @@ impl Packet<'_> {
     }
 }
 pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
+    parse_limited(op, b, 8)
+}
+
+fn split_record(b: &[u8]) -> Result<(&[u8], &[u8])> {
     let len =
         u32::from_be_bytes(b.get(..4).ok_or(Invalid)?.try_into().map_err(|_| Invalid)?) as usize;
     if len > HEADER || b.len() < 4 + len {
         return Err(Invalid);
     }
     let raw = &b[4..4 + len];
+    Ok((raw, &b[4 + len..]))
+}
+
+fn parse_limited<'a>(op: &str, b: &'a [u8], limit: usize) -> Result<Packet<'a>> {
+    let (raw, data) = split_record(b)?;
     let Object(h): Object<Header> = serde_json::from_slice(raw).map_err(|_| Invalid)?;
     let allowed = match op {
         "head" | "transitions" | "retire" | "cleanup" => "",
@@ -220,10 +229,9 @@ pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
     {
         return Err(Invalid);
     }
-    if h.frames.len() > 64 || h.roster.len() > 8 {
+    if h.frames.len() > 64 || h.roster.len() > limit {
         return Err(Capacity);
     }
-    let data = &b[4 + len..];
     let mut offset = 0;
     let mut ids = BTreeSet::new();
     for f in &h.frames {
@@ -253,6 +261,10 @@ pub fn parse<'a>(op: &str, b: &'a [u8]) -> Result<Packet<'a>> {
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     format: u8,
+    // Require the matching activation marker so a version edit alone
+    // cannot turn an ordinary record into a larger group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    team_devices: Option<u8>,
     r#gen: u32,
     head: u32,
     prev: String,
@@ -267,6 +279,12 @@ struct State {
     retired: bool,
     obsolete: Option<u32>,
     budgets: quota::Quota,
+}
+impl State {
+    // A first member must be able to catch up after the remaining devices join.
+    fn window(&self) -> u32 {
+        if self.format == 2 { 16 } else { 8 }
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Stage {
@@ -319,8 +337,27 @@ fn response(v: Value, data: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 pub fn capabilities(hosted: bool) -> Result<Vec<u8>> {
+    let mut operations = vec![
+        "activate",
+        "head",
+        "append",
+        "read",
+        "receipt",
+        "pause",
+        "transition",
+        "transitions",
+        "stage",
+        "publish",
+        "checkpoint",
+        "recovery",
+        "cleanup",
+        "retire",
+    ];
+    if !hosted && cfg!(all(not(target_arch = "wasm32"), feature = "server")) {
+        operations.push("activate-team16");
+    }
     response(
-        json!({"v":1,"auth":if hosted{"session"}else{"operator"},"frame":131072,"page":PAGE,"frames":64,"header":HEADER,"operations":["activate","head","append","read","receipt","pause","transition","transitions","stage","publish","checkpoint","recovery","cleanup","retire"]}),
+        json!({"v":1,"auth":if hosted{"session"}else{"operator"},"frame":131072,"page":PAGE,"frames":64,"header":HEADER,"operations":operations}),
         &[],
     )
 }
@@ -415,7 +452,21 @@ fn checkpoint(db: &dyn Records, h: &Header, s: &State, recovery: bool) -> Result
     let mut bytes = vec![];
     for j in i + start..(total + start).min(i + start + 64) {
         let k = format!("g{}/cp/{j}", s.r#gen);
-        let f = load::<CutPart>(db, &k)?.ok_or(Storage)?.meta;
+        let (f, body) = if s.format == 2 {
+            let record = db.get(&k)?.ok_or(Storage)?;
+            let (raw, body) = split_record(&record).map_err(|_| Storage)?;
+            let Object(f): Object<Frame> = serde_json::from_slice(raw).map_err(|_| Storage)?;
+            if f.size as usize != body.len() || hash(body) != f.digest {
+                return Err(Storage);
+            }
+            (f, body.to_vec())
+        } else {
+            let f = load::<CutPart>(db, &k)?.ok_or(Storage)?.meta;
+            if bytes.len() + f.size as usize > PAGE {
+                break;
+            }
+            (f, db.get(&format!("{k}/data"))?.ok_or(Storage)?)
+        };
         if bytes.len() + f.size as usize > PAGE {
             break;
         }
@@ -423,7 +474,7 @@ fn checkpoint(db: &dyn Records, h: &Header, s: &State, recovery: bool) -> Result
             return Err(Storage);
         }
         frames.push(f);
-        bytes.extend(db.get(&format!("{k}/data"))?.ok_or(Storage)?);
+        bytes.extend(body);
     }
     response(
         json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":frames,"index":i,"total":total}),
@@ -492,7 +543,7 @@ fn start_cut(
             added.push(d.slot.clone())
         }
     }
-    let k = format!("commit/{}", s.r#gen % 8);
+    let k = format!("commit/{}", s.r#gen % s.window());
     save(
         db,
         &k,
@@ -574,8 +625,14 @@ fn upload(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], now: u64) ->
             return Err(Capacity);
         }
         let k = format!("g{}/cp/{i}", s.r#gen + 1);
-        save(db, &k, &CutPart { meta: f.clone() })?;
-        db.set(&format!("{k}/data"), &data[offset..end])?;
+        if s.format == 2 {
+            // Reuse the existing length-prefixed envelope. One SQLite row
+            // holds the opaque bytes and descriptor in the new profile.
+            db.set(&k, &response(json!(f), &data[offset..end])?)?;
+        } else {
+            save(db, &k, &CutPart { meta: f.clone() })?;
+            db.set(&format!("{k}/data"), &data[offset..end])?;
+        }
         offset = end;
         p.uploaded += 1;
     }
@@ -676,8 +733,9 @@ fn consume(
         return Err(Busy);
     }
     let charged_slot = if a.recovery { &s.owner } else { &h.slot };
+    let rows = if op == "stage" && s.format == 1 { 2 } else { 1 };
     s.budgets
-        .admit(charged_slot, op, h.frames.len() as u32, a.now)?;
+        .admit(charged_slot, op, rows * h.frames.len() as u32, a.now)?;
     match op {
         "activate" => {
             if s.r#gen == 0 && s.pending.as_ref().map(|p| &p.cut) == h.cut.as_ref() {
@@ -713,16 +771,20 @@ fn consume(
         "stage" => upload(db, h, s, data, a.now),
         "publish" => publish(h, s, a.now),
         "cleanup" => {
-            if let Some(g) = s.obsolete
-                && db.clean(&format!("g{g}/"))? < 128
-            {
-                s.obsolete = None
+            if let Some(g) = s.obsolete {
+                let deleted = db.clean(&format!("g{g}/"))?;
+                if s.format == 2 {
+                    s.budgets.settle_cleanup(deleted)?;
+                }
+                if deleted < 128 {
+                    s.obsolete = None
+                }
             }
             summary(s)
         }
         "checkpoint" | "recovery" => checkpoint(db, h, s, a.recovery),
         "transitions" => {
-            let k = format!("commit/{}", h.r#gen % 8);
+            let k = format!("commit/{}", h.r#gen % s.window());
             let c = load::<Change>(db, &k)?.ok_or(Missing)?;
             if c.r#gen != h.r#gen
                 || !c
@@ -742,13 +804,28 @@ fn consume(
 }
 fn load_state(db: &dyn Records) -> Result<Option<State>> {
     let state = load::<State>(db, "state")?;
-    if state.as_ref().is_some_and(|s| s.format != 1) {
+    if state.as_ref().is_some_and(|s| {
+        let team = cfg!(all(not(target_arch = "wasm32"), feature = "server"))
+            && s.format == 2
+            && s.team_devices == Some(16);
+        ((s.format != 1 || s.team_devices.is_some()) && !team)
+            || s.roster.len() > s.window() as usize
+    }) {
         return Err(Version);
     }
     Ok(state)
 }
 /// The caller must commit only on success and await durable storage before replying.
 pub fn handle(db: &dyn Records, op: &str, p: Packet<'_>, a: Auth<'_>) -> Result<Vec<u8>> {
+    handle_group(db, op, p, a, false)
+}
+fn handle_group(
+    db: &dyn Records,
+    op: &str,
+    p: Packet<'_>,
+    a: Auth<'_>,
+    team_activation: bool,
+) -> Result<Vec<u8>> {
     let h = p.h;
     let mut s = match load_state(db)? {
         Some(s) => s,
@@ -759,7 +836,8 @@ pub fn handle(db: &dyn Records, op: &str, p: Packet<'_>, a: Auth<'_>) -> Result<
                 alias: a.alias.to_string(),
             };
             State {
-                format: 1,
+                format: if team_activation { 2 } else { 1 },
+                team_devices: team_activation.then_some(16),
                 owner: h.slot.clone(),
                 roster: vec![owner],
                 pending: Some(stage(
@@ -773,6 +851,12 @@ pub fn handle(db: &dyn Records, op: &str, p: Packet<'_>, a: Auth<'_>) -> Result<
         }
         _ => return Err(Denied),
     };
+    if op == "activate" && team_activation != (s.format == 2) {
+        return Err(Version);
+    }
+    if h.roster.len() > s.window() as usize {
+        return Err(Capacity);
+    }
     let reply = consume(db, &h, &mut s, p.data, op, &a)?;
     save(db, "state", &s)?;
     Ok(reply)
