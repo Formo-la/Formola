@@ -23,6 +23,9 @@ bin=$(swift build "${flags[@]}" --show-bin-path)
 
 rm -rf "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/Fonts"
+# The development icon: rendered from apps/mac/Icon by tools/icon.py, packed by iconutil.
+"${PYTHON:-python3}" tools/icon.py "$out/icon" --variant development
+iconutil -c icns "$out/icon/development.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp "$bin/Formola" "$app/Contents/MacOS/Formola"
 cp target/release/formola "$app/Contents/Helpers/formola"
 cp apps/mac/Sources/FormolaInterface/Fonts/*.ttf apps/mac/Sources/FormolaInterface/Fonts/OFL-*.txt \
@@ -40,6 +43,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Formola Development</string>
   <key>CFBundleDisplayName</key><string>Formola Development</string>
   <key>CFBundleExecutable</key><string>Formola</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version##*.}</string>

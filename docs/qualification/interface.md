@@ -25,6 +25,17 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 - Owned paths: `apps/mac/` except `Sources/FormolaProcess` behavior, `tests/native.py` for the new Swift environment, `.github/workflows/` for the Mac evidence job, this file, the tracker entry, decision 36 and the Keys appendix in `docs/genesis/design.md`.
 - Not owned: Rust crates, contracts, CLI behavior, web, services. Report gaps below.
 
+## Assignment: app icons, 19 December 2026
+
+- Outcome: a development icon for "Formola Development" in CI builds, and the production dark and light icons as editable sources with a reproducible renderer. Production packaging, signing, notarization, release, GitHub avatar and favicon stay under W11.
+- IDs: BR-01 (mark by context), O-01 (icon placements, W11), M-10 (dither only on brand objects, W11), S8-G03 (a light icon implies no light interface), UX-02, UI-02.
+- Owned paths: `apps/mac/Icon/` (sources and renders), `tools/icon.py`, `tools/mac-development.sh`, `.github/workflows/development.yml`, this record. Not owned: brand rules in `docs/genesis/brand.md`, the canvas.
+- Stop points set by the owner: confirm the ƒ source before drawing, choose the development variant before building, approve renders before merge.
+- Base: `main` at `02647ff`, later merged with `02bc69b`. Branch `interface/app-icon`.
+- Decided: the ƒ is the approved canvas drawing, the same path as FMark; no new ƒ. The slab moves onto Apple's 824 px grid. Development variant C, a flat amber band along the base, chosen by the owner and moved below the ƒ's tail.
+- Format: `.icns` from `iconutil`, `CFBundleIconFile` AppIcon. It needs no Xcode project and works from macOS 14. Run 50556514702 pictured it in Finder and the Dock on macOS 15.8.3 and 26.7.3; macOS 26 accepts it as a conforming icon, adds its glass edge and draws no gray box. Icon Composer's `.icon` is not needed now; forum reports show its fallback for older systems changing between Xcode releases.
+- Approved: the owner approved the renders on 20 December 2026 (16 to 1024 px on light and dark, Finder and Dock on macOS 15 and 26). Production light and dark stay artwork only until W11.
+
 ## Verified
 
 - Linux x86_64, Swift 6.1.2, helper from `cargo build --locked -p formola-cli` at the branch head. `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter ModelTests` ran 9 journeys against the real helper with 0 failures: first run, sample and reopen, segments as engine queries, tools with Undo and restart persistence, stale rejection, create, delete and restore, a draft surviving a restart then saving, Escape, a comment and journal reconciliation of a committed and a lost write.
