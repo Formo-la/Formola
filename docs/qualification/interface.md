@@ -127,7 +127,7 @@ The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked 
 | 7 · A long Plan pushed the Discussion away | A plan longer than seven shows five items and Show all, with a progress bar |
 | 8 · Nested plans were invisible | A plan item with its own plan shows that plan's progress. Plan rows carry no child counts, so each item's plan is read separately |
 
-Model journey `testStartWorkReactionsAndNestedPlans` covers 1, 6 and 8. The Mac test `testToolsLongPlanAndReactions` pictures 3 to 8.
+Also found: a document's first load could land after typing began and replace the typed text, and Escape within a quarter second of typing did nothing. Loads now run in turn with draft writes and keep fields being typed in. Escape before the first checkpoint restores the text directly (`testTypingDuringOpenIsKept`). Model journey `testStartWorkReactionsAndNestedPlans` covers 1, 6 and 8. The Mac test `testToolsLongPlanAndReactions` pictures 3 to 8.
 
 ## Development builds
 

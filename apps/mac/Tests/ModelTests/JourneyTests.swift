@@ -477,6 +477,22 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Typing straight after opening, while the first load is still running, keeps the text.
+    func testTypingDuringOpenIsKept() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        let document = workspace.open(target.issue)
+        document.title = "Typed before the load finished"
+        document.edit(.title)
+        await document.load()
+        XCTAssertEqual(document.title, "Typed before the load finished")
+        XCTAssertNotEqual(document.saveState, .saved)
+        await document.escape(.title)
+        XCTAssertEqual(document.title, target.title)
+        XCTAssertEqual(document.saveState, .saved)
+        await app.finish()
+    }
+
     func testCommentAppearsInDiscussion() async throws {
         let (app, workspace) = try await sample()
         let target = try row(workspace, "COR-128")

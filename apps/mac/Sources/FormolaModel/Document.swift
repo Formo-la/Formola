@@ -94,8 +94,13 @@ public final class IssueDocument: Identifiable {
     // MARK: Loading
 
     /// Reads the record and any surviving draft. A draft from before a crash wins
-    /// over the stored text until the person commits or escapes it.
+    /// over the stored text until the person commits or escapes it. Loads run in turn
+    /// with draft writes, and never replace a field the person has started typing in.
     public func load() async {
+        await serial { await self.read() }
+    }
+
+    private func read() async {
         do {
             let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             let issue = id
@@ -113,10 +118,10 @@ public final class IssueDocument: Identifiable {
                 pendingOp = draft.pending?["op"]?.string
                 saveState = draft.pending != nil ? .uncertain : (dirty.isEmpty ? .saved : .unsaved)
             } else {
-                title = detail.title
-                body = detail.body
-                base = detail.revision
-                saveState = .saved
+                if !dirty.contains(.title) { title = detail.title }
+                if !dirty.contains(.body) { body = detail.body }
+                if dirty.isEmpty { base = detail.revision }
+                saveState = dirty.isEmpty ? .saved : .unsaved
             }
             failure = nil
             await loadRelated()
@@ -355,9 +360,17 @@ public final class IssueDocument: Identifiable {
     /// Escape restores the uncommitted field to its last confirmed value.
     public func escape(_ field: DraftField) async {
         await serial {
-            guard self.dirty.contains(field), let generation = self.generation else { return }
+            guard self.dirty.contains(field) else { return }
             self.inputTask?.cancel()
             self.pauseTask?.cancel()
+            // Escape before the first checkpoint reached the engine: nothing is stored there,
+            // so restoring the confirmed text here is the whole of it.
+            guard let generation = self.generation else {
+                self.dirty.remove(field)
+                if field == .title { self.title = self.detail?.title ?? self.title } else { self.body = self.detail?.body ?? self.body }
+                self.saveState = self.dirty.isEmpty ? .saved : .unsaved
+                return
+            }
             let issue = self.id
             do {
                 self.adopt(try await self.engine.run { try $0.draft(issue: issue, .escape(generation: generation, field: field)) })
