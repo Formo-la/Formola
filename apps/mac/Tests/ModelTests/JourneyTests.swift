@@ -358,6 +358,31 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// A sub-issue added under a plan item from another tab shows on the parent without
+    /// reopening it; the item opens in place; a grandchild knows its whole path.
+    func testPlanTreeFollowsChangesAndPathIsKnown() async throws {
+        let (app, workspace) = try await sample()
+        let root = try row(workspace, "COR-128")
+        let rootDocument = workspace.open(root.issue)
+        await rootDocument.load()
+        let item = try XCTUnwrap(rootDocument.plan.first { rootDocument.childPlans[$0.issue] == nil })
+        let itemDocument = workspace.open(item.issue)
+        await itemDocument.load()
+        let added = await itemDocument.addSubIssue(title: "Deeper")
+        XCTAssertTrue(added)
+        XCTAssertEqual(rootDocument.childPlans[item.issue]?.total, 1, "The parent tab learns of the new level")
+        await workspace.setStatus(.review, for: [item.issue])
+        XCTAssertEqual(rootDocument.plan.first { $0.issue == item.issue }?.state, .review, "Its plan row follows the item's status")
+        await rootDocument.loadChildren(of: item.issue)
+        let grandchild = try XCTUnwrap(rootDocument.children[item.issue]?.first)
+        XCTAssertEqual(grandchild.title, "Deeper")
+        let grandchildDocument = workspace.open(grandchild.issue)
+        await grandchildDocument.load()
+        XCTAssertEqual(grandchildDocument.ancestors.map(\.key), ["COR-128", item.key])
+        XCTAssertEqual(grandchildDocument.parent?.issue, item.issue)
+        await app.finish()
+    }
+
     /// Several changes in a row read as one line in the Discussion, with each kept.
     func testAdjacentChangesShareOneLine() async throws {
         let (app, workspace) = try await sample()

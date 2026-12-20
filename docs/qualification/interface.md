@@ -135,6 +135,20 @@ The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked 
 
 Also found: a document's first load could land after typing began and replace the typed text, and Escape within a quarter second of typing did nothing. Loads now run in turn with draft writes and keep fields being typed in. Escape before the first checkpoint restores the text directly (`testTypingDuringOpenIsKept`). Model journey `testStartWorkReactionsAndNestedPlans` covers 1, 6 and 8. The Mac test `testToolsLongPlanAndReactions` pictures 3 to 8.
 
+## Owner review of dev.23, 20 December 2026
+
+The owner tested `0.1.0-dev.23` with a fresh data folder and reported five problems. Decision 47. Branch `interface/usability-round-3`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · An empty Issue window sat beside the list | The issue window closes itself while no issue is open and closes with its last tab. It is never restored or opened empty |
+| 2 · New issue seemed to do nothing | In an empty workspace the title field opens in place of the button, outlined while focused. After the first issue it moves to the top and keeps focus |
+| 3 · An unlabeled grey bar under Plan | Removed. "1 of 3 planned done" says it |
+| 4 · Sub-issues looked like top-level issues; nesting was invisible | The title bar shows the path (ƒ TEA-1 › TEA-8). The tab shows the parent key, and the line above the title reads "Sub-issue of". A plan item with its own plan has an opener that shows its sub-issues in place as a tree, and names their progress. Every confirmed local write now refreshes open issues. The old pill never appeared because the parent tab wasn't refreshed after a sub-issue was added in another tab |
+| 5 · Properties used stock controls | Status, Priority, Assignee and Due are Formola value rows (mark, value, chevron) that open native menus. A date can be picked in a popover. Labels and Parent use the same rows |
+
+Model journey `testPlanTreeFollowsChangesAndPathIsKnown` covers the refresh, the tree data and the path.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

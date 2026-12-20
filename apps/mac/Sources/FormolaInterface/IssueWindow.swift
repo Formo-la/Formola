@@ -18,6 +18,7 @@ struct IssueWindow: View {
     let app: AppModel
     let ui: ListUI
     @Environment(\.look) private var look
+    @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("properties") private var properties = false
 
     var body: some View {
@@ -47,9 +48,23 @@ struct IssueWindow: View {
                 Quiet(text: "Open an issue from the list. Select it and press Return.")
             }
         }
+        // One window until an issue is open: an empty issue window closes itself, and
+        // closing the last tab closes it.
+        .onAppear(perform: closeIfEmpty)
+        .onChange(of: app.workspace?.documents.isEmpty ?? true) { _, _ in closeIfEmpty() }
+        .onChange(of: app.phase) { _, _ in closeIfEmpty() }
         .workspaceFrame(WindowSize.issue, minimumHeight: 480)
         .ignoresSafeArea(edges: .top)
         .background(Palette.floor)
+    }
+
+    private func closeIfEmpty() {
+        switch app.phase {
+        case .open, .firstRun:
+            if app.workspace?.documents.isEmpty ?? true { dismissWindow(id: WindowID.issue) }
+        default:
+            break
+        }
     }
 
     @ViewBuilder private func toast(_ workspace: WorkspaceModel) -> some View {
@@ -61,10 +76,12 @@ struct IssueWindow: View {
         }
     }
 
+    /// Back, the issue's path and its two actions share the bar: the path takes the room
+    /// between them and gives up its outer steps first, so nothing overlaps.
     private func titleBar(_ document: IssueDocument, _ workspace: WorkspaceModel) -> some View {
-        ZStack {
+        HStack(spacing: 10) {
             // Back returns to the issue shown before this one, such as a sub-issue's parent.
-            HStack {
+            Group {
                 if let back = workspace.backTarget {
                     Button { workspace.goBack() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 12, weight: .medium))
@@ -74,17 +91,22 @@ struct IssueWindow: View {
                     .foregroundStyle(Palette.ink2)
                     .help("Back to \(back.key)")
                     .accessibilityLabel("Back to \(back.key)")
+                } else {
+                    Color.clear.frame(width: 26, height: 26)
                 }
-                Spacer()
             }
             .padding(.leading, 78)
-            HStack(spacing: 6) {
-                FMark(size: 13, color: Palette.ink3)
-                Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink2)
+            // The path from the top-level issue down to this one; each step opens.
+            ViewThatFits(in: .horizontal) {
+                path(document, workspace, steps: 3)
+                path(document, workspace, steps: 1)
+                path(document, workspace, steps: 0)
             }
-            .accessibilityElement(children: .combine)
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(document.ancestors.isEmpty ? document.key
+                                : "\(document.key), sub-issue of " + document.ancestors.reversed().map(\.key).joined(separator: ", "))
             HStack(spacing: 8) {
-                Spacer()
                 if let row = document.detail?.row {
                     Button { ui.sheet = .share(row) } label: {
                         Label("Share", systemImage: "square.and.arrow.up").font(look.ui(12, .medium))
@@ -100,10 +122,29 @@ struct IssueWindow: View {
                 .foregroundStyle(properties ? Palette.ink : Palette.ink2)
                 .help("Properties")
             }
+            .fixedSize()
             .padding(.trailing, 12)
         }
         .frame(height: 30)
         .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
+    }
+
+    /// ƒ, then up to `steps` of the issues above this one, then its key.
+    private func path(_ document: IssueDocument, _ workspace: WorkspaceModel, steps: Int) -> some View {
+        HStack(spacing: 6) {
+            FMark(size: 13, color: Palette.ink3)
+            if document.ancestors.count > steps { Text(steps == 0 ? "… ›" : "…").font(look.mono(12)).foregroundStyle(Palette.ink3) }
+            ForEach(document.ancestors.suffix(steps), id: \.issue) { ancestor in
+                Button { workspace.open(ancestor.issue) } label: {
+                    Text(ancestor.key).font(look.mono(12)).foregroundStyle(Palette.ink3)
+                }
+                .buttonStyle(.plain)
+                .help("\(ancestor.key) \(ancestor.title)")
+                Text("›").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
+            }
+            Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink)
+        }
+        .fixedSize()
     }
 }
 
@@ -117,6 +158,8 @@ struct DocumentView: View {
     @State private var addingSubIssue = false
     /// Shows every recorded change on its own, without comments: the history-only view.
     @State private var historyOnly = false
+    /// Plan items opened in place to show their own sub-issues.
+    @State private var openItems: Set<String> = []
     /// A long plan shows its first items and a count until the person asks for all of it,
     /// so the Discussion and the reply stay near at any size.
     @State private var planExpanded = false
@@ -201,6 +244,7 @@ struct DocumentView: View {
         Button { show(parent.issue) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.turn.left.up").font(.system(size: 10.5, weight: .medium))
+                Text("Sub-issue of").font(look.ui(12))
                 Text(parent.key).font(look.mono(11.5))
                 Text(parent.title).font(look.ui(12)).lineLimit(1)
             }
@@ -231,12 +275,12 @@ struct DocumentView: View {
                     if let progress = document.progressText { Text(progress).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
                 }
                 .padding(.bottom, 4)
-                if let progress = document.detail?.plan, progress.total > 0 {
-                    PlanBar(done: progress.done, total: progress.total).padding(.bottom, 6)
-                }
                 let items = Array(document.plan.enumerated())
                 ForEach(planCollapses && !planExpanded ? Array(items.prefix(Self.planPreview)) : items, id: \.element.id) { index, item in
                     planRow(item, index: index)
+                    if openItems.contains(item.issue) {
+                        NestedPlan(parent: item.issue, depth: 1, document: document, open: $openItems, show: show)
+                    }
                 }
                 if planCollapses {
                     Button { withAnimation(look.animation(180)) { planExpanded.toggle() } } label: {
@@ -270,31 +314,8 @@ struct DocumentView: View {
     }
 
     private func planRow(_ item: IssueRow, index: Int) -> some View {
-        Button { show(item.issue) } label: {
-            HStack(spacing: 9) {
-                StatusMark(status: item.state).help(Words.status(item.status))
-                Text(item.title).font(look.ui(13.5))
-                    .foregroundStyle(item.state == .done ? Palette.ink3 : Palette.ink)
-                    .strikethrough(item.state == .done, color: Palette.ink3)
-                    .lineLimit(1)
-                Spacer()
-                // A sub-issue with its own plan says so, with its progress.
-                if let child = document.childPlans[item.issue] {
-                    HStack(spacing: 4) {
-                        Image(systemName: "list.bullet.indent").font(.system(size: 10, weight: .medium))
-                        Text("\(child.done)/\(child.total)").font(look.mono(11))
-                    }
-                    .foregroundStyle(Palette.ink2)
-                    .padding(.horizontal, 6).frame(height: 20)
-                    .background(Capsule().fill(Palette.raised))
-                    .help(Words.childPlan(child))
-                }
-                Text(item.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
-            }
-            .frame(height: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        PlanLine(item: item, depth: 0, child: document.childPlans[item.issue], open: openItems.contains(item.issue),
+                 toggle: { toggle(item.issue) }, show: { show(item.issue) })
         .contextMenu {
             Button("Open") { show(item.issue) }
             Button("Open in New Window") { openWindow(id: WindowID.single, value: item.issue) }
@@ -305,11 +326,16 @@ struct DocumentView: View {
             Divider()
             Button("Remove from Plan") { Task { await document.removeFromPlan(item) } }.disabled(!workspace.canWrite)
         }
-        .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))"
-                            + (document.childPlans[item.issue].map { ", " + Words.childPlan($0) } ?? ""))
+        .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Move up") { Task { await document.move(item, by: -1) } }
         .accessibilityAction(named: "Move down") { Task { await document.move(item, by: 1) } }
         .accessibilityAction(named: "Remove from plan") { Task { await document.removeFromPlan(item) } }
+    }
+
+    private func toggle(_ issue: String) {
+        withAnimation(look.animation(180)) {
+            if openItems.contains(issue) { openItems.remove(issue) } else { openItems.insert(issue) }
+        }
     }
 
     private func pullRequest(_ pull: PullRequest) -> some View {
@@ -541,22 +567,6 @@ struct CommentCard: View {
     }
 }
 
-/// Plan progress as a thin bar, so a long plan reads at a glance.
-struct PlanBar: View {
-    let done: Int
-    let total: Int
-
-    var body: some View {
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Palette.line2)
-                Capsule().fill(Palette.done).frame(width: geometry.size.width * CGFloat(done) / CGFloat(max(total, 1)))
-            }
-        }
-        .frame(height: 3)
-        .accessibilityHidden(true)
-    }
-}
 
 /// One recorded change. History records which fields changed, not their values or times.
 struct EventLine: View {
@@ -646,6 +656,9 @@ struct TabBar: View {
             Button { workspace.activeDocument = document.id } label: {
                 HStack(spacing: 7) {
                     StatusMark(status: document.detail?.state, size: 12)
+                    if let parent = document.parent {
+                        Text("\(parent.key) ›").font(look.mono(11.5)).foregroundStyle(Palette.ink3)
+                    }
                     Text(document.detail == nil ? "Opening" : document.key).font(look.mono(11.5)).foregroundStyle(Palette.ink2)
                     Text(document.detail?.title ?? "").font(look.ui(12)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
                         .lineLimit(1).frame(maxWidth: 140, alignment: .leading)
@@ -665,5 +678,91 @@ struct TabBar: View {
         .padding(.horizontal, 9)
         .frame(height: 28)
         .background { if selected { Color.clear.slab(Palette.raised, radius: 8) } }
+    }
+}
+
+/// One plan line: an opener when the item has its own plan, the status, the title, its
+/// own progress and the key. Deeper levels indent under their parent.
+struct PlanLine: View {
+    let item: IssueRow
+    let depth: Int
+    let child: FormolaModel.Progress?
+    let open: Bool
+    let toggle: () -> Void
+    let show: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if depth > 0 { Color.clear.frame(width: CGFloat(depth) * 22, height: 1) }
+            if child != nil {
+                Button(action: toggle) {
+                    Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 18, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.ink2)
+                .help(open ? "Hide its sub-issues" : "Show its sub-issues")
+                .accessibilityLabel(open ? "Hide sub-issues of \(item.key)" : "Show sub-issues of \(item.key)")
+            } else {
+                Color.clear.frame(width: 18, height: 26).accessibilityHidden(true)
+            }
+            Button(action: show) {
+                HStack(spacing: 9) {
+                    StatusMark(status: item.state).help(Words.status(item.status))
+                    Text(item.title).font(look.ui(13.5))
+                        .foregroundStyle(item.state == .done ? Palette.ink3 : Palette.ink)
+                        .strikethrough(item.state == .done, color: Palette.ink3)
+                        .lineLimit(1)
+                    Spacer()
+                    if let child {
+                        Text(Words.childPlan(child)).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                    }
+                    Text(item.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
+                }
+                .frame(height: 30)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))" + (child.map { ", " + Words.childPlan($0) } ?? ""))
+        }
+        .padding(.leading, -22)
+    }
+}
+
+/// An item's own plan, shown in place under it. Each level loads when first opened.
+struct NestedPlan: View {
+    let parent: String
+    let depth: Int
+    let document: IssueDocument
+    @Binding var open: Set<String>
+    let show: (String) -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let items = document.children[parent] {
+                ForEach(items) { item in
+                    PlanLine(item: item, depth: depth, child: document.childPlans[item.issue], open: open.contains(item.issue),
+                             toggle: { toggle(item.issue) }, show: { show(item.issue) })
+                    .contextMenu { Button("Open") { show(item.issue) } }
+                    if open.contains(item.issue) {
+                        AnyView(NestedPlan(parent: item.issue, depth: depth + 1, document: document, open: $open, show: show))
+                    }
+                }
+            } else {
+                Text("Opening…").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                    .padding(.leading, CGFloat(depth) * 22).frame(height: 26)
+            }
+        }
+        .transition(.opacity)
+        .task(id: parent) { await document.loadChildren(of: parent) }
+    }
+
+    private func toggle(_ issue: String) {
+        withAnimation(look.animation(180)) {
+            if open.contains(issue) { open.remove(issue) } else { open.insert(issue) }
+        }
     }
 }
