@@ -399,6 +399,8 @@ final class InterfaceTests: XCTestCase {
         await settle(0.4)
         try snapshot(list, "31-more-with-agent")
         ui.menu = nil
+        let light = try await show(RootView(app: app, ui: ui), CGSize(width: 520, height: 640), "30b-tools-light", scheme: .light)
+        light.orderOut(nil)
 
         let document = workspace.open(parent.issue)
         await document.load()
@@ -419,7 +421,10 @@ final class InterfaceTests: XCTestCase {
             await document.react(comment)
         }
         let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "32-long-plan")
-        _ = window
+        window.setContentSize(CGSize(width: 980, height: 760))
+        await settle(0.4)
+        try snapshot(window, "33-long-plan-wide")
+        try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "34-long-plan-light", scheme: .light)
         await app.finish()
     }
 
