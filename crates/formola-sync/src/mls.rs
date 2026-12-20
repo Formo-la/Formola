@@ -218,7 +218,12 @@ impl Session {
             .ok_or(Error::Authentication)?
             .signing_identity())
     }
-    pub fn verify_roster(&self, owner: Hash, mut expected: Vec<Hash>) -> Result<()> {
+    pub fn verify_roster(
+        &self,
+        profile: crate::stream::Profile,
+        owner: Hash,
+        mut expected: Vec<Hash>,
+    ) -> Result<()> {
         let mut actual = self
             .group
             .roster()
@@ -230,7 +235,7 @@ impl Session {
         check(
             self.peer(0)? == owner
                 && actual == expected
-                && actual.len() <= 8
+                && actual.len() <= profile.devices()
                 && actual.windows(2).all(|w| w[0] != w[1]),
         )
     }

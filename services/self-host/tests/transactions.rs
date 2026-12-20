@@ -360,3 +360,34 @@ fn only_named_fields_define_wire_records() {
         "unexpected positional records: {failures:?}"
     );
 }
+
+#[test]
+fn team_activation_requires_distinct_operator_capability_and_ticket() {
+    for hosted in [true, false] {
+        let (caps, _) = unpack(&formola_self_host::capabilities(hosted).unwrap());
+        assert_eq!(
+            caps["operations"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("activate-team16")),
+            !hosted
+        );
+    }
+    let mut db = open(Path::new(":memory:")).unwrap();
+    let activate = input("activate");
+    assert!(formola_self_host::parse("activate-team16", &activate).is_err());
+    assert_eq!(
+        request(&mut db, "activate-team16", &activate, &bearer(), "", 2).err(),
+        Some(Fault::Denied)
+    );
+    seed(&mut db);
+    let frame = b"synthetic";
+    let roster= (0..9).map(|i|json!({"alias":format!("{i:032x}"),"slot":format!("{i:032x}"),"digest":format!("{i:064x}")})).collect::<Vec<_>>();
+    let h = json!({"gen":1,"head":0,"prev":"00".repeat(32),"cut":"11".repeat(16),
+        "frames":[{"id":"22".repeat(16),"size":frame.len(),"digest":hash(frame)}],"roster":roster});
+    assert_eq!(
+        send(&mut db, "transition", h, frame, 4).err(),
+        Some(Fault::Capacity)
+    );
+    assert!(send(&mut db, "head", json!({"gen":1}), &[], 5).is_ok());
+}

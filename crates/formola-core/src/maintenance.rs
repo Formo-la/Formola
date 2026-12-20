@@ -48,7 +48,7 @@ impl State {
             .all(|v| valid_id(v))
                 && self.bindings.contains_key(&self.owner)
                 && self.people.contains_key(&self.person)
-                && self.bindings.len() <= 8
+                && self.bindings.len() <= TEAM_DEVICES
                 && self.issued <= i64::MAX as u64
                 && self.head <= i64::MAX as u64,
         )?;

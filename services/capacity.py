@@ -1,4 +1,6 @@
 """Reproduce HOST-03 scenario arithmetic. Estimates, never a usage receipt."""
+import argparse
+from decimal import Decimal, ROUND_CEILING
 from math import ceil
 
 
@@ -31,8 +33,41 @@ def monthly(workspaces):
     return round(amount, 2)
 
 
+def funding(provider, workspaces, payers, monthly_fixed, minutes_per_workspace, hourly_cost):
+    """Net monthly receipts needed per paying workspace. All currencies USD."""
+    if not 0 < payers <= workspaces or workspaces > 250_000:
+        raise ValueError("Require 1 <= paying workspaces <= total workspaces <= 250000")
+    if not all(0 <= v <= 1_000_000_000 for v in [monthly_fixed, minutes_per_workspace, hourly_cost]):
+        raise ValueError("Use nonnegative whole units up to one billion")
+    support = Decimal(minutes_per_workspace) * workspaces * hourly_cost / 60
+    total = Decimal(str(provider)) + monthly_fixed + support
+    return (total / payers).quantize(Decimal("0.01"), rounding=ROUND_CEILING)
+
+
+def scenario():
+    parser = argparse.ArgumentParser(description="Illustrative 30-day funding, no price or service changes.")
+    parser.add_argument("--funding", nargs=5, type=int,
+                        metavar=("TOTAL", "PAYING", "FIXED_USD", "MINUTES_PER_WORKSPACE", "HOURLY_USD"))
+    args = parser.parse_args()
+    if args.funding is None:
+        return False
+    try:
+        funding(0, *args.funding)
+    except ValueError as error:
+        parser.error(str(error))
+    provider = monthly(args.funding[0])
+    print("Required net USD per paying workspace", funding(provider, *args.funding))
+    return True
+
+
 if __name__ == "__main__":
     print("workspaces requests objects CPU_ms GB_seconds reads writes storage_GB traffic_GB paid_USD")
+    if scenario():
+        raise SystemExit(0)
+    # Support covers the entire cohort. Only payers finance the fixed bill.
+    if (funding(5, 20, 4, 100, 6, 60) != Decimal("56.25")
+            or funding(5, 20, 3, 0, 0, 0) != Decimal("1.67")):
+        raise SystemExit("funding mismatch")
     for n, expected in [(20, 5), (10_000, 85.12), (250_000, 3356.20)]:
         if monthly(n) != expected:
             raise SystemExit("scenario mismatch")

@@ -45,7 +45,7 @@ In hosted integration, create `DeviceRegistration` before the account reservatio
 
 The [change fixture](change.json) freezes both encodings of one synthetic issue update, its packed logical digest and the complete packed plaintext. The v1 HTTP envelope, FSY1 authenticated data, MLS suite and generation semantics are unchanged. A frame position counts ciphertexts. Device sequence numbers count entity edits. Neither number is a local history cursor.
 
-A fresh group selects the **Packed** profile. Its pairing Offer includes `profile` with the CBOR text value `Packed` in the comparison context. A legacy offer omits that field. Its authenticated checkpoint plaintext is the four-item CBOR array `[2, members, next_writer, domain_json_bytes]`. The packed profile uses `[3, members, next_writer, domain_json_bytes, trash]`. The last item maps active deletion operation UUIDs to the Owner's first verified time in seconds. Check that the person and writer for **each** device match the domain bindings, the designated owner is first and the ledger covers the current deletions. The signed descriptor still covers domain schema 2. Installation and adoption require the known group profile.
+A fresh group defaults to the **Packed** profile. Its pairing Offer includes `profile` with the CBOR text value `Packed` in the comparison context. A legacy offer omits that field. Its authenticated checkpoint plaintext is the four-item CBOR array `[2, members, next_writer, domain_json_bytes]`. The packed profile uses `[3, members, next_writer, domain_json_bytes, trash]`. The last item maps active deletion operation UUIDs to the Owner's first verified time in seconds. Check that the person and writer for **each** device match the domain bindings, the designated owner is first and the ledger covers the current deletions. The signed descriptor still covers domain schema 2. Installation and adoption require the known group profile.
 
 For Packed, encode the following definite-length CBOR arrays with shortest unsigned integer lengths. UUIDs in the fixed positions below are 16-byte strings in network order. Use the same lexical UTF-8 field order as the Rust v2 JSON maps. Values and observations retain their domain types, including text UUIDs. No compression is permitted.
 
@@ -57,3 +57,17 @@ For Packed, encode the following definite-length CBOR arrays with shortest unsig
 ### Compatibility and recovery
 
 The protected local record holds the legacy map for a legacy group and a versioned pair `[2, record]` for Packed. Old readers cannot reopen the pair, restore the new plaintext checkpoint or understand a Packed change. Profile disagreement also changes pairing comparison words. Stop on mismatch. Do not approve a mismatch or substitute another decoder. Existing groups keep the legacy writer and exact pending bytes across restart. There is no automatic in-place conversion or mixed-profile append. Keep a matching reader for the lifetime of the group. For cutover, first reconcile all devices, preserve a separately verified recovery kit and archive, and establish a fresh group from an explicitly chosen verified copy. A recovery fork omits unsent work and later tail edits. Keep the original until the copy and all intended recipients are verified.
+
+## Team16
+
+Review extension for new self-hosted groups only. Use the v1 envelope and the same MLS, comparison and frame algorithms. The operator adapter advertises `activate-team16` alongside the common operations. Send that operation with the ordinary activation body and single-use operator ticket. Its authorization and first-cut durability rules match `activate`. No optional increase on an existing handle. Neither hosted capability discovery nor the hosted parser admits team activation. None of the ordinary v1 vectors change.
+
+| Record | Ordinary Packed | Team16 |
+| --- | --- | --- |
+| Authenticated offer profile | `Packed` | `Team16` |
+| Protected local record | `[2, record]` | `[3, record]` |
+| Checkpoint plaintext | `[3, members, next_writer, domain_json_bytes, trash]` | `[4, members, next_writer, domain_json_bytes, trash]` |
+| Active roster and encrypted transition window | 8 each | 16 each |
+| Native relay state | format 1, no team marker | format 2 and `team_devices` equal to 16 |
+
+A reader must agree on the negotiated profile, owner, complete roster, device identities and epoch. Refuse an unknown or mismatched profile. Old readers cannot write a team group. Use a capable server for recovery. A format change without its marker is invalid. Do not infer group rights from a capacity advertisement or a device count. Keep the legacy and ordinary Packed encodings pinned.

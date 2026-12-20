@@ -52,13 +52,20 @@ pub(crate) enum Profile {
     #[default]
     Legacy,
     Packed,
+    Team16,
 }
 
 impl Profile {
+    pub fn devices(self) -> usize {
+        match self {
+            Self::Team16 => formola_core::TEAM_DEVICES,
+            Self::Legacy | Self::Packed => 8,
+        }
+    }
     fn part_limit(self) -> usize {
         match self {
             Self::Legacy => 120 * 1024,
-            Self::Packed => 124 * 1024,
+            Self::Packed | Self::Team16 => 124 * 1024,
         }
     }
     pub fn legacy(&self) -> bool {

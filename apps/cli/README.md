@@ -67,3 +67,31 @@ For a registered SQLite layout 1, 2 or 3, stop other clients and identify its UU
 Machine responses contain exactly one result or error. Handle `outcome` before considering a retry. Exit 2 means invalid, limited or unsupported, 3 absent, 4 conflict, stale revision, reused op or cursor reset, 5 denied or read-only, 6 temporary failure or cancellation and 7 incompatibility, exhausted keys, storage or internal failure. Inspect the code and recovery action. A signal, partial frame or unparseable result requires reconciliation for writes.
 
 The source tree includes a runnable helper client in `tests/headless.py`, a direct Rust writer in `crates/formola-store/examples/independent.rs` and a Swift client in `apps/mac`. Use `formola access capabilities --json` without a workspace to inspect the build. The inventory reveals no active grants or workspace contents. Default builds report `disabled` and refuse optional Powers. The qualified local target reports `requires_grant` when compiled with Powers. The verified machine hello supplies the actual methods and scope. The CLI always disables remote access. See `integrations/powers/README.md` for separate opt-in and peer control.
+
+## Evaluate a selected backlog
+
+Use an authorized local JSON selection from **one** repository or Linear workspace. No connection, login, installation or write to the provider is involved. This is a trial in a new workspace. Repeating the final import creates another independent copy. Keep the original file and check the result before deciding whether to switch.
+
+Use one UTF-8 object containing `issues` with 1–100 rows, at most 2 MiB in total. For GitHub the fields match `gh issue list --json number,title,body,state,stateReason,url --jq '{issues: .}'`. The GitHub tool itself uses the network. The example below needs only a local file. For Linear place the selected issue nodes in the same array, using exactly `identifier`, `title`, `description`, `state` with just `type`, and `url`. These are examples for two separate files.
+
+```json
+{"issues":[{"number":1,"title":"Example","body":"Details","state":"OPEN","stateReason":null,"url":"https://github.com/example/demo/issues/1"}]}
+```
+
+```json
+{"issues":[{"identifier":"DEV-1","title":"Example","description":null,"state":{"type":"started"},"url":"https://linear.app/example/issue/DEV-1"}]}
+```
+
+```sh
+formola workspace evaluate github --json < selected.json
+# Inspect the counts, mapping, exclusions and storage notice. Substitute result.review.
+formola workspace evaluate github --confirm DIGEST --archive "$PWD/selected.archive" --json < selected.json
+# Only when ready to register a separate workspace
+formola workspace import-archive "$PWD/selected.archive" --json
+```
+
+Use `linear` instead of `github` for the second shape. A digest binds the provider, mapping version and exact bytes including whitespace. It detects a changed selection and does not authenticate its source. The command rejects duplicate keys or issues, unsupported states, extras and mixed sources. GitHub open maps to Todo, completed to Done and not planned to Canceled. Unexplained closures and duplicate resolutions require review outside this command. Linear backlog, unstarted, started, completed and canceled map to Backlog, Todo, In progress, Done and Canceled.
+
+Only titles, plain source URLs and normalized descriptions survive alongside the mapped status. Use standard ASCII GitHub or Linear issue URLs without parameters. Descriptions may be null. The URL prefix counts toward the engine's 8,192-byte body limit. Oversized text stops the operation. No issue truncation, authorship, labels, original keys as local identifiers, time history, permissions, attachments, comments or provider credentials are imported. Treat copied links and text as untrusted. Inspect content for secrets. A source URL can itself reveal a private project name.
+
+Both runs use a temporary private SQLite workspace. Use a protected local temporary volume and archive destination. An abrupt process or machine failure can leave temporary files. The archive contains plaintext. The destination must be a new absolute path. If export completion is unknown, inspect the destination before retrying. Neither run opens the active registry. Verify with [the real CLI test](../../tests/headless.py).

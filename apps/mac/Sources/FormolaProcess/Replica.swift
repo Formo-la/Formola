@@ -29,6 +29,7 @@ struct ReplicaStatus: Decodable {
     let handle, origin: String
     let owner, paused, unlinked, retired, preparedAppend, checkpointPending: Bool
     let members: [Member]
+    let deviceLimit, tailFrames, verifiedKitFloor: UInt32?
     let pending, eligibleTrash: UInt64
     let recipientReviewHead: UInt64?
     let publishedGeneration: UInt32
@@ -62,7 +63,8 @@ typealias SaveKit = (Data) throws -> Data
 typealias ReadSecret = () throws -> Data
 
 enum ReplicaAction {
-    case enroll(save: SaveKit)
+    case enroll(team: Bool = false, save: SaveKit)
+    case checkKit(read: ReadSecret)
     case status, pause(Bool), signOut, relink
     case sync(once: Bool)
     case confirmRecipients(generation: UInt32, localHead: UInt64)
@@ -74,7 +76,8 @@ enum ReplicaAction {
 
     fileprivate var description: [String: Any] {
         switch self {
-        case .enroll: return ["method": "enroll"]
+        case .enroll(let team, _): return ["method": team ? "enrollTeam" : "enroll"]
+        case .checkKit: return ["method": "checkKit"]
         case .status: return ["method": "status"]
         case .pause(let value): return ["method": "pause", "value": value]
         case .signOut: return ["method": "signOut"]
@@ -104,11 +107,12 @@ enum ReplicaAction {
                 throw CustodyFailure.continuity
             }
             return try approve(view) ? Data([1]) : Data()
-        case (.enroll(let save), 2, false),
+        case (.enroll(_, let save), 2, false),
              (.prepare(_, .some(let save)), 2, false),
              (.updateKit(_, let save), 2, false):
             return try save(data)
-        case (.updateKit(let read, _), 4, true),
+        case (.checkKit(let read), 4, true),
+             (.updateKit(let read, _), 4, true),
              (.publish(_, .some(let read)), 4, true),
              (.publish(.some(let read), _), 5, true):
             return try read()
@@ -220,7 +224,7 @@ struct ReplicaWorker {
         if case .enroll = action { fresh = true } else { fresh = false }
         let slot = try SelectedSlot(index: index(binding), installing: fresh, open: anchor)
         switch action {
-        case .status, .updateKit, .enroll, .prepare(_, .some), .adopt: break
+        case .status, .checkKit, .updateKit, .enroll, .prepare(_, .some), .adopt: break
         default: slot.mayReplace = true
         }
         defer { session.invalidations.signal() }

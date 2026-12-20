@@ -8,7 +8,7 @@ from pathlib import Path
 base = Path(__file__).resolve().parent
 projects = {
     "accounts": ("Directory", {"ACL": ("relay", "Acl"), "COPIES": ("publication", "Inventory")},
-                 ("CLIENT_ID", "CLIENT_SECRET", "CALLBACK", "APP_ORIGIN"), {"ADMISSION": "closed"}),
+                 ("CLIENT_ID", "CLIENT_SECRET", "CALLBACK", "APP_ORIGIN"), {"ADMISSION": "closed", "PILOT_SLOTS": "19"}),
     "relay": ("Workspace", {"ACCOUNTS": ("accounts", "Gate")}, (), {}),
     "publication": ("Publications", {"CONSENT": ("relay", "Consume")}, ("OPERATOR_DIGEST",),
                     {"ENABLE": "closed", "PUBLIC_ORIGIN": "https://public.invalid",

@@ -41,7 +41,7 @@ struct FormolaCommands: Commands {
             Button("Start Work…") { if case let (row, ui)? = target { ui.sheet = .startWork(row) } }
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(target == nil)
-            Button("Send an Agent…") { if case let (row, ui)? = target { ui.sheet = .agent(row) } }
+            Button("Agent availability…") { if case let (row, ui)? = target { ui.sheet = .agent(row) } }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(target == nil)
             Button("Share…") { if case let (row, ui)? = target { ui.sheet = .share(row) } }
@@ -77,8 +77,9 @@ struct FormolaCommands: Commands {
                     Button(registration.name) { Task { await app.open(registration) } }
                 }
             }
-            .disabled(app.registrations.count < 2)
-            Button("New Workspace…") { Task { await app.closeToFirstRun() } }
+            .disabled(app.busy || app.registrations.count < 2)
+            Button("New Workspace…") { openWindow(id: WindowID.list); Task { await app.closeToFirstRun() } }
+                .disabled(app.busy)
         }
     }
 }
@@ -125,7 +126,7 @@ struct CommandField: View {
         if let row = workspace.single {
             list += [
                 Action(id: "start", title: "Start work…", key: "⌘B") { ui.sheet = .startWork(row) },
-                Action(id: "agent", title: "Agent…", key: "⌘R") { ui.sheet = .agent(row) },
+                Action(id: "agent", title: "Agent availability…", key: "⌘R") { ui.sheet = .agent(row) },
                 Action(id: "share", title: "Share…", key: "⌘L") { ui.sheet = .share(row) },
                 Action(id: "delete", title: "Delete…", key: "⌘⌫") { Task { await confirmDelete(row, workspace: workspace, ui: ui) } },
             ]

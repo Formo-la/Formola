@@ -130,7 +130,11 @@ fn verify(
     check(info.r#gen == g && manifest.digest == descriptor)?;
     let (profile, members, serial, base) = restore(&plain, Some(device), incarnation)?;
     check(members[0].pin == scope.owner)?;
-    session.verify_roster(scope.owner, members.iter().map(|m| m.pin).collect())?;
+    session.verify_roster(
+        profile,
+        scope.owner,
+        members.iter().map(|m| m.pin).collect(),
+    )?;
     Ok(Verified {
         profile,
         info,
@@ -153,6 +157,12 @@ impl Joiner {
     ) -> Result<(Device, Workspace)> {
         let scope = self.offer.scope;
         check(scope.origin == relay.origin())?;
+        if self.offer.profile == stream::Profile::Team16 {
+            if cancel() {
+                return Err(Error::Cancelled);
+            }
+            relay.require_team()?;
+        }
         let g = self.offer.at.r#gen.checked_add(1).ok_or(Error::Limit)?;
         let mut frames = download(relay, &self.access, g, ReadAccess::Device, cancel)?;
         let welcome = frames.pop().ok_or(Error::Invalid)?;
@@ -460,7 +470,7 @@ impl Device {
         let mut r = self.load(w)?;
         r.active(relay)?;
         let old = r.at.r#gen;
-        if g <= old || g - old > 8 || r.signer.is_some() {
+        if g <= old || g - old > r.profile.devices() as u32 || r.signer.is_some() {
             return Err(Error::Continuity);
         }
         let mut session = r.session()?;

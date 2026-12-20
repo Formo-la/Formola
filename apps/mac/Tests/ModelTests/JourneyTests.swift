@@ -183,17 +183,52 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    func testOpeningACopyAlwaysUsesAFreshWorkspace() async throws {
+        let registry = Installation(executable: helper, home: root.appendingPathComponent("data"))
+        let source = try registry.create(name: "Source")
+        let app = await launch()
+        await app.closeToFirstRun()
+        let bad = root.appendingPathComponent("invalid.archive")
+        try Data("invalid".utf8).write(to: bad)
+        await app.importCopy(from: bad, archive: true)
+        XCTAssertEqual(app.phase, .firstRun)
+        XCTAssertNotNil(app.notice)
+        XCTAssertNil(app.workspace)
+        var ids = Set([source.workspace])
+        for archive in [false, true] {
+            let file = root.appendingPathComponent(archive ? "selected.archive" : "saved.formola")
+            try registry.saveCopy(archive ? .archive : .portable, workspace: source.workspace, to: file)
+            let original = try Data(contentsOf: file)
+            await app.importCopy(from: file, archive: archive)
+            XCTAssertEqual(app.phase, .open)
+            XCTAssertNil(app.notice)
+            let opened = try XCTUnwrap(app.workspace)
+            XCTAssertTrue(ids.insert(opened.engine.workspace).inserted)
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            await app.importCopy(from: file, archive: archive)
+            XCTAssertTrue(app.workspace === opened)
+            XCTAssertEqual(app.registrations.count, ids.count)
+            await app.closeToFirstRun()
+        }
+        let next = await launch()
+        XCTAssertTrue(ids.contains(try XCTUnwrap(next.workspace).engine.workspace))
+        XCTAssertNotEqual(next.workspace?.engine.workspace, source.workspace)
+        await next.finish()
+    }
+
     func testAppearancePersistsAndResets() async throws {
         let app = await launch()
         XCTAssertNil(app.appearance.problem)
-        app.appearance.update { $0.density = .compact }
+        app.appearance.update { $0.density = .compact; $0.scheme = .dark }
         XCTAssertNil(app.appearance.problem)
         let again = await launch()
         XCTAssertTrue(again.appearance.compact)
+        XCTAssertEqual(again.appearance.values.scheme, .dark)
         again.appearance.reset()
         XCTAssertFalse(again.appearance.compact)
         let third = await launch()
         XCTAssertFalse(third.appearance.compact)
+        XCTAssertNil(third.appearance.values.scheme)
     }
 
     func testPlusOneAndTabsSurviveRestart() async throws {

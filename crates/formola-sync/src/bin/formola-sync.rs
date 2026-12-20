@@ -90,6 +90,8 @@ struct Request {
 #[serde(tag = "method", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     Enroll,
+    EnrollTeam,
+    CheckKit,
     Status,
     Pause {
         value: bool,
@@ -230,6 +232,7 @@ fn status(s: LocalStatus, outcome: Option<Outcome>) -> Value {
         .map(|m| json!({"device":m.device,"person":m.person,"owner":m.owner}))
         .collect::<Vec<_>>();
     json!({"handle":s.handle,"origin":s.origin,"owner":s.owner,"members":members,
+        "deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
         "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
         "recipientReviewHead":s.recipient_review_head,
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
@@ -281,8 +284,12 @@ fn run(req: Request, c: &mut Channel, protector: ChannelProtector) -> Result<Val
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Invalid)?
         .as_secs();
-    if matches!(req.action, Action::Enroll) {
-        let (pending, kit) = Enrollment::prepare(&w, &relay, None, seconds)?;
+    if matches!(req.action, Action::Enroll | Action::EnrollTeam) {
+        let (pending, kit) = if matches!(req.action, Action::EnrollTeam) {
+            Enrollment::prepare_team(&w, &relay, seconds)?
+        } else {
+            Enrollment::prepare(&w, &relay, None, seconds)?
+        };
         let saved = c.save(&kit)?;
         let mut d = pending.confirm(&mut w, &saved, Box::new(protector))?;
         return Ok(status(
@@ -339,13 +346,25 @@ fn run(req: Request, c: &mut Channel, protector: ChannelProtector) -> Result<Val
                 &|| false,
             )?;
         }
+        Action::CheckKit => {
+            let mut kit = RecoveryKit::import(&c.ask(KIT, &[])?)?;
+            let saved=kit.floor();
+            d.check_kit(&w, &mut kit)?;
+            let facts=d.status(&w,seconds)?;
+            if facts.published_generation!=kit.floor() || facts.checkpoint_pending || facts.retired {
+                return Err(Error::Conflict);
+            }
+            let mut result=status(facts,None);
+            result["verifiedKitFloor"]=json!(saved);
+            return Ok(result);
+        }
         Action::UpdateKit => {
             let mut kit = RecoveryKit::import(&c.ask(KIT, &[])?)?;
-            kit.advance(&d.receipt(&w)?)?;
+            d.check_kit(&w,&mut kit)?;
             c.save(&kit)?;
         }
         Action::Retire => d.retire(&mut w, &relay)?,
-        Action::Enroll | Action::Recover { .. } => return Err(Error::Invalid),
+        Action::Enroll | Action::EnrollTeam | Action::Recover { .. } => return Err(Error::Invalid),
     }
     Ok(status(
         d.status(&w, seconds).map_err(|_| Error::Unknown)?,

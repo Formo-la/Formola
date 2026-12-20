@@ -91,6 +91,23 @@ impl State {
     /// Install a verified owner roster transition. Serial numbers cannot be recycled.
     /// Requires the host to commit the corresponding membership and allocation cut.
     pub fn bind(&mut self, person: &str, device: &str, name: &str, writer: u64) -> Result<()> {
+        self.bind_limited(person, device, name, writer, 8)
+    }
+
+    /// Only after validating the team's versioned membership transition.
+    /// The default bind path retains its original eight-device limit.
+    pub fn bind_team(&mut self, person: &str, device: &str, name: &str, writer: u64) -> Result<()> {
+        self.bind_limited(person, device, name, writer, TEAM_DEVICES)
+    }
+
+    fn bind_limited(
+        &mut self,
+        person: &str,
+        device: &str,
+        name: &str,
+        writer: u64,
+        limit: usize,
+    ) -> Result<()> {
         check(valid_id(person) && valid_id(device) && !self.sample)?;
         check(self.people.contains_key(person) || !self.reserved(person))?;
         title(name, 80)?;
@@ -101,7 +118,7 @@ impl State {
             check(device == self.owner && person == self.person && writer == 0)?;
         } else {
             check(
-                self.bindings.len() < 8
+                self.bindings.len() < limit
                     && !self.bindings.contains_key(device)
                     && self.ordinals.keys().next_back().is_none_or(|d| writer > *d),
             )?;
@@ -131,26 +148,33 @@ impl State {
     }
     /// Bind a verified private checkpoint to a local device and a fresh instance.
     pub fn join(checkpoint: &Value, device: &str, incarnation: &str) -> Result<Self> {
-        Self::decode_checkpoint(checkpoint, device, incarnation)
+        Self::decode_checkpoint(checkpoint, device, incarnation, 8)
     }
 
     /// As [Self::join], consuming the verified checkpoint so its strings
     /// can move into the bound replica instead of retaining both trees.
     pub fn join_owned(checkpoint: Value, device: &str, incarnation: &str) -> Result<Self> {
-        Self::decode_checkpoint(checkpoint, device, incarnation)
+        Self::decode_checkpoint(checkpoint, device, incarnation, 8)
+    }
+
+    /// Consume a checkpoint after verifying the opt-in team profile.
+    pub fn join_team(checkpoint: Value, device: &str, incarnation: &str) -> Result<Self> {
+        Self::decode_checkpoint(checkpoint, device, incarnation, TEAM_DEVICES)
     }
 
     fn decode_checkpoint<'de>(
         checkpoint: impl serde::Deserializer<'de>,
         device: &str,
         incarnation: &str,
+        limit: usize,
     ) -> Result<Self> {
         check(valid_id(device) && valid_id(incarnation))?;
         let mut s = UncheckedState::deserialize(checkpoint)
             .map_err(|_| INVALID)?
             .into_inner();
         check(
-            s.device.is_empty()
+            s.bindings.len() <= limit
+                && s.device.is_empty()
                 && s.person.is_empty()
                 && s.incarnation.is_empty()
                 && s.imported_policies.is_empty(),

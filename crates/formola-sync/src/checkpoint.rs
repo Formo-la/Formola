@@ -59,6 +59,7 @@ enum Edit {
 impl Edit {
     fn apply(
         &self,
+        profile: Profile,
         roster: &[Member],
         s: &mut State,
     ) -> std::result::Result<(), formola_core::Error> {
@@ -69,7 +70,11 @@ impl Edit {
                     .iter()
                     .find(|m| m.slot == *slot)
                     .ok_or_else(formola_core::Error::stale)?;
-                s.bind(&m.person, &m.device, name, m.writer)
+                if profile == Profile::Team16 {
+                    s.bind_team(&m.person, &m.device, name, m.writer)
+                } else {
+                    s.bind(&m.person, &m.device, name, m.writer)
+                }
             }
             Self::Remove(device) => s.revoke(device),
         }
@@ -131,6 +136,7 @@ fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
     let data = Zeroizing::new(match r.profile {
         Profile::Legacy => encode(&(2u8, &r.roster, r.serial, json))?,
         Profile::Packed => encode(&(3u8, &r.roster, r.serial, json, &r.trash))?,
+        Profile::Team16 => encode(&(4u8, &r.roster, r.serial, json, &r.trash))?,
     });
     if data.len() + FRAME * 3 > ARCHIVE {
         return Err(Error::Limit);
@@ -154,7 +160,7 @@ pub(crate) fn restore(
                 decode(bytes)?;
             (Profile::Legacy, roster, serial, json, None)
         }
-        [0x85, 3, ..] => {
+        [0x85, version @ (3 | 4), ..] => {
             let (_, roster, serial, json, trash): (
                 u8,
                 Vec<Member>,
@@ -162,12 +168,22 @@ pub(crate) fn restore(
                 serde_bytes::ByteBuf,
                 Trash,
             ) = decode(bytes)?;
-            (Profile::Packed, roster, serial, json, Some(trash))
+            (
+                if *version == 4 {
+                    Profile::Team16
+                } else {
+                    Profile::Packed
+                },
+                roster,
+                serial,
+                json,
+                Some(trash),
+            )
         }
         _ => return Err(Error::Incompatible),
     };
     let json = Zeroizing::new(json.into_vec());
-    check((1..=8).contains(&members.len()) && members[0].writer == 0)?;
+    check((1..=profile.devices()).contains(&members.len()) && members[0].writer == 0)?;
     for (i, m) in members.iter().enumerate() {
         check(
             m.writer < serial
@@ -197,7 +213,12 @@ pub(crate) fn restore(
                     .all(|k| k.parse::<u64>().is_ok_and(|id| id < serial))
             }),
     )?;
-    let state = State::join_owned(s, device.unwrap_or(&members[0].device), incarnation)?;
+    let join = if profile == Profile::Team16 {
+        State::join_team
+    } else {
+        State::join_owned
+    };
+    let state = join(s, device.unwrap_or(&members[0].device), incarnation)?;
     if let Some(ledger) = trash {
         check(ledger.keys().eq(state.deleted_ops().iter()))?;
     }
@@ -208,7 +229,11 @@ fn archive(r: &mut Record, data: Zeroizing<Vec<u8>>) -> Result<()> {
     check(stage.accepted && stage.digest.is_none() && stage.frames.is_empty())?;
     let signer = r.owner()?;
     let mut session = r.session()?;
-    session.verify_roster(r.scope.owner, r.roster.iter().map(|m| m.pin).collect())?;
+    session.verify_roster(
+        r.profile,
+        r.scope.owner,
+        r.roster.iter().map(|m| m.pin).collect(),
+    )?;
     let info = Archive::new(
         r.scope.clone(),
         stage.prior,
@@ -270,12 +295,35 @@ impl Enrollment {
     ) -> Result<(Self, RecoveryKit)> {
         Self::with_access(w, relay, Access::fresh(random()?)?, alias, seconds)
     }
+    /// Opt-in for a new operator-hosted group. Check the relay without
+    /// disclosing any membership or allocating local enrollment state.
+    pub fn prepare_team(w: &Workspace, relay: &Relay, seconds: u64) -> Result<(Self, RecoveryKit)> {
+        relay.require_team()?;
+        Self::prepare_group(
+            w,
+            relay,
+            Access::fresh(random()?)?,
+            None,
+            seconds,
+            Profile::Team16,
+        )
+    }
     pub(crate) fn with_access(
         w: &Workspace,
         relay: &Relay,
         access: Access,
         alias: Option<Id>,
         seconds: u64,
+    ) -> Result<(Self, RecoveryKit)> {
+        Self::prepare_group(w, relay, access, alias, seconds, Profile::Packed)
+    }
+    fn prepare_group(
+        w: &Workspace,
+        relay: &Relay,
+        access: Access,
+        alias: Option<Id>,
+        seconds: u64,
+        profile: Profile,
     ) -> Result<(Self, RecoveryKit)> {
         let _lock = crate::SyncLease::take(w)?;
         if w.sync_record()?.0 != 0 {
@@ -307,7 +355,7 @@ impl Enrollment {
         let mut trash = Trash::new();
         observe(&mut trash, &base, seconds);
         let mut record = Record {
-            profile: Profile::Packed,
+            profile,
             trash,
             scope,
             access,
@@ -424,7 +472,7 @@ fn proposal(
             if pair.deadline <= Instant::now() {
                 return Err(Error::Expired);
             }
-            if r.roster.len() >= 8 {
+            if r.roster.len() >= r.profile.devices() {
                 return Err(Error::Limit);
             }
             let (offer, hello) = (&pair.offer, &pair.hello);
@@ -472,7 +520,7 @@ fn proposal(
         stage.eligible = r.eligible(seconds).cloned().collect();
     }
     preview.purge_checkpoint(&stage.eligible)?;
-    stage.edit.apply(&r.roster, &mut preview)?;
+    stage.edit.apply(r.profile, &r.roster, &mut preview)?;
     snapshot_state(r, &preview)?;
     drop(preview);
     let (data, welcome) = session.propose(intent, r.at.aad(r.scope.handle, 3, stage.cut, 0, 1))?;
@@ -515,6 +563,19 @@ impl Device {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         Ok((r.floor.r#gen, r.at.head))
+    }
+    /// Check the supplied copy against this device's protected owner identity
+    /// and signed floor. Only update the in-memory copy. This cannot establish
+    /// remote availability or the presence of an independent backup.
+    pub fn check_kit(&mut self, w: &Workspace, kit: &mut RecoveryKit) -> Result<()> {
+        let _lock = crate::SyncLease::take(w)?;
+        let r = self.load(w)?;
+        if r.floor.r#gen == 0 || r.stage.is_some() || r.retired {
+            return Err(Error::Conflict);
+        }
+        let signer = r.owner()?;
+        kit.matches(&r.scope, signer)?;
+        kit.advance(&signer.receipt(&r.scope, &r.floor)?)
     }
     pub fn receipt(&mut self, w: &Workspace) -> Result<Vec<u8>> {
         let _lock = crate::SyncLease::take(w)?;
@@ -649,7 +710,11 @@ impl Device {
         check(response.pending == Some(cut) && response.at == stage.prior)?;
         let mut session = r.session()?;
         session.accept()?;
-        session.verify_roster(r.scope.owner, r.roster.iter().map(|m| m.pin).collect())?;
+        session.verify_roster(
+            r.profile,
+            r.scope.owner,
+            r.roster.iter().map(|m| m.pin).collect(),
+        )?;
         r.snapshot = session.save()?.into();
         r.at = manifest_head(r.at.r#gen.checked_add(1).ok_or(Error::Limit)?);
         r.skipped = 0;
@@ -678,17 +743,18 @@ impl Device {
             }
         };
         base.purge_checkpoint(&eligible)?;
-        edit.apply(&r.roster, &mut base)?;
+        edit.apply(r.profile, &r.roster, &mut base)?;
         base.validate()?;
         observe(&mut r.trash, &base, seconds);
         r.base.replace(base)?;
         let roster = r.roster.clone();
+        let profile = r.profile;
         self.commit(w, r, &[], |s| {
             if checked_head.is_some_and(|head| head != s.head()) {
                 return Err(formola_core::Error::stale());
             }
             s.purge_checkpoint(&eligible)?;
-            edit.apply(&roster, s)
+            edit.apply(profile, &roster, s)
         })
     }
     /// Progress or retry an activation or a later cut. On a rotation, read back
@@ -739,11 +805,17 @@ impl Device {
         }
         let g = r.at.r#gen;
         let query = json!({"gen":g});
+        let activation = if r.profile == Profile::Team16 {
+            relay.require_team()?;
+            "activate-team16"
+        } else {
+            "activate"
+        };
         let current = relay.send(&r.access, "head", query.clone(), &[], None);
         let head = match current {
             Err(Error::Revoked | Error::Continuity) if g == 1 => relay.send(
                 &r.access,
-                "activate",
+                activation,
                 json!({"gen":g,"cut":cut}),
                 &[],
                 Some(ticket.ok_or(Error::Authentication)?),
@@ -930,7 +1002,7 @@ mod tests {
         let old = snapshot(&r, None)?;
         assert!(restore(&old, None, &id())?.0.legacy());
         assert!(decode::<Record>(&encode(&r)?)?.profile.legacy());
-        for profile in [Profile::Legacy, Profile::Packed] {
+        for profile in [Profile::Legacy, Profile::Packed, Profile::Team16] {
             r.profile = profile;
             r.roster[1].person = r.roster[0].person.clone();
             assert!(matches!(
