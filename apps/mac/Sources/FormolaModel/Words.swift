@@ -75,6 +75,36 @@ public enum Words {
         }
     }
 
+    /// One history event in words. History records which fields changed, not their
+    /// values or times.
+    public static func change(_ changed: [String]) -> String {
+        if isCreation(changed) { return "created the issue" }
+        if Set(changed) == ["life"] { return "updated it" }
+        return changedFields(changed).map { "changed " + $0 } ?? "changed the issue"
+    }
+
+    /// A run of changes by one person: every field once, in the order first changed.
+    public static func changes(_ events: [HistoryEvent]) -> String {
+        guard events.count > 1 else { return events.first.map { change($0.changed) } ?? "" }
+        var seen: [String] = []
+        for field in events.flatMap(\.changed) where !seen.contains(field) { seen.append(field) }
+        return changedFields(seen).map { "changed " + $0 } ?? "changed the issue"
+    }
+
+    static func isCreation(_ changed: [String]) -> Bool {
+        let fields = Set(changed)
+        return fields.contains("title") && fields.contains("life") && fields.count >= 5
+    }
+
+    private static func changedFields(_ changed: [String]) -> String? {
+        let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
+                                       "body": "the description", "assignee": "the assignee", "due": "the due date",
+                                       "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
+        let words = changed.compactMap { names[$0] }
+        guard !words.isEmpty else { return nil }
+        return words.count == 1 ? words[0] : words.dropLast().joined(separator: ", ") + " and " + words.last!
+    }
+
     /// "Dec 18" in the person's calendar for an ISO civil date.
     public static func shortDate(_ iso: String) -> String {
         guard let date = civil(iso) else { return iso }

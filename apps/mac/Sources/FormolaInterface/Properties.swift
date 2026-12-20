@@ -37,15 +37,23 @@ struct PropertiesView: View {
                     }
                 }
                 field("Due") {
-                    HStack {
-                        DatePicker("Due", selection: Binding(get: { detail.due.flatMap(Words.civil) ?? Date() },
-                                                             set: { date in Task { await workspace.setDue(date, for: ids) } }),
-                                   displayedComponents: .date)
-                            .labelsHidden()
-                        if detail.due != nil {
+                    // No due date reads as none, never as today's date.
+                    if let due = detail.due.flatMap(Words.civil) {
+                        HStack {
+                            DatePicker("Due", selection: Binding(get: { due },
+                                                                 set: { date in Task { await workspace.setDue(date, for: ids) } }),
+                                       displayedComponents: .date)
+                                .labelsHidden()
                             Button("Remove") { Task { await workspace.setDue(nil, for: ids) } }.buttonStyle(.plain)
                                 .foregroundStyle(Palette.ink3)
                         }
+                    } else {
+                        Menu("No due date") {
+                            Button("Today") { due(inDays: 0) }
+                            Button("Tomorrow") { due(inDays: 1) }
+                            Button("In a week") { due(inDays: 7) }
+                        }
+                        .fixedSize()
                     }
                 }
                 field("Labels") {
@@ -92,6 +100,13 @@ struct PropertiesView: View {
             .disabled(!workspace.canWrite)
         }
         .background(Palette.panel)
+    }
+
+    private func due(inDays days: Int) {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let date = calendar.date(byAdding: .day, value: days, to: today) ?? today
+        Task { await workspace.setDue(date, for: ids) }
     }
 
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

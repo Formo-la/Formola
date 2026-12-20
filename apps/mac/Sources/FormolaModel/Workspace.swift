@@ -72,7 +72,20 @@ public final class WorkspaceModel {
     public private(set) var working: Set<String> = []
     public private(set) var documents: [IssueDocument] = []
     public private(set) var viewSequence = "0"
-    public var activeDocument: String? { didSet { if activeDocument != oldValue { saveTabs() } } }
+    public var activeDocument: String? {
+        didSet {
+            guard activeDocument != oldValue else { return }
+            if let oldValue, !retracing {
+                trail.removeAll { $0 == oldValue }
+                trail.append(oldValue)
+                if trail.count > 50 { trail.removeFirst() }
+            }
+            saveTabs()
+        }
+    }
+    /// Issues shown before the active one in this window, most recent last, for Back.
+    public private(set) var trail: [String] = []
+    private var retracing = false
 
     private var next: String?
     private var cursor: String?
@@ -659,6 +672,22 @@ public final class WorkspaceModel {
         return document
     }
 
+    /// The open issue Back returns to, if any.
+    public var backTarget: IssueDocument? {
+        trail.reversed().lazy.compactMap { id in
+            id == self.activeDocument ? nil : self.documents.first { $0.id == id }
+        }.first
+    }
+
+    /// Returns to the issue shown before this one, like Back in a browser.
+    public func goBack() {
+        guard let target = backTarget else { return }
+        if let index = trail.lastIndex(of: target.id) { trail.removeSubrange(index...) }
+        retracing = true
+        activeDocument = target.id
+        retracing = false
+    }
+
     /// Commits first. A tab whose work can't be secured stays open and says why.
     public func close(_ issue: String) async {
         guard let document = documents.first(where: { $0.id == issue }) else { return }
@@ -667,7 +696,13 @@ public final class WorkspaceModel {
             return show("\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
         }
         documents.removeAll { $0.id == issue }
-        if activeDocument == issue { activeDocument = documents.last?.id }
+        trail.removeAll { $0 == issue }
+        if activeDocument == issue {
+            let previous = backTarget?.id ?? documents.last?.id
+            retracing = true
+            activeDocument = previous
+            retracing = false
+        }
         saveTabs()
     }
 }

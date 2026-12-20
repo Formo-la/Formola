@@ -63,6 +63,21 @@ struct IssueWindow: View {
 
     private func titleBar(_ document: IssueDocument, _ workspace: WorkspaceModel) -> some View {
         ZStack {
+            // Back returns to the issue shown before this one, such as a sub-issue's parent.
+            HStack {
+                if let back = workspace.backTarget {
+                    Button { workspace.goBack() } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 12, weight: .medium))
+                            .frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Palette.ink2)
+                    .help("Back to \(back.key)")
+                    .accessibilityLabel("Back to \(back.key)")
+                }
+                Spacer()
+            }
+            .padding(.leading, 78)
             HStack(spacing: 6) {
                 FMark(size: 13, color: Palette.ink3)
                 Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink2)
@@ -78,7 +93,7 @@ struct IssueWindow: View {
                     .foregroundStyle(Palette.ink2)
                     .help("Share  ⌘L")
                 }
-                Button { properties.toggle() } label: {
+                Button { withAnimation(look.animation(180)) { properties.toggle() } } label: {
                     Label("Properties", systemImage: "sidebar.right").font(look.ui(12, .medium))
                 }
                 .buttonStyle(.plain)
@@ -100,6 +115,8 @@ struct DocumentView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var subIssue = ""
     @State private var addingSubIssue = false
+    /// Shows every recorded change on its own, without comments: the history-only view.
+    @State private var historyOnly = false
 
     var body: some View {
         ScrollView {
@@ -109,7 +126,10 @@ struct DocumentView: View {
                     Button("Try again") { Task { await document.load() } }.buttonStyle(Secondary())
                 }
                 if let detail = document.detail {
-                    FormulaLine(detail: detail, workspace: workspace, properties: $properties)
+                    VStack(alignment: .leading, spacing: 10) {
+                        if let parent = document.parent { parentLink(parent) }
+                        FormulaLine(detail: detail, workspace: workspace, properties: $properties)
+                    }
                     NativeText(text: $document.title, font: look.nsFont(24, .semibold), placeholder: "Issue title",
                                singleLine: true, label: "Title", editable: workspace.canWrite,
                                onEdit: { document.edit(.title, composing: $0) },
@@ -172,6 +192,29 @@ struct DocumentView: View {
         }
     }
 
+    /// The way back up: the parent's key and title above a sub-issue.
+    private func parentLink(_ parent: IssueRow) -> some View {
+        Button { show(parent.issue) } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.left.up").font(.system(size: 10.5, weight: .medium))
+                Text(parent.key).font(look.mono(11.5))
+                Text(parent.title).font(look.ui(12)).lineLimit(1)
+            }
+            .foregroundStyle(Palette.ink3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Open the parent issue")
+        .accessibilityLabel("Sub-issue of \(parent.key), \(parent.title)")
+        .accessibilityHint("Opens the parent issue")
+    }
+
+    /// Opens an issue as a tab in the issue window, from a tab or a separate window.
+    private func show(_ issue: String) {
+        workspace.open(issue)
+        openWindow(id: WindowID.issue)
+    }
+
     @ViewBuilder private var plan: some View {
         if !document.plan.isEmpty || workspace.canWrite {
             VStack(alignment: .leading, spacing: 2) {
@@ -206,9 +249,9 @@ struct DocumentView: View {
     }
 
     private func planRow(_ item: IssueRow, index: Int) -> some View {
-        Button { workspace.open(item.issue) } label: {
+        Button { show(item.issue) } label: {
             HStack(spacing: 9) {
-                StatusMark(status: item.state)
+                StatusMark(status: item.state).help(Words.status(item.status))
                 Text(item.title).font(look.ui(13.5))
                     .foregroundStyle(item.state == .done ? Palette.ink3 : Palette.ink)
                     .strikethrough(item.state == .done, color: Palette.ink3)
@@ -221,7 +264,7 @@ struct DocumentView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            Button("Open") { workspace.open(item.issue) }
+            Button("Open") { show(item.issue) }
             Button("Open in New Window") { openWindow(id: WindowID.single, value: item.issue) }
             Divider()
             Button("Move Up") { Task { await document.move(item, by: -1) } }.disabled(index == 0 || !workspace.canWrite)
@@ -251,24 +294,40 @@ struct DocumentView: View {
         .accessibilityElement(children: .combine)
     }
 
+    /// Comments in full, each run of one person's changes as one line, then the reply.
+    /// The history-only view lists every change.
     private var discussion: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("DISCUSSION").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+            HStack {
+                Text(historyOnly ? "HISTORY" : "DISCUSSION").font(look.ui(11, .medium)).tracking(0.6)
+                    .foregroundStyle(Palette.ink3).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if !document.history.isEmpty {
+                    Button(historyOnly ? "Show discussion" : "Show history") { historyOnly.toggle() }
+                        .buttonStyle(.plain).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                }
+            }
             if document.discussionPartial {
                 Text("Showing the most recent part of a long discussion.").font(look.ui(12)).foregroundStyle(Palette.ink3)
             }
-            ForEach(document.discussion) { entry in
-                switch entry {
-                case .comment(let comment):
-                    CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
-                                react: workspace.canWrite ? { Task { await document.react(comment) } } : nil,
-                                editable: workspace.canWrite && document.mine(comment),
-                                save: { body in await document.edit(comment, body: body) },
-                                delete: { Task { await document.delete(comment) } })
-                case .event(let event): EventLine(event: event, actor: workspace.person(event.actor))
+            if historyOnly {
+                ForEach(document.history) { event in
+                    EventLine(text: Words.change(event.changed), actor: workspace.person(event.actor))
                 }
+            } else {
+                ForEach(document.timeline) { line in
+                    switch line {
+                    case .comment(let comment):
+                        CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
+                                    react: workspace.canWrite ? { Task { await document.react(comment) } } : nil,
+                                    editable: workspace.canWrite && document.mine(comment),
+                                    save: { body in await document.edit(comment, body: body) },
+                                    delete: { Task { await document.delete(comment) } })
+                    case let .changes(actor, events): ChangeLine(events: events, actor: workspace.person(actor))
+                    }
+                }
+                composer
             }
-            composer
         }
     }
 
@@ -300,7 +359,7 @@ struct FormulaLine: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button { properties.toggle() } label: { FMark(size: 13, color: Palette.ink3) }
+            Button { withAnimation(look.animation(180)) { properties.toggle() } } label: { FMark(size: 13, color: Palette.ink3) }
                 .buttonStyle(.plain)
                 .help("Properties")
                 .accessibilityLabel("Properties")
@@ -437,31 +496,58 @@ struct CommentCard: View {
     }
 }
 
+/// One recorded change. History records which fields changed, not their values or times.
 struct EventLine: View {
-    let event: HistoryEvent
+    let text: String
     let actor: Person?
     @Environment(\.look) private var look
 
     var body: some View {
         HStack(spacing: 8) {
             Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
-            Text("\(actor?.name ?? "Someone") \(Self.describe(event.changed))")
+            Text("\(actor?.name ?? "Someone") \(text)")
                 .font(look.ui(12.5)).foregroundStyle(Palette.ink3)
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    /// History records which fields changed, not their values or times.
-    static func describe(_ changed: [String]) -> String {
-        let fields = Set(changed)
-        if fields.contains("title"), fields.contains("life"), fields.count >= 5 { return "created the issue" }
-        if fields == ["life"] { return "updated it" }
-        let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
-                                       "body": "the description", "assignee": "the assignee", "due": "the due date",
-                                       "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
-        let words = changed.compactMap { names[$0] }
-        guard !words.isEmpty else { return "changed the issue" }
-        return "changed " + ListFormatter.localizedString(byJoining: words)
+/// A run of one person's changes as one quiet line. With more than one change it opens
+/// to list each, so history never pushes the conversation away.
+struct ChangeLine: View {
+    let events: [HistoryEvent]
+    let actor: Person?
+    @Environment(\.look) private var look
+    @State private var expanded = false
+
+    var body: some View {
+        if events.count == 1 {
+            EventLine(text: Words.change(events[0].changed), actor: actor)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Button { withAnimation(look.animation(120)) { expanded.toggle() } } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
+                        Text("\(actor?.name ?? "Someone") \(Words.changes(events))")
+                            .foregroundStyle(Palette.ink3).lineLimit(1)
+                        Text("· \(events.count) changes").foregroundStyle(Palette.ink3)
+                        Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink3)
+                    }
+                    .font(look.ui(12.5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(actor?.name ?? "Someone") \(Words.changes(events)), \(events.count) changes")
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+                if expanded {
+                    ForEach(events) { event in
+                        EventLine(text: Words.change(event.changed), actor: actor).padding(.leading, 20)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
     }
 }
 

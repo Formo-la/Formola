@@ -112,6 +112,38 @@ final class InterfaceTests: XCTestCase {
 
     private static let down = String(Character(UnicodeScalar(NSDownArrowFunctionKey)!))
 
+    /// Every node in a window's accessibility tree, depth first. Rows are read from here so a
+    /// test sees what VoiceOver and the screen show, not the model.
+    private func nodes(_ root: NSAccessibilityProtocol, depth: Int = 0) -> [NSAccessibilityProtocol] {
+        guard depth < 40, let children = root.accessibilityChildren() else { return [] }
+        let elements = children.compactMap { $0 as? NSAccessibilityProtocol }
+        return elements + elements.flatMap { nodes($0, depth: depth + 1) }
+    }
+
+    private func labels(_ window: NSWindow) -> [String] {
+        guard let view = window.contentView else { return [] }
+        return nodes(view).compactMap { $0.accessibilityLabel() }
+    }
+
+    private func rowNode(_ window: NSWindow, _ key: String) -> NSAccessibilityProtocol? {
+        guard let view = window.contentView else { return nil }
+        return nodes(view).first { ($0.accessibilityLabel() ?? "").hasPrefix("\(key), ") }
+    }
+
+    /// A left click at a point on screen. The mouse-up is queued first so a control that
+    /// tracks the mouse finds it.
+    private func click(_ window: NSWindow, at screen: NSPoint) {
+        let point = window.convertPoint(fromScreen: screen)
+        func event(_ type: NSEvent.EventType) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               pressure: type == .leftMouseDown ? 1 : 0)
+        }
+        guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
+        NSApp.postEvent(up, atStart: false)
+        NSApp.sendEvent(down)
+    }
+
     /// Opening and first layout through the real helper, for the gate R record. These are
     /// in-process times on a shared runner, not physical display latency.
     func testOpeningTimes() async throws {
@@ -205,6 +237,90 @@ final class InterfaceTests: XCTestCase {
         await press(window, "\u{1b}", code: 53)
         let waited3 = await wait { workspace.selection.isEmpty }
         XCTAssertTrue(waited3, "Escape clears the selection")
+        await app.finish()
+    }
+
+    /// A click selects at once; a status change moves the row with its new mark and no
+    /// spinner left; the toast steps aside for a menu; the row's mark opens Status beside it.
+    func testRowClicksAndStatusChanges() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "20-rows")
+        let todo = workspace.rows.filter { $0.state == .todo }
+        XCTAssertGreaterThanOrEqual(todo.count, 2, "The sample has two Todo issues")
+        guard todo.count >= 2 else { return }
+        let target = todo[0]
+        let frame = try XCTUnwrap(rowNode(window, target.key), "The row is in the accessibility tree").accessibilityFrame()
+
+        let clock = ContinuousClock()
+        let started = clock.now
+        click(window, at: NSPoint(x: frame.midX, y: frame.midY))
+        let selected = await wait(2) { workspace.selection == [target.issue] }
+        let elapsed = clock.now - started
+        XCTAssertTrue(selected, "A click selects the row")
+        XCTAssertLessThan(elapsed, .milliseconds(400), "Selecting doesn't wait out the double-click time")
+        try snapshot(window, "21-row-clicked")
+
+        func label(_ key: String) -> String { rowNode(window, key)?.accessibilityLabel() ?? "missing" }
+        await workspace.setStatus(.progress, for: [target.issue])
+        let moved = await wait { label(target.key).contains("In progress") && !label(target.key).contains("saving") }
+        XCTAssertTrue(moved, "The moved row shows its new status and no spinner: \(label(target.key))")
+        await workspace.setStatus(.progress, for: [todo[1].issue])
+        let both = await wait {
+            [target.key, todo[1].key].allSatisfy { label($0).contains("In progress") && !label($0).contains("saving") }
+        }
+        XCTAssertTrue(both, "Both rows follow: \(label(target.key)) / \(label(todo[1].key))")
+        try snapshot(window, "22-rows-moved")
+
+        let message = try XCTUnwrap(workspace.toast?.message)
+        workspace.selection = [target.issue]
+        ui.menu = .status
+        await settle(0.4)
+        XCTAssertFalse(labels(window).contains(message), "The toast steps aside while a menu is open")
+        try snapshot(window, "23-menu-over-toast")
+        ui.menu = nil
+        let back = await wait(2) { self.labels(window).contains(message) }
+        XCTAssertTrue(back, "The toast returns when the menu closes")
+
+        let markFrame = try XCTUnwrap(rowNode(window, target.key)).accessibilityFrame()
+        click(window, at: NSPoint(x: markFrame.minX + 17, y: markFrame.midY))
+        let anchored = await wait(2) { ui.menu == .status && ui.menuAnchor == target.issue }
+        XCTAssertTrue(anchored, "Clicking the status mark opens Status for that row. Menu: \(String(describing: ui.menu))")
+        try snapshot(window, "24-status-from-mark")
+        await press(window, "4", code: 21)
+        let reviewed = await wait { label(target.key).contains("In review") }
+        XCTAssertTrue(reviewed, "4 in the anchored menu chooses In review: \(label(target.key))")
+
+        await press(window, "\u{1b}", code: 53)
+        await press(window, Self.down, code: 125)
+        try snapshot(window, "25-keyboard-ring")
+        await press(window, "\u{1b}", code: 53)
+        try snapshot(window, "26-ring-cleared")
+        await app.finish()
+    }
+
+    /// A sub-issue names its parent and offers Back; adjacent changes share one line.
+    func testSubIssueWayBackAndQuietHistory() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let parent = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
+        let parentDocument = workspace.open(parent.issue)
+        await parentDocument.load()
+        let child = try XCTUnwrap(parentDocument.plan.first)
+        for status in [IssueStatus.progress, .review, .progress] { await workspace.setStatus(status, for: [child.issue]) }
+        let document = workspace.open(child.issue)
+        await document.load()
+        XCTAssertEqual(document.parent?.issue, parent.issue)
+        XCTAssertEqual(workspace.backTarget?.id, parent.issue)
+        let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "27-sub-issue")
+        let names = labels(window)
+        XCTAssertTrue(names.contains("Back to COR-128"), "Back names the parent")
+        XCTAssertTrue(names.contains { $0.hasPrefix("Sub-issue of COR-128") }, "The parent link is above the title")
+        workspace.goBack()
+        await settle(0.4)
+        XCTAssertEqual(workspace.activeDocument, parent.issue)
+        try snapshot(window, "28-back-to-parent")
         await app.finish()
     }
 

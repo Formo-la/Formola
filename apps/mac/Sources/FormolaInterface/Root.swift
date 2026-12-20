@@ -22,7 +22,10 @@ enum WindowID {
 @MainActor @Observable
 final class ListUI {
     var sheet: ToolSheet?
-    var menu: ToolMenu?
+    /// Opening a different menu forgets the row it was anchored to.
+    var menu: ToolMenu? { didSet { if menu != oldValue { menuAnchor = nil } } }
+    /// The row whose status mark opened the Status menu, so it opens beside that mark.
+    var menuAnchor: String?
     var commands = false
     var capturing = false
     /// Keys for an open menu arrive through the list, which keeps focus.

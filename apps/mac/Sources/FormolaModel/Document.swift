@@ -36,8 +36,23 @@ public final class IssueDocument: Identifiable {
         }
     }
 
+    /// The Discussion as shown: comments, and each run of one person's changes as a
+    /// single line, so history doesn't crowd out the conversation.
+    public enum Line: Identifiable, Equatable {
+        case comment(Comment)
+        case changes(actor: String, events: [HistoryEvent])
+        public var id: String {
+            switch self {
+            case .comment(let comment): "c" + comment.comment
+            case .changes(_, let events): "e" + (events.first?.id ?? "")
+            }
+        }
+    }
+
     public nonisolated let id: String
     public private(set) var detail: IssueDetail?
+    /// The issue this one is planned under, for the way back to it.
+    public private(set) var parent: IssueRow?
     public private(set) var plan: [IssueRow] = []
     private var planSequence = "0"
     public private(set) var discussion: [Entry] = []
@@ -118,6 +133,12 @@ public final class IssueDocument: Identifiable {
 
     private func loadRelated() async {
         let scope: [String: Value] = ["issue": .string(id)]
+        if let parentID = detail?.parent {
+            let parent: IssueDetail? = try? await engine.call("issue.get", ["issue": .string(parentID)])
+            self.parent = parent?.row
+        } else {
+            parent = nil
+        }
         let plan: Paged<IssueRow>? = try? await workspace.pages("plan.list", scope)
         let comments: Paged<Comment>? = try? await workspace.pages("comment.list", scope)
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
@@ -146,6 +167,32 @@ public final class IssueDocument: Identifiable {
         }
         let earlier = live.filter { !placed.contains($0.comment) }.map(Entry.comment)
         return earlier + entries
+    }
+
+    public var timeline: [Line] { Self.group(discussion) }
+
+    /// Every recorded change, oldest first, for the history-only view.
+    public var history: [HistoryEvent] {
+        discussion.compactMap { if case .event(let event) = $0 { event } else { nil } }
+    }
+
+    /// Joins adjacent changes by the same person. Creating the issue stays its own line.
+    static func group(_ entries: [Entry]) -> [Line] {
+        var lines: [Line] = []
+        for entry in entries {
+            switch entry {
+            case .comment(let comment):
+                lines.append(.comment(comment))
+            case .event(let event):
+                if case let .changes(actor, events)? = lines.last, actor == event.actor,
+                   !Words.isCreation(event.changed), !events.contains(where: { Words.isCreation($0.changed) }) {
+                    lines[lines.count - 1] = .changes(actor: actor, events: events + [event])
+                } else {
+                    lines.append(.changes(actor: event.actor, events: [event]))
+                }
+            }
+        }
+        return lines
     }
 
     public var progressText: String? {
