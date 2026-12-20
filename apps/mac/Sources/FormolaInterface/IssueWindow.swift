@@ -76,10 +76,12 @@ struct IssueWindow: View {
         }
     }
 
+    /// Back, the issue's path and its two actions share the bar: the path takes the room
+    /// between them and gives up its outer steps first, so nothing overlaps.
     private func titleBar(_ document: IssueDocument, _ workspace: WorkspaceModel) -> some View {
-        ZStack {
+        HStack(spacing: 10) {
             // Back returns to the issue shown before this one, such as a sub-issue's parent.
-            HStack {
+            Group {
                 if let back = workspace.backTarget {
                     Button { workspace.goBack() } label: {
                         Image(systemName: "chevron.left").font(.system(size: 12, weight: .medium))
@@ -89,29 +91,22 @@ struct IssueWindow: View {
                     .foregroundStyle(Palette.ink2)
                     .help("Back to \(back.key)")
                     .accessibilityLabel("Back to \(back.key)")
+                } else {
+                    Color.clear.frame(width: 26, height: 26)
                 }
-                Spacer()
             }
             .padding(.leading, 78)
             // The path from the top-level issue down to this one; each step opens.
-            HStack(spacing: 6) {
-                FMark(size: 13, color: Palette.ink3)
-                if document.ancestors.count > 3 { Text("…").font(look.mono(12)).foregroundStyle(Palette.ink3) }
-                ForEach(document.ancestors.suffix(3), id: \.issue) { ancestor in
-                    Button { workspace.open(ancestor.issue) } label: {
-                        Text(ancestor.key).font(look.mono(12)).foregroundStyle(Palette.ink3)
-                    }
-                    .buttonStyle(.plain)
-                    .help("\(ancestor.key) \(ancestor.title)")
-                    Text("›").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
-                }
-                Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink)
+            ViewThatFits(in: .horizontal) {
+                path(document, workspace, steps: 3)
+                path(document, workspace, steps: 1)
+                path(document, workspace, steps: 0)
             }
+            .frame(maxWidth: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(document.ancestors.isEmpty ? document.key
                                 : "\(document.key), sub-issue of " + document.ancestors.reversed().map(\.key).joined(separator: ", "))
             HStack(spacing: 8) {
-                Spacer()
                 if let row = document.detail?.row {
                     Button { ui.sheet = .share(row) } label: {
                         Label("Share", systemImage: "square.and.arrow.up").font(look.ui(12, .medium))
@@ -127,10 +122,29 @@ struct IssueWindow: View {
                 .foregroundStyle(properties ? Palette.ink : Palette.ink2)
                 .help("Properties")
             }
+            .fixedSize()
             .padding(.trailing, 12)
         }
         .frame(height: 30)
         .overlay(alignment: .bottom) { Palette.line.frame(height: 1) }
+    }
+
+    /// ƒ, then up to `steps` of the issues above this one, then its key.
+    private func path(_ document: IssueDocument, _ workspace: WorkspaceModel, steps: Int) -> some View {
+        HStack(spacing: 6) {
+            FMark(size: 13, color: Palette.ink3)
+            if document.ancestors.count > steps { Text(steps == 0 ? "… ›" : "…").font(look.mono(12)).foregroundStyle(Palette.ink3) }
+            ForEach(document.ancestors.suffix(steps), id: \.issue) { ancestor in
+                Button { workspace.open(ancestor.issue) } label: {
+                    Text(ancestor.key).font(look.mono(12)).foregroundStyle(Palette.ink3)
+                }
+                .buttonStyle(.plain)
+                .help("\(ancestor.key) \(ancestor.title)")
+                Text("›").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
+            }
+            Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink)
+        }
+        .fixedSize()
     }
 }
 
