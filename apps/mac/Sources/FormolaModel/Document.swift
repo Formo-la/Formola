@@ -65,7 +65,9 @@ public final class IssueDocument: Identifiable {
     public var reply = ""
     public private(set) var sending = false
 
-    unowned let workspace: WorkspaceModel
+    /// Strong, so a load or save still running when the workspace closes finds it. The
+    /// workspace lets go of its documents when it stops, which ends the cycle.
+    let workspace: WorkspaceModel
     private var generation: String?
     private var base: String?
     private var editing: String?

@@ -346,9 +346,10 @@ final class InterfaceTests: XCTestCase {
         let parentDocument = workspace.open(parent.issue)
         await parentDocument.load()
         let child = try XCTUnwrap(parentDocument.plan.first)
-        for status in [IssueStatus.progress, .review, .progress] { await workspace.setStatus(status, for: [child.issue]) }
         let document = workspace.open(child.issue)
         await document.load()
+        for status in [IssueStatus.progress, .review, .progress] { await workspace.setStatus(status, for: [child.issue]) }
+        await document.refresh()
         XCTAssertEqual(document.parent?.issue, parent.issue)
         XCTAssertEqual(workspace.backTarget?.id, parent.issue)
         let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "27-sub-issue")

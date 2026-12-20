@@ -265,6 +265,14 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(workspace.activeDocument, parent.issue)
         XCTAssertNil(workspace.backTarget, "Back doesn't bounce between two issues")
 
+        // A Done sub-issue isn't in the list; changing it reads it first instead of skipping it.
+        XCTAssertFalse(workspace.rows.contains { $0.issue == child.issue })
+        await workspace.close(child.issue)
+        await workspace.setStatus(.review, for: [child.issue])
+        let changed = try await workspace.engine.call("issue.get", ["issue": .string(child.issue)], as: IssueDetail.self)
+        XCTAssertEqual(changed.state, .review)
+        workspace.open(parent.issue)
+
         // Closing the active tab returns to the issue shown before it.
         workspace.open(child.issue)
         await workspace.close(child.issue)

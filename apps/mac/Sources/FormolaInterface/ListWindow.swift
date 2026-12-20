@@ -202,45 +202,51 @@ struct ListWindow: View {
     // MARK: List
 
     private var list: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                // One ForEach, one identity per row: a row that changes group moves instead of
-                // leaving a stale copy behind in its old group.
-                LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
-                    ForEach(lines) { line in
-                        switch line {
-                        case .header(let group): groupHeader(group)
-                        case .row(let row): rowView(row)
+        GeometryReader { visible in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        // One ForEach, one identity per row: a row that changes group moves instead
+                        // of leaving a stale copy behind in its old group.
+                        LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
+                            ForEach(lines) { line in
+                                switch line {
+                                case .header(let group): groupHeader(group)
+                                case .row(let row): rowView(row)
+                                }
+                            }
+                            if workspace.hasMore {
+                                Quiet(text: "Opening issues").frame(height: 32)
+                                    .onAppear { Task { await workspace.loadMore() } }
+                            }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, 10)
+                        .animation(look.animation(180), value: lines.map(\.id))
+                        emptyState
                     }
-                    if workspace.hasMore {
-                        Quiet(text: "Opening issues").frame(height: 32)
-                            .onAppear { Task { await workspace.loadMore() } }
-                    }
+                    // Empty space behind the rows takes the clicks the rows don't, to clear the
+                    // selection. Each row keeps its own single click.
+                    .frame(minHeight: visible.size.height, alignment: .top)
+                    .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearSelection() } }
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 10)
-                .animation(look.animation(180), value: lines.map(\.id))
-                emptyState
+                .scrollContentBackground(.hidden)
+                .focusable()
+                .focused($listFocused)
+                .focusEffectDisabled()
+                .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
+                .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
+                .onKeyPress(.space) { if ui.menu == nil { keyboardFocus = true; toggleFocused() }; return .handled }
+                .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
+                .onKeyPress(.escape) { return escape() }
+                .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
+                .onKeyPress(characters: .decimalDigits, phases: .down) { press in
+                    guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
+                    menuKey(.digit(number))
+                    return .handled
+                }
+                .accessibilityLabel("Issues")
             }
-            .scrollContentBackground(.hidden)
-            .contentShape(Rectangle())
-            .onTapGesture { clearSelection() }
-            .focusable()
-            .focused($listFocused)
-            .focusEffectDisabled()
-            .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
-            .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
-            .onKeyPress(.space) { if ui.menu == nil { keyboardFocus = true; toggleFocused() }; return .handled }
-            .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
-            .onKeyPress(.escape) { return escape() }
-            .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
-            .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-                guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
-                menuKey(.digit(number))
-                return .handled
-            }
-            .accessibilityLabel("Issues")
         }
     }
 

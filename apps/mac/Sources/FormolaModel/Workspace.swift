@@ -166,10 +166,13 @@ public final class WorkspaceModel {
         listen()
     }
 
+    /// Closes the session. Open documents are released here; their tab list stays on disk.
     public func stop() {
         listening?.cancel()
         listening = nil
         engine.close()
+        documents = []
+        trail = []
     }
 
     private func listen() {
@@ -346,7 +349,13 @@ public final class WorkspaceModel {
         guard canWrite else { return show(Words.readOnly) }
         var known: [String: IssueRow] = [:]
         for row in documents.compactMap(\.detail?.row) + rows { known[row.issue] = row }
+        // An issue outside the loaded list, such as a Done sub-issue, is read first so its
+        // change carries the current revision instead of being skipped.
+        for id in ids where known[id] == nil {
+            if let detail: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) { known[id] = detail.row }
+        }
         let targets = ids.compactMap { known[$0] }
+        guard !targets.isEmpty else { return show(Words.gone) }
         var saved: [UndoIntent] = []
         var messages: [String] = []
         var problems: [String] = []

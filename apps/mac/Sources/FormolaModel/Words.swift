@@ -40,6 +40,7 @@ public enum Words {
     public static let rolledBack = "Could not save this issue. Your draft is open."
     public static let createdOutside = "Created outside this filter."
     public static let selectOne = "Select one issue"
+    public static let gone = "That issue isn't here anymore."
 
     /// A sentence for a failed request. The engine's code decides the meaning.
     public static func failure(_ error: Error) -> String {
@@ -52,7 +53,7 @@ public enum Words {
             case "busy": return "Formola is busy with another change. Try again in a moment."
             case "timeout", "cancelled":
                 return failure.outcome == "unknown" ? lostReply : "That took too long. Nothing changed. Try again."
-            case "absent": return "That issue isn't here anymore."
+            case "absent": return gone
             case "conflict": return "This issue needs review before it can change."
             case "limit": return "That's more than Formola can do at once."
             case "storage": return "Storage is full. Copy your draft before closing."
