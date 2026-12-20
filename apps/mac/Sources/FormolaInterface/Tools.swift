@@ -43,7 +43,6 @@ struct SelectionTools: View {
                 tool("Start work", key: "⌘B", single: true, action: { ui.sheet = .startWork($0) }) {
                     Image(systemName: "arrow.triangle.branch").font(.system(size: 13))
                 }
-                tool("Agent", key: "⌘R", single: true, action: { ui.sheet = .agent($0) }) { AgentIcon(size: 16) }
                 tool("Share", key: "⌘L", single: true, action: { ui.sheet = .share($0) }) {
                     Image(systemName: "square.and.arrow.up").font(.system(size: 13))
                 }
@@ -169,6 +168,8 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
             Choice(title: "Due", icon: .symbol("calendar"), hint: "D", submenu: true) { ui.menu = .due },
             Choice(title: "Cycle", icon: .symbol("arrow.triangle.2.circlepath"), enabled: false,
                    note: cycles ? "Moving between cycles isn't available in this build yet." : "Cycles are off. Turn them on in Settings."),
+            Choice(title: "Agent", icon: .agent, hint: "⌘R", enabled: false,
+                   note: "This build can't send an agent."),
             Choice(title: "Duplicate", icon: .symbol("plus.square.on.square"), enabled: false,
                    note: "Duplicating isn't available in this build yet."),
             Choice(title: "Delete…", icon: .symbol("trash"), hint: "⌘⌫", enabled: single != nil && workspace.canWrite,
@@ -203,7 +204,7 @@ extension ToolMenu {
 }
 
 struct Choice: Identifiable {
-    enum Icon { case status(IssueStatus), priority(Priority), person(Person), symbol(String) }
+    enum Icon { case status(IssueStatus), priority(Priority), person(Person), agent, symbol(String) }
     let id = UUID()
     var title: String
     var icon: Icon
@@ -279,6 +280,7 @@ struct ChoiceMenu: View {
         case .status(let status): StatusMark(status: status)
         case .priority(let priority): PriorityMark(priority: priority, showNone: true)
         case .person(let person): Avatar(person: person, size: 16)
+        case .agent: AgentIcon()
         case .symbol(let name): Image(systemName: name).font(.system(size: 12)).foregroundStyle(Palette.ink2)
         }
     }
@@ -327,7 +329,7 @@ struct RowMenu: View {
             }
         }
         Button("Start work…") { ui.sheet = .startWork(row) }.disabled(targets.count > 1)
-        Button("Agent…") { ui.sheet = .agent(row) }.disabled(targets.count > 1)
+        Button("Agent availability…") { ui.sheet = .agent(row) }.disabled(targets.count > 1)
         Button("Share…") { ui.sheet = .share(row) }.disabled(targets.count > 1)
         Divider()
         Menu("Assignee") {

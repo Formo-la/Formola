@@ -3,27 +3,27 @@ import CoreText
 import FormolaModel
 import SwiftUI
 
-/// The approved canvas tokens: pure black floor, flat panels, lit top edges.
+/// Native appearance pairs keep the compact canvas hierarchy.
 /// Quiet text stays at or above 4.5 to 1 on every fill it sits on.
 enum Palette {
-    static let floor = Color(hex: 0x000000)
-    static let panel = Color(hex: 0x0a0a0a)
-    static let raised = Color(hex: 0x141414)
-    static let line = Color(hex: 0x1a1a1a)
-    static let line2 = Color(hex: 0x242424)
-    static let line3 = Color(hex: 0x333333)
-    static let ink = Color(hex: 0xf2f2f2)
-    static let ink2 = Color(hex: 0xa3a3a3)
-    static let ink3 = Color(hex: 0x909090)
-    static let edge = Color.white.opacity(0.07)
-    static let progress = Color(hex: 0xf5a524)
-    static let review = Color(hex: 0x60a5fa)
-    static let done = Color(hex: 0x22c55e)
-    static let todo = Color(hex: 0xa3a3a3)
+    static let floor = Color(dark: 0x000000, light: 0xffffff)
+    static let panel = Color(dark: 0x0a0a0a, light: 0xf7f7f7)
+    static let raised = Color(dark: 0x141414, light: 0xececec)
+    static let line = Color(dark: 0x1a1a1a, light: 0xdedede)
+    static let line2 = Color(dark: 0x242424, light: 0xd0d0d0)
+    static let line3 = Color(dark: 0x333333, light: 0xb8b8b8)
+    static let ink = Color(dark: 0xf2f2f2, light: 0x171717)
+    static let ink2 = Color(dark: 0xa3a3a3, light: 0x434343)
+    static let ink3 = Color(dark: 0x909090, light: 0x595959)
+    static let edge = ink.opacity(0.07)
+    static let progress = Color(dark: 0xf5a524, light: 0x804800)
+    static let review = Color(dark: 0x60a5fa, light: 0x175394)
+    static let done = Color(dark: 0x22c55e, light: 0x146636)
+    static let todo = Color(dark: 0xa3a3a3, light: 0x434343)
     /// The canvas uses #5c5c5c; lifted so the dashed outline keeps 3 to 1 on raised rows.
-    static let backlog = Color(hex: 0x7a7a7a)
-    static let signal = Color(hex: 0xff4d2e)
-    static let agent = Color(hex: 0xa5b4fc)
+    static let backlog = Color(dark: 0x7a7a7a, light: 0x626262)
+    static let signal = Color(dark: 0xff4d2e, light: 0xb32615)
+    static let agent = Color(dark: 0xa5b4fc, light: 0x494998)
 
     static func status(_ status: IssueStatus?) -> Color {
         switch status {
@@ -37,9 +37,13 @@ enum Palette {
 }
 
 extension Color {
-    init(hex: UInt32) {
-        self.init(.sRGB, red: Double((hex >> 16) & 0xff) / 255, green: Double((hex >> 8) & 0xff) / 255,
-                  blue: Double(hex & 0xff) / 255, opacity: 1)
+    init(dark: UInt32, light: UInt32) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255,
+                           green: CGFloat((hex >> 8) & 0xff) / 255,
+                           blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        })
     }
 }
 
@@ -118,7 +122,7 @@ extension View {
             RoundedRectangle(cornerRadius: radius, style: .continuous).fill(fill)
                 .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Palette.edge, lineWidth: 1))
                 .overlay(alignment: .top) {
-                    LinearGradient(colors: [Color.white.opacity(0.10), .clear], startPoint: .leading, endPoint: .trailing)
+                    LinearGradient(colors: [Palette.ink.opacity(0.10), .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(height: 1).padding(.horizontal, radius).mask(
                             LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing))
                 }

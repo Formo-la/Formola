@@ -63,7 +63,7 @@ final class QuickCapture {
             panel.titlebarAppearsTransparent = true
             panel.hidesOnDeactivate = false
             panel.isReleasedWhenClosed = false
-            panel.backgroundColor = .black
+            panel.backgroundColor = NSColor(Palette.floor)
             panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
             panel.contentView = NSHostingView(rootView: Themed(app: app) {
                 QuickCaptureView(app: app, close: { QuickCapture.shared.dismiss() })

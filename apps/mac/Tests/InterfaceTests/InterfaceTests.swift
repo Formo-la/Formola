@@ -56,15 +56,15 @@ final class InterfaceTests: XCTestCase {
 
     /// Puts a view in a real window, lets it settle, then saves a picture of it.
     @discardableResult
-    private func show<V: View>(_ view: V, _ size: CGSize, _ name: String) async throws -> NSWindow {
-        let content = view.environment(\.look, Look()).preferredColorScheme(.dark)
+    private func show<V: View>(_ view: V, _ size: CGSize, _ name: String, scheme: ColorScheme = .dark) async throws -> NSWindow {
+        let content = view.environment(\.look, Look()).preferredColorScheme(scheme)
         let host = NSHostingView(rootView: content)
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 80, y: 80), size: size),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.backgroundColor = .black
-        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = NSColor(Palette.floor)
+        window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -79,7 +79,7 @@ final class InterfaceTests: XCTestCase {
         view.layoutSubtreeIfNeeded()
         let bounds = view.bounds
         let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: bounds))
-        // Draw system controls in the window's dark appearance, as on screen.
+        // Draw system controls in the window's effective appearance, as on screen.
         window.effectiveAppearance.performAsCurrentDrawingAppearance { view.cacheDisplay(in: bounds, to: rep) }
         let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
         try data.write(to: evidence.appendingPathComponent("\(name).png"))
@@ -239,6 +239,27 @@ final class InterfaceTests: XCTestCase {
     }
 
     /// Arrow, Space, P, then 1 sets Urgent through the real list keys and engine.
+    func testSystemAppearanceAndResizeKeepSelection() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "list-light", scheme: .light)
+        let row = try XCTUnwrap(workspace.rows.first)
+        workspace.selection = [row.issue]
+        let agent = try XCTUnwrap(toolChoices(.more, workspace: workspace, ui: ui).first { $0.title == "Agent" })
+        XCTAssertFalse(agent.enabled)
+        XCTAssertNotNil(agent.note)
+        let size = CGSize(width: 580, height: 540)
+        window.setContentSize(size)
+        await settle(0.4)
+        XCTAssertEqual(window.contentView?.bounds.size, size)
+        XCTAssertEqual(workspace.selection, [row.issue])
+        let floor = color(try picture(window), 3, 160, width: size.width)
+        XCTAssertGreaterThan(min(floor.r, min(floor.g, floor.b)), 220)
+        try snapshot(window, "list-light-resized")
+        await app.finish()
+    }
+
     func testKeyboardSetsPriority() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)
