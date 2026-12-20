@@ -2,6 +2,8 @@
 
 A person can finish an issue on a train while another device edits its title. Both changes should survive. Concurrent rewrites of the same description deserve a choice. The first collaboration target is a small trusted group editing discrete fields. Live cursors, shared rich text and an always-online third peer would add cost without helping these cases.
 
+Decisions 40 and 41 distinguish the current eight-device profile from a future paid offer and from [organizational continuity](growth.md#service-economics-and-continuity). Never grant a payer ownership. Treat managed pricing, devices and workspace memberships as separate quantities.
+
 ## Decision and scope
 
 [Evidence RP1 through RP13 and RX1 to RX2](research/replication.md) supports these design selections. No end-to-end system has been built or audited. The [relay](hosting.md) is a sequencer and store. The Rust domain remains the only interpreter of issue changes.

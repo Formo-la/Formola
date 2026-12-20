@@ -174,7 +174,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | O-01 | [BR-01](brand.md) | Distinguish app icon, thin mark, wordmark, avatars, favicon and badges. | W11 · Compare dark and light placements and inspect GitHub assets. |
 | O-02 | [CLM-01](claims.md) | Require evidence or fallback for every recorded site sentence. | W11 · Match live copy to inventory before release. Hold new claims by default. |
 | O-03 | [PERF-01](budgets.md) | Mac, Homebrew, browser and terminal each need distribution proof. | W11 · Verify signing, notarization, checksums, install, upgrade and removal on clean targets. |
-| O-04 | [HOST-03](hosting.md) | Keep sync free to users and show closed admission. | W9 · Race the last slot and preserve local work without upsell. |
+| O-04 | [HOST-03](hosting.md) | Keep local use free, show actual terms and closed admission under decision 39. | W9 · Race the last slot and preserve local work without upsell. |
 
 ## P · Privacy and roles
 

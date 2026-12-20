@@ -102,7 +102,7 @@ Recovery warning after review only. "Save the full recovery kit with this key se
 | Actual work under way | Sending 1 change and checking for new ones | Use only for observed activity. After an upload receipt while still applying incoming work use Checking changes. |
 | Observed position verified and applied locally, no pending change or uncertain receipt | Synced · just now | Show actual check time. "This device checked for changes. Other devices may be offline." Invalidate on new work. Expire “just now” once to the absolute check time without a ticker or an idle network poll. |
 | Person paused | Sync paused | Resume sync. Offer Sync once to authorize one run while staying paused. Preserve pending counts. |
-| Hosted admission closed / account full | Free sync is full. Keep working locally. / This account has reached its workspace limit. | Continue locally or choose another eligible endpoint. Identify the relevant limit of two hosted workspaces owned or eight linked per account. Never offer payment. |
+| Hosted admission closed / account full | Hosted sync is full. Keep working locally. / This account has reached its workspace limit. | Continue locally or choose another eligible endpoint. Identify the relevant limit of two hosted workspaces owned or eight linked per account. Never offer payment. |
 | Service at capacity during a run | Sync paused. The service has reached its limit. | Continue locally. Show retry time only when known. |
 | Workspace upload limit | Sync paused. This workspace has reached its sync limit. | Show owner options and Export. Keep pending changes. |
 | Incomplete owner transition | Waiting for owner | Explain which owner action is missing. Continue local work. |

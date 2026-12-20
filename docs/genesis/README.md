@@ -6,6 +6,8 @@ Genesis 3.0.0 · 18 December 2026, governance adoption updated 19 December. The 
 
 See the [foundation amendment and release boundary](foundation.md) for decisions 28 to 33, evidence and remaining gates.
 
+[Sustainable growth review](growth.md) · Decisions 39–45 set the branch direction. The native Mac and CLI workflows come first. The local product stays free. Optional managed service terms require a separate owner decision.
+
 ## Start with the work
 
 At rest show issues and a way to add one. Create a workspace, type a title and press Enter. Select an issue for Status, Priority, Start work, Agent and Share. Capture and editing work locally without technical setup. Follow [Core](fixtures.md) through the [client flows](design.md), [language](language.md) and [brand](brand.md).
@@ -14,7 +16,7 @@ At rest show issues and a way to add one. Create a workspace, type a title and p
 | --- | --- | --- |
 | F-01 B | Serve people who build software and want issue tracking. Keep it compact and accessible. Selection reveals tools in place. | H create a workspace, capture, select, set priority, Start work, observe a pull request open and merge, then enable sync. M replay the local prefix offline, with all Powers off. |
 | F-02 B | Offer direct Rust embedding, scriptable CLI, independent TUI, native frontend and separate engine, local web client and public client contract. Require [one Rust engine](architecture.md), familiar host behavior and vendor-independent, GUI-free [machine access](access.md). | M cross-client [contract](contract.md) vectors. H test actual target tasks before claiming support. |
-| F-03 B | Local work requires no account. Optional sync runs on events and protects issue content end to end. Hosted discovery uses GitHub sign-in. Pairing controls keys. Keep hosted use free, with explicit capacity limits and no paid feature tier. | M outage, offline restart and denial tests. H require [SY-08](replication.md), cost and [admission](hosting.md) review. Show capacity closure before sign-in and on a lost slot race. |
+| F-03 B | Local work requires no account. Optional sync runs on events and protects issue content end to end. Hosted discovery uses GitHub sign-in. Pairing controls keys. Keep local use free and provider independent. Offer optional managed capacity only under explicit, reviewed terms. Preserve a bounded no-charge pilot with enrollment closed until qualified. | M outage, offline restart and denial tests. H require [SY-08](replication.md), cost and [admission](hosting.md) review. Show capacity closure before sign-in and on a lost slot race. |
 | F-04 B | Open source the product including the terminal and a provider-independent self-hosted relay. Provide portable exports and documented extension points. | H check rights, reproducible source and self-host guide. M install and restore without a vendor account. |
 | F-05 D | Target MIT OR Apache-2.0 for first-party code subject to rights review. Fonts and other inputs retain their terms. | M inventory resolved assets and artifacts. H verify grants and notices before distribution. |
 | F-06 B | Use Effect in every first-party TypeScript package including tools. Prefer Rust for systems work. Use official `cf` for the intended Cloudflare workflow. | M graph and release job checks. H verify portability, CLI limits and authorized fallback. |
@@ -37,7 +39,7 @@ The approved site, two share images, downloads and Homebrew example are design t
 
 UI-08 and UI-09 bind each host from its first usable build. Use UI-10 with [UX-08 and UX-09](design.md). Formola owns the default roles and reference values. Platform mappings respect native conventions and accessible behavior. Keep supported personal overrides device-local. Where a pixel match would harm access, preserve product intent and record and test the narrow adaptation.
 
-UI-05 delegates palette, radius and type to [the design system](design.md). The lit edge and state shapes preserve hierarchy in compact windows. UI-06 allows one quiet, dismissible setup strip while GitHub is disconnected. It addresses discovery of a hidden capability. The UX owner must test distraction and keyboard dismissal at W5 and W7 and remove the strip if it obstructs work. Keep the five tools in order, including setup routes.
+UI-05 delegates palette, radius and type to [the design system](design.md). The lit edge and state shapes preserve hierarchy in compact windows. UI-06 allows one quiet, dismissible setup strip while GitHub is disconnected. It addresses discovery of a hidden capability. The UX owner must test distraction and keyboard dismissal at W5 and W7 and remove the strip if it obstructs work. Keep supported tools in relative order. Retain optional setup routes through More and commands.
 
 UI-07 normally uses Undo for reversible edits. Retain a confirmation for moving an issue tree to Trash because the action can hide others' work and starts a purge clock. W2 and the UX owner verify scope, restoration and time wording, then revisit if deletion becomes purely local without timed loss. Unpublish and Remove device explain irreversible limits. Authorization before disclosure always applies. [Bible dispositions](parity.md) record the checks.
 

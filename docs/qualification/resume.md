@@ -1,6 +1,12 @@
-# Tracker — native macOS interface
+# Tracker — sustainable growth review
 
-Current assignment, from 19 December 2026. The owner assigned the production native macOS interface. The [mandate, ownership and continuation](interface.md) are in one file. This tracker stays the single entry point. The systems assignment below is complete. Its gates remain in force.
+20 December 2026. Review branch `review/sustainable-growth` from main `472db8f57928d34753a8170c088be277db6b69e1`. Reconcile product commitments with adoption, optional managed revenue, collaboration, accessibility and growth. Implement reversible changes in dependency order. The owner retains final merge, publication, licensing, pricing, enrollment and other irreversible decisions. No live data, service activation or deployment. GitHub now reports a public repository. Keep the working branch local.
+
+The integration owner owns Genesis, local acquisition, Mac shell, admission, replication and evidence under F-01–06, ARC-01/06, UX-03/09, HOST, DATA-04, SY, OBS-01 and the pinned Bible's CORE, AG-05, SE-10, PRIV, UI, QA, TS and RS rules. Preserve decision 38 and v2. Start with `git status -sb`, `git log -8`, `python3 tools/check.py`. Reconcile outstanding writes before retry. Base check passed. The two latest Mac jobs at intake failed the row selection test. Inspect the [native record](interface.md) before touching the shell. Work in progress, beginning with [Genesis](../genesis/README.md).
+
+## Prior native macOS interface
+
+Earlier assignment, from 19 December 2026. The owner assigned the production native macOS interface. The [mandate, ownership and continuation](interface.md) are in one file. This tracker stays the single entry point. The systems assignment below is complete. Its gates remain in force.
 
 # Previous tracker — final simplification and governance
 

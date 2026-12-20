@@ -81,7 +81,7 @@ Bind each opt-in to the actual actor, repository, audience, fields, triggers and
 
 Persist local intent and remote receipt IDs. Use a random stable marker for a comment and external ID for a check, plus expected app, repository, PR or SHA. These are reconciliation aids, never server-enforced uniqueness. Before any repeat, inspect by verified ID or page through matching results. A lost response, missing or duplicated marker, edited target or unknown prior writer blocks automatic recreation. Show confirmed, skipped and uncertain effects independently. Disconnect stops dispatch, removes local credentials and grants, and offers GitHub-side revocation. Local history, shared records, branches and prior posts remain. Reconnect requires review. A deleted issue stops automation. [Trash retention](storage.md) applies to its workspace records. A distinct explicit remote removal needs its own authority.
 
-Defer commit association and one-way issue import. Neither is required for Start work. Revisit only with a separate mapping, ownership and disclosure review.
+Defer commit association and live repository issue import. Neither is required for Start work. Revisit only with a separate mapping, ownership and disclosure review.
 
 ## Run a person's command
 
@@ -139,6 +139,8 @@ Share offers `formola assistant --stdio` on a trusted installed client. The comm
 Authorize a single live channel through a trusted local sheet or separate terminal, never the requesting stream. Identify the actual caller where verifiable. A self-declared client name proves nothing. Require explicit review of the local tool and possible onward disclosure. Choose and preview one issue or selection in the trusted UI. Apply EXT-02 disclosure and supervision with a maximum 15-minute channel, one issue and read-only scope plus proposals. Cancel by request ID, reconcile any independently authorized edit and discard late unapproved proposals. Use a fresh ID and approval for each effect. Without approval expose no workspace data. Map reads to that projection and edits to proposed diffs against its original revision. Each edit requires a separate human approval and current revision. Stop, disconnect or loss of supervision revokes access. Test replay from a second pipe, stale proposals, unrecognized tools and unsupported versions.
 
 The [Public API](contract.md) starts with the local library, CLI and stdio contract. Its optional [delegated profile](access.md) has separate grants for headless local or direct online use. Never interchange a plugin, assistant, person's command or machine grant. Disabling the Power closes affected sessions and prevents new grants. No hosted content API or device API keys. The person's own [clipboard copies](storage.md) need no delegated grant.
+
+Decision 43 separates an offline selected-issue evaluation from an authenticated repository connection or complete migration. [Decision 45](growth.md#learn-without-surveillance) permits externally recruited, voluntary task studies under OBS-01.
 
 ## OBS-01 · Collect no product analytics
 
