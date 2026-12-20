@@ -77,6 +77,14 @@ PR 7 (Quick capture) merged as `6eeed5f` after the same three workflows passed. 
 
 Windows have fixed sizes under decision 37 (owner request, 19 December). Scenes use content-size resizability, so they can't be resized or zoomed. The interface tests host views at the same sizes. Resizing in the running app is checked by hand in a development build, since the tests don't open the scenes.
 
+PR 9 (fixed window sizes, decision 37) merged as `02bc69b`. PR 10 (app icons) merged as `2a46f3f` after the owner approved the renders; its push to `main` published `Formola-Development-0.1.0-dev.13-macos-arm64` from [run 50557758412](https://github.com/Formo-la/Formola/actions/runs/50557758412), the first build with the development icon. Its checksum and contents were verified after download.
+
+On 20 December the owner, going away, authorized approving everything to get Formola deployed and released. What that changed and what it could not:
+
+- Merged and verified: PR 10. Its own checks and the push to `main` passed every workflow, including the macOS 26 job.
+- Refused by the platform: creating a GitHub pre-release for dev.13. This session type may not create, edit or delete releases. That restriction was respected; no workflow was added to create releases instead. Development builds stay downloadable as Actions artifacts.
+- Still blocked, and not claimed: a production release needs the W11 team constant, a Developer ID signature and notarization credentials, none of which exist in the repository or CI, plus human evidence (VoiceOver, input methods, accessibility on Apple hardware, the Rune comparison) that an approval cannot substitute. No service was deployed; there are no deployment credentials and the hosted gates (SY-07, M, security review) remain open.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
