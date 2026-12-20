@@ -140,7 +140,7 @@ Authorize a single live channel through a trusted local sheet or separate termin
 
 The [Public API](contract.md) starts with the local library, CLI and stdio contract. Its optional [delegated profile](access.md) has separate grants for headless local or direct online use. Never interchange a plugin, assistant, person's command or machine grant. Disabling the Power closes affected sessions and prevents new grants. No hosted content API or device API keys. The person's own [clipboard copies](storage.md) need no delegated grant.
 
-Decision 43 separates an offline selected-issue evaluation from an authenticated repository connection or complete migration. [Decision 45](growth.md#learn-without-surveillance) permits externally recruited, voluntary task studies under OBS-01.
+Decision 43 separates [an offline selected-issue evaluation](../../apps/cli/README.md#evaluate-a-selected-backlog) from an authenticated repository connection or complete migration. [Decision 45](growth.md#learn-without-surveillance) permits externally recruited, voluntary task studies under OBS-01.
 
 ## OBS-01 · Collect no product analytics
 

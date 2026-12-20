@@ -4,6 +4,8 @@ Issues that stay small until you select one.
 
 [Genesis 3.0.0](docs/genesis/README.md) specifies a local-first issue tracker for people who build software. For the non-visual implementation, start with the [current systems handoff](docs/qualification/handoff.md). Build with `cargo build --locked --release -p formola-cli` and [create an offline issue](apps/cli/README.md). The [qualification record](docs/qualification/README.md) covers tested local paths and the hold on production interface implementation. Distribution and hosted access remain closed.
 
+This review branch revises [product direction and commercial boundaries](docs/genesis/growth.md). Try [selected GitHub or Linear issues](apps/cli/README.md#evaluate-a-selected-backlog) locally. The [Team16 trial](contracts/sync/README.md#team16) is for isolated verification with new groups.
+
 For continuing work, use the [project tracker](docs/qualification/resume.md). To try the Mac app without compiling, download an [unsigned development build](apps/mac/README.md#download-a-development-build). It is not a release.
 
 ## Read the decisions
