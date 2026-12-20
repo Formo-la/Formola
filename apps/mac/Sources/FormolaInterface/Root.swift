@@ -241,10 +241,24 @@ struct FirstRunView: View {
             }
             .buttonStyle(.plain)
             .disabled(app.busy)
-            Menu("Import a copy…") {
+            // Same quiet two-line option as the sample; the native menu picks the file kind.
+            Menu {
                 Button("Formola export…") { chooseCopy(archive: false) }
                 Button("Formola archive…") { chooseCopy(archive: true) }
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Open a copy").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                    Text("An export or archive becomes a new workspace here. The file stays unchanged.")
+                        .font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .accessibilityLabel("Open a copy")
+            .accessibilityHint("Choose a Formola export or archive. It opens as a new workspace and the file stays unchanged.")
             .disabled(app.busy)
             if app.busy { ProgressView("Opening workspace").controlSize(.small) }
             Text("Joining another device needs sync, which isn't available in this build yet.")

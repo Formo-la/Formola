@@ -8,7 +8,7 @@ The `Formola` app target is a SwiftUI and AppKit shell over this package. [The i
 
 ### Review branch
 
-Choose **Import a copy** on first run or through Workspace → New Workspace. Choose **Formola export** for the portable plain-text copy from Settings, or **Formola archive** for the [selected issues trial](../cli/README.md#evaluate-a-selected-backlog) and larger native archives. The file panel opens a separate local identity. A raw provider file needs evaluation with the CLI first. Keep the originals private. Check the workspace list after an uncertain result before repeating the import.
+Choose **Open a copy** on first run or through Workspace → New Workspace. Choose **Formola export** for the portable plain-text copy from Settings, or **Formola archive** for the [selected issues trial](../cli/README.md#evaluate-a-selected-backlog) and larger native archives. The file panel opens a separate local identity. A raw provider file needs evaluation with the CLI first. Keep the originals private. Check the workspace list after an uncertain result before repeating the import.
 
 Decision 42 retains the compact starting sizes and lets the system resize the list, issue, separate issue and Trash windows. Settings → General → Colors follows macOS or keeps dark mode. Agent availability remains in More and Commands. It has no execution path in this build. These changes require the [Mac review checks](../../docs/qualification/interface.md#review-branch-changes) before release.
 
