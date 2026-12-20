@@ -19,6 +19,9 @@ public final class WorkspaceModel {
 
     public enum Phase: Equatable { case opening, ready, failed(String) }
 
+    /// What Start work changes on one issue.
+    public enum StartWork: Equatable { case moveAndAssign, move, assign, nothing }
+
     public struct Group: Identifiable {
         public let status: IssueStatus?
         public let count: Int
@@ -335,13 +338,29 @@ public final class WorkspaceModel {
         }
     }
 
-    /// The local part of Start work: In progress and assigned to this person.
-    /// Creating a branch needs the GitHub adapter, which this build doesn't have.
+    /// What Start work would change on this issue now: only what isn't already so.
+    public func startWorkChange(_ row: IssueRow) -> StartWork {
+        let move = row.state != .progress
+        let assign = me.map { row.assignee != $0.person } ?? false
+        switch (move, assign) {
+        case (true, true): return .moveAndAssign
+        case (true, false): return .move
+        case (false, true): return .assign
+        case (false, false): return .nothing
+        }
+    }
+
+    /// The local part of Start work: In progress and assigned to this person, sending only
+    /// the fields that change. Creating a branch needs the GitHub adapter, which this
+    /// build doesn't have.
     public func startWork(_ row: IssueRow) async {
         guard let me else { return show("Formola doesn't know who you are in this workspace.") }
-        await update([row.issue], ["status": .string(IssueStatus.progress.rawValue), "assignee": .string(me.person)]) {
-            "Started \($0.key). It's in progress and assigned to you."
-        }
+        let change = startWorkChange(row)
+        var patch: [String: Value] = [:]
+        if change == .moveAndAssign || change == .move { patch["status"] = .string(IssueStatus.progress.rawValue) }
+        if change == .moveAndAssign || change == .assign { patch["assignee"] = .string(me.person) }
+        guard !patch.isEmpty else { return show("\(row.key) is already in progress and assigned to you.") }
+        await update([row.issue], patch) { "Started \($0.key). It's in progress and assigned to you." }
     }
 
     /// Sends one update per issue. Each needs its own revision check.

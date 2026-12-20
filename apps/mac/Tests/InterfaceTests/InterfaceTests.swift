@@ -363,6 +363,45 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// The toolbar shows the issue's priority and your assignment; a long plan shows five
+    /// items and Show all; a nested plan shows its progress; a +1 is a thumbs up.
+    func testToolsLongPlanAndReactions() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let parent = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
+        let ui = ListUI()
+        let list = try await show(RootView(app: app, ui: ui), CGSize(width: 380, height: 680), "29-list-tools")
+        workspace.selection = [parent.issue]
+        await settle(0.4)
+        try snapshot(list, "30-tools-show-values")
+        ui.menu = .more
+        await settle(0.4)
+        try snapshot(list, "31-more-with-agent")
+        ui.menu = nil
+
+        let document = workspace.open(parent.issue)
+        await document.load()
+        for index in 1...12 {
+            let added = await document.addSubIssue(title: "Step \(index)")
+            XCTAssertTrue(added)
+        }
+        let first = try XCTUnwrap(document.plan.first)
+        let child = workspace.open(first.issue)
+        await child.load()
+        let nested = await child.addSubIssue(title: "Nested step")
+        XCTAssertTrue(nested)
+        workspace.activeDocument = parent.issue
+        await document.refresh()
+        XCTAssertEqual(document.plan.count, 15)
+        XCTAssertEqual(document.childPlans[first.issue]?.total, 1)
+        if let comment = document.discussion.compactMap({ if case .comment(let c) = $0 { c } else { nil } }).first(where: { _ in true }) {
+            await document.react(comment)
+        }
+        let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "32-long-plan")
+        _ = window
+        await app.finish()
+    }
+
     func testIssueWindowAndDraft() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)

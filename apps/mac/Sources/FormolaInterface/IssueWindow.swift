@@ -117,6 +117,10 @@ struct DocumentView: View {
     @State private var addingSubIssue = false
     /// Shows every recorded change on its own, without comments: the history-only view.
     @State private var historyOnly = false
+    /// A long plan shows its first items and a count until the person asks for all of it,
+    /// so the Discussion and the reply stay near at any size.
+    @State private var planExpanded = false
+    private static let planPreview = 5
 
     var body: some View {
         ScrollView {
@@ -215,6 +219,9 @@ struct DocumentView: View {
         openWindow(id: WindowID.issue)
     }
 
+    /// Collapsing pays off only when it hides more than a couple of rows.
+    private var planCollapses: Bool { document.plan.count > Self.planPreview + 2 }
+
     @ViewBuilder private var plan: some View {
         if !document.plan.isEmpty || workspace.canWrite {
             VStack(alignment: .leading, spacing: 2) {
@@ -224,8 +231,22 @@ struct DocumentView: View {
                     if let progress = document.progressText { Text(progress).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
                 }
                 .padding(.bottom, 4)
-                ForEach(Array(document.plan.enumerated()), id: \.element.id) { index, item in
+                if let progress = document.detail?.plan, progress.total > 0 {
+                    PlanBar(done: progress.done, total: progress.total).padding(.bottom, 6)
+                }
+                let items = Array(document.plan.enumerated())
+                ForEach(planCollapses && !planExpanded ? Array(items.prefix(Self.planPreview)) : items, id: \.element.id) { index, item in
                     planRow(item, index: index)
+                }
+                if planCollapses {
+                    Button { withAnimation(look.animation(180)) { planExpanded.toggle() } } label: {
+                        Label(planExpanded ? "Show fewer" : "Show all \(document.plan.count)",
+                              systemImage: planExpanded ? "chevron.up" : "chevron.down")
+                            .font(look.ui(12.5)).foregroundStyle(Palette.ink2)
+                    }
+                    .buttonStyle(.plain)
+                    .frame(height: 28)
+                    .accessibilityHint(planExpanded ? "Shows the first \(Self.planPreview) sub-issues" : "Shows every sub-issue")
                 }
                 if addingSubIssue {
                     HStack(spacing: 9) {
@@ -257,6 +278,17 @@ struct DocumentView: View {
                     .strikethrough(item.state == .done, color: Palette.ink3)
                     .lineLimit(1)
                 Spacer()
+                // A sub-issue with its own plan says so, with its progress.
+                if let child = document.childPlans[item.issue] {
+                    HStack(spacing: 4) {
+                        Image(systemName: "list.bullet.indent").font(.system(size: 10, weight: .medium))
+                        Text("\(child.done)/\(child.total)").font(look.mono(11))
+                    }
+                    .foregroundStyle(Palette.ink2)
+                    .padding(.horizontal, 6).frame(height: 20)
+                    .background(Capsule().fill(Palette.raised))
+                    .help(Words.childPlan(child))
+                }
                 Text(item.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
             }
             .frame(height: 30)
@@ -273,7 +305,8 @@ struct DocumentView: View {
             Divider()
             Button("Remove from Plan") { Task { await document.removeFromPlan(item) } }.disabled(!workspace.canWrite)
         }
-        .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))")
+        .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))"
+                            + (document.childPlans[item.issue].map { ", " + Words.childPlan($0) } ?? ""))
         .accessibilityAction(named: "Move up") { Task { await document.move(item, by: -1) } }
         .accessibilityAction(named: "Move down") { Task { await document.move(item, by: 1) } }
         .accessibilityAction(named: "Remove from plan") { Task { await document.removeFromPlan(item) } }
@@ -319,6 +352,7 @@ struct DocumentView: View {
                     switch line {
                     case .comment(let comment):
                         CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
+                                    reactors: comment.plusOne.compactMap { workspace.person($0).map { $0.me ? "you" : $0.name } },
                                     react: workspace.canWrite ? { Task { await document.react(comment) } } : nil,
                                     editable: workspace.canWrite && document.mine(comment),
                                     save: { body in await document.edit(comment, body: body) },
@@ -435,6 +469,8 @@ struct CommentCard: View {
     let comment: Comment
     let author: Person?
     var mine: String?
+    /// Names of the people who gave a thumbs up, "you" for this person.
+    var reactors: [String] = []
     var react: (() -> Void)?
     var editable = false
     var save: (String) async -> Bool = { _ in false }
@@ -463,21 +499,7 @@ struct CommentCard: View {
                 Text(comment.body ?? "").font(look.ui(13.5)).foregroundStyle(Palette.ink2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if react != nil || !comment.plusOne.isEmpty {
-                let added = mine.map(comment.plusOne.contains) ?? false
-                Button { react?() } label: {
-                    Text(comment.plusOne.isEmpty ? "+1" : "+1 \(comment.plusOne.count)")
-                        .font(look.ui(11.5, .medium))
-                        .foregroundStyle(added ? Palette.ink : Palette.ink3)
-                        .padding(.horizontal, 8).frame(height: 22)
-                        .background(Capsule().fill(added ? Palette.raised : .clear))
-                        .overlay(Capsule().strokeBorder(Palette.line3, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .disabled(react == nil)
-                .accessibilityLabel(added ? "Remove your +1" : "+1")
-                .accessibilityValue("\(comment.plusOne.count)")
-            }
+            if react != nil || !comment.plusOne.isEmpty { reaction }
         }
         .padding(12)
         .slab(Palette.panel, radius: 12)
@@ -493,6 +515,46 @@ struct CommentCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Edit comment") { if editable { editing = comment.body ?? "" } }
+    }
+
+    /// A thumbs up with its count beside it. Yours is filled; hovering names who reacted.
+    private var reaction: some View {
+        let added = mine.map(comment.plusOne.contains) ?? false
+        let count = comment.plusOne.count
+        return Button { react?() } label: {
+            HStack(spacing: 5) {
+                Image(systemName: added ? "hand.thumbsup.fill" : "hand.thumbsup").font(.system(size: 11, weight: .medium))
+                if count > 0 { Text("\(count)").font(look.ui(11.5, .semibold)).monospacedDigit() }
+            }
+            .foregroundStyle(added ? Palette.ink : Palette.ink3)
+            .padding(.horizontal, 8).frame(height: 22)
+            .background(Capsule().fill(added ? Palette.line2 : .clear))
+            .overlay(Capsule().strokeBorder(added ? Palette.ink3 : Palette.line3, lineWidth: 1))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(react == nil)
+        .help(reactors.isEmpty ? "Thumbs up" : "Thumbs up from " + ListFormatter.localizedString(byJoining: reactors))
+        .accessibilityLabel("Thumbs up")
+        .accessibilityValue(count == 0 ? "None" : added ? "\(count), including you" : "\(count)")
+        .accessibilityHint(react == nil ? "" : added ? "Removes your thumbs up" : "Adds your thumbs up")
+    }
+}
+
+/// Plan progress as a thin bar, so a long plan reads at a glance.
+struct PlanBar: View {
+    let done: Int
+    let total: Int
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Palette.line2)
+                Capsule().fill(Palette.done).frame(width: geometry.size.width * CGFloat(done) / CGFloat(max(total, 1)))
+            }
+        }
+        .frame(height: 3)
+        .accessibilityHidden(true)
     }
 }
 

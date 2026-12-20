@@ -54,6 +54,9 @@ public final class IssueDocument: Identifiable {
     /// The issue this one is planned under, for the way back to it.
     public private(set) var parent: IssueRow?
     public private(set) var plan: [IssueRow] = []
+    /// Each plan item's own plan, for items that have one. Plan rows carry no child
+    /// counts, so each item's plan is read separately (recorded for the systems owner).
+    public private(set) var childPlans: [String: Progress] = [:]
     private var planSequence = "0"
     public private(set) var discussion: [Entry] = []
     /// More comments or history exist than were loaded.
@@ -91,8 +94,13 @@ public final class IssueDocument: Identifiable {
     // MARK: Loading
 
     /// Reads the record and any surviving draft. A draft from before a crash wins
-    /// over the stored text until the person commits or escapes it.
+    /// over the stored text until the person commits or escapes it. Loads run in turn
+    /// with draft writes, and never replace a field the person has started typing in.
     public func load() async {
+        await serial { await self.read() }
+    }
+
+    private func read() async {
         do {
             let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             let issue = id
@@ -110,10 +118,10 @@ public final class IssueDocument: Identifiable {
                 pendingOp = draft.pending?["op"]?.string
                 saveState = draft.pending != nil ? .uncertain : (dirty.isEmpty ? .saved : .unsaved)
             } else {
-                title = detail.title
-                body = detail.body
-                base = detail.revision
-                saveState = .saved
+                if !dirty.contains(.title) { title = detail.title }
+                if !dirty.contains(.body) { body = detail.body }
+                if dirty.isEmpty { base = detail.revision }
+                saveState = dirty.isEmpty ? .saved : .unsaved
             }
             failure = nil
             await loadRelated()
@@ -146,14 +154,25 @@ public final class IssueDocument: Identifiable {
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
         self.plan = plan?.items ?? []
         planSequence = plan?.viewSequence ?? planSequence
+        var childPlans: [String: Progress] = [:]
+        for item in self.plan.prefix(200) {
+            if let child: Progress = try? await engine.call("plan.list", ["issue": .string(item.issue), "limit": .integer(1)]),
+               child.total > 0 { childPlans[item.issue] = child }
+        }
+        self.childPlans = childPlans
         discussionPartial = comments?.partial == true || history?.partial == true
         discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
     }
 
     /// Orders comments by their first recorded event. Comments older than the loaded
-    /// history come first, in the engine's order.
+    /// history come first, in the engine's order. The issue revision that every comment
+    /// write also records, such as a +1, isn't shown as a change of its own: the comment
+    /// already shows it.
     static func interleave(comments: [Comment], history: [HistoryEvent]) -> [Entry] {
-        let events = history.sorted { (Int($0.sequence) ?? 0, Int($0.ordinal) ?? 0) < (Int($1.sequence) ?? 0, Int($1.ordinal) ?? 0) }
+        let commentOps = Set(history.filter { $0.kind == "comment" }.map(\.op))
+        let events = history
+            .filter { !($0.kind != "comment" && $0.changed == ["life"] && commentOps.contains($0.op)) }
+            .sorted { (Int($0.sequence) ?? 0, Int($0.ordinal) ?? 0) < (Int($1.sequence) ?? 0, Int($1.ordinal) ?? 0) }
         let live = comments.filter { $0.life == "live" }
         var placed: Set<String> = []
         var entries: [Entry] = []
@@ -341,9 +360,17 @@ public final class IssueDocument: Identifiable {
     /// Escape restores the uncommitted field to its last confirmed value.
     public func escape(_ field: DraftField) async {
         await serial {
-            guard self.dirty.contains(field), let generation = self.generation else { return }
+            guard self.dirty.contains(field) else { return }
             self.inputTask?.cancel()
             self.pauseTask?.cancel()
+            // Escape before the first checkpoint reached the engine: nothing is stored there,
+            // so restoring the confirmed text here is the whole of it.
+            guard let generation = self.generation else {
+                self.dirty.remove(field)
+                if field == .title { self.title = self.detail?.title ?? self.title } else { self.body = self.detail?.body ?? self.body }
+                self.saveState = self.dirty.isEmpty ? .saved : .unsaved
+                return
+            }
             let issue = self.id
             do {
                 self.adopt(try await self.engine.run { try $0.draft(issue: issue, .escape(generation: generation, field: field)) })

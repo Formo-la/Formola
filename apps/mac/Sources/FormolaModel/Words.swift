@@ -106,6 +106,23 @@ public enum Words {
         return words.count == 1 ? words[0] : words.dropLast().joined(separator: ", ") + " and " + words.last!
     }
 
+    /// What the Start work sheet promises, matching what will actually change.
+    public static func startWork(_ key: String, _ change: WorkspaceModel.StartWork) -> String {
+        switch change {
+        case .moveAndAssign: "Moves \(key) to In progress and assigns it to you."
+        case .move: "Moves \(key) to In progress. It's already assigned to you."
+        case .assign: "Assigns \(key) to you. It's already in progress."
+        case .nothing: "\(key) is already in progress and assigned to you."
+        }
+    }
+
+    /// "1 sub-issue, none done" for a plan row with its own plan.
+    public static func childPlan(_ progress: Progress) -> String {
+        let issues = progress.total == 1 ? "1 sub-issue" : "\(progress.total) sub-issues"
+        let done = progress.done == 0 ? "none done" : progress.done == progress.total ? "all done" : "\(progress.done) done"
+        return "\(issues), \(done)"
+    }
+
     /// "Dec 18" in the person's calendar for an ISO civil date.
     public static func shortDate(_ iso: String) -> String {
         guard let date = civil(iso) else { return iso }
