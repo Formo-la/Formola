@@ -62,7 +62,7 @@ Sign out stops new runs and removes local session and relay access per SY-01. Re
 
 ### Admit a workspace
 
-The directory atomically reserves a fresh random 256-bit handle, per-account allowance and global slot against a request ID. Count pending, active and draining workspaces. Limit each account to two owned workspaces and eight linked workspaces total. Enforce eight devices per workspace. Keep 20 as the modeled envelope. The implementation admits up to 19 and may stop earlier. Preserve at least one slot of headroom. Display capacity before setup and again if the final check fails. Preserve local work and offer retry or the person's own server. No payment path.
+The directory atomically reserves a fresh random 256-bit handle, per-account allowance and global slot against a request ID. Count pending, active and draining workspaces. Limit each account to two owned workspaces and eight linked workspaces total. Enforce eight devices per workspace. Keep 20 as the modeled envelope. The implementation admits up to 19 and may stop earlier. Preserve at least one slot of headroom. `PILOT_SLOTS` can lower the reservation cap to an integer from 0 to 19. Keep `ADMISSION` closed by default. The cap applies to new reservations only. Display capacity before setup and again if the final check fails. Preserve local work and offer retry or the person's own server. No payment path.
 
 Reserve the inactive handle after endpoint selection, before preparing a signed initial checkpoint and saving the recovery kit. Allow 30 minutes for local setup. On expiry reconcile before releasing the handle. Any changed reservation requires a new descriptor and confirmed kit. A prepared kit alone cannot establish remote activation.
 

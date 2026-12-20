@@ -25,6 +25,7 @@ import {
 	token,
 } from "../../boundary";
 import { acl } from "../../host-schema";
+import { pilotSlots } from "./admission";
 import { type Settings, signIn } from "./auth";
 
 interface Env extends Settings {
@@ -32,6 +33,7 @@ interface Env extends Settings {
 	ACL: Fetcher;
 	COPIES: Fetcher;
 	ADMISSION: string;
+	PILOT_SLOTS?: string;
 }
 const statement = `
 CREATE TABLE IF NOT EXISTS users(github TEXT PRIMARY KEY,account TEXT UNIQUE,closed INTEGER);
@@ -170,9 +172,9 @@ const readAcl = (env: Env, handle: string) =>
 function canLink(sql: SqlStorage, account: string) {
 	if (Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) >= 8) throw limit();
 }
-function hasSpace(sql: SqlStorage, account?: string) {
+function hasSpace(env: Env, sql: SqlStorage, account?: string) {
 	return (
-		Number(one(sql, "SELECT COUNT(*) n FROM spaces")?.n) < 19 &&
+		Number(one(sql, "SELECT COUNT(*) n FROM spaces")?.n) < pilotSlots(env.ADMISSION, env.PILOT_SLOTS) &&
 		(!account ||
 			(Number(one(sql, "SELECT COUNT(*) n FROM spaces WHERE owner=?", account)?.n) < 2 &&
 				Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) < 8))
@@ -276,9 +278,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		const payload = yield* body(req, op === "send" ? 33792 : 32768);
 		if (op === "capacity" && !req.headers.has("x-formola-session")) {
 			yield* decode(empty, payload);
-			return yield* attempt(() =>
-				json({ available: env.ADMISSION === "open" && hasSpace(storage.sql) }),
-			);
+			return yield* attempt(() => json({ available: hasSpace(env, storage.sql) }));
 		}
 		const session = yield* digest(req.headers.get("x-formola-session") ?? "");
 		const t = yield* seconds;
@@ -349,7 +349,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 					if (input.slot !== old.slot || input.digest !== old.digest) throw stale();
 					return json({ handle: old.handle, alias: old.alias, expires: old.expires });
 				}
-				if (env.ADMISSION !== "open" || !hasSpace(sql, account)) throw limit();
+				if (!hasSpace(env, sql, account)) throw limit();
 				canLink(sql, account);
 				sql.exec(
 					"INSERT INTO spaces(handle,owner,op,slot,digest,expires) VALUES(?,?,?,?,?,?)",
@@ -575,9 +575,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				return json({ signedOut: true });
 			});
 		if (op === "capacity")
-			return yield* attempt(() =>
-				json({ available: env.ADMISSION === "open" && hasSpace(storage.sql, account) }),
-			);
+			return yield* attempt(() => json({ available: hasSpace(env, storage.sql, account) }));
 		return yield* invalid();
 	});
 }
