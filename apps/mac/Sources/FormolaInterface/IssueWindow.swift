@@ -672,7 +672,7 @@ struct TabBar: View {
 struct PlanLine: View {
     let item: IssueRow
     let depth: Int
-    let child: Progress?
+    let child: FormolaModel.Progress?
     let open: Bool
     let toggle: () -> Void
     let show: () -> Void
