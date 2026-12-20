@@ -173,19 +173,22 @@ struct AgentIcon: View {
     }
 }
 
-/// Initials in a small circle. The full name is the accessible label.
+/// Initials in a small circle. Yours is a bright disc with dark initials, so issues
+/// assigned to you stand out at a glance. The full name is the accessible label.
 struct Avatar: View {
     let person: Person?
     var size: CGFloat = 20
 
     var body: some View {
+        let mine = person?.me == true
         Text(person?.initials ?? "")
             .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(Palette.ink2)
+            .foregroundStyle(mine ? Palette.floor : Palette.ink2)
             .frame(width: size, height: size)
-            .background(Circle().fill(Palette.raised))
-            .overlay(Circle().strokeBorder(Palette.line3, lineWidth: 1))
-            .accessibilityLabel(person.map { "Assigned to \($0.name)" } ?? "Unassigned")
+            .background(Circle().fill(mine ? Palette.ink : Palette.raised))
+            .overlay(Circle().strokeBorder(mine ? Color.clear : Palette.line3, lineWidth: 1))
+            .help(person.map { $0.me ? "Assigned to you" : "Assigned to \($0.name)" } ?? "")
+            .accessibilityLabel(person.map { $0.me ? "Assigned to you" : "Assigned to \($0.name)" } ?? "Unassigned")
             .opacity(person == nil ? 0 : 1)
     }
 }

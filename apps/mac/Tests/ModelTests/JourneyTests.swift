@@ -280,6 +280,49 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Start work sends and promises only what changes. A +1 adds no change line. A plan
+    /// item with its own plan says so.
+    func testStartWorkReactionsAndNestedPlans() async throws {
+        let (app, workspace) = try await sample()
+        let me = try XCTUnwrap(workspace.me)
+        let created = await workspace.create(title: "Fresh work")
+        guard case .visible(let issue) = created else { return XCTFail("Created outside the list") }
+        func current() throws -> IssueRow { try XCTUnwrap(workspace.rows.first { $0.issue == issue }) }
+        XCTAssertEqual(workspace.startWorkChange(try current()), .moveAndAssign)
+        await workspace.setStatus(.progress, for: [issue])
+        XCTAssertEqual(workspace.startWorkChange(try current()), .assign)
+        XCTAssertEqual(Words.startWork("X-1", .assign), "Assigns X-1 to you. It's already in progress.")
+        await workspace.startWork(try current())
+        XCTAssertEqual(try current().assignee, me.person)
+        XCTAssertEqual(workspace.startWorkChange(try current()), .nothing)
+        let revision = try current().revision
+        await workspace.startWork(try current())
+        XCTAssertEqual(try current().revision, revision, "Nothing to change sends nothing")
+        XCTAssertEqual(workspace.toast?.message, "\(try current().key) is already in progress and assigned to you.")
+
+        let document = workspace.open(issue)
+        await document.load()
+        document.reply = "Looks right."
+        await document.send()
+        let lines = document.timeline.count
+        let comment = try XCTUnwrap(document.discussion.compactMap { if case .comment(let c) = $0 { c } else { nil } }.first)
+        await document.react(comment)
+        await document.refresh()
+        XCTAssertEqual(document.timeline.count, lines, "A +1 shows on the comment, not as a change line")
+
+        let added = await document.addSubIssue(title: "Child")
+        XCTAssertTrue(added)
+        let child = try XCTUnwrap(document.plan.first)
+        let childDocument = workspace.open(child.issue)
+        await childDocument.load()
+        let grandchild = await childDocument.addSubIssue(title: "Grandchild")
+        XCTAssertTrue(grandchild)
+        await document.refresh()
+        XCTAssertEqual(document.childPlans[child.issue], Progress(done: 0, total: 1))
+        XCTAssertEqual(Words.childPlan(Progress(done: 0, total: 1)), "1 sub-issue, none done")
+        await app.finish()
+    }
+
     /// Several changes in a row read as one line in the Discussion, with each kept.
     func testAdjacentChangesShareOneLine() async throws {
         let (app, workspace) = try await sample()

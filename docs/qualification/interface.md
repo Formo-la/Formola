@@ -112,6 +112,23 @@ Runs on `interface/usability-fixes`: [run 1](https://github.com/Formo-la/Formola
 
 PR 12 merged as `472db8f`. The owner then made the repository public, which lifts the billing block for standard runners. Main's rerun published `Formola-Development-0.1.0-dev.16-macos-arm64` from [run 50588444546](https://github.com/Formo-la/Formola/actions/runs/50588444546), and its checksum was verified after download. The only failure on `main` was the row click test. PR 13 made rows buttons, and all 29 Mac tests passed on its branch.
 
+## Owner review of dev.18, 20 December 2026
+
+The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked that the design be treated as a starting point wherever a literal rule fails in use. Decision 39 records the design changes. Branch `interface/usability-round-2`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · Start work offered a move to In progress on an issue already there | The sheet says, and sends, only what changes. When nothing would change it says so and offers only Close |
+| 2 · The GitHub note showed every time | Notes about missing features have Don't show this again, remembered in this Mac's interface defaults. Applies to the branch note and Publish |
+| 3 · Medium priority showed nowhere | Rows show every set priority. The Priority tool shows the issue's priority |
+| 4 · Assign was in More while Share had a slot | Toolbar: Status, Priority, Assign, Start work, Share, More. Agent moves first into More, with ⌘R, until it can send anything |
+| 5 · Only a small grey circle showed your issues | Your avatar is a bright disc everywhere. The Assign tool and the selected line show the assignee, "You" for you |
+| 6 · The +1 read as "+11" | A thumbs up with its count beside it, filled when it's yours, naming who reacted on hover. The issue revision each +1 records no longer shows as "changed the issue" |
+| 7 · A long Plan pushed the Discussion away | A plan longer than seven shows five items and Show all, with a progress bar |
+| 8 · Nested plans were invisible | A plan item with its own plan shows that plan's progress. Plan rows carry no child counts, so each item's plan is read separately |
+
+Model journey `testStartWorkReactionsAndNestedPlans` covers 1, 6 and 8. The Mac test `testToolsLongPlanAndReactions` pictures 3 to 8.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -155,6 +172,7 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
 | Sync, join, add a device | Replica availability stays disabled | First run and Settings explain sync isn't available |
 | Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
+| Child counts on plan rows | `plan.list` items carry no count of their own sub-issues | The interface reads each item's plan, one bounded call per item |
 | Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
 | Duplicate | No operation defines what a copy carries | Disabled in More |
 | Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |

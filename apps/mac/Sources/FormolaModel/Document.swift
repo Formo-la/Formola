@@ -54,6 +54,9 @@ public final class IssueDocument: Identifiable {
     /// The issue this one is planned under, for the way back to it.
     public private(set) var parent: IssueRow?
     public private(set) var plan: [IssueRow] = []
+    /// Each plan item's own plan, for items that have one. Plan rows carry no child
+    /// counts, so each item's plan is read separately (recorded for the systems owner).
+    public private(set) var childPlans: [String: Progress] = [:]
     private var planSequence = "0"
     public private(set) var discussion: [Entry] = []
     /// More comments or history exist than were loaded.
@@ -146,14 +149,25 @@ public final class IssueDocument: Identifiable {
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
         self.plan = plan?.items ?? []
         planSequence = plan?.viewSequence ?? planSequence
+        var childPlans: [String: Progress] = [:]
+        for item in self.plan.prefix(200) {
+            if let child: Progress = try? await engine.call("plan.list", ["issue": .string(item.issue), "limit": .integer(1)]),
+               child.total > 0 { childPlans[item.issue] = child }
+        }
+        self.childPlans = childPlans
         discussionPartial = comments?.partial == true || history?.partial == true
         discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
     }
 
     /// Orders comments by their first recorded event. Comments older than the loaded
-    /// history come first, in the engine's order.
+    /// history come first, in the engine's order. The issue revision that every comment
+    /// write also records, such as a +1, isn't shown as a change of its own: the comment
+    /// already shows it.
     static func interleave(comments: [Comment], history: [HistoryEvent]) -> [Entry] {
-        let events = history.sorted { (Int($0.sequence) ?? 0, Int($0.ordinal) ?? 0) < (Int($1.sequence) ?? 0, Int($1.ordinal) ?? 0) }
+        let commentOps = Set(history.filter { $0.kind == "comment" }.map(\.op))
+        let events = history
+            .filter { !($0.kind != "comment" && $0.changed == ["life"] && commentOps.contains($0.op)) }
+            .sorted { (Int($0.sequence) ?? 0, Int($0.ordinal) ?? 0) < (Int($1.sequence) ?? 0, Int($1.ordinal) ?? 0) }
         let live = comments.filter { $0.life == "live" }
         var placed: Set<String> = []
         var entries: [Entry] = []

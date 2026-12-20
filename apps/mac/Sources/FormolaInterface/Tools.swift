@@ -27,7 +27,8 @@ enum ToolSheet: Identifiable {
     }
 }
 
-/// The selected issue and its six tools, always in this order.
+/// The selected issue and its six tools, always in this order: Status, Priority, Assign,
+/// Start work, Share, More. Each tool shows the issue's current value where it has one.
 struct SelectionTools: View {
     let workspace: WorkspaceModel
     let ui: ListUI
@@ -39,11 +40,25 @@ struct SelectionTools: View {
             selected
             HStack(spacing: 0) {
                 tool("Status", key: "S", menu: .status) { StatusMark(status: workspace.single?.state ?? .todo, size: 16) }
-                tool("Priority", key: "P", menu: .priority) { Image(systemName: "chart.bar").font(.system(size: 13)) }
+                tool("Priority", key: "P", menu: .priority, spoken: workspace.single.map { "Priority, \(Words.priority($0.priority))" }) {
+                    if let level = workspace.single?.level {
+                        PriorityMark(priority: level, size: 16, showNone: true)
+                    } else {
+                        Image(systemName: "chart.bar").font(.system(size: 13))
+                    }
+                }
+                tool(assignee.map { $0.me ? "You" : String($0.name.split(separator: " ").first ?? "") } ?? "Assign",
+                     key: "A", menu: .assign,
+                     spoken: assignee.map { $0.me ? "Assign, assigned to you" : "Assign, assigned to \($0.name)" } ?? "Assign") {
+                    if let assignee {
+                        Avatar(person: assignee, size: 16)
+                    } else {
+                        Image(systemName: "person").font(.system(size: 13))
+                    }
+                }
                 tool("Start work", key: "⌘B", single: true, action: { ui.sheet = .startWork($0) }) {
                     Image(systemName: "arrow.triangle.branch").font(.system(size: 13))
                 }
-                tool("Agent", key: "⌘R", single: true, action: { ui.sheet = .agent($0) }) { AgentIcon(size: 16) }
                 tool("Share", key: "⌘L", single: true, action: { ui.sheet = .share($0) }) {
                     Image(systemName: "square.and.arrow.up").font(.system(size: 13))
                 }
@@ -62,12 +77,22 @@ struct SelectionTools: View {
         .padding(.bottom, 8)
     }
 
+    /// The single selected issue's assignee, shown on the Assign tool and the selected line.
+    private var assignee: Person? { workspace.single.flatMap { workspace.person($0.assignee) } }
+
     @ViewBuilder private var selected: some View {
         HStack(spacing: 8) {
             if let row = workspace.single {
                 Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
                 Text(row.title).font(look.ui(12.5)).foregroundStyle(Palette.ink2).lineLimit(1)
                 Spacer(minLength: 6)
+                if let assignee {
+                    HStack(spacing: 5) {
+                        Avatar(person: assignee, size: 18)
+                        Text(assignee.me ? "You" : assignee.name).font(look.ui(12)).foregroundStyle(Palette.ink2).lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
                 Button { open(row.issue) } label: {
                     HStack(spacing: 6) { Text("Open"); KeyCap(text: "↵") }
                 }
@@ -85,7 +110,8 @@ struct SelectionTools: View {
     private func toggle(_ menu: ToolMenu) { ui.menu = ui.menu == menu ? nil : menu }
 
     private func tool<Icon: View>(_ name: String, key: String, menu: ToolMenu? = nil, single: Bool = false,
-                                  action: ((IssueRow) -> Void)? = nil, @ViewBuilder icon: () -> Icon) -> some View {
+                                  spoken: String? = nil, action: ((IssueRow) -> Void)? = nil,
+                                  @ViewBuilder icon: () -> Icon) -> some View {
         let available = !single || workspace.single != nil
         return Button {
             if let menu { toggle(menu) } else if let row = workspace.single { ui.menu = nil; action?(row) }
@@ -100,8 +126,8 @@ struct SelectionTools: View {
         }
         .buttonStyle(.plain)
         .disabled(!available)
-        .help(available ? "\(name)  \(key)" : Words.selectOne)
-        .accessibilityLabel(name)
+        .help(available ? "\(spoken ?? name)  \(key)" : Words.selectOne)
+        .accessibilityLabel(spoken ?? name)
         .accessibilityHint(available ? "" : Words.selectOne)
     }
 
@@ -163,7 +189,10 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
         let single = workspace.single
         let cycles = workspace.settings?.cycles.enabled == true
         return [
-            Choice(title: "Assign", icon: .symbol("person"), hint: "A", submenu: true) { ui.menu = .assign },
+            Choice(title: "Send an agent…", icon: .agent, hint: "⌘R", enabled: single != nil,
+                   note: single == nil ? Words.selectOne : nil) {
+                if let single { ui.sheet = .agent(single) }
+            },
             Choice(title: "Label", icon: .symbol("tag"), enabled: single != nil, note: single == nil ? Words.selectOne : nil,
                    submenu: true) { ui.menu = .label },
             Choice(title: "Due", icon: .symbol("calendar"), hint: "D", submenu: true) { ui.menu = .due },
@@ -203,7 +232,7 @@ extension ToolMenu {
 }
 
 struct Choice: Identifiable {
-    enum Icon { case status(IssueStatus), priority(Priority), person(Person), symbol(String) }
+    enum Icon { case status(IssueStatus), priority(Priority), person(Person), symbol(String), agent }
     let id = UUID()
     var title: String
     var icon: Icon
@@ -280,6 +309,7 @@ struct ChoiceMenu: View {
         case .priority(let priority): PriorityMark(priority: priority, showNone: true)
         case .person(let person): Avatar(person: person, size: 16)
         case .symbol(let name): Image(systemName: name).font(.system(size: 12)).foregroundStyle(Palette.ink2)
+        case .agent: AgentIcon(size: 14)
         }
     }
 

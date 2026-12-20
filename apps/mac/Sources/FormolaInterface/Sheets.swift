@@ -49,26 +49,55 @@ private struct Note: View {
     }
 }
 
+/// A note about something this build can't do yet. It shows until the person chooses
+/// Don't show this again, which is remembered on this Mac.
+struct OnceNote: View {
+    let id: String
+    let text: String
+    @Environment(\.look) private var look
+    @AppStorage("hiddenNotes") private var hidden = ""
+
+    private var ids: [String] { hidden.split(separator: ",").map(String.init) }
+
+    var body: some View {
+        if !ids.contains(id) {
+            VStack(alignment: .leading, spacing: 6) {
+                Note(text: text, color: Palette.ink3)
+                Button("Don't show this again") { hidden = (ids + [id]).joined(separator: ",") }
+                    .buttonStyle(.plain).font(look.ui(11.5)).foregroundStyle(Palette.ink3).underline()
+            }
+        }
+    }
+}
+
+/// Says only what will change: an issue already in progress isn't moved again, and one
+/// already yours isn't assigned again.
 struct StartWorkSheet: View {
     let row: IssueRow
     let workspace: WorkspaceModel
     let done: () -> Void
 
     var body: some View {
+        let change = workspace.startWorkChange(row)
         VStack(alignment: .leading, spacing: 14) {
             SheetTitle(text: "Start work on \(row.key)")
-            Note(text: "Moves \(row.key) to In progress and assigns it to you.")
-            Note(text: "Creating a branch needs GitHub. Connecting GitHub isn't available in this build yet.", color: Palette.ink3)
+            Note(text: Words.startWork(row.key, change))
+            OnceNote(id: "github-branch",
+                     text: "Creating a branch needs GitHub. Connecting GitHub isn't available in this build yet.")
             HStack {
                 Spacer()
-                Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-                Button("Start work") {
-                    done()
-                    Task { await workspace.startWork(row) }
+                if change == .nothing {
+                    Button("Close", action: done).buttonStyle(Secondary()).keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+                    Button("Start work") {
+                        done()
+                        Task { await workspace.startWork(row) }
+                    }
+                    .buttonStyle(Primary())
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!workspace.canWrite || workspace.me == nil)
                 }
-                .buttonStyle(Primary())
-                .keyboardShortcut(.defaultAction)
-                .disabled(!workspace.canWrite || workspace.me == nil)
             }
         }
     }
@@ -121,10 +150,7 @@ struct ShareSheet: View {
                 if preview.provisional { Note(text: "Some values need review. They're marked in the text.", color: Palette.progress) }
                 Button("Copy this text") { copy(preview.text, as: "Markdown copied") }.buttonStyle(Secondary())
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Publish a read-only copy").font(look.ui(13, .medium)).foregroundStyle(Palette.ink3)
-                Note(text: "Publishing isn't available in this build yet.", color: Palette.ink3)
-            }
+            OnceNote(id: "publish", text: "Publishing a read-only copy isn't available in this build yet.")
             if let problem { Note(text: problem, color: Palette.signal) }
             if let copied { Note(text: copied, color: Palette.done).accessibilityAddTraits(.updatesFrequently) }
             HStack { Spacer(); Button("Done", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction) }

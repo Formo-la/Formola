@@ -575,7 +575,7 @@ struct IssueRowView: View {
                 Text(hint).font(look.ui(11)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                     .help(Words.shortDate(due))
             }
-            if row.level == .urgent || row.level == .high { PriorityMark(priority: row.level) }
+            if let level = row.level, level != Priority.none { PriorityMark(priority: level).help(Words.priority(row.priority)) }
             if working, slow { ProgressView().controlSize(.mini) }
             Avatar(person: person)
         }
@@ -606,8 +606,8 @@ struct IssueRowView: View {
 
     private var label: String {
         var parts = [row.key, row.title, Words.status(row.status)]
-        if row.level == .urgent || row.level == .high { parts.append(Words.priority(row.priority)) }
-        if let person { parts.append("assigned to \(person.name)") }
+        if let level = row.level, level != Priority.none { parts.append(Words.priority(row.priority)) }
+        if let person { parts.append(person.me ? "assigned to you" : "assigned to \(person.name)") }
         if let due = row.due { parts.append("due \(Words.shortDate(due))") }
         if row.needsReview { parts.append("review conflict") }
         if working { parts.append("saving") }
