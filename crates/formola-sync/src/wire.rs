@@ -216,7 +216,7 @@ fn pack(header: &Value, frames: &[Frame], payload: bool) -> Result<Vec<u8>> {
 /// Loopback-only synthetic transport. No DNS, redirects, proxies or automatic mutation retries.
 pub struct Relay {
     port: u16,
-    verified: std::cell::Cell<bool>,
+    team_capability: std::cell::Cell<Option<bool>>,
     agent: ureq::Agent,
     session: Option<zeroize::Zeroizing<String>>,
 }
@@ -236,19 +236,19 @@ impl Relay {
             .build();
         Self {
             port,
-            verified: std::cell::Cell::new(false),
+            team_capability: std::cell::Cell::new(None),
             agent: cfg.into(),
             session: None,
         }
     }
     pub fn set_session(&mut self, s: Option<String>) {
-        self.verified.set(false);
+        self.team_capability.set(None);
         self.session = s.map(Into::into)
     }
     /// Discover compatibility without disclosing credentials. Returns true
     /// if this call used one request. Discovery does not authenticate an operator.
     pub fn verify(&self) -> Result<bool> {
-        if self.verified.get() {
+        if self.team_capability.get().is_some() {
             return Ok(false);
         }
         let mut response = self
@@ -318,8 +318,17 @@ impl Relay {
         {
             return Err(Error::Incompatible);
         }
-        self.verified.set(true);
+        self.team_capability.set(Some(
+            self.session.is_none() && c.operations.iter().any(|op| op == "activate-team16"),
+        ));
         Ok(true)
+    }
+    pub(crate) fn require_team(&self) -> Result<()> {
+        self.verify()?;
+        if self.team_capability.get() != Some(true) {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
     }
     pub(crate) fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)

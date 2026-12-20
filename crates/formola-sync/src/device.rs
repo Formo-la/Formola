@@ -171,6 +171,7 @@ impl Anchor {
         let data = Zeroizing::new(match record.profile {
             Profile::Legacy => encode(record)?,
             Profile::Packed => encode(&(2u8, record))?,
+            Profile::Team16 => encode(&(3u8, record))?,
         });
         Self::seal_bytes(data, version)
     }
@@ -215,10 +216,11 @@ impl Anchor {
         let b = body.as_slice();
         if b.first() == Some(&0x82) {
             let (version, mut record): (u8, Record) = decode(b)?;
-            if version != 2 {
-                return Err(Error::Incompatible);
-            }
-            record.profile = Profile::Packed;
+            record.profile = match version {
+                2 => Profile::Packed,
+                3 => Profile::Team16,
+                _ => return Err(Error::Incompatible),
+            };
             Ok(record)
         } else {
             decode(b)
@@ -411,7 +413,7 @@ impl Device {
         {
             return Err(Error::Conflict);
         }
-        if r.roster.len() >= 8 {
+        if r.roster.len() >= r.profile.devices() {
             return Err(Error::Limit);
         }
         let person = person.map_or_else(id, str::to_owned);
@@ -439,6 +441,10 @@ pub struct LocalStatus {
     pub origin: String,
     pub owner: bool,
     pub members: Vec<Binding>,
+    pub device_limit: usize,
+    /// Locally accepted frames beyond the checkpoint. Excludes any remote
+    /// suffix not yet observed. Absent during a cut.
+    pub tail_frames: Option<u32>,
     pub paused: bool,
     pub unlinked: bool,
     pub retired: bool,
@@ -497,6 +503,8 @@ impl Device {
             origin: r.scope.origin.clone(),
             owner: r.signer.is_some(),
             members: r.bindings(r.active_roster()),
+            device_limit: r.profile.devices(),
+            tail_frames: (r.stage.is_none() && r.floor.r#gen == r.at.r#gen).then_some(r.at.head),
             paused: r.paused,
             unlinked: r.unlinked,
             retired: r.retired,

@@ -46,7 +46,7 @@ B denotes a binding input. D is a decision made here. P marks a preference, tria
 | --- | --- | --- |
 | 1 | B · impersonal research and documentation only | [Core](../../governance/snapshot/BIBLE.md), scope above, final tree audit |
 | 2 | B · roles, independent investigations and integration | Responsibility table and finding log on this page |
-| 3 | B · software builders, optional Powers, free hosted use and self-host | [F-01 to F-06](README.md), [site claims](claims.md), offline first task and provider-independent restore. |
+| 3 | B · software builders, optional Powers, optional managed hosting and self-host under decision 39 | [F-01 to F-06](README.md), [site claims](claims.md), offline first task and provider-independent restore. |
 | 4 | B · local, all clients, separate native processes, direct library, Effect and agent neutrality. D · Rust for systems work and Cloudflare for hosted delivery | [Authority and boundaries](architecture.md), [decision records](decisions.md) and F gates W0 to W13 |
 | 5 | B · approved experience and native behavior | [UX-01 to UX-07](design.md), [brand](brand.md), [Core](fixtures.md). Compare selection, windows and status marks on real targets. |
 | 6a | B · editing, exclusions, translation, short communication, docs and change reports | [WR-01 to WR-06](../../governance/snapshot/chapters/language.md), [COPY-01 to COPY-04](language.md), source dispositions |
@@ -57,7 +57,7 @@ B denotes a binding input. D is a decision made here. P marks a preference, tria
 | 10 | D · conventional workspace and feature boundaries | [Proposed tree](architecture.md), RS-01 to RS-05. F dependency checks |
 | 11 | B · local durability, six statuses, people and recovery | [DATA-01 to DATA-09](storage.md). Verify identifiers, Trash, export, restart and stale writes. |
 | 12 | B · event-driven optional E2EE and provisional values | [SY-01 to SY-08](replication.md). Gate enrollment, pairing, recovery, convergence and browser trust. |
-| 13 | B · free hosted sync, official cf and self-host | [HOST-01 to HOST-09](hosting.md). Validate quotas, account isolation, relay portability and deliberate public copies. |
+| 13 | B · managed sync, official cf and self-host under decision 39 | [HOST-01 to HOST-09](hosting.md). Validate quotas, account isolation, relay portability and deliberate public copies. |
 | 14 | B · every first-party TS package uses Effect | [TS-01 to TS-10](../../governance/snapshot/chapters/typescript.md), W6. X compiler, bundle and lint probes |
 | 15 | B · scoped delegation and public local contract | [API-01 to API-06](contract.md), [EXT-02](extensions.md). Verify grant, ambient rights, log, Stop and partial effects. |
 | 16 | B · optional Powers and GitHub writes | [EXT-01 to EXT-03](extensions.md). Compare denied, delayed and duplicate device observations. No core dependency. |

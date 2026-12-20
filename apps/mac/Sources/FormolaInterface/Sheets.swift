@@ -26,7 +26,6 @@ struct ToolSheetView: View {
         .padding(20)
         .frame(width: 360)
         .background(Palette.panel)
-        .preferredColorScheme(.dark)
     }
 
     private func dismiss() { ui.sheet = nil }
@@ -109,8 +108,8 @@ struct AgentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SheetTitle(text: "Send an agent to \(row.key)")
-            Note(text: "Agents are a Power you turn on in Settings. They're off, and sending an agent isn't available in this build yet.")
+            SheetTitle(text: "Agent access for \(row.key)")
+            Note(text: "This build can't send an agent.")
             Note(text: "Nothing was sent.", color: Palette.ink3)
             HStack {
                 Spacer()

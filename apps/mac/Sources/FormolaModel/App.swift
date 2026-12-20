@@ -91,13 +91,25 @@ public final class AppModel {
         await register { try $0.syntheticSample() }
     }
 
+    /// The first-run picker never replaces a live session or its drafts.
+    /// A copy always receives a new local identity from the Rust registry.
+    public func importCopy(from source: URL, archive: Bool) async {
+        guard !busy, phase == .firstRun, workspace == nil else { return }
+        await register { try $0.openCopy(archive ? .archive : .portable, from: source) }
+    }
+
     private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async {
+        guard !busy else { return }
         busy = true
+        notice = nil
         defer { busy = false }
         do {
             let registration = try await registry(body)
             await refreshRegistry()
             await open(registration)
+        } catch ProcessFailure.unknown {
+            await refreshRegistry()
+            notice = "Formola couldn't confirm the new workspace. Check your workspace list before trying again."
         } catch {
             notice = Words.failure(error)
         }

@@ -8,7 +8,7 @@ These are specifications for [W8, W9, W12 and W13](work.md). [Replication](repli
 
 | ID and status | Requirement and reason | Acceptance |
 | --- | --- | --- |
-| HOST-01 B | Keep sync optional, encrypted before transfer, event-driven and free to people using the hosted service. Local work survives any outage. | M exercise SY-01 triggers, pause, restart, offline export and limits. H review claims against SY-08 and capacity. |
+| HOST-01 B | Keep sync optional, encrypted before transfer, event-driven and independent of payment for local use. Follow the [managed service boundary](growth.md#service-economics-and-continuity). Local work survives any outage. | M exercise SY-01 triggers, pause, restart, offline export and limits. H review claims against SY-08 and capacity. |
 | HOST-02 B | Ship a provider-neutral HTTPS relay contract and open-source reference server. A person can leave the hosted service without changing the encryption model. | M run the same W9 protocol, interruption and migration fixtures on both builds. H install independently and inspect provider dependencies. |
 | HOST-03 P | Gate hosted admission on account, per-workspace and aggregate budgets. Abuse or heavy use can starve other people. | M test saturation, simultaneous reservation, rollover and recovery. H reconcile projected and billed units before expanding. |
 | HOST-04 B | Use cf for Cloudflare and [TS-01](../../governance/snapshot/chapters/typescript.md) for every first-party TypeScript package. Separate privileged operations from builds. | M pinned help, types, dry run and artifact check. H review credentials, bindings and release authority. |
@@ -62,7 +62,7 @@ Sign out stops new runs and removes local session and relay access per SY-01. Re
 
 ### Admit a workspace
 
-The directory atomically reserves a fresh random 256-bit handle, per-account allowance and global slot against a request ID. Count pending, active and draining workspaces. Limit each account to two owned workspaces and eight linked workspaces total. Enforce eight devices per workspace. Close admission at 20 total pilot slots or earlier on resource pressure. Display capacity before setup and again if the final check fails. Preserve local work and offer retry or the person's own server. No payment path.
+The directory atomically reserves a fresh random 256-bit handle, per-account allowance and global slot against a request ID. Count pending, active and draining workspaces. Limit each account to two owned workspaces and eight linked workspaces total. Enforce eight devices per workspace. Keep 20 as the modeled envelope. The implementation admits up to 19 and may stop earlier. Preserve at least one slot of headroom. `PILOT_SLOTS` can lower the reservation cap to an integer from 0 to 19. Keep `ADMISSION` closed by default. The cap applies to new reservations only. Display capacity before setup and again if the final check fails. Preserve local work and offer retry or the person's own server. No payment path.
 
 Reserve the inactive handle after endpoint selection, before preparing a signed initial checkpoint and saving the recovery kit. Allow 30 minutes for local setup. On expiry reconcile before releasing the handle. Any changed reservation requires a new descriptor and confirmed kit. A prepared kit alone cannot establish remote activation.
 
@@ -79,6 +79,8 @@ Recovery is a distinct, rate-limited read for the freshly authenticated original
 If all Owner credentials are lost, the original slot remains occupied. Neither account control nor successful decryption authorizes remote deletion. Disable new admissions when slots run out. Provide an operator review route for closure, preserve the ciphertext and slot in the interim, and display the restriction before recovery. W12 must establish a published, legally reviewed retirement process with verified authority, notice to existing devices, delayed execution, dispute hold, account erasure handling and audit before accepting hosted data. Never repurpose the lost Owner identity. Independent operators must declare their own recovery and retention policy.
 
 ## Run another relay
+
+The [Team16 experiment](replication.md#team16-on-an-independent-relay) extends new independent groups only. Keep the common eight-device path compatible. The hosted directory and Worker do not accept this extension.
 
 HOST-02, W9. Accept a user-selected HTTPS base with a trusted certificate. Show and pin the normalized origin and base path per workspace. Reject embedded credentials, query, fragments, insecure redirects and cross-origin credential forwarding. Confirm changes and use fresh credentials. Offer private deployments without requiring a public hostname. Browser CORS and local-network restrictions are explicit compatibility gates.
 
@@ -152,7 +154,7 @@ Deletion removes receipts and any handle history in that object. Do not promise 
 
 ## Model the bill
 
-USD estimates for one otherwise unused account and a 30-day month. Infrastructure only. Users pay zero. Support, tax, DNS, separate environments and any extra telemetry are outside this estimate. No separate Workers bandwidth charge in H6. The published SQLite pricing partial still links to an old billing-start notice. Budget all published rates and check the actual invoice before expansion.
+USD estimates for one otherwise unused account and a 30-day month. Infrastructure only. The modeled pilot has zero user charges. Support, tax, DNS, separate environments and any extra telemetry are outside this estimate. No separate Workers bandwidth charge in H6. The published SQLite pricing partial still links to an old billing-start notice. Budget all published rates and check the actual invoice before expansion.
 
 | Meter | Free ceiling per day unless marked | Paid included monthly | Overage per million units unless marked |
 | --- | ---: | ---: | ---: |
@@ -185,7 +187,7 @@ Start with $5 for Standard. Per meter subtract included usage and floor excess a
 
 M in this table means million. Growth arithmetic is $5 base, $93 Worker requests, $31.40 CPU, $90.30 object calls, $37.50 duration, $0 reads, $2,700 writes and $399 storage. Doubling writes adds $2,750. Each additional 10,000 dormant workspaces at 8 MB adds 80 GB and about $16 per month above the inclusion. A single user initiating checks every minute would exceed the pilot's ordinary allowance. Time-based polling would exhaust it even without edits.
 
-The pilot could fit Free at $0 subject to all daily limits and per-invocation CPU. The other scenarios assume funding, larger budgets and revalidated topology before admission. A burst of traffic, 32 MiB checkpoint or provider interruption can invalidate averages. Test the worst case before advertising capacity. Treat the service as free to users throughout.
+The pilot could fit Free at $0 subject to all daily limits and per-invocation CPU. The other scenarios assume funding, larger budgets and revalidated topology before admission. A burst of traffic, 32 MiB checkpoint or provider interruption can invalidate averages. Test the worst case before advertising capacity. No price or funded capacity for a commercial offering has been approved.
 
 Require funding and authorization before moving to Paid. Use separate account-wide Worker and object spend policies, notification before the limit and staged admission closure as the storage reserve fills. Reconcile weekly and after each release. Neither policy caps storage charges or the subscription. Enforcement lags and in-flight work can continue. A policy can block reads as well as writes. Provide a visible pending state, honor backoff, preserve local changes and retry by receipt after recovery. Free daily limits reset at 00:00 UTC. Do not assume that reset fixes storage exhaustion.
 

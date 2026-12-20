@@ -12,6 +12,14 @@ pub struct Quota {
     daily: [[u32; 3]; 3],
 }
 impl Quota {
+    /// The native SQLite adapter returns a trusted DELETE row count.
+    /// Keep the request, read allowance and state write fully charged.
+    pub fn settle_cleanup(&mut self, deleted: u32) -> Result<()> {
+        let unused = 128u32.checked_sub(deleted).ok_or(Fault::Storage)?;
+        self.daily[0][2] = self.daily[0][2].checked_sub(unused).ok_or(Fault::Storage)?;
+        Ok(())
+    }
+
     pub fn admit(&mut self, slot: &str, op: &str, n: u32, now: u64) -> Result<()> {
         if now / 86400 != self.day {
             *self = Self {
@@ -33,7 +41,7 @@ impl Quota {
             "policy" => (2, 40, 3 + n),
             "permit" | "withdraw" => (2, 175, 5 + n),
             "consume" | "consume-withdraw" => (2, 8, 3),
-            "stage" => (1, 2, n * 2 + 1),
+            "stage" => (1, 2, n + 1),
             "checkpoint" | "recovery" => (1, 131, 1),
             "cleanup" => (0, 130, 129),
             "append" => (0, n + 3, n + 3),
@@ -104,6 +112,20 @@ mod tests {
         q.admit("owner", "pause", 0, 43).unwrap();
         q.admit("owner", "retire", 0, 44).unwrap();
         q.admit("s", "permit", 0, 86400).unwrap();
+    }
+    #[test]
+    fn cleanup_charges_actual_native_writes_after_full_reservation() {
+        let mut q = Quota::default();
+        for i in 1..=16 {
+            q.admit("s", "cleanup", 0, i).unwrap();
+            q.settle_cleanup(6).unwrap();
+        }
+        assert_eq!(q.daily[0], [16, 16 * 130, 16 * 7]);
+        q.admit("s", "cleanup", 0, 17).unwrap();
+        assert!(q.settle_cleanup(129).is_err());
+        assert_eq!(q.daily[0][2], 16 * 7 + 129);
+        q.settle_cleanup(128).unwrap();
+        assert_eq!(q.daily[0][2], 16 * 7 + 129);
     }
     #[test]
     fn reserve_survives_burst() {

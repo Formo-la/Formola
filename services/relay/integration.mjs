@@ -15,7 +15,8 @@ const services=resolve(import.meta.dirname,"..")
 const accounts="https://accounts.invalid", callback=accounts+"/v1/callback"
 const relay="https://relay.invalid",publish="https://publish.invalid",view="https://public.invalid"
 const operator=secret()
-const configVars={ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
+const smallPilot=process.argv[2]==="--publication-fixture"
+const configVars={PILOT_SLOTS:smallPilot?"1":"19",ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
 let revoked=0,providerAccount=123
 const reply=x=>Result.json(x)
 async function provider(req) {
@@ -118,6 +119,12 @@ async function run(){
  const reservation=await send(accounts,"/v1/reserve",enrollment,headers)
  assert.deepEqual(await send(accounts,"/v1/reserve",enrollment,headers),reservation)
  await send(accounts,"/v1/reserve",{...enrollment,slot:secret(16)},headers,409)
+ if(smallPilot) {
+  for(const auth of [{},headers]) assert.deepEqual(await send(accounts,"/v1/capacity",{},auth),{available:false})
+  await send(accounts,"/v1/reserve",{op:secret(16),slot:secret(16),digest:proof(secret())},headers,429)
+  assert.deepEqual(await send(accounts,"/v1/reserve",enrollment,headers),reservation)
+  console.log("one-slot pilot closes new admission but preserves receipts and initialization")
+ }
  const {handle}=reservation
  const firstDay=Math.floor(Date.now()/86_400_000)
  const generation=(auth=headers,expected=200)=>send(accounts,"/v1/recovery-info",{handle},auth,expected)

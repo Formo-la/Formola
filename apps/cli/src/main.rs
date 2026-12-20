@@ -1,5 +1,6 @@
 //! Trusted command line and private process adapter. No network listener.
 #![forbid(unsafe_code)]
+mod evaluate;
 mod registry;
 mod session;
 use formola_protocol as wire;
@@ -144,6 +145,12 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
                              "plugin":disabled,"remote":disabled}),
             );
         }
+    }
+    if let ["workspace", "evaluate", rest @ ..] = args_ref.as_slice() {
+        if selected.is_some() || !machine {
+            return Err(invalid());
+        }
+        return evaluate::run(rest, cancel);
     }
     let registry = Registry::open()?;
     let items = args_ref.as_slice();
@@ -337,7 +344,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace evaluate github|linear [--confirm DIGEST --archive ABSOLUTE_PATH] --json\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         #[cfg(all(feature = "powers", unix))]
         println!(

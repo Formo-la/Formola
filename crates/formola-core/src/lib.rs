@@ -13,6 +13,9 @@ impl Error {
         self.0
     }
 }
+/// Absolute validation ceiling for a verified, versioned team roster.
+/// Conventional groups have a lower protocol bound.
+pub const TEAM_DEVICES: usize = 16;
 const INVALID: Error = Error("invalid");
 const ABSENT: Error = Error("absent");
 const DENIED: Error = Error("denied");

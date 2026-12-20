@@ -98,7 +98,12 @@ pub fn request(
         tx.commit().map_err(|_| Storage)?;
         return Ok(result);
     }
-    let p = parse(op, body)?;
+    // Only this adapter accepts explicit team activation. The ordinary
+    // operator ticket is still consumed atomically. The stored group format
+    // sets the actual transition cap, including on retries and restarts.
+    let team = op == "activate-team16";
+    let op = if team { "activate" } else { op };
+    let p = parse_limited(op, body, 16)?;
     let handle_id = p.handle().to_owned();
     let slot = p.h.slot.clone();
     let tx = db
@@ -121,7 +126,7 @@ pub fn request(
     } else {
         credential(bearer)?
     };
-    let result = handle(
+    let result = handle_group(
         &records,
         op,
         p,
@@ -133,6 +138,7 @@ pub fn request(
             recovery,
             admitted: &[],
         },
+        team,
     )?;
     if matches!(op, "transition" | "retire") {
         mailbox::clear(&records)?;

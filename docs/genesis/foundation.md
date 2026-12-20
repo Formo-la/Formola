@@ -6,7 +6,7 @@ Genesis 3.0.0 · 18 December 2026 · Documentation release. The [record](genesis
 
 The previous work sequence allowed a shell to start against fixtures before demonstrating equivalent host behavior. An earlier team could also treat a delegated online boundary as out of scope or accept a green client test without demonstrating a failing consumer. These plans no longer conform. Reopen shell commitments at R and delegated integrations at M. The corresponding upstream obligations require a [major adoption](../../governance/snapshot/CHANGES.md). No product version has shipped. Local v2 retains its command meanings, adds optional discovery metadata and keeps strict requests. Machine v1 is a new, restricted interface. No application migration ran.
 
-The original [audit dispositions](parity.md), six statuses, identity, conflict and recovery model, approved scope, separate native helper, direct library, free-service constraints, optional encrypted sync, self-host route and no-analytics decision stand. The design authority remains the dated audit until the design owner can inspect current approvals. The [handoff](handoff.md) preserves all 45 open entries and adds six foundation review items. No board was changed.
+The original [audit dispositions](parity.md), six statuses, identity, conflict and recovery model, approved scope, separate native helper, direct library, the local and managed [service boundary](growth.md), optional encrypted sync, self-host route and no-analytics decision stand. The design authority remains the dated audit until the design owner can inspect current approvals. The [handoff](handoff.md) preserves all 45 open entries and adds six foundation review items. No board was changed.
 
 ## Trace the assignment
 

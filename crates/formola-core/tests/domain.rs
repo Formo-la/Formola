@@ -2014,3 +2014,29 @@ fn adopt_invalidates_incoming_absolute_history_positions() {
         assert_eq!(recent(&local, issue), recent(&cold, issue));
     }
 }
+
+#[test]
+fn larger_groups_require_explicit_binding_and_checkpoint_reader() {
+    let mut state = fresh();
+    state.bind(&id(2), &id(3), "Owner", 0).unwrap();
+    for i in 1..8 {
+        state
+            .bind(&id(i + 10), &id(i + 50), "Peer", i as u64)
+            .unwrap();
+    }
+    let eight = state.checkpoint();
+    State::join(&eight, &id(51), &id(90)).unwrap();
+    assert!(state.bind(&id(18), &id(58), "Peer", 8).is_err());
+    for i in 8..16 {
+        state
+            .bind_team(&id(i + 10), &id(i + 50), "Peer", i as u64)
+            .unwrap();
+    }
+    assert!(state.bind_team(&id(26), &id(66), "Excess", 16).is_err());
+    let large = state.checkpoint();
+    assert!(State::join(&large, &id(51), &id(91)).is_err());
+    assert!(State::join_owned(large.clone(), &id(51), &id(91)).is_err());
+    let mut member = State::join_team(large, &id(51), &id(91)).unwrap();
+    assert!(member.revoke(&id(3)).is_err());
+    assert!(member.bind_team(&id(26), &id(66), "Forbidden", 16).is_err());
+}

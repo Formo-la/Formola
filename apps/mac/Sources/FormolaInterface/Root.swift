@@ -3,12 +3,19 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
-/// Windows keep the approved sizes and can't be resized (owner decision 37).
+/// Compact defaults. Keep the controls usable at the minimum width.
 enum WindowSize {
     static let list = CGSize(width: 380, height: 680)
     static let issue = CGSize(width: 720, height: 640)
     static let single = CGSize(width: 640, height: 600)
     static let trash = CGSize(width: 460, height: 520)
+}
+
+extension View {
+    func workspaceFrame(_ size: CGSize, minimumHeight: CGFloat) -> some View {
+        frame(minWidth: size.width, idealWidth: size.width, maxWidth: .infinity,
+              minHeight: minimumHeight, idealHeight: size.height, maxHeight: .infinity)
+    }
 }
 
 enum WindowID {
@@ -91,25 +98,29 @@ public struct FormolaScenes: Scene {
             RootView(app: app, ui: ui).environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
+        .defaultSize(width: WindowSize.list.width, height: WindowSize.list.height)
+        .windowResizability(.contentMinSize)
         .commands { FormolaCommands(app: app, ui: ui, issueUI: issueUI) }
 
         Window("Issue", id: WindowID.issue) {
             Themed(app: app) { IssueWindow(app: app, ui: issueUI) }.environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
+        .defaultSize(width: WindowSize.issue.width, height: WindowSize.issue.height)
+        .windowResizability(.contentMinSize)
 
         WindowGroup("Issue", id: WindowID.single, for: String.self) { $issue in
             Themed(app: app) { SingleIssueWindow(app: app, issue: issue) }.environment(\.build, build)
         }
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
+        .defaultSize(width: WindowSize.single.width, height: WindowSize.single.height)
+        .windowResizability(.contentMinSize)
 
         Window("Trash", id: WindowID.trash) {
             Themed(app: app) { TrashWindow(app: app) }
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: WindowSize.trash.width, height: WindowSize.trash.height)
+        .windowResizability(.contentMinSize)
 
         Settings {
             Themed(app: app) { SettingsView(app: app) }.environment(\.build, build)
@@ -117,7 +128,7 @@ public struct FormolaScenes: Scene {
     }
 }
 
-/// Applies device appearance and the dark window chrome to any window's content.
+/// Applies device appearance and native window chrome to any window's content.
 struct Themed<Content: View>: View {
     let app: AppModel
     @ViewBuilder let content: () -> Content
@@ -127,7 +138,7 @@ struct Themed<Content: View>: View {
         content()
             .environment(\.look, Look(compact: app.appearance.compact, systemFace: app.appearance.systemFace,
                                       reduceMotion: systemReduce || app.appearance.reduceMotion))
-            .preferredColorScheme(.dark)
+            .preferredColorScheme(app.appearance.values.scheme == .dark ? .dark : nil)
             .tint(Palette.ink)
             .background(WindowChrome())
     }
@@ -140,7 +151,7 @@ struct RootView: View {
     var body: some View {
         Themed(app: app) {
             content
-                .frame(width: WindowSize.list.width, height: WindowSize.list.height)
+                .workspaceFrame(WindowSize.list, minimumHeight: 480)
                 .background(Palette.floor)
         }
         .task {
@@ -156,7 +167,12 @@ struct RootView: View {
         case .opening(let name):
             Quiet(text: "Opening \(name)")
         case .firstRun:
-            FirstRunView(app: app)
+            GeometryReader { area in
+                ScrollView {
+                    FirstRunView(app: app)
+                        .frame(minHeight: area.size.height)
+                }
+            }
         case .open:
             if let workspace = app.workspace { ListWindow(app: app, workspace: workspace, ui: ui) }
         case .failed(let message):
@@ -181,7 +197,7 @@ struct Quiet: View {
     }
 }
 
-/// One screen: a local workspace, the sample, or joining (needs sync).
+/// Entry points for local work and explicitly selected copies.
 struct FirstRunView: View {
     let app: AppModel
     @Environment(\.look) private var look
@@ -225,12 +241,14 @@ struct FirstRunView: View {
             }
             .buttonStyle(.plain)
             .disabled(app.busy)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Join a workspace from another device").font(look.ui(13, .medium)).foregroundStyle(Palette.ink3)
-                Text("Joining needs sync, which isn't available in this build yet.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            Menu("Import a copy…") {
+                Button("Formola export…") { chooseCopy(archive: false) }
+                Button("Formola archive…") { chooseCopy(archive: true) }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isStaticText)
+            .disabled(app.busy)
+            if app.busy { ProgressView("Opening workspace").controlSize(.small) }
+            Text("Joining another device needs sync, which isn't available in this build yet.")
+                .font(look.ui(12)).foregroundStyle(Palette.ink3)
             ForEach(app.registrations, id: \.workspace) { registration in
                 Button("Open \(registration.name)") { Task { await app.open(registration) } }
                     .buttonStyle(.plain).font(look.ui(13)).foregroundStyle(Palette.ink2)
@@ -238,7 +256,20 @@ struct FirstRunView: View {
             Spacer(minLength: 24)
         }
         .padding(.horizontal, 28)
+        .disabled(app.busy)
         .onAppear { focused = true }
+    }
+
+    private func chooseCopy(archive: Bool) {
+        let panel = NSOpenPanel()
+        panel.title = archive ? "Import a Formola archive" : "Import a Formola export"
+        panel.message = "This creates a separate local workspace. The original file stays unchanged."
+        panel.prompt = "Import"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await app.importCopy(from: url, archive: archive) }
     }
 
     private func create() {
@@ -247,7 +278,7 @@ struct FirstRunView: View {
     }
 }
 
-/// White primary action. One per window.
+/// High-contrast primary action. One per window.
 struct Primary: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.look) private var look
@@ -255,10 +286,10 @@ struct Primary: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(look.ui(13, .medium))
-            .foregroundStyle(Color.black)
+            .foregroundStyle(Palette.floor)
             .padding(.horizontal, 14)
             .frame(height: 32)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(configuration.isPressed ? 0.85 : 1)))
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.ink.opacity(configuration.isPressed ? 0.85 : 1)))
             .opacity(enabled ? 1 : 0.4)
     }
 }
@@ -282,7 +313,7 @@ struct Secondary: ButtonStyle {
     }
 }
 
-/// Dark, borderless title bar with native traffic lights and drag regions.
+/// Borderless title bar with native traffic lights and drag regions.
 struct WindowChrome: NSViewRepresentable {
     func makeNSView(context: Context) -> ChromeView { ChromeView() }
     func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
@@ -296,10 +327,9 @@ final class ChromeView: NSView {
 
     func configure() {
         guard let window else { return }
-        window.backgroundColor = .black
+        window.backgroundColor = NSColor(Palette.floor)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
-        window.appearance = NSAppearance(named: .darkAqua)
     }
 }
 

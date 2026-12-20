@@ -6,6 +6,12 @@
 
 The `Formola` app target is a SwiftUI and AppKit shell over this package. [The interface record](../../docs/qualification/interface.md) lists what it does, what stays unavailable and why. On a Mac with Xcode 16, run `cargo build --locked -p formola-cli` and `python3 tools/fonts.py`, then `FORMOLA_DEVELOPMENT_HELPER=$PWD/target/debug/formola FORMOLA_DEVELOPMENT_HOME=$HOME/.formola-development swift run --package-path apps/mac Formola`. Both variables exist only in debug builds. A release build requires the signed helper inside its bundle and opens no workspace until distribution supplies the team constant. `FormolaModel` holds the interface state and builds on Linux too. Run its journeys and, on macOS, the interface tests against a real helper with `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'`. Pictures of the real views go to `.local/evidence/mac-ui`.
 
+### Review branch
+
+Choose **Import a copy** on first run or through Workspace → New Workspace. Choose **Formola export** for the portable plain-text copy from Settings, or **Formola archive** for the [selected issues trial](../cli/README.md#evaluate-a-selected-backlog) and larger native archives. The file panel opens a separate local identity. A raw provider file needs evaluation with the CLI first. Keep the originals private. Check the workspace list after an uncertain result before repeating the import.
+
+Decision 42 retains the compact starting sizes and lets the system resize the list, issue, separate issue and Trash windows. Settings → General → Colors follows macOS or keeps dark mode. Agent availability remains in More and Commands. It has no execution path in this build. These changes require the [Mac review checks](../../docs/qualification/interface.md#review-branch-changes) before release.
+
 ## Download a development build
 
 Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains `Formola-Development-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zip with `shasum -a 256 -c SHA256SUMS`, unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.

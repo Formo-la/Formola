@@ -98,7 +98,11 @@ struct AppearancePane: View {
                     Text("Formola").tag(Appearance.Face.standard)
                     Text("System").tag(Appearance.Face.system)
                 }
-                Text("Formola uses the dark appearance on this version.").foregroundStyle(Palette.ink3)
+                Picker("Colors", selection: Binding(get: { appearance.values.scheme ?? .system },
+                                                    set: { value in appearance.update { $0.scheme = value } })) {
+                    Text("Follow macOS").tag(Appearance.Scheme.system)
+                    Text("Always dark").tag(Appearance.Scheme.dark)
+                }
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
             }
@@ -258,7 +262,7 @@ struct TrashWindow: View {
             Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
         }
-        .frame(width: WindowSize.trash.width, height: WindowSize.trash.height)
+        .workspaceFrame(WindowSize.trash, minimumHeight: 360)
         .background(Palette.floor)
         .task(id: app.workspace?.viewSequence) { await load() }
     }

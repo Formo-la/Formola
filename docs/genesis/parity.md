@@ -103,7 +103,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | H-05 | [HOST-02](hosting.md) | Keep the relay portable and independently installable. | W9 · Use one byte corpus on SQLite self-host and provider adapter, including rejected requests. |
 | H-06 | [SY-01](replication.md) | Run on events, with bounded coalescing, pause and manual override. | W8 · Reconnect through quota pressure and verify zero periodic idle calls. |
 | H-07 | [SY-07](replication.md) | Browser enrollment is specified behind delivery, custody and pairing gates. | W7 · Refuse unsafe upgrades, lost storage or missing proof. Test real phone browsers. |
-| H-08 | [SY-03](replication.md) | Limit eight devices including the owner. Removal protects future epochs. | W8 · Reject a ninth. Remove a member without promising deletion of old copies. |
+| H-08 | [SY-03](replication.md) | Ordinary groups have eight devices including the owner. The separate Team16 trial allows sixteen. Removal protects future epochs. | W8 · Reject a ninth or seventeenth as applicable. Remove a member without promising deletion of old copies. |
 | H-09 | [SY-01](replication.md) | Device sign-out stops sync and preserves local issues. | W12 · Sign out offline. Show unresolved revocation, retained slot and fresh linking requirements. |
 
 ## I · Conflicts and state
@@ -174,7 +174,7 @@ The audit principles are cross-checks. P1 to P5 map to D-01 through D-06 and UI-
 | O-01 | [BR-01](brand.md) | Distinguish app icon, thin mark, wordmark, avatars, favicon and badges. | W11 · Compare dark and light placements and inspect GitHub assets. |
 | O-02 | [CLM-01](claims.md) | Require evidence or fallback for every recorded site sentence. | W11 · Match live copy to inventory before release. Hold new claims by default. |
 | O-03 | [PERF-01](budgets.md) | Mac, Homebrew, browser and terminal each need distribution proof. | W11 · Verify signing, notarization, checksums, install, upgrade and removal on clean targets. |
-| O-04 | [HOST-03](hosting.md) | Keep sync free to users and show closed admission. | W9 · Race the last slot and preserve local work without upsell. |
+| O-04 | [HOST-03](hosting.md) | Keep local use free, show actual terms and closed admission under decision 39. | W9 · Race the last slot and preserve local work without upsell. |
 
 ## P · Privacy and roles
 

@@ -133,7 +133,7 @@ struct PriorityMark: View {
                 for i in 0..<3 {
                     let rect = CGRect(x: (2 + CGFloat(i) * 4.5) * s, y: (10 - CGFloat(i) * 3) * s,
                                       width: 3 * s, height: (4.5 + CGFloat(i) * 3) * s)
-                    context.fill(Path(roundedRect: rect, cornerRadius: s), with: .color(i < lit ? Color(hex: 0xd4d4d4) : Color(hex: 0x3a3a3a)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: s), with: .color(i < lit ? Color(dark: 0xd4d4d4, light: 0x404040) : Color(dark: 0x3a3a3a, light: 0xc4c4c4)))
                 }
             case .some(.none), nil:
                 guard showNone else { return }

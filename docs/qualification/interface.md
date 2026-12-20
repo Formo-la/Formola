@@ -2,6 +2,12 @@
 
 This is the continuation record for the native macOS interface. The [project tracker](resume.md) links here. Keep it current at verified milestones and before any pause.
 
+## Review branch changes
+
+20 December 2026. [Decision 42](../genesis/decisions.md) supersedes the fixed-size rule below. Preserve PR 13's buttons for row and empty-space clicks. Review changes only in `review/sustainable-growth`. The compact frames become defaults, with minima in [UX-03](../genesis/design.md). Follow native appearance or the existing always-dark preference. Check both window backgrounds and foregrounds including Quick capture and sheets. Keep Agent in More with availability text and the existing command key. [Import](../../apps/mac/README.md#review-branch) uses the private helper, only from first run with no live workspace. Verify both native file types, a canceled picker, malformed input, a fresh identity and reopening the previous selection.
+
+The Linux run can parse the shell and exercise the model against the real helper. Its numerical sRGB check over the declared floor, panel and raised fills gave minima of 5.57 to 1 dark and 5.54 to 1 light for text roles, 4.29 and 5.16 for the backlog mark. This calculation excludes compositing, system states and actual rendering. Run the [Mac interface workflow](../../.github/workflows/interface.yml) on this revision before merge. It covers the existing 400 ms click test and a new light-mode resize and selection check. Inspect all four scene minima, resized menus, title bars, keyboard focus, larger text, VoiceOver, increased contrast, input composition and dark-to-light transitions on macOS. Prior main results do not qualify these changes.
+
 ## Mandate
 
 On 19 December 2026 the owner, who also owns the approved design, assigned the production native macOS interface. The assignment, in summary:
@@ -75,7 +81,7 @@ PR 6 merged into `main` as `0b754d8` with a merge commit after the Mac interface
 
 PR 7 (Quick capture) merged as `6eeed5f` after the same three workflows passed. Its push to `main` published `Formola-Development-0.1.0-dev.6-macos-arm64` from [run 50457355963](https://github.com/Formo-la/Formola/actions/runs/50457355963). Each later change to the Mac app or engine on `main` publishes the next `0.1.0-dev.<run>`.
 
-Windows have fixed sizes under decision 37 (owner request, 19 December). Scenes use content-size resizability, so they can't be resized or zoomed. The interface tests host views at the same sizes. Resizing in the running app is checked by hand in a development build, since the tests don't open the scenes.
+Before decision 42, windows had fixed sizes under decision 37 (owner request, 19 December). Since the sustainable-growth merge, the approved sizes are defaults with content minimums, and windows resize and zoom. The interface tests host views at the default sizes and check one resize keeps the selection.
 
 PR 9 (fixed window sizes, decision 37) merged as `02bc69b`. PR 10 (app icons) merged as `2a46f3f` after the owner approved the renders; its push to `main` published `Formola-Development-0.1.0-dev.13-macos-arm64` from [run 50557758412](https://github.com/Formo-la/Formola/actions/runs/50557758412), the first build with the development icon. Its checksum and contents were verified after download.
 
@@ -114,7 +120,7 @@ PR 12 merged as `472db8f`. The owner then made the repository public, which lift
 
 ## Owner review of dev.18, 20 December 2026
 
-The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked that the design be treated as a starting point wherever a literal rule fails in use. Decision 39 records the design changes. Branch `interface/usability-round-2`.
+The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked that the design be treated as a starting point wherever a literal rule fails in use. Decision 46 records the design changes (numbered 39 before the sustainable-growth merge). Branch `interface/usability-round-2`.
 
 | Problem | Fix |
 | --- | --- |
@@ -146,7 +152,7 @@ Provisional selection, recorded under [the comparison](../genesis/research/compa
 | Choice and range | SwiftUI scenes and views with AppKit text views, menus, sheets and windows. macOS 14 and later. |
 | Builds and rights | Apple SDK only. No third-party Swift packages. Inter, Geist Mono and Instrument Serif under OFL 1.1, fetched by `tools/fonts.py` from the SUR-04 pin and verified by SHA-256, notices beside them. |
 | UX-08 mappings | Title and description use `NSTextView`: spelling, text services, undo and marked text, with composition reported to the draft. Menu bar commands carry the decision 36 keys. Rows have native context menus. Real choices use native sheets. Printable keys act only in the focused list. A 2 pt focus ring in the system focus color shows during keyboard movement, separate from the selected fill. Rows, tools and menus have spoken names and toasts are announced. |
-| UX-09 | Density, Reduce motion and Typeface persist on this Mac through `DevicePreferences` and reset together. A system motion reduction wins. Dark is the only scheme, so no chooser. |
+| UX-09 | Density, Reduce motion and Typeface persist on this Mac through `DevicePreferences` and reset together. A system motion reduction wins. Colors follow macOS (light and dark pairs) or stay dark by choice under decision 42. |
 | Contract trace | One `Session` per workspace on a serial queue. Each action is a negotiated v2 method or a trusted device call. No domain rule, query semantics or persistence in Swift. |
 | Measured, runner, in process | Cold open with sample 49 ms, first layout 25 ms, warm reopen 17 ms, priority write and refresh 6 ms. Shared runner, debug helper, not display latency. |
 | Owed before R can close | Rune RN1 matched pair on a Mac. VoiceOver and Full Keyboard Access with a person. Japanese and Arabic input on hardware. Input to paint latency, idle redraws and wakeups under PERF-03. Signed bundle cold launch. Independent human observation of the Core journey. |

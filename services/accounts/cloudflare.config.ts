@@ -16,6 +16,7 @@ export default defineConfig(({ mode }) => {
 			env: {
 				DB: bindings.durableObject({ worker: name, exportName: "Directory" }),
 				ADMISSION: bindings.text("closed"),
+				PILOT_SLOTS: bindings.text("19"),
 				CLIENT_ID: bindings.secret(),
 				CLIENT_SECRET: bindings.secret(),
 				CALLBACK: bindings.secret(),
