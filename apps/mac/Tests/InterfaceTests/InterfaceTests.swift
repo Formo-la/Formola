@@ -291,6 +291,9 @@ final class InterfaceTests: XCTestCase {
         XCTAssertTrue(selected, "A click selects the row. Selection: \(workspace.selection)")
         XCTAssertLessThan(elapsed, .milliseconds(400), "Selecting doesn't wait out the double-click time")
         try snapshot(window, "21-row-clicked")
+        click(window, x: 200, y: 520)
+        let cleared = await wait(2) { workspace.selection.isEmpty }
+        XCTAssertTrue(cleared, "A click on empty space below the rows clears the selection")
 
         // The row moves to In progress and is drawn with the new mark, twice in a row.
         workspace.selection = [target.issue]
