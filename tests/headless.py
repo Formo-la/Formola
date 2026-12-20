@@ -62,6 +62,62 @@ def exchange(child, method, **params):
     return response
 
 
+def evaluation(home):
+    before = (home / "registry.json").read_bytes()
+    target = home / "selected.jsonl"
+    gh = dict(number=1, title="Selected Ω", body="Text\r\nLine two", state="OPEN",
+              stateReason=None, url="https://github.com/example/synthetic/issues/1")
+    linear = dict(identifier="DEV-2", title="Second", description=None,
+                  state={"type": "started"}, url="https://linear.app/fixture/issue/DEV-2")
+    closed = dict(gh, number=2, title="Deferred", state="CLOSED", stateReason="NOT_PLANNED",
+                  url="https://github.com/example/synthetic/issues/2")
+    cmd = ("workspace", "evaluate", "github")
+    review = run(*cmd, body={"issues": [gh, closed]})
+    assert not review["archived"] and review["statuses"] == {"todo": 1, "canceled": 1}
+    assert "Selected" not in str(review) and gh["url"] not in str(review)
+    args = (*cmd, "--confirm", review["review"], "--archive", target)
+    for data in ({"issues": []}, {"issues": [gh, gh]}, {"issues": [gh, linear]},
+                 {"issues": [dict(gh, body="x" * 8192)]}, {"issues": [dict(gh, owner="untrusted")]},
+                 {"issues": [dict(closed, stateReason=None)]}, {"issues": [dict(gh, url=gh["url"]+"?q")]},
+                 {"issues": [gh, dict(closed, url=closed["url"].replace("/example/", "/other/"))]},
+                 {"issues": [gh] * 101}, {"issues": [dict(gh, body="x" * 2097152)]}):
+        bad = subprocess.run([BIN, *cmd, "--json"], input=encode(data), capture_output=True, timeout=10)
+        assert bad.returncode and not bad.stderr and b"Selected" not in bad.stdout
+    for raw in (b'{"issues":[],"issues":[]}', b'{"issues":['):
+        assert subprocess.run([BIN, *cmd, "--json"], input=raw, capture_output=True, timeout=5).returncode
+    def refuse(*args, rows):
+        result = subprocess.run([BIN, *args, "--json"], input=encode({"issues": rows}),
+                                capture_output=True, timeout=10)
+        assert result.returncode and not result.stderr and "error" in json.loads(result.stdout)
+    refuse(*args, rows=[gh])
+    refuse(*args, rows=[gh, dict(closed, body="changed")])
+    refuse("--workspace", uid(), *args, rows=[gh, closed])
+    assert not target.exists()
+    assert run(*args, body={"issues": [gh, closed]})["archived"]
+    if os.name == "posix":
+        assert target.stat().st_mode & 0o077 == 0
+    saved = target.read_bytes()
+    refuse(*args, rows=[gh, closed])
+    assert saved == target.read_bytes()
+    second = home / "second.jsonl"
+    cmd = ("workspace", "evaluate", "linear")
+    review = run(*cmd, body={"issues": [linear]})
+    assert review["statuses"] == {"progress": 1}
+    refuse(*cmd, rows=[dict(linear, state={"type": "unrecognized"})])
+    run(*cmd, "--confirm", review["review"], "--archive", second, body={"issues": [linear]})
+    assert (home / "registry.json").read_bytes() == before
+    for archive, expected in [(target, gh), (second, linear)]:
+        new = run("workspace", "import-archive", archive)
+        prefix = ("--workspace", new["workspace"])
+        assert run(*prefix, "workspace", "verify")["completed"]
+        rows = run(*prefix, "issue", "list")["items"]
+        assert len(rows) == 1 and rows[0]["title"] == expected["title"]
+        row = run(*prefix, "issue", "get", rows[0]["issue"])
+        assert row["body"] == "Source — " + expected["url"] + "\n\n" + ("Text\nLine two" if expected is gh else "")
+        assert row["assignee"] is None
+    print("Selected GitHub and Linear files, review binding, refusals and native restore passed")
+
+
 def test(home):
     if os.name == "posix":
         lock = home / "setup.lock"
@@ -207,3 +263,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as home:
         os.environ["FORMOLA_HOME"] = home
         test(Path(home))
+        evaluation(Path(home))
