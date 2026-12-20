@@ -228,7 +228,11 @@ struct ListWindow: View {
                     // Empty space behind the rows takes the clicks the rows don't, to clear the
                     // selection. Each row keeps its own single click.
                     .frame(minHeight: visible.size.height, alignment: .top)
-                    .background { Color.clear.contentShape(Rectangle()).onTapGesture { clearSelection() } }
+                    .background {
+                        Button(action: clearSelection) { Color.clear.contentShape(Rectangle()) }
+                            .buttonStyle(Bare())
+                            .accessibilityHidden(true)
+                    }
                 }
                 .scrollContentBackground(.hidden)
                 .focusable()
@@ -277,20 +281,21 @@ struct ListWindow: View {
         .accessibilityAddTraits(.isHeader)
     }
 
+    /// Each row is a button: a click acts on mouse-up with no double-click wait, and a
+    /// second click on the same row opens it. The status mark inside is its own button.
     private func rowView(_ row: IssueRow) -> some View {
-        IssueRowView(row: row, person: workspace.person(row.assignee),
-                     selected: workspace.selection.contains(row.issue),
-                     ring: keyboardFocus && focus == row.issue && listFocused,
-                     working: workspace.working.contains(row.issue),
-                     changeStatus: { changeStatus(row) })
-            .contentShape(Rectangle())
-            // One tap handler, so a single click selects at once. A double-click waits for
-            // nothing: its second click opens.
-            .onTapGesture { tap(row) }
-            .contextMenu { RowMenu(workspace: workspace, ui: ui, row: row, open: open) }
-            .accessibilityAction(named: "Open") { open(row.issue) }
-            .accessibilityAction(named: "Change status") { changeStatus(row) }
-            .accessibilityAction { click(row) }
+        Button { tap(row) } label: {
+            IssueRowView(row: row, person: workspace.person(row.assignee),
+                         selected: workspace.selection.contains(row.issue),
+                         ring: keyboardFocus && focus == row.issue && listFocused,
+                         working: workspace.working.contains(row.issue),
+                         changeStatus: { changeStatus(row) })
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(Bare())
+        .contextMenu { RowMenu(workspace: workspace, ui: ui, row: row, open: open) }
+        .accessibilityAction(named: "Open") { open(row.issue) }
+        .accessibilityAction(named: "Change status") { changeStatus(row) }
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -608,6 +613,11 @@ struct IssueRowView: View {
         if working { parts.append("saving") }
         return parts.joined(separator: ", ")
     }
+}
+
+/// A button that draws only its label: rows and empty space show their own states.
+struct Bare: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
 }
 
 /// Where each visible row's status mark is, so its Status menu can open beside it.
