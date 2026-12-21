@@ -301,6 +301,14 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(again, .saved, "Against the catalog just read, it saves")
         let same = await views.rename(ref, to: "Edges renamed")
         XCTAssertEqual(same, .saved, "An unchanged name writes nothing")
+        // Renaming a view with unsaved changes, then saving them, is no conflict.
+        await views.edit { $0.order = ["key"] }
+        let renamedEdited = await views.rename(ref, to: "Edges again")
+        XCTAssertEqual(renamedEdited, .saved)
+        let savedAfterRename = await views.save()
+        XCTAssertEqual(savedAfterRename, .saved)
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.name, "Edges again")
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.order, ["key"])
 
         // A built-in view restored on launch is shown with its own query.
         await workspace.select(.builtin(.mine))

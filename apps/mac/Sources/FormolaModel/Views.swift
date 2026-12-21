@@ -495,8 +495,8 @@ public final class ViewsModel {
         let result = await put(ref, draft.value, summary: "Save \(draft.name)", base: bases[ref])
         switch result {
         case .saved:
-            // Edits made while saving stay as a new change.
-            if drafts[ref] == draft { drafts[ref] = nil }
+            // Edits made while saving stay as a new change, now over what was just saved.
+            if drafts[ref] == draft { drafts[ref] = nil } else { bases[ref] = draft }
             generation += 1
             workspace?.show(Words.viewSaved(draft.name))
             await workspace?.reload()
@@ -539,7 +539,11 @@ public final class ViewsModel {
         definition.name = trimmed
         let result = await put(ref, definition.value, summary: "Rename \(before)", base: base)
         if case .saved = result {
-            if var draft = drafts[ref] { draft.name = trimmed; drafts[ref] = draft }
+            if var draft = drafts[ref] {
+                draft.name = trimmed
+                drafts[ref] = draft
+                bases[ref] = definition
+            }
             workspace?.show(Words.viewRenamed(before, trimmed))
         } else {
             report(result, before)
