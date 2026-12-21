@@ -115,6 +115,15 @@ public struct Capabilities: Decodable, Sendable {
     public let major: Int
     public let minor: Int
     public let schema: Schema
+    public let views: Schema?
+
+    /// A missing or unfamiliar extension leaves the original v2 list usable.
+    public var supportsViews: Bool {
+        operations.contains("view.list") &&
+            views?.id == "urn:formola:local:2:views:1" &&
+            views?.sha256 == Session.viewsDigest
+    }
+
     public struct Schema: Decodable, Sendable {
         public let id: String
         public let sha256: String

@@ -714,6 +714,7 @@ function readHistory<A>(
 export type Job<A> = {
   workspace: string;
   token: string | undefined;
+  issuePage?: boolean;
   verify?: boolean;
   sealedExport?: (d: Driver<A>, h: Header) => void;
   remove?: { incarnation: string; head: string };
@@ -897,6 +898,8 @@ export function execute<A>(job: Job<A>) {
       d.queue(result);
     };
     const read = d.tx.objectStore(registry).get(workspace);
+    // Queue the cardinality check with the header in the same snapshot.
+    const measured = create || job.sealedExport ? undefined : store.count(range);
     read.onsuccess = d.guard(() => {
       if (create) {
         if (read.result !== undefined) throw failure("denied");
@@ -920,7 +923,7 @@ export function execute<A>(job: Job<A>) {
           if (hidden.result !== undefined) throw failure("storage");
         });
       }
-      const physical = store.count(range);
+      const physical = measured ?? store.count(range);
       physical.onsuccess = d.guard(() => {
         if (physical.result !== h.count) throw failure("storage");
       });
@@ -1004,6 +1007,24 @@ export function execute<A>(job: Job<A>) {
             }
           }
         } else manifest();
+      }
+      // Imported issues have an immutable base plus sparse edits. For page
+      // reads, inspect at most one window of override keys alongside the
+      // header rows. Only a complete set proves absence. A dense overlay
+      // falls back to exact reads. Never retain this set across transactions.
+      let overrides: Set<string> | undefined;
+      if (indexed && h.packed && job.issuePage) {
+        const edits = store.getAllKeys(above(workspace, "issue"), 65);
+        edits.onsuccess = d.guard(() => {
+          if (edits.result.length > 64) return;
+          overrides = new Set(
+            edits.result.map((key) => {
+              if (!Array.isArray(key) || key.length !== 3 || typeof key[2] !== "string")
+                throw failure("storage");
+              return key[2];
+            }),
+          );
+        });
       }
       const history =
         indexed || browse
@@ -1140,6 +1161,7 @@ export function execute<A>(job: Job<A>) {
             const fill = () => {
               const first = missing[0];
               if (first === undefined) {
+                if (pending) return;
                 for (const item of found) if (item) push(item.row, item.logical);
                 return group();
               }
@@ -1158,20 +1180,32 @@ export function execute<A>(job: Job<A>) {
                 fill();
               });
             };
-            while (next < keys.length && pending < 64) {
+            const completeGroup = () => {
+              missing.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+              fill();
+            };
+            for (let slot = 0; next < keys.length && slot < 64; slot++) {
               const [kind, id] = keys[next++] as [string, string];
+              if (overrides && kind === "issue" && !overrides.has(id)) {
+                missing.push({ id, slot });
+                continue;
+              }
               const get = store.get([workspace, kind, id]);
-              const slot = pending++;
+              pending++;
               get.onsuccess = d.guard(() => {
                 if (get.result !== undefined) found[slot] = { row: get.result, logical: false };
-                else if (h.packed && kind === "issue") missing.push({ id, slot });
-                else if (index.required(kind, id)) throw failure("storage");
-                if (--pending === 0) {
-                  missing.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-                  fill();
-                }
+                else if (h.packed && kind === "issue") {
+                  // A key observed in this snapshot cannot disappear.
+                  if (overrides) throw failure("storage");
+                  missing.push({ id, slot });
+                } else if (index.required(kind, id)) throw failure("storage");
+                if (--pending === 0 && (!overrides || !missing.length)) completeGroup();
               });
             }
+            // A complete overlay already identifies every base read. Queue
+            // the first page with the point requests in this transaction.
+            // Dense overlays discover missing keys in the callbacks instead.
+            if (missing.length) return completeGroup();
             if (pending) return;
             if (index.needs_assignments()) return assignments();
             if (!follow) return finish();

@@ -1,10 +1,10 @@
 # Contract for the next client
 
-**HOLD for unrestricted creative implementation.** Read [the integration decision and gates](simplification.md) before enabling a surface. This is the single integration contract for the local systems. Work against one matching source tree with disposable synthetic workspaces. The earlier [qualification](README.md) contains historical measurements. Keep any unsupported action unavailable. Assign missing adapter support to its systems owner. A shell must never derive its own permissions, loss rules, query semantics or replica decisions.
+**Saved views are available for interface integration on main.** Start with [the working calls below](#saved-views-integration). Existing Mac controls remain intact. This handoff covers the local view capability. The [other integration and release gates](simplification.md) remain in force. This is the single integration contract for the local systems. Work against one matching source tree with disposable synthetic workspaces. The earlier [qualification](README.md) contains historical measurements. Keep any unsupported action unavailable. Assign missing adapter support to its systems owner. A shell must never derive its own permissions, loss rules, query semantics or replica decisions.
 
 ## Build a matching set
 
-Use the [integrated implementation](https://github.com/Formo-la/Formola/commit/e45c95abdd188f196e0a7063077f98c6adb7a16a) or its documentation-only successor. Use [the adoption profile](../genesis/README.md) with [Bible 5.0.0](../../governance/README.md), [AGENTS.md](../../AGENTS.md) and [the toolchain](../../rust-toolchain.toml). On Linux install a C toolchain, Python 3.12 with the versions below and the pinned Rust toolchain with rustfmt and Clippy. The Cargo workspace builds selected local targets without installing a server, JS engine, MLS, agent or network client. A first locked build can fetch dependencies. Prepare caches before going offline.
+Build the app and helper from the same checkout of `main` containing [PR 18](https://github.com/Formo-la/Formola/pull/18). Use [the adoption profile](../genesis/README.md) with [Bible 5.0.0](../../governance/README.md), [AGENTS.md](../../AGENTS.md) and [the toolchain](../../rust-toolchain.toml). On Linux install a C toolchain, Python 3.12 with the versions below and the pinned Rust toolchain with rustfmt and Clippy. The Cargo workspace builds selected local targets without installing a server, JS engine, MLS, agent or network client. A first locked build can fetch dependencies. Prepare caches before going offline.
 
 ```sh
 python3 -m venv .local/validation
@@ -76,3 +76,46 @@ These are trusted device calls. Do not add them to an agent manifest or infer th
 ## Disabled boundaries
 
 Do not use a helper pipe as a public listener or give a model the private registry. Local OS ownership and a mediated grant differ. The [optional access contract](../../integrations/powers/README.md) and [GitHub adapter](../../integrations/github/README.md) require their own controls. No live provider sign-in, durable token broker, general agent host, unconditional OpenCode discovery, remote account recovery, production key custody, public write or enrollment is approved. Keep the [sync implementation](../../crates/formola-sync/README.md) and [service probes](services.md) isolated. No billing, signed distribution, TUI, resident app, creative design or platform approval is implied. Use the [design](../genesis/design.md), [handoff](../genesis/handoff.md), [language](../genesis/language.md) and [parity rules](../genesis/parity.md) only within the later authorized scope.
+
+## Saved views integration
+
+Follow [decision 49](../genesis/views.md). [FormolaProcess](../../apps/mac/Sources/FormolaProcess/Wire.swift) checks the extension ID and [digest](../../contracts/local/v2/manifest.json) independently of base v2. Use `engine.capabilities.supportsViews` for reading and additionally `engine.canWrite` and `engine.supports("view.put")` for writes. A missing or mismatched extension leaves the existing list usable. Other consumers should check `view.list`, `views.id` and `views.sha256` in hello. Upgrade readers and writers before sharing. Older builds can reject new fields.
+
+### Native starting point
+
+Import `FormolaModel` and `FormolaProcess`. Use [Engine.call](../../apps/mac/Sources/FormolaModel/Engine.swift) from an async operation with the selected workspace. These are independent reads. Keep the catalog for its names, revisions and presentation. Use the [actual helper round trip](../../apps/mac/Tests/SessionTests/HostTests.swift) in `testViewsAcrossHelperRestart` for the full save, close, reopen and receipt sequence.
+
+```swift
+let catalog: Value = try await engine.call("view.list")
+let params: [String: Value] = ["query": .string("mine"), "limit": .integer(50)]
+let first: ListPage = try await engine.call("issue.list", params)
+```
+
+The current [workspace model](../../apps/mac/Sources/FormolaModel/Workspace.swift) still sends the legacy fields for All, Mine, Urgent and Show Done. Keep that path for existing controls. For a named view use `personal/<uuid>` or `shared/<uuid>` instead of `mine`. Use a separate request identity for each selection or inline draft. Apply it to refresh, pagination, overlapping replies and saved edits. Reset the item and count cursors together when the definition changes. Never append legacy flags to `query`. The preset All means open. Inline `{}` includes closed work. Use [the query contract](../genesis/views.md#contract) for nested predicates, hidden groups, up to three sort terms and their tie-breaker. A parent filter uses the recorded placement, even when the row displays as detached.
+
+### Complete totals
+
+A priority view needs no client scan. Read `first.counts?.byPriority` on [ListPage](../../apps/mac/Sources/FormolaModel/Records.swift). [The native integration test](../../apps/mac/Tests/ModelTests/JourneyTests.swift) exercises this against the actual helper. The [test requests](../../contracts/local/v2/view-pages.json) include nested filters, hidden buckets and multiple sort keys.
+
+* When complete, `counts.total`, `open` and `byStatus` cover the whole selection. Priority grouping adds `byPriority` for urgent, high, medium, low and none, in that display order. Show one header per visible bucket across pages. Respect `hide` even when the count is zero. A flat list needs no group headers. Preserve the order Rust returned.
+* Null `counts` is pending. Traverse `issue.count` separately with the same query. Check the selection identity and `viewSequence` before combining replies. An older preview helper can omit `byPriority` even with the same parameter digest. Keep the subtotal unavailable in that case and use a matching main build. Never synthesize totals from the loaded rows.
+* Only status, priority and flat grouping are supported. Assignee and cycle are filters. Cycle can also order rows. Labels can overlap and due dates are presentation properties. Do not expose label, assignee or cycle groups or due-date sorting. See [the decision](../genesis/views.md#group-boundaries).
+
+### Direct Rust use
+
+[`query::list_pages` and `count_pages`](../../crates/formola-core/src/query.rs) keep separate opaque cursors and stop after an error. Each pull calls the normal authorized query operation once. Empty pages may still have a continuation. Stop pulling when the reader closes the view. Use [the embedded example](../../crates/formola-core/examples/embedded.rs) or [the SQLite consumer](../../crates/formola-store/tests/views.rs).
+
+```rust
+let mut pages = formola_core::query::list_pages(serde_json::json!("mine"), 50,
+    |method, params| workspace.query(method, params, &|| false));
+let first = pages.next().transpose()?;
+```
+
+### Behavior and boundaries
+
+1. Fetch `view.list {}`. Use its preset keys as stable identities and localize built-in names. User names need not be unique. Use scope plus UUID for selection. Respect read-only mode and `canShare`. No new setup or default panels are required.
+2. Send `issue.list` with `{"query":"mine","limit":50}` or one [inline definition's query](../../contracts/local/v2/view-pages.json). Reuse the existing summary, revision, provisional, alternative, count and opaque continuation handling. For named definitions pass the reference verbatim on every page. Supply only cursor and limit alongside it. Never resort a page or derive totals locally. On a new group, compare the group field to the preceding page's last visible row to avoid duplicate headers. Use `issue.count` with the same query and its own continuation when counts are pending.
+3. Preview changes by executing the draft query inline. Keep the returned presentation separate from executable params. Respect platform text scaling, reading order and column affordances. A layout hint cannot authorize more data. Preserve unsupported hints when editing.
+4. Use [the CLI examples](../../apps/cli/README.md#saved-views) for actual request shapes. Rust embeddings use `Workspace::query` and `Workspace::execute`. Browser clients use `DeviceClient.request`. Confirm only after durable receipt. Reconcile lost replies with `operation.get`. A stale write requires a fresh catalog and deliberate reapplication. Reload catalogs on activation, local save or a settings change. Personal changes advance local head without a shared history event. If deleted elsewhere, retain the unsaved draft and offer an explicit new copy.
+5. Personal definitions belong to the bound person on this installation and stay out of portable copies and replication. Shared definitions are visible to all members and writable only by the owner device. Explicitly copy to share. Use a fresh view ID and operation ID. Each catalog holds at most 32 definitions or 16 KiB, with 4 KiB per definition. Send the complete definition on replace or explicit null on delete. A stale revision can reflect another edit in the same scope. Never retry against a new revision automatically.
+6. Only trusted clients can query the workspace. Preserve the issue-scoped machine boundary. Test offline restart, stale edits, query changes during pagination, native accessibility and unsupported layout fallback. Maintain the [existing interface gates](interface.md). [Browser latency and launch qualification](runs/views.md#pre-merge-refinement) remain systems responsibilities. The development artifact exercises the helper and existing shell. It does not add a saved-view editor or constitute a production release.

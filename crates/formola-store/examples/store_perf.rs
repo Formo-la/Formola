@@ -118,6 +118,11 @@ fn main() -> Result<()> {
     let select = json!({"issue":reference(1,0)});
     let cases = [
         ("get", "issue.get", select.clone()),
+        (
+            "compound",
+            "issue.list",
+            json!({"query":{"where":{"all":[{"any":[{"status":["todo","review"]},{"priority":["high","urgent"]}]},{"not":{"label":["label-04"]}}]},"groupBy":"priority","order":["status","-key"]}}),
+        ),
         ("history", "issue.history", select),
         (
             "filter",
@@ -132,17 +137,27 @@ fn main() -> Result<()> {
     ];
     for (key, method, p) in cases {
         let mut samples = Vec::new();
+        let mut first = 0;
         for i in 0..210 {
             let start = Instant::now();
             let result = w.query(method, &p, &|| false)?;
-            if i >= 10 {
+            if i == 0 {
+                first = start.elapsed().as_micros();
+            } else if i >= 10 {
                 samples.push(start.elapsed().as_micros())
+            }
+            if key == "compound"
+                && (result["counts"]["total"] != count * 3 / 4
+                    || result["items"].as_array().is_none_or(|v| v.len() != 50))
+            {
+                return Err("unexpected compound page".into());
             }
             if key == "search" && result["items"].as_array().is_none_or(|v| v.len() != 1) {
                 return Err("unexpected match count".into());
             }
         }
         reads[key] = summary(samples);
+        reads[key]["first_us"] = json!(first);
     }
     // The status-grouped order puts every seeded hit after the open issues.
     // Include all empty continuations when measuring the first distant hit.

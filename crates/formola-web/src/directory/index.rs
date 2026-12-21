@@ -1,6 +1,7 @@
 //! Rebuildable, generation-local posting lists. They contain references to
 //! ordering keys only. Loading a candidate's actual record remains mandatory.
 use super::*;
+use formola_core::query;
 #[cfg(test)]
 thread_local! { pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 use std::cmp::Ordering;
@@ -27,9 +28,12 @@ enum Column {
 
 pub(super) struct Entry {
     pub id: String,
+    id_order: u128,
     number: Option<(String, u64)>,
     sequence: u64,
     pub status: usize,
+    priority: usize,
+    cycle: Option<std::num::NonZeroI32>,
     pub terms: i64,
 }
 
@@ -37,9 +41,20 @@ impl Entry {
     fn new(id: &str, item: &Item) -> Result<Rc<Self>> {
         Ok(Rc::new(Self {
             id: id.into(),
+            id_order: formola_core::id_order(id).ok_or("storage")?,
             number: item.number().map(|(prefix, n)| (prefix.to_owned(), n)),
             sequence: item.sequence,
             status: Selection::position(&item.status).map_err(|_| "storage")?,
+            priority: query::priority(&item.priority),
+            cycle: item
+                .cycle
+                .map(|n| {
+                    i32::try_from(n)
+                        .ok()
+                        .and_then(std::num::NonZeroI32::new)
+                        .ok_or("storage")
+                })
+                .transpose()?,
             terms: item.terms,
         }))
     }
@@ -59,7 +74,7 @@ impl Order {
             Self::Recent => b.sequence.cmp(&a.sequence),
             Self::Key => a.number.cmp(&b.number),
         }
-        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| a.id_order.cmp(&b.id_order))
     }
 }
 
@@ -307,7 +322,7 @@ impl Index {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Scope {
     status: Vec<&'static str>,
     trash: bool,
@@ -315,33 +330,59 @@ struct Scope {
 }
 
 impl Scope {
-    fn selected(q: &Selection, p: &Value) -> Self {
+    fn selected(q: &Selection) -> Self {
         let mut filters = Vec::new();
-        if !q.priority.is_empty() {
-            filters.push(Facet::Priority(q.priority.clone()));
+        if !q.priority().is_empty() {
+            filters.push(Facet::Priority(q.priority().to_owned()));
         }
-        if p.get("assignee").is_some() {
-            filters.push(Facet::Assignee(q.assignee.as_str().map(String::from)));
+        if let Some(assignee) = q.assignee() {
+            filters.push(Facet::Assignee(assignee.as_str().map(String::from)));
         }
-        if p.get("cycle").is_some() {
-            filters.push(Facet::Cycle(p["cycle"].as_i64()));
+        if let Some(cycle) = q.cycle() {
+            filters.push(Facet::Cycle(cycle.as_i64()));
         }
-        if let Some(label) = p["label"].as_str() {
+        if let Some(label) = q.label().and_then(Value::as_str) {
             filters.push(Facet::Label(label.into()));
         }
         Self {
-            status: q.statuses.clone(),
-            trash: q.trash,
+            status: q.statuses().to_vec(),
+            trash: q.trash(),
             filters,
         }
     }
 }
 
 #[derive(Default)]
-pub(super) struct Intersection(Option<(Scope, [Option<Members>; 6])>);
+pub(super) struct Intersection(Option<(Scope, [Option<Members>; 6])>, Option<Ordered>);
+
+// Only references to existing posting entries survive a compound sort.
+// Any directory change drops the single memo with the regular intersection.
+struct Ordered {
+    scope: Scope,
+    filter: Option<query::Filter>,
+    order: Vec<(query::Sort, bool)>,
+    grouped: bool,
+    mode: Order,
+    counts: Totals,
+    // A standalone count has no order to serve. A list can satisfy both.
+    rows: Option<Vec<Rc<Entry>>>,
+}
+
+impl Entry {
+    fn rank(&self) -> query::Rank<'_> {
+        query::Rank {
+            status: self.status,
+            priority: self.priority,
+            cycle: self.cycle.map(|v| i64::from(v.get())),
+            sequence: self.sequence,
+            key: self.number.as_ref().map(|(p, n)| (p.as_str(), *n)),
+        }
+    }
+}
 
 pub(super) struct View<'a> {
-    pub counts: [usize; 6],
+    pub counts: Totals,
+    pub ordered: Option<&'a [Rc<Entry>]>,
     groups: Vec<(usize, &'a Members)>,
 }
 
@@ -350,12 +391,20 @@ impl Index {
         &'a self,
         memo: &'a mut Intersection,
         q: &Selection,
-        p: &Value,
+        items: &BTreeMap<String, Item>,
+        count: bool,
     ) -> Result<View<'a>> {
-        let scope = Scope::selected(q, p);
+        let scope = Scope::selected(q);
         let reuse = memo.0.as_ref().is_some_and(|(saved, _)| saved == &scope);
-        let mut counts = [0; 6];
-        let mut groups = Vec::with_capacity(q.statuses.len());
+        let mut counts = Totals::default();
+        // With only status predicates the priority postings already
+        // partition each selected status. Counting needs no candidate walk.
+        let from_postings = count
+            && !q.has_text()
+            && q.grouping() == Grouping::Priority
+            && q.filter().is_none()
+            && scope.filters.is_empty();
+        let mut groups = Vec::with_capacity(q.statuses().len());
         let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
         let mut combined = false;
         let mut rest = Vec::new();
@@ -363,6 +412,14 @@ impl Index {
             let pos = Selection::position(status).map_err(code)?;
             let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
             let Some(all) = get(Facet::All) else { continue };
+            if from_postings {
+                for (level, name) in query::priorities().iter().enumerate() {
+                    if let Some(set) = get(Facet::Priority((*name).into())) {
+                        counts.add(pos, Some(level), set.len()).map_err(code)?;
+                    }
+                }
+                continue;
+            }
             let mut first = all;
             rest.clear();
             for filter in &scope.filters {
@@ -384,7 +441,7 @@ impl Index {
                 }
             }
             if rest.is_empty() {
-                counts[pos] = first.len();
+                counts.add(pos, None, first.len()).map_err(code)?;
                 groups.push((pos, first));
             } else {
                 combined = true;
@@ -404,17 +461,103 @@ impl Index {
         }
         if combined {
             if !reuse {
-                memo.0 = Some((scope, next));
+                memo.0 = Some((scope.clone(), next));
             }
             for (pos, rows) in memo.0.as_ref().ok_or("storage")?.1.iter().enumerate() {
                 if let Some(rows) = rows {
-                    counts[pos] = rows.len();
+                    counts.add(pos, None, rows.len()).map_err(code)?;
                     groups.push((pos, rows));
                 }
             }
             groups.sort_unstable_by_key(|g| g.0);
         }
-        Ok(View { counts, groups })
+        if q.filter().is_none()
+            && (q.order().is_empty()
+                || from_postings
+                || (count && (q.has_text() || q.grouping() != Grouping::Priority)))
+        {
+            return Ok(View {
+                counts,
+                groups,
+                ordered: None,
+            });
+        }
+        let mode = if count {
+            Order::Id
+        } else if q.by_key() {
+            Order::Key
+        } else {
+            Order::Recent
+        };
+        let grouped = q.grouping() == Grouping::Status && !count;
+        let keep = !count || q.has_text();
+        let reuse = memo.1.as_ref().is_some_and(|v| {
+            v.scope == scope
+                && v.filter.as_ref() == q.filter()
+                && (!keep
+                    || (v.rows.is_some()
+                        && v.mode == mode
+                        && v.order == q.order()
+                        && v.grouped == grouped))
+        });
+        if !reuse {
+            let mut counts = Totals::default();
+            let mut matched = Vec::new();
+            for (_, members) in groups {
+                for row in members.scan(Order::Id, None) {
+                    if let Some(f) = q.filter() {
+                        let item = items.get(&row.id).ok_or("storage")?;
+                        if !f.matches(&query::Facets {
+                            key: &item.key,
+                            status: &item.status,
+                            priority: &item.priority,
+                            assignee: item.assignee.as_deref(),
+                            cycle: item.cycle,
+                            parent: item.parent.as_deref(),
+                            label: &|s| item.labels.iter().any(|l| l == s),
+                        }) {
+                            continue;
+                        }
+                    }
+                    counts
+                        .add(row.status, Some(row.priority), 1)
+                        .map_err(code)?;
+                    if keep {
+                        matched.push(row.clone())
+                    }
+                }
+            }
+            matched.sort_unstable_by(|a, b| {
+                let group = if grouped {
+                    a.status.cmp(&b.status)
+                } else {
+                    Ordering::Equal
+                };
+                group.then_with(|| {
+                    if !count && !q.order().is_empty() {
+                        q.compare(&a.rank(), &b.rank())
+                            .then_with(|| a.id_order.cmp(&b.id_order))
+                    } else {
+                        mode.compare(a, b)
+                    }
+                })
+            });
+            memo.1 = Some(Ordered {
+                filter: q.filter().cloned(),
+                order: q.order().to_vec(),
+                scope,
+                grouped,
+                mode,
+                counts,
+                rows: keep.then_some(matched),
+            });
+        }
+        let v = memo.1.as_ref().ok_or("storage")?;
+        Ok(View {
+            counts: v.counts,
+            groups: vec![],
+            ordered: v.rows.as_deref(),
+        })
     }
 }
 
@@ -444,7 +587,11 @@ impl View<'_> {
             let bound = after.filter(|r| !grouped || pos == r.status);
             cursors.push(members.scan(order, bound).peekable());
         }
+        let mut ordered = self.ordered.map(|rows| rows.iter());
         std::iter::from_fn(move || {
+            if let Some(it) = &mut ordered {
+                return it.next();
+            }
             let mut best = None;
             for (i, cursor) in cursors.iter_mut().enumerate() {
                 if let Some(&candidate) = cursor.peek()

@@ -59,11 +59,9 @@ const activate = Effect.gen(function* () {
   });
 });
 
-const load = (url: string) =>
-  Effect.gen(function* () {
-    const target = yield* host(() => caches.open(prefix + cacheName));
-    return yield* host(() => target.match(url));
-  });
+// One lookup per offline asset. A missing generation must stay missing,
+// even if another cache contains a response for the same public URL.
+const load = (url: string) => host(() => caches.match(url, { cacheName: prefix + cacheName }));
 
 async function run<A>(operation: Effect.Effect<A, string>) {
   const result = await Effect.runPromiseExit(

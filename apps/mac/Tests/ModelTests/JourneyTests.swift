@@ -65,6 +65,26 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    func testPriorityGroupsAcrossPages() async throws {
+        let (app, workspace) = try await sample()
+        let engine = workspace.engine
+        XCTAssertTrue(engine.capabilities.supportsViews)
+        let params: [String: Value] = ["query": .object(["groupBy": .string("priority")]), "limit": .integer(1)]
+        let first: ListPage = try await engine.call("issue.list", params)
+        let counts = try XCTUnwrap(first.counts)
+        let buckets = try XCTUnwrap(counts.byPriority)
+        XCTAssertEqual(buckets.count, 5)
+        XCTAssertEqual(buckets.values.reduce(0, +), counts.total)
+        XCTAssertGreaterThan(counts.total, first.items.count)
+        var next = params
+        next["cursor"] = .string(try XCTUnwrap(first.next))
+        let second: ListPage = try await engine.call("issue.list", next)
+        XCTAssertEqual(second.counts, counts)
+        let legacy: ListPage = try await engine.call("issue.list")
+        XCTAssertNil(legacy.counts?.byPriority)
+        await app.finish()
+    }
+
     func testSegmentsUseEngineQueries() async throws {
         let (app, workspace) = try await sample()
         let all = try XCTUnwrap(workspace.openCount)

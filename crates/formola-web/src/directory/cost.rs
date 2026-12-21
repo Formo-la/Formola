@@ -53,6 +53,7 @@ fn query_cost() {
     let local = s.batch(true).unwrap();
     let n = std::env::var("ISSUES").map_or(10000, |n| n.parse().unwrap());
     let mut d = fixture(n);
+    let compound = json!({"query":{"where":{"all":[{"any":[{"status":["todo","review"]},{"priority":["high","urgent"]}]},{"not":{"label":["red"]}}]},"groupBy":"priority","order":["status","-key"]}});
     for (name, method, params) in [
         ("first", "issue.list", json!({})),
         (
@@ -62,6 +63,8 @@ fn query_cost() {
         ),
         ("count", "issue.count", json!({})),
         ("priority", "issue.list", json!({"priority":"urgent"})),
+        ("compound", "issue.list", compound.clone()),
+        ("compound_count", "issue.count", compound),
         (
             "combo",
             "issue.list",

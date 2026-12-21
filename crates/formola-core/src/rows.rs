@@ -40,13 +40,14 @@ macro_rules! local_fields {
     ($( $(#[$meta:meta])* $name:ident : $ty:ty, )*) => {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Local { $( $(#[$meta])* $name: $ty, )* }
+        struct Local { $( $(#[$meta])* $name: $ty, )* #[serde(default)] personal:Option<Value> }
 
         impl State {
             fn metadata(&self) -> Result<StorageRow> {
                 #[derive(Serialize)]
-                struct HeaderRef<'a> { $( $name: &'a $ty, )* }
-                let row = HeaderRef { $( $name: &self.$name, )* };
+                struct HeaderRef<'a> { $( $name: &'a $ty, )*
+                    #[serde(skip_serializing_if="Option::is_none")] personal:Option<&'a Value> }
+                let row = HeaderRef { $( $name: &self.$name, )* personal:self.personal.as_ref() };
                 StorageRow::encoded("local", "0", Some(&row))
             }
         }
@@ -264,6 +265,7 @@ impl State {
             head,
             sample,
             settings,
+            personal,
             bindings,
             owner,
             shared,
@@ -281,6 +283,7 @@ impl State {
             head,
             sample,
             settings,
+            personal,
             bindings,
             owner,
             shared,
@@ -323,33 +326,10 @@ mod transfer;
 pub use transfer::{ArchiveReader, ArchiveWriter, MAX_ARCHIVE};
 pub const MAX_LINE: usize = 256 * 1024;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Header {
-    format: String,
-    schema: u8,
     workspace: String,
-    head: String,
-    #[serde(rename = "historyStart")]
+    head: u64,
     history_start: String,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Portable {
-    name: String,
-    prefix: String,
-    issued: String,
-    #[serde(default, rename = "importedPolicies")]
-    imported_policies: Vec<Value>,
-    sample: bool,
-    settings: Record,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    kind: String,
-    id: String,
-    value: Value,
 }
 
 fn number(text: &str) -> Result<u64> {
@@ -383,7 +363,16 @@ fn read_line(bytes: &[u8]) -> Result<Value> {
     Ok(v)
 }
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T> {
-    serde_json::from_value(v).map_err(|_| INVALID)
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        serde_json::from_value(v).map_err(|_| INVALID)
+    }
+    // Share the storage decoder in the size-constrained browser build.
+    // Only the bounded value of one already canonical archive row is live.
+    #[cfg(target_arch = "wasm32")]
+    {
+        serde_json::from_slice(&serde_json::to_vec(&v).map_err(|_| INVALID)?).map_err(|_| INVALID)
+    }
 }
 fn valid_prefix(s: &str) -> bool {
     (s.len() == 3 || s.len() == 15)

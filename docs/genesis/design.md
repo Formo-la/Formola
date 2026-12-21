@@ -39,7 +39,7 @@ The resting view is the work. At rest a window shows content and one way to add 
 
 ### Find an issue
 
-Use All, Mine and Urgent over open work. Mine matches the person bound to this device. Group by In progress, In review, Todo, Backlog, in that order, latest change first within each per DATA-02. Show done appends Done. Reach Canceled through an explicit status filter. Allow exact label, status, priority, assignee and cycle filters. If Cycles is on, show the cycle number and dates with Move to cycle available. Default to off, then 14 days from the configured start. No percentage indicators.
+Use All, Mine and Urgent over open work. Use [the same query model](views.md) for optional named views. Mine matches the person bound to this device. Group by In progress, In review, Todo, Backlog, in that order, latest change first within each per DATA-02. Show done appends Done. Reach Canceled through an explicit status filter. Allow exact label, status, priority, assignee and cycle filters. If Cycles is on, show the cycle number and dates with Move to cycle available. Default to off, then 14 days from the configured start. No percentage indicators.
 
 Each heading has the matching count at the query snapshot. Use store totals, never the loaded page length. Announce loading, failed reads and changed results separately. Refresh a stale cursor around the focused ID. At exhaustion distinguish an empty workspace (“No issues yet. Write down the first thing that needs doing.” and New issue) from no matches (“No matching issues”, optional “Nothing here. Breathe.” on Mac, then Clear filter). Show access and verification failures in place of misleading empty results.
 

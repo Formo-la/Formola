@@ -9,6 +9,7 @@ use std::fmt;
 pub const MAX_FRAME: usize = 256 * 1024;
 pub const MAX_DEPTH: usize = 16;
 pub const MAX_TIMEOUT_MS: u64 = 30_000;
+pub const VIEWS: &str = include_str!("../../../contracts/local/v2/views.json");
 pub const SCHEMA: &str = include_str!("../../../contracts/local/v2/schema.json");
 type Fields = (&'static [&'static str], &'static [&'static str], bool);
 pub const SCHEMA_DIGEST: &str = env!("FORMOLA_SCHEMA_DIGEST");
@@ -201,6 +202,15 @@ pub fn capabilities(mut base: Value) -> Value {
             "schema".into(),
             json!({"id":SCHEMA_ID,"sha256":SCHEMA_DIGEST}),
         );
+        if o.get("operations")
+            .and_then(Value::as_array)
+            .is_some_and(|ops| ops.iter().any(|op| op == "view.list"))
+        {
+            o.insert(
+                "views".into(),
+                json!({"id":"urn:formola:local:2:views:1","sha256":env!("FORMOLA_VIEW_DIGEST")}),
+            );
+        }
         o.insert("limits".into(),json!({"frameBytes":MAX_FRAME,"depth":MAX_DEPTH,"timeoutMs":MAX_TIMEOUT_MS,"page":100,"inFlight":1}));
     }
     base

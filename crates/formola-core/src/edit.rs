@@ -103,37 +103,41 @@ impl State {
             ordinal: None,
             changes: Box::default(),
         };
-        let changes = match method {
-            "issue.create" => vec![self.creation(p, &mut event)?],
-            "workspace.update" | "person.update" => vec![self.update_settings(p, method)?],
-            _ => {
-                let r = self.issues.get(id(p, "issue")?).ok_or(ABSENT)?;
-                if r.revision == ctx.revision {
-                    return Err(INVALID);
-                }
-                if ctx.source != "person"
-                    && (r.deleted()
-                        || r.disputed("status") && p["patch"].get("status").is_some()
-                        || (p["patch"].get("status").is_some()
-                            && matches!(r.value("status").as_str(), Some("done" | "canceled"))))
-                {
-                    return Err(DENIED);
-                }
-                if !r.live() && method != "issue.restore" {
-                    return Err(ABSENT);
-                }
-                match method {
-                    "issue.update" | "issue.resolve" => {
-                        vec![self.update_issue(p, r, ctx.source == "github")?]
+        let receipt = if method == "view.put" {
+            self.put_view(ctx, p, event)?
+        } else {
+            let changes = match method {
+                "issue.create" => vec![self.creation(p, &mut event)?],
+                "workspace.update" | "person.update" => vec![self.update_settings(p, method)?],
+                _ => {
+                    let r = self.issues.get(id(p, "issue")?).ok_or(ABSENT)?;
+                    if r.revision == ctx.revision {
+                        return Err(INVALID);
                     }
-                    "issue.delete" | "issue.restore" => self.trash(p, r, method)?,
-                    "plan.move" => self.move_issue(p, r)?,
-                    _ => self.discuss(p, r, method)?,
+                    if ctx.source != "person"
+                        && (r.deleted()
+                            || r.disputed("status") && p["patch"].get("status").is_some()
+                            || (p["patch"].get("status").is_some()
+                                && matches!(r.value("status").as_str(), Some("done" | "canceled"))))
+                    {
+                        return Err(DENIED);
+                    }
+                    if !r.live() && method != "issue.restore" {
+                        return Err(ABSENT);
+                    }
+                    match method {
+                        "issue.update" | "issue.resolve" => {
+                            vec![self.update_issue(p, r, ctx.source == "github")?]
+                        }
+                        "issue.delete" | "issue.restore" => self.trash(p, r, method)?,
+                        "plan.move" => self.move_issue(p, r)?,
+                        _ => self.discuss(p, r, method)?,
+                    }
                 }
-            }
+            };
+            event.changes = changes.into_boxed_slice();
+            self.reduce(ctx, event)?
         };
-        event.changes = changes.into_boxed_slice();
-        let receipt = self.reduce(ctx, event)?;
         self.receipts.insert(
             op.into(),
             Receipt {
@@ -209,7 +213,7 @@ impl State {
         Ok(c)
     }
 
-    fn update_settings(&self, p: &Value, method: &str) -> Result<Change> {
+    pub(super) fn update_settings(&self, p: &Value, method: &str) -> Result<Change> {
         let is_person = method == "person.update";
         let (kind, r) = if is_person {
             closed(p, "person expected patch observed op incarnation")?;

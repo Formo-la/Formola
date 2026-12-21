@@ -62,6 +62,8 @@ public struct Recovery: Decodable, Sendable, Equatable {
 
 public struct Counts: Decodable, Sendable, Equatable {
     public let byStatus: [String: Int]
+    /// Present only on a complete priority-grouped result.
+    public let byPriority: [String: Int]?
     public let open: Int
     public let total: Int
 }

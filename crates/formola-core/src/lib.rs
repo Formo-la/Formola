@@ -44,6 +44,7 @@ state_fields! {
  workspace:String, name:String, person:String, device:String, incarnation:String,
  prefix:String, issued:u64, head:u64, sample:bool,
  settings:Record,
+ #[serde(default,skip_serializing_if="Option::is_none")] personal:Option<Value>,
  #[serde(default)] imported_policies:Vec<Value>,
  // device -> (person,writer serial), owner is the designated device.
  bindings:BTreeMap<String,(String,u64)>, owner:String,
@@ -208,8 +209,10 @@ mod edit;
 mod flat;
 use flat::Flat;
 mod maintenance;
+pub mod query;
 mod read;
 mod undo;
+mod views;
 pub use read::{CountMemo, Segment, Selection, Window};
 pub use undo::{UndoDependencies, UndoTarget};
 mod replication;
@@ -219,6 +222,8 @@ pub use values::{cycle_bounds, key_number};
 
 /// Supported local domain operations. Hosts negotiate their own setup and job methods.
 pub const METHODS: &[&str] = &[
+    "view.list",
+    "view.put",
     "issue.get",
     "issue.list",
     "issue.count",
@@ -251,7 +256,8 @@ pub const METHODS: &[&str] = &[
 pub fn is_write(method: &str) -> bool {
     matches!(
         method,
-        "issue.create"
+        "view.put"
+            | "issue.create"
             | "issue.update"
             | "issue.resolve"
             | "issue.delete"
@@ -444,6 +450,7 @@ impl State {
             head: 0,
             sample: false,
             settings,
+            personal: None,
             imported_policies: Vec::new(),
             bindings: BTreeMap::from([(device.into(), (person.into(), 0))]),
             owner: device.into(),
@@ -529,12 +536,21 @@ impl State {
 
 /// A lower-case, hyphenated RFC 9562 version 4 UUID.
 pub fn valid_id(value: &str) -> bool {
-    value.len() == 36
-        && uuid::Uuid::parse_str(value).is_ok_and(|u| {
-            u.get_version_num() == 4
-                && u.get_variant() == uuid::Variant::RFC4122
-                && u.hyphenated().to_string() == value
-        })
+    id_order(value).is_some()
+}
+
+/// For a canonical ID, unsigned numeric and lexical order are identical.
+/// Indexes may compare this value without walking the same string for every
+/// tree insertion. Never normalize a noncanonical input into a valid ID.
+pub fn id_order(value: &str) -> Option<u128> {
+    if value.len() != 36 {
+        return None;
+    }
+    let id = uuid::Uuid::parse_str(value).ok()?;
+    (id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && id.hyphenated().encode_lower(&mut [0; 36]) == value)
+        .then(|| id.as_u128())
 }
 
 fn derive_id(seed: &str, label: &str) -> String {

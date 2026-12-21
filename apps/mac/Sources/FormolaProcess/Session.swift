@@ -4,6 +4,7 @@ import Foundation
 /// Hold drafts and operation IDs outside it. An unknown result needs a fresh session.
 public final class Session {
     static let digest = "b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee"
+    static let viewsDigest = "4178dd09bc4c70f9960cb493e797715b950c2081eb07babfd876fb64e6face88"
     private let child: Child
     let installation: Installation
     private var frames = 0
@@ -63,6 +64,10 @@ public final class Session {
         guard let caps = capabilities else { throw ProcessFailure.unavailable }
         guard caps.operations.contains(method), method != "cancel", method != "hello"
         else { throw ProcessFailure.incompatible }
+        if method == "view.list" || method == "view.put" ||
+            ((method == "issue.list" || method == "issue.count") && params["query"] != nil) {
+            guard caps.supportsViews else { throw ProcessFailure.incompatible }
+        }
         if let op = params["op"] {
             guard op.string.map(canonicalUUID) == true else { throw ProcessFailure.invalid }
             if method != "operation.get" {

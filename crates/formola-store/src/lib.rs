@@ -492,7 +492,12 @@ impl Workspace {
                 let changed = state.head() != head;
                 if changed {
                     sql::write(&tx, &state, false)?;
-                    sync::enqueue(&tx, command)?;
+                    if state
+                        .event(command["op"].as_str().ok_or_else(Error::invalid)?)
+                        .is_some()
+                    {
+                        sync::enqueue(&tx, command)?;
+                    }
                 }
                 (receipt, changed, state.name().to_owned())
             }

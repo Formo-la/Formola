@@ -302,6 +302,31 @@ try {
                   throw Error("list projection");
                 latencies.push([edit, get, list]);
               }
+              const compound = {
+                query: {
+                  where: {
+                    all: [
+                      { any: [{ status: ["todo", "review"] }, { priority: ["high", "urgent"] }] },
+                      { not: { label: ["label4"] } },
+                    ],
+                  },
+                  groupBy: "priority",
+                  order: ["status", "-key"],
+                },
+              };
+              times.compound = [];
+              for (let turn = 0; turn < 210; turn++) {
+                const [ms, result] = await one("issue.list", compound);
+                if (
+                  result.items.length !== 50 ||
+                  result.counts.open !== (size * 3) / 4 ||
+                  Object.values(result.counts.byPriority).reduce((a, b) => a + b, 0) !==
+                    result.counts.total ||
+                  result.items[0].issue !== item.issue
+                )
+                  throw Error("compound projection");
+                times.compound.push(ms);
+              }
               times.timingColumns = ["update", "get", "list"];
               times.repeats = latencies;
               const review = await client.copyPreview(ws.workspace, {

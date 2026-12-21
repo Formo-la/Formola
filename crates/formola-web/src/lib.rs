@@ -51,6 +51,7 @@ pub fn can_browse(method: &str) -> bool {
         method,
         "hello"
             | "workspace.settings"
+            | "view.list"
             | "workspace.status"
             | "people.list"
             | "person.alternatives"

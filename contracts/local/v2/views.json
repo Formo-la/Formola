@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:formola:local:2:views:1",
+  "title": "Views v1, local v2 method parameters",
+  "$defs": {
+    "params.view.list": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.view.put": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "enum": [
+            "personal",
+            "shared"
+          ]
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "expected": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "op": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "incarnation": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "definition": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/definition"
+            },
+            {
+              "enum": [
+                null
+              ]
+            }
+          ]
+        }
+      },
+      "required": [
+        "scope",
+        "id",
+        "expected",
+        "op",
+        "incarnation",
+        "definition"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.list": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/query"
+            },
+            {
+              "enum": [
+                "all",
+                "mine",
+                "urgent"
+              ]
+            },
+            {
+              "type": "string",
+              "pattern": "^(shared|personal)/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            }
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.count": {
+      "$ref": "#/$defs/params.issue.list"
+    },
+    "filter": {
+      "type": "object",
+      "properties": {
+        "all": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/filter"
+          },
+          "minItems": 1,
+          "maxItems": 31
+        },
+        "any": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/filter"
+          },
+          "minItems": 1,
+          "maxItems": 31
+        },
+        "not": {
+          "$ref": "#/$defs/filter"
+        },
+        "status": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "progress",
+              "review",
+              "todo",
+              "backlog",
+              "done",
+              "canceled"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "priority": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "urgent",
+              "high",
+              "medium",
+              "low",
+              "none"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "assignee": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              {
+                "enum": [
+                  null,
+                  "me"
+                ]
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "parent": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              },
+              {
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "cycle": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              {
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "cycleMin": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "cycleMax": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "label": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "key": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36
+          },
+          "minItems": 1,
+          "maxItems": 64
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1
+    },
+    "query": {
+      "type": "object",
+      "properties": {
+        "view": {
+          "enum": [
+            "active",
+            "trash"
+          ]
+        },
+        "where": {
+          "$ref": "#/$defs/filter"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "groupBy": {
+          "enum": [
+            "none",
+            "status",
+            "priority"
+          ]
+        },
+        "hide": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "progress",
+              "review",
+              "todo",
+              "backlog",
+              "done",
+              "canceled",
+              "urgent",
+              "high",
+              "medium",
+              "low",
+              "none"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 6
+        },
+        "order": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "status",
+              "priority",
+              "latestChange",
+              "key",
+              "cycle",
+              "-status",
+              "-priority",
+              "-latestChange",
+              "-key",
+              "-cycle"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "definition": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "query": {
+          "$ref": "#/$defs/query"
+        },
+        "presentation": {
+          "type": "object",
+          "properties": {
+            "layout": {
+              "enum": [
+                "list",
+                "board"
+              ]
+            },
+            "density": {
+              "enum": [
+                "compact",
+                "standard",
+                "comfortable"
+              ]
+            },
+            "properties": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "key",
+                  "status",
+                  "priority",
+                  "assignee",
+                  "cycle",
+                  "due",
+                  "labels",
+                  "parent"
+                ]
+              },
+              "minItems": 0,
+              "maxItems": 8,
+              "uniqueItems": true
+            }
+          },
+          "required": [],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "name",
+        "query"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/params.view.list"
+    },
+    {
+      "$ref": "#/$defs/params.view.put"
+    },
+    {
+      "$ref": "#/$defs/params.issue.list"
+    },
+    {
+      "$ref": "#/$defs/params.issue.count"
+    }
+  ]
+}

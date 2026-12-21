@@ -21,11 +21,8 @@ command = [
     # Only this browser build uses size-oriented whole-program codegen.
     # Keep validation and the private recovery ABI in the budgeted module.
     "--config", 'profile.release.lto="fat"',
-    "--config", 'profile.release.opt-level="s"',
+    "--config", 'profile.release.opt-level="z"',
     "--config", "profile.release.codegen-units=1",
-    "--config", 'profile.release.package.formola-web.opt-level="z"',
-    "--config", 'profile.release.package.formola-core.opt-level="z"',
-    "--config", 'profile.release.package.formola-protocol.opt-level="z"',
 ]
 # Panic locations in releases otherwise contain machine-specific absolute
 # paths. Preserve any caller-supplied encoded or ordinary compiler flags.
@@ -50,10 +47,13 @@ subprocess.run(
 )
 schema = ROOT / "contracts" / "local" / "v2" / "schema.json"
 digest = hashlib.sha256(schema.read_bytes()).hexdigest()
-if json.loads((schema.parent / "manifest.json").read_text())[schema.name] != digest:
+views_digest = hashlib.sha256((schema.parent / "views.json").read_bytes()).hexdigest()
+manifest = json.loads((schema.parent / "manifest.json").read_text())
+if manifest[schema.name] != digest or manifest["views.json"] != views_digest:
     raise SystemExit("Unapproved protocol digest")
 (OUT / "version.ts").write_text(
     f"export const schemaDigest = {json.dumps(digest)} as const\n"
+    f"export const viewsDigest = {json.dumps(views_digest)} as const\n"
 )
 codes = json.loads(schema.read_text())["$defs"]["error"]["properties"]["code"]["enum"]
 wasm_hash = hashlib.sha256((OUT / "formola_web_bg.wasm").read_bytes()).digest()

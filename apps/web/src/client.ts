@@ -26,7 +26,7 @@ import { execute, list, Projection, type Workspace, waitForChange } from "./data
 import { commit, type DraftRecovery, type DraftTrigger, type DraftView, draft } from "./drafts";
 import { type AppearanceChange, appearance, type StoredAppearance } from "./preferences";
 
-export { schemaDigest } from "../gen/version";
+export { schemaDigest, viewsDigest } from "../gen/version";
 export type { Fault, Reply, Request, Result } from "./boundary";
 export type { Workspace } from "./database";
 export type { DraftRecovery, DraftTrigger, DraftView } from "./drafts";
@@ -494,6 +494,7 @@ const client = (): DeviceClient => {
               workspace,
               token: mutation ? crypto.randomUUID() : undefined,
               browse: can_browse(envelope.method),
+              issuePage: envelope.method === "issue.list" || envelope.method === "issue.count",
               packet: bytes,
               until: start + ms,
               cache,

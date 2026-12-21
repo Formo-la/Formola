@@ -18,7 +18,15 @@ def literal(value):
 
 
 def generate(schema, digest):
-    definitions = schema["$defs"]
+    extension = (ROOT / "contracts/local/v2/views.json").read_bytes()
+    views = json.loads(extension)
+    definitions = schema["$defs"].copy()
+    for key, spec in views["$defs"].items():
+        if key.startswith("params.view."):
+            definitions[key] = spec
+    for method in ("params.issue.list", "params.issue.count"):
+        original = definitions[method]
+        definitions[method] = {**original, "properties": {**original["properties"], "query": {}}}
     lines = [
         f'pub const SCHEMA_ID:&str={literal(schema["$id"])};',
         'fn fields(method:&str)->Option<Fields>{match method {'
@@ -44,7 +52,7 @@ def generate(schema, digest):
                            f'.is_some_and(|s|{literal(spec["enum"])}.contains(&s)))')
         lines.append(source + "}")
     body = ("\n".join(lines)+"\n").encode()
-    header = f"// tools/protocol.py {digest} {hashlib.sha256(body).hexdigest()}\n"
+    header = f"// tools/protocol.py {digest} {hashlib.sha256(extension).hexdigest()} {hashlib.sha256(body).hexdigest()}\n"
     return header.encode() + body
 
 

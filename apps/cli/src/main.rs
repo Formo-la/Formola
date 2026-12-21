@@ -128,6 +128,9 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
     let start = Instant::now();
     let selected = take_option(&mut args, "--workspace")?;
     let args_ref: Vec<_> = args.iter().map(String::as_str).collect();
+    if args_ref.as_slice() == ["schema", "views"] {
+        return serde_json::from_str(wire::VIEWS).map_err(|_| Fault::new("internal"));
+    }
     if args_ref.as_slice() == ["schema"] {
         return serde_json::from_str(wire::SCHEMA).map_err(|_| Fault::new("internal"));
     }
@@ -207,6 +210,15 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
                 &input,
                 &|| cancel.load(Ordering::Acquire),
             );
+        }
+        ["view", "list"] => json!({"v":2,"method":"view.list","id":id,"params":{}}),
+        ["view", action @ ("put" | "run" | "count")] if machine => {
+            let method = match *action {
+                "put" => "view.put",
+                "count" => "issue.count",
+                _ => "issue.list",
+            };
+            json!({"v":2,"method":method,"id":id,"params":read_one()?})
         }
         ["request"] => {
             let packet = read_one()?;
@@ -344,7 +356,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace evaluate github|linear [--confirm DIGEST --archive ABSOLUTE_PATH] --json\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace evaluate github|linear [--confirm DIGEST --archive ABSOLUTE_PATH] --json\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema [views]\nformola view list|put|run|count --workspace UUID --json\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         #[cfg(all(feature = "powers", unix))]
         println!(

@@ -1,4 +1,4 @@
-// tools/protocol.py b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee 7ad6d38e1fcb824cf2af1ccef7ec5cb084a215a3e5b5eba3117c8d4a0a156011
+// tools/protocol.py b78f7d1185d40939477ab387f36b9dfa6401ab7b018a572f4afec41313ef0dee 4178dd09bc4c70f9960cb493e797715b950c2081eb07babfd876fb64e6face88 2e25e774c347856f26bde3cc150108112bcf2f11f4f46324c7160595e48d7b3b
 pub const SCHEMA_ID:&str="urn:formola:local:2:0";
 fn fields(method:&str)->Option<Fields>{match method {
 "cancel"=>Some((&["requestId"],&["requestId"],false)),
@@ -15,13 +15,13 @@ fn fields(method:&str)->Option<Fields>{match method {
 "github.startWork"=>Some((&["cursor", "expected", "grant", "incarnation", "issue", "limit", "op", "session"],&[],false)),
 "hello"=>Some((&["maxMinor", "require", "workspace"],&["workspace", "maxMinor", "require"],false)),
 "issue.alternatives"=>Some((&["cursor", "field", "issue", "key", "limit", "revision"],&["field", "revision"],true)),
-"issue.count"=>Some((&["assignee", "cursor", "cycle", "groupBy", "label", "limit", "priority", "showDone", "sortBy", "status", "text", "view"],&[],false)),
+"issue.count"=>Some((&["assignee", "cursor", "cycle", "groupBy", "label", "limit", "priority", "query", "showDone", "sortBy", "status", "text", "view"],&[],false)),
 "issue.create"=>Some((&["fields", "incarnation", "issue", "op", "source"],&["op", "incarnation", "issue", "fields"],false)),
 "issue.delete"=>Some((&["action", "expected", "incarnation", "issue", "observed", "op", "scopeDigest", "viewSequence"],&["op", "incarnation", "issue", "expected", "scopeDigest", "viewSequence"],false)),
 "issue.deletePreview"=>Some((&["action", "cursor", "issue", "key", "limit"],&["action"],true)),
 "issue.get"=>Some((&["issue", "key"],&[],true)),
 "issue.history"=>Some((&["cursor", "issue", "key", "limit"],&[],true)),
-"issue.list"=>Some((&["assignee", "cursor", "cycle", "groupBy", "label", "limit", "priority", "showDone", "sortBy", "status", "text", "view"],&[],false)),
+"issue.list"=>Some((&["assignee", "cursor", "cycle", "groupBy", "label", "limit", "priority", "query", "showDone", "sortBy", "status", "text", "view"],&[],false)),
 "issue.resolve"=>Some((&["expected", "incarnation", "issue", "observed", "op", "patch"],&["op", "incarnation", "issue", "expected", "patch"],false)),
 "issue.restore"=>Some((&["action", "expected", "incarnation", "issue", "observed", "op", "scopeDigest", "viewSequence"],&["op", "incarnation", "issue", "expected", "scopeDigest", "viewSequence"],false)),
 "issue.update"=>Some((&["expected", "incarnation", "issue", "observed", "op", "patch"],&["op", "incarnation", "issue", "expected", "patch"],false)),
@@ -38,6 +38,8 @@ fn fields(method:&str)->Option<Fields>{match method {
 "session.stop"=>Some((&["cursor", "expected", "grant", "incarnation", "issue", "limit", "op", "session"],&[],false)),
 "sync.pending"=>Some((&["cursor", "limit"],&[],false)),
 "sync.run"=>Some((&[],&[],false)),
+"view.list"=>Some((&[],&[],false)),
+"view.put"=>Some((&["definition", "expected", "id", "incarnation", "op", "scope"],&["scope", "id", "expected", "op", "incarnation", "definition"],false)),
 "workspace.export"=>Some((&[],&[],false)),
 "workspace.settings"=>Some((&[],&[],false)),
 "workspace.status"=>Some((&[],&[],false)),

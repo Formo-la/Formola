@@ -976,7 +976,12 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     let dir = tempdir().unwrap();
     let db = dir.path().join("pages");
     let mut w = Workspace::create(&db, "Core").unwrap();
-    let mut ids = vec![];
+    let settings = w
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    w.execute("workspace.update", &json!({"op":random(),"incarnation":w.incarnation(),
+        "expected":settings["revision"],"patch":{"cycles":{"enabled":true,"anchor":"2028-02-18","length":14}}}), &||false).unwrap();
+    let mut ids: Vec<Value> = vec![];
     for i in 0..330 {
         let mut p = create(&w);
         p["fields"] = json!({"title":format!("Row {i}"),
@@ -985,6 +990,13 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
             "status":(["todo","done","progress","review","backlog","canceled"][i%6]),
             "assignee":if i%3==0{Some(w.person())}else{None},
             "priority":if i%4==0{"high"}else{"none"}});
+        if i % 5 == 0 {
+            p["fields"]["cycle"] = json!(1 + i % 2);
+        }
+        if i % 11 == 1 {
+            p["fields"]["parent"] = ids[0].clone();
+            p["fields"]["rank"] = json!(i.to_string());
+        }
         ids.push(p["issue"].clone());
         w.execute("issue.create", &p, &|| false).unwrap();
     }
@@ -1018,6 +1030,14 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
     ] {
         compare(&mut w, "issue.list", p.clone());
         compare(&mut w, "issue.count", p);
+    }
+    for params in serde_json::from_str::<Vec<Value>>(include_str!(
+        "../../../contracts/local/v2/view-pages.json"
+    ))
+    .unwrap()
+    {
+        compare(&mut w, "issue.list", params.clone());
+        compare(&mut w, "issue.count", params);
     }
     compare(&mut w, "issue.get", json!({"key":"COR-8"}));
     compare(&mut w, "issue.history", json!({"issue":ids[0]}));

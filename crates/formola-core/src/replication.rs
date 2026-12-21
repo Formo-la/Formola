@@ -79,6 +79,7 @@ impl State {
         self.receipts.clear();
         self.history.clear();
         self.imported_policies.clear();
+        self.personal = None;
         self.snapshot()
     }
 }
@@ -177,6 +178,7 @@ impl State {
                 && s.device.is_empty()
                 && s.person.is_empty()
                 && s.incarnation.is_empty()
+                && s.personal.is_none()
                 && s.imported_policies.is_empty(),
         )?;
         check(
@@ -826,6 +828,7 @@ impl State {
         self.history.append(&mut incoming.history);
         incoming.history = std::mem::take(&mut self.history);
         incoming.receipts.append(&mut self.receipts);
+        incoming.personal = self.personal.take();
         incoming.imported_policies = std::mem::take(&mut self.imported_policies);
         *self = incoming;
         Ok(())
