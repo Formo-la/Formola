@@ -195,7 +195,7 @@ struct Quiet: View {
     let text: String
 
     var body: some View {
-        Text(text).font(look.ui(13)).foregroundStyle(Palette.ink3)
+        Text(text).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink3)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityAddTraits(.updatesFrequently)
     }
@@ -212,12 +212,12 @@ struct FirstRunView: View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer(minLength: 40)
             FMark(size: 44)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Start a workspace").font(look.ui(22, .semibold)).foregroundStyle(Palette.ink)
-                Text("Your issues stay on this Mac. No account needed.").font(look.ui(13)).foregroundStyle(Palette.ink2)
+                Text("Your issues stay on this Mac. No account needed.").font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Workspace name").font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+            VStack(alignment: .leading, spacing: Gap.control) {
+                Text("Workspace name").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                 TextField("", text: $name, prompt: Text("Core").foregroundStyle(Palette.ink3))
                     .textFieldStyle(.plain)
                     .font(look.ui(14))
@@ -232,13 +232,13 @@ struct FirstRunView: View {
                     .disabled(app.busy || name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             if let notice = app.notice {
-                Text(notice).font(look.ui(12)).foregroundStyle(Palette.signal).accessibilityAddTraits(.updatesFrequently)
+                Text(notice).font(look.ui(TypeSize.label)).foregroundStyle(Palette.signal).accessibilityAddTraits(.updatesFrequently)
             }
             Divider().overlay(Palette.line2)
             Button { Task { await app.openSample() } } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Start with a sample workspace").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
-                    Text("8 sample issues to try things on. Delete them any time.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                    Text("Start with a sample workspace").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
+                    Text("8 sample issues to try things on. Delete them any time.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -251,9 +251,9 @@ struct FirstRunView: View {
                 Button("Formola archive…") { chooseCopy(archive: true) }
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Open a copy").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                    Text("Open a copy").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
                     Text("An export or archive becomes a new workspace here. The file stays unchanged.")
-                        .font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                        .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -266,10 +266,10 @@ struct FirstRunView: View {
             .disabled(app.busy)
             if app.busy { ProgressView("Opening workspace").controlSize(.small) }
             Text("Joining another device needs sync, which isn't available in this build yet.")
-                .font(look.ui(12)).foregroundStyle(Palette.ink3)
+                .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
             ForEach(app.registrations, id: \.workspace) { registration in
                 Button("Open \(registration.name)") { Task { await app.open(registration) } }
-                    .buttonStyle(.plain).font(look.ui(13)).foregroundStyle(Palette.ink2)
+                    .buttonStyle(.plain).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
             }
             Spacer(minLength: 24)
         }
@@ -296,7 +296,7 @@ struct Primary: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(look.ui(13, .medium))
+            .font(look.ui(TypeSize.control, .medium))
             .foregroundStyle(Palette.floor)
             .padding(.horizontal, 14)
             .frame(height: 32)
@@ -313,7 +313,7 @@ struct Secondary: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(look.ui(13, .medium))
+            .font(look.ui(TypeSize.control, .medium))
             .foregroundStyle(danger ? Palette.signal : Palette.ink)
             .padding(.horizontal, 12)
             .frame(height: 30)

@@ -19,38 +19,13 @@ struct BoardView: View {
 
     static let minimumWidth: CGFloat = 600
 
-    struct Column: Identifiable {
-        let bucket: String
-        let byPriority: Bool
-        let count: Int?
-        let rows: [IssueRow]
-        var id: String { bucket }
-        var closed: Bool { bucket == IssueStatus.done.rawValue || bucket == IssueStatus.canceled.rawValue }
-        var title: String { byPriority ? Words.priority(bucket) : Words.status(bucket) }
-    }
-
+    typealias Column = WorkspaceModel.Group
     private var definition: ViewDefinition? { workspace.views.current }
-
-    /// Every bucket of the grouped field keeps a column, even when empty, except the ones
-    /// the view hides. Done and Canceled appear only when the view can show them.
-    var columns: [Column] {
-        guard let definition else { return [] }
-        let byPriority = definition.grouping == .priority
-        let hidden = Set(definition.hidden)
-        let groups = workspace.groups
-        let buckets = byPriority ? Priority.allCases.map(\.rawValue) : IssueStatus.listOrder.map(\.rawValue)
-        return buckets.compactMap { bucket in
-            guard !hidden.contains(bucket) else { return nil }
-            if !byPriority, definition.hidesClosed, bucket == "done" || bucket == "canceled" { return nil }
-            let rows = groups.first { $0.bucket == bucket }?.rows ?? []
-            let count = byPriority ? workspace.counts?.byPriority?[bucket] : workspace.counts?.byStatus[bucket]
-            return Column(bucket: bucket, byPriority: byPriority, count: count, rows: rows)
-        }
-    }
+    var columns: [Column] { workspace.boardColumns }
 
     var body: some View {
         ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .top, spacing: Gap.panel) {
                 ForEach(columns) { column in
                     if column.closed, !unfolded.contains(column.bucket) { strip(column) } else { columnView(column) }
                 }
@@ -77,12 +52,12 @@ struct BoardView: View {
     }
 
     private func columnView(_ column: Column) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Gap.inset) {
             HStack(spacing: 7) {
                 if column.byPriority { PriorityMark(priority: Priority(rawValue: column.bucket), showNone: true) }
                 else { StatusMark(status: IssueStatus(rawValue: column.bucket), size: 12) }
-                Text(column.title).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
-                if let count = column.count { Text("\(count)").font(look.ui(12)).foregroundStyle(Palette.ink3) }
+                Text(column.title).font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                if let count = column.count { Text("\(count)").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3) }
                 Spacer()
                 if column.closed {
                     Button { unfolded.remove(column.bucket) } label: { Image(systemName: "chevron.left.2") }
@@ -95,7 +70,7 @@ struct BoardView: View {
             .accessibilityLabel(column.count.map { "\(column.title), \($0)" } ?? column.title)
             .accessibilityAddTraits(.isHeader)
             ScrollView {
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: Gap.inset) {
                     ForEach(column.rows) { row in card(row) }
                     if workspace.hasMore, column.rows.isEmpty == false, column.id == columns.last(where: { !$0.rows.isEmpty })?.id {
                         Quiet(text: "Opening issues").frame(height: 28)
@@ -122,10 +97,10 @@ struct BoardView: View {
     /// Done and Canceled fold to a narrow strip until asked for.
     private func strip(_ column: Column) -> some View {
         Button { unfolded.insert(column.bucket) } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: Gap.control) {
                 StatusMark(status: IssueStatus(rawValue: column.bucket), size: 12)
                 Text(column.count.map { "\(column.title) · \($0)" } ?? column.title)
-                    .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                    .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     .fixedSize()
                     .rotationEffect(.degrees(90))
                     .frame(width: 20, height: 120)
@@ -147,26 +122,26 @@ struct BoardView: View {
         let selected = workspace.selection.contains(row.issue)
         let ring = focused && focus == row.issue
         let properties = definition?.properties
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+        return VStack(alignment: .leading, spacing: Gap.inset) {
+            HStack(spacing: Gap.inset) {
                 StatusMark(status: row.state, size: 12)
                 if properties?.contains("key") != false {
-                    Text(row.key).font(look.mono(10.5)).foregroundStyle(Palette.ink3)
+                    Text(row.key).font(look.mono(TypeSize.key)).foregroundStyle(Palette.ink3)
                 }
                 Spacer(minLength: 4)
                 if properties?.contains("priority") ?? true, let level = row.level, level != Priority.none {
                     PriorityMark(priority: level, size: 12)
                 }
             }
-            Text(row.title).font(look.ui(12.5)).foregroundStyle(row.state?.isOpen == false ? Palette.ink3 : Palette.ink)
+            Text(row.title).font(look.ui(TypeSize.item)).foregroundStyle(row.state?.isOpen == false ? Palette.ink3 : Palette.ink)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 6) {
+            HStack(spacing: Gap.inset) {
                 if properties?.contains("labels") ?? true, let label = row.labels.first {
                     Text(row.labels.count > 1 ? "\(label) +\(row.labels.count - 1)" : label)
-                        .font(look.ui(11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                        .font(look.ui(TypeSize.caption)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
                 if properties?.contains("due") ?? true, let due = row.due, row.state?.isOpen == true, let hint = Words.dueHint(due) {
-                    Text(hint).font(look.ui(11)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
+                    Text(hint).font(look.ui(TypeSize.caption)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                 }
                 Spacer(minLength: 4)
                 if properties?.contains("assignee") ?? true { Avatar(person: workspace.person(row.assignee), size: 18) }
@@ -185,7 +160,7 @@ struct BoardView: View {
         .contentShape(Rectangle())
         .onTapGesture { tap(row) }
         .draggable(row.issue) {
-            Text(row.title).font(look.ui(12.5)).padding(8)
+            Text(row.title).font(look.ui(TypeSize.item)).padding(8)
                 .background(RoundedRectangle(cornerRadius: 9).fill(Palette.raised)).opacity(0.85)
         }
         .contextMenu { RowMenu(workspace: workspace, ui: ui, row: row, open: open) }

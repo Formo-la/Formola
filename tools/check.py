@@ -2,6 +2,7 @@
 import argparse
 from required import aggregate
 import protocol
+import design
 import hashlib
 import json
 import pathlib
@@ -32,6 +33,7 @@ FOLLOW = {
     "accounts": {"publication","relay"},
 }
 ROUTES = {
+    "contracts/design/":"mac", "tools/design.py":"mac",
     "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
     "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
@@ -196,6 +198,15 @@ def verify(args):
         print("Verified governance snapshot", PIN)
         return
     docs()
+    roles = load(design.SOURCE)
+    design.verify(roles)
+    changed_roles = deepcopy(roles)
+    changed_roles["gap"]["row"] += 1
+    rejects(lambda: design.verify(changed_roles), "stale design mapping")
+    changed_roles["colors"]["ink3"] = roles["colors"]["raised"]
+    rejects(lambda: design.verify(changed_roles), "insufficient contrast")
+    for source in (design.SOURCE, design.OUTPUT, ROOT / "tools/design.py"):
+        require(select([source.relative_to(ROOT).as_posix()]) == {"mac"}, "design mapping closure")
     schema = load(LOCAL / "schema.json")
     cases = load(LOCAL / "vectors.json")
     manifest = load(LOCAL / "manifest.json")

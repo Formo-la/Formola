@@ -4,6 +4,8 @@ use super::*;
 use formola_core::query;
 #[cfg(test)]
 thread_local! { pub(super) static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+thread_local! { pub(super) static PARTITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 use std::cmp::Ordering;
 use std::ops::Bound::{Excluded, Unbounded};
 
@@ -395,8 +397,6 @@ impl Index {
         count: bool,
     ) -> Result<View<'a>> {
         let scope = Scope::selected(q);
-        let reuse = memo.0.as_ref().is_some_and(|(saved, _)| saved == &scope);
-        let mut counts = Totals::default();
         // With only status predicates the priority postings already
         // partition each selected status. Counting needs no candidate walk.
         let from_postings = count
@@ -404,84 +404,10 @@ impl Index {
             && q.grouping() == Grouping::Priority
             && q.filter().is_none()
             && scope.filters.is_empty();
-        let mut groups = Vec::with_capacity(q.statuses().len());
-        let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
-        let mut combined = false;
-        let mut rest = Vec::new();
-        'status: for status in &scope.status {
-            let pos = Selection::position(status).map_err(code)?;
-            let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
-            let Some(all) = get(Facet::All) else { continue };
-            if from_postings {
-                for (level, name) in query::priorities().iter().enumerate() {
-                    if let Some(set) = get(Facet::Priority((*name).into())) {
-                        counts.add(pos, Some(level), set.len()).map_err(code)?;
-                    }
-                }
-                continue;
-            }
-            let mut first = all;
-            rest.clear();
-            for filter in &scope.filters {
-                let Some(rows) = get(filter.clone()) else {
-                    continue 'status;
-                };
-                // Within a single life/status partition, an equal-sized
-                // posting covers that entire partition.
-                if rows.len() == all.len() {
-                    continue;
-                }
-                if rows.len() < first.len() {
-                    if first.len() != all.len() {
-                        rest.push(first);
-                    }
-                    first = rows;
-                } else {
-                    rest.push(rows);
-                }
-            }
-            if rest.is_empty() {
-                counts.add(pos, None, first.len()).map_err(code)?;
-                groups.push((pos, first));
-            } else {
-                combined = true;
-                if !reuse {
-                    // Exact AND needs only the narrowest posting. Cache one
-                    // such intersection for repeated pages in this generation.
-                    for row in first.scan(Order::Id, None) {
-                        if rest.iter().all(|s| s.contains(row)) {
-                            match &mut next[pos] {
-                                Some(set) => set.insert(row)?,
-                                slot @ None => *slot = Some(Members::One(row.clone())),
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if combined {
-            if !reuse {
-                memo.0 = Some((scope.clone(), next));
-            }
-            for (pos, rows) in memo.0.as_ref().ok_or("storage")?.1.iter().enumerate() {
-                if let Some(rows) = rows {
-                    counts.add(pos, None, rows.len()).map_err(code)?;
-                    groups.push((pos, rows));
-                }
-            }
-            groups.sort_unstable_by_key(|g| g.0);
-        }
-        if q.filter().is_none()
+        let direct = q.filter().is_none()
             && (q.order().is_empty()
                 || from_postings
-                || (count && (q.has_text() || q.grouping() != Grouping::Priority)))
-        {
-            return Ok(View {
-                counts,
-                groups,
-                ordered: None,
-            });
-        }
+                || (count && (q.has_text() || q.grouping() != Grouping::Priority)));
         let mode = if count {
             Order::Id
         } else if q.by_key() {
@@ -491,16 +417,97 @@ impl Index {
         };
         let grouped = q.grouping() == Grouping::Status && !count;
         let keep = !count || q.has_text();
-        let reuse = memo.1.as_ref().is_some_and(|v| {
-            v.scope == scope
-                && v.filter.as_ref() == q.filter()
-                && (!keep
-                    || (v.rows.is_some()
-                        && v.mode == mode
-                        && v.order == q.order()
-                        && v.grouped == grouped))
-        });
+        let reuse = !direct
+            && memo.1.as_ref().is_some_and(|v| {
+                v.scope == scope
+                    && v.filter.as_ref() == q.filter()
+                    && (!keep
+                        || (v.rows.is_some()
+                            && v.mode == mode
+                            && v.order == q.order()
+                            && v.grouped == grouped))
+            });
+        // An ordered hit already includes exact totals and the intersection.
+        // Do not rebuild even the posting keys and group vector for that page.
         if !reuse {
+            let reuse_postings = memo.0.as_ref().is_some_and(|(saved, _)| saved == &scope);
+            let mut counts = Totals::default();
+            let mut groups = Vec::with_capacity(q.statuses().len());
+            let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
+            let mut combined = false;
+            let mut rest = Vec::new();
+            'status: for status in &scope.status {
+                #[cfg(test)]
+                PARTITIONS.set(PARTITIONS.get() + 1);
+                let pos = Selection::position(status).map_err(code)?;
+                let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
+                let Some(all) = get(Facet::All) else { continue };
+                if from_postings {
+                    for (level, name) in query::priorities().iter().enumerate() {
+                        if let Some(set) = get(Facet::Priority((*name).into())) {
+                            counts.add(pos, Some(level), set.len()).map_err(code)?;
+                        }
+                    }
+                    continue;
+                }
+                let mut first = all;
+                rest.clear();
+                for filter in &scope.filters {
+                    let Some(rows) = get(filter.clone()) else {
+                        continue 'status;
+                    };
+                    // Within a single life/status partition, an equal-sized
+                    // posting covers that entire partition.
+                    if rows.len() == all.len() {
+                        continue;
+                    }
+                    if rows.len() < first.len() {
+                        if first.len() != all.len() {
+                            rest.push(first);
+                        }
+                        first = rows;
+                    } else {
+                        rest.push(rows);
+                    }
+                }
+                if rest.is_empty() {
+                    counts.add(pos, None, first.len()).map_err(code)?;
+                    groups.push((pos, first));
+                } else {
+                    combined = true;
+                    if !reuse_postings {
+                        // Exact AND needs only the narrowest posting. Cache one
+                        // such intersection for repeated pages in this generation.
+                        for row in first.scan(Order::Id, None) {
+                            if rest.iter().all(|s| s.contains(row)) {
+                                match &mut next[pos] {
+                                    Some(set) => set.insert(row)?,
+                                    slot @ None => *slot = Some(Members::One(row.clone())),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if combined {
+                if !reuse_postings {
+                    memo.0 = Some((scope.clone(), next));
+                }
+                for (pos, rows) in memo.0.as_ref().ok_or("storage")?.1.iter().enumerate() {
+                    if let Some(rows) = rows {
+                        counts.add(pos, None, rows.len()).map_err(code)?;
+                        groups.push((pos, rows));
+                    }
+                }
+                groups.sort_unstable_by_key(|g| g.0);
+            }
+            if direct {
+                return Ok(View {
+                    counts,
+                    groups,
+                    ordered: None,
+                });
+            }
             let mut counts = Totals::default();
             let mut matched = Vec::new();
             for (_, members) in groups {

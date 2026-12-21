@@ -36,9 +36,15 @@ fn hit(r: &Record, search: &str) -> Option<Option<&'static str>> {
 #[derive(Clone, PartialEq, Default)]
 pub(super) struct PlanIndex {
     detached: BTreeSet<String>,
-    children: BTreeMap<String, Vec<String>>,
-    // Missing second-level payloads in a checked, read-only host projection.
-    supplemental: BTreeMap<String, (usize, usize)>,
+    children: BTreeMap<String, Children>,
+}
+
+#[derive(Clone, PartialEq, Default)]
+struct Children {
+    ids: Vec<String>,
+    // Only a sparse read can supply live descendants without their bodies.
+    extra: usize,
+    done: usize,
 }
 
 fn position(v: &Value) -> usize {
@@ -140,6 +146,7 @@ impl State {
                         .children
                         .entry(parent.to_owned())
                         .or_default()
+                        .ids
                         .push(child.id.clone());
                 }
             }
@@ -155,7 +162,7 @@ impl State {
             .children
             .get(&r.id)
             .into_iter()
-            .flatten()
+            .flat_map(|plan| &plan.ids)
             .filter_map(|id| self.issues.get(id))
             .collect::<Vec<_>>();
         items.sort_by_key(|i| (rank(&i.value("placement")["rank"]).unwrap_or(0), &i.id));
@@ -167,6 +174,9 @@ impl State {
             "title", "labels", "due", "status", "priority", "assignee", "cycle",
         ] {
             v[k] = r.value(k).clone();
+        }
+        if !hidden && let Some(parent) = placement(r).and_then(|id| self.issues.get(id)) {
+            v["parentKey"] = json!(parent.key);
         }
         if let Some(pr) = r.value("github")["pullRequests"]
             .as_array()
@@ -190,10 +200,15 @@ impl State {
     // Progress needs neither sibling order nor a copy of the children.
     fn progress(&self, r: &Record) -> Value {
         let index = self.plan_index();
-        let (mut total, mut done) = index.supplemental.get(&r.id).copied().unwrap_or_default();
-        for id in index.children.get(&r.id).into_iter().flatten() {
-            total += 1;
-            done += usize::from(self.issues[id].value("status") == "done");
+        let (mut total, mut done) = (0, 0);
+        if let Some(plan) = index.children.get(&r.id) {
+            total = plan.ids.len() + plan.extra;
+            done = plan.done
+                + plan
+                    .ids
+                    .iter()
+                    .filter(|id| self.issues[*id].value("status") == "done")
+                    .count();
         }
         json!({"total":total,"done":done})
     }
@@ -1148,9 +1163,9 @@ impl Segment {
         }
         self.0.plan_index();
         let index = self.0.plans.get_mut().expect("initialized above");
-        let (total, done) = index.supplemental.entry(parent.into()).or_default();
-        *total += 1;
-        *done += usize::from(status == "done");
+        let plan = index.children.entry(parent.into()).or_default();
+        plan.extra += 1;
+        plan.done += usize::from(status == "done");
     }
     pub fn matches(
         &self,

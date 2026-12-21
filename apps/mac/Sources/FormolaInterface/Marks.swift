@@ -56,7 +56,7 @@ struct StatusMark: View {
                 .opacity(status == .canceled || status == nil ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .animation(look.animation(160), value: status)
+        .animation(look.animation(MotionMs.selection), value: status)
         .accessibilityHidden(true)
     }
 
@@ -133,7 +133,7 @@ struct PriorityMark: View {
                 for i in 0..<3 {
                     let rect = CGRect(x: (2 + CGFloat(i) * 4.5) * s, y: (10 - CGFloat(i) * 3) * s,
                                       width: 3 * s, height: (4.5 + CGFloat(i) * 3) * s)
-                    context.fill(Path(roundedRect: rect, cornerRadius: s), with: .color(i < lit ? Color(dark: 0xd4d4d4, light: 0x404040) : Color(dark: 0x3a3a3a, light: 0xc4c4c4)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: s), with: .color(i < lit ? Palette.priorityOn : Palette.priorityOff))
                 }
             case .some(.none), nil:
                 guard showNone else { return }
@@ -200,7 +200,7 @@ struct KeyCap: View {
 
     var body: some View {
         Text(text)
-            .font(look.mono(10.5))
+            .font(look.mono(TypeSize.key))
             .foregroundStyle(Palette.ink2)
             .padding(.horizontal, 5)
             .frame(minWidth: 18, minHeight: 18)

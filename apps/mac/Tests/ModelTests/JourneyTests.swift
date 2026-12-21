@@ -390,6 +390,51 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(definition.filter, deep)
     }
 
+    func testPlanStatusAndPresetBindings() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        XCTAssertEqual(views.catalog?.builtin["all"]?.clauses, [ViewDefinition.openClause])
+        for segment in WorkspaceModel.Segment.allCases {
+            await workspace.choose(segment)
+            XCTAssertEqual(views.query, .string(segment.rawValue))
+            await workspace.setShowDone(true)
+            var legacy: [String: Value] = ["showDone": .bool(true)]
+            if segment == .mine { legacy["assignee"] = .string("me") }
+            if segment == .urgent { legacy["priority"] = .string("urgent") }
+            let page: ListPage = try await workspace.engine.call("issue.list", legacy)
+            XCTAssertEqual(workspace.rows, page.items)
+            XCTAssertEqual(workspace.counts, page.counts)
+            await workspace.setShowDone(false)
+        }
+        await views.edit { $0.grouping = .priority; $0.hidden = ["low"] }
+        XCTAssertEqual(workspace.boardColumns.map(\.bucket), ["urgent", "high", "medium", "none"])
+        XCTAssertEqual(workspace.boardColumns.flatMap(\.rows), workspace.rows)
+        XCTAssertEqual(workspace.groups.flatMap(\.rows), workspace.rows)
+        await app.finish()
+    }
+
+    func testPersonalChangeWithoutIssueFeedRefreshesSelection() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.saveNew(name: "External", scope: .personal)
+        let ref = views.selected
+        let catalog = try XCTUnwrap(views.catalog)
+        let before = workspace.viewSequence
+        let oldCursor = try await workspace.engine.run { try $0.status().changeCursor }
+        var changed = try XCTUnwrap(catalog.personal[ref.id])
+        changed.only("priority", .string("urgent"))
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": changed.value], op: newID()))
+        await workspace.catchUp()
+        let updated = try await workspace.engine.run { try $0.status() }
+        XCTAssertEqual(updated.changeCursor, oldCursor)
+        XCTAssertNotEqual(workspace.viewSequence, before)
+        XCTAssertEqual(workspace.rows.map(\.priority), ["urgent"])
+        XCTAssertEqual(workspace.counts?.total, 1)
+        await app.finish()
+    }
+
     func testSegmentsUseEngineQueries() async throws {
         let (app, workspace) = try await sample()
         let all = try XCTUnwrap(workspace.openCount)

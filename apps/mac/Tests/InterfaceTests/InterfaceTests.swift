@@ -239,6 +239,19 @@ final class InterfaceTests: XCTestCase {
     }
 
     /// Arrow, Space, P, then 1 sets Urgent through the real list keys and engine.
+    func testNativeDesignRoles() {
+        let standard = Look()
+        XCTAssertEqual(standard.rowHeight, RowHeight.standard)
+        XCTAssertEqual(Look(compact: true).rowHeight, RowHeight.compact)
+        XCTAssertNil(Look(reduceMotion: true).animation(MotionMs.expand))
+        XCTAssertNotNil(standard.animation(MotionMs.expand))
+        XCTAssertEqual(standard.nsFont(TypeSize.body).pointSize, TypeSize.body)
+        XCTAssertEqual(Look(systemFace: true).nsFont(TypeSize.control), .systemFont(ofSize: TypeSize.control))
+        XCTAssertEqual(Palette.status(.progress), Palette.progress)
+        XCTAssertEqual(Palette.status(.done), Palette.done)
+        XCTAssertEqual(Palette.status(.canceled), Palette.backlog)
+    }
+
     func testSystemAppearanceAndResizeKeepSelection() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)

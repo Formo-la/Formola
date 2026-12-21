@@ -132,8 +132,7 @@ extension Look {
     /// AppKit fonts for the text views, matching the SwiftUI faces.
     func nsFont(_ size: CGFloat, _ weight: NSFont.Weight = .regular) -> NSFont {
         guard !systemFace else { return .systemFont(ofSize: size, weight: weight) }
-        let descriptor = NSFontDescriptor(fontAttributes: [.family: "Inter", .traits: [NSFontDescriptor.TraitKey.weight: weight.rawValue]])
-        return NSFont(descriptor: descriptor, size: size).flatMap { $0.familyName == "Inter" ? $0 : nil }
+        return Typeface.resolve(Faces.ui, size: size, weight: weight)
             ?? .systemFont(ofSize: size, weight: weight)
     }
 }

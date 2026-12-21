@@ -1133,12 +1133,17 @@ mod tests {
             assert!(visited <= 55, "too many visited {visited}");
         }
         let compound = json!({"query":{"where":{"not":{"priority":["urgent"]}},"groupBy":"priority","order":["cycle","-key"]}});
+        index::PARTITIONS.set(0);
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (n, 0));
+        assert_eq!(index::PARTITIONS.replace(0), 6);
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (0, 0));
+        assert_eq!(index::PARTITIONS.get(), 0);
         assert_eq!(measure(&mut d, "issue.list", compound.clone()).1, 50);
+        assert_eq!(index::PARTITIONS.replace(0), 6);
         assert_eq!(measure(&mut d, "issue.list", compound.clone()), (0, 50));
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (0, 0));
         assert_eq!(measure(&mut d, "issue.list", compound), (0, 50));
+        assert_eq!(index::PARTITIONS.get(), 0);
         let (visited, loaded) = measure(&mut d, "issue.list", json!({"text":"rare"}));
         assert_eq!(loaded, 0);
         assert!(visited <= 100);

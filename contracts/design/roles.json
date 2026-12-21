@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "defaults": {
+    "scheme": "system",
+    "face": "standard",
+    "density": "standard",
+    "motion": "system"
+  },
+  "colors": {
+    "floor": {"dark": "000000", "light": "ffffff"},
+    "panel": {"dark": "0a0a0a", "light": "f7f7f7"},
+    "raised": {"dark": "141414", "light": "ececec"},
+    "line": {"dark": "1a1a1a", "light": "dedede"},
+    "line2": {"dark": "242424", "light": "d0d0d0"},
+    "line3": {"dark": "333333", "light": "b8b8b8"},
+    "ink": {"dark": "f2f2f2", "light": "171717"},
+    "ink2": {"dark": "a3a3a3", "light": "434343"},
+    "ink3": {"dark": "909090", "light": "595959"},
+    "progress": {"dark": "f5a524", "light": "804800"},
+    "review": {"dark": "60a5fa", "light": "175394"},
+    "done": {"dark": "22c55e", "light": "146636"},
+    "todo": {"dark": "a3a3a3", "light": "434343"},
+    "backlog": {"dark": "7a7a7a", "light": "626262"},
+    "signal": {"dark": "ff4d2e", "light": "b32615"},
+    "agent": {"dark": "a5b4fc", "light": "494998"},
+    "priorityOn": {"dark": "d4d4d4", "light": "404040"},
+    "priorityOff": {"dark": "3a3a3a", "light": "c4c4c4"}
+  },
+  "faces": {
+    "ui": "Inter",
+    "mono": "Geist Mono",
+    "wordmark": "Instrument Serif"
+  },
+  "typeSize": {
+    "key": 10.5,
+    "caption": 11,
+    "metadata": 11.5,
+    "label": 12,
+    "item": 12.5,
+    "control": 13,
+    "input": 13.5,
+    "body": 15,
+    "wordmark": 19,
+    "title": 24
+  },
+  "gap": {
+    "tight": 4,
+    "inset": 6,
+    "control": 8,
+    "row": 9,
+    "panel": 10,
+    "section": 12
+  },
+  "rowHeight": {
+    "compact": 28,
+    "standard": 32
+  },
+  "motionMs": {
+    "focus": 100,
+    "feedback": 120,
+    "reorder": 140,
+    "selection": 160,
+    "expand": 180
+  }
+}

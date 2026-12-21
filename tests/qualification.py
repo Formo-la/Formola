@@ -124,6 +124,8 @@ def scenario(home, child, workspace):
     rows, plan = walk(call, "plan.list", key="QAX-1", limit=1)
     assert [r["issue"] for r in rows] == [high, low, last]
     assert (plan["done"], plan["total"]) == (1, 3)
+    assert all(r["parentKey"] == "QAX-1" for r in rows)
+    assert call("issue.list", status="canceled", limit=1)["items"][0]["parentKey"] == "QAX-1"
     assert all(r["plan"] == {"done": 0, "total": 0} for r in rows)
     move(high, low, "1")
     nested, _ = walk(call, "plan.list", issue=root, limit=1)
