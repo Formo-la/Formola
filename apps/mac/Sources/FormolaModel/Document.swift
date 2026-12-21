@@ -58,9 +58,6 @@ public final class IssueDocument: Identifiable {
     /// Plans of plan items opened in place, by issue, loaded when first expanded.
     public private(set) var children: [String: [IssueRow]] = [:]
     public private(set) var plan: [IssueRow] = []
-    /// Each plan item's own plan, for items that have one. Plan rows carry no child
-    /// counts, so each item's plan is read separately (recorded for the systems owner).
-    public private(set) var childPlans: [String: Progress] = [:]
     private var planSequence = "0"
     public private(set) var discussion: [Entry] = []
     /// More comments or history exist than were loaded.
@@ -159,14 +156,10 @@ public final class IssueDocument: Identifiable {
         let plan: Paged<IssueRow>? = try? await workspace.pages("plan.list", scope)
         let comments: Paged<Comment>? = try? await workspace.pages("comment.list", scope)
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
-        self.plan = plan?.items ?? []
         planSequence = plan?.viewSequence ?? planSequence
-        var childPlans: [String: Progress] = [:]
-        for item in self.plan.prefix(200) {
-            if let child: Progress = try? await engine.call("plan.list", ["issue": .string(item.issue), "limit": .integer(1)]),
-               child.total > 0 { childPlans[item.issue] = child }
-        }
-        self.childPlans = childPlans
+        // Older v2 helpers lack row progress. Keep that compatibility read
+        // behind one adapter and retire it with support for those helpers.
+        self.plan = await withProgress(plan?.items ?? [])
         for issue in children.keys { await loadChildren(of: issue) }
         discussionPartial = comments?.partial == true || history?.partial == true
         discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
@@ -202,11 +195,16 @@ public final class IssueDocument: Identifiable {
     /// plan progress so deeper levels can open too.
     public func loadChildren(of issue: String) async {
         guard let page: Paged<IssueRow> = try? await workspace.pages("plan.list", ["issue": .string(issue)]) else { return }
-        for item in page.items.prefix(200) where childPlans[item.issue] == nil {
-            if let child: Progress = try? await engine.call("plan.list", ["issue": .string(item.issue), "limit": .integer(1)]),
-               child.total > 0 { childPlans[item.issue] = child }
+        children[issue] = await withProgress(page.items)
+    }
+
+    private func withProgress(_ rows: [IssueRow]) async -> [IssueRow] {
+        guard rows.first?.plan == nil else { return rows }
+        var result = rows
+        for index in rows.indices.prefix(200) where rows[index].plan == nil {
+            result[index].plan = try? await engine.call("plan.list", ["issue": .string(rows[index].issue), "limit": .integer(1)])
         }
-        children[issue] = page.items
+        return result
     }
 
     public var timeline: [Line] { Self.group(discussion) }

@@ -223,6 +223,10 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           shared: { [id]: shared.definition },
         });
         const run = { query: `personal/${id}`, limit: 2 };
+        expect(
+          unwrap(yield* call("issue.list", { query: { where: { priority: ["medium", "high"] } } }))
+            .result.prefill,
+        ).toEqual([{ field: "priority", value: "high" }]);
         const first = unwrap(yield* call("issue.list", run)).result;
         expect(first).toMatchObject({
           counts: { total: 3, byPriority: { urgent: 1, high: 2, medium: 0, low: 0, none: 0 } },

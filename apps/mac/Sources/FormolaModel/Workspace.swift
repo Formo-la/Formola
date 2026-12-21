@@ -22,42 +22,6 @@ public final class WorkspaceModel {
     /// What Start work changes on one issue.
     public enum StartWork: Equatable { case moveAndAssign, move, assign, nothing }
 
-    /// One group of rows in the engine's order: a status, a priority or, ungrouped, all
-    /// of them. The count is the engine's total for the whole selection, or nil while pending.
-    public struct Group: Identifiable {
-        public enum Kind: Equatable { case status, priority, flat }
-        public let kind: Kind
-        /// The bucket's engine name: a status, a priority or "all".
-        public let bucket: String
-        public let count: Int?
-        public let rows: [IssueRow]
-
-        init(status: IssueStatus?, count: Int?, rows: [IssueRow]) {
-            kind = .status
-            bucket = status?.rawValue ?? "unknown"
-            self.count = count
-            self.rows = rows
-        }
-
-        init(kind: Kind, bucket: String, count: Int?, rows: [IssueRow]) {
-            self.kind = kind
-            self.bucket = bucket
-            self.count = count
-            self.rows = rows
-        }
-
-        public var status: IssueStatus? { kind == .status ? IssueStatus(rawValue: bucket) : nil }
-        public var priority: Priority? { kind == .priority ? Priority(rawValue: bucket) : nil }
-        public var id: String { "\(kind)/\(bucket)" }
-        public var title: String {
-            switch kind {
-            case .status: status.map { Words.status($0.rawValue) } ?? "Unknown status"
-            case .priority: Words.priority(bucket)
-            case .flat: "Issues"
-            }
-        }
-    }
-
     public struct Toast: Identifiable, Equatable {
         public enum Action: Equatable {
             case undo([UndoIntent])
@@ -87,7 +51,7 @@ public final class WorkspaceModel {
     public let prefix: String
     /// Saved views and the one shown. Absent support leaves the three built-in lists.
     public let views: ViewsModel
-    public private(set) var segment: Segment = .all
+    public var segment: Segment { views.selected.segment ?? .all }
     public private(set) var showDone = false
     public var selection: Set<String> = []
     public private(set) var rows: [IssueRow] = []
@@ -130,7 +94,11 @@ public final class WorkspaceModel {
     private var retracing = false
 
     private var next: String?
+    /// An empty scan window with a continuation is not an empty result.
+    public private(set) var searchPaused = false
     private var cursor: String?
+    private var suggestions: [ListPage.Suggestion] = []
+    var creationSuggestions: [ListPage.Suggestion] { applied?.query == query ? suggestions : [] }
     private var applied: (query: String, sequence: Int)?
     private var listening: Task<Void, Never>?
     private let journal: Journal
@@ -170,53 +138,17 @@ public final class WorkspaceModel {
 
     // MARK: Reading
 
-    public var groups: [Group] {
-        if views.executesQuery, let definition = views.current { return groups(for: definition) }
-        var result: [Group] = IssueStatus.listOrder.compactMap { status in
-            let members = rows.filter { $0.state == status }
-            let count = counts?.byStatus[status.rawValue] ?? members.count
-            return count > 0 || !members.isEmpty ? Group(status: status, count: count, rows: members) : nil
-        }
-        let unknown = rows.filter { $0.state == nil }
-        if !unknown.isEmpty { result.append(Group(status: nil, count: unknown.count, rows: unknown)) }
-        return result
-    }
-
-    /// Rows stay in the order the engine returned; consecutive rows of one bucket share a
-    /// header, so a group split across pages never shows twice. Hidden buckets have none.
-    private func groups(for definition: ViewDefinition) -> [Group] {
-        let hidden = Set(definition.hidden)
-        switch definition.grouping {
-        case .none:
-            return rows.isEmpty ? [] : [Group(kind: .flat, bucket: "all", count: counts?.total, rows: rows)]
-        case .status, .priority:
-            let byPriority = definition.grouping == .priority
-            var result: [Group] = []
-            var bucket: String?
-            var members: [IssueRow] = []
-            func close() {
-                guard let bucket, !members.isEmpty, !hidden.contains(bucket) else { return }
-                let count = byPriority ? counts?.byPriority?[bucket] : counts?.byStatus[bucket]
-                result.append(Group(kind: byPriority ? .priority : .status, bucket: bucket, count: count, rows: members))
-            }
-            for row in rows {
-                let key = byPriority ? row.priority : row.status
-                if key != bucket { close(); bucket = key; members = [] }
-                members.append(row)
-            }
-            close()
-            return result
-        }
-    }
-
-    public var visibleRows: [IssueRow] { groups.flatMap(\.rows) }
+    public var visibleRows: [IssueRow] { rows }
     public var openCount: Int? { counts?.open }
     public var hasMore: Bool { next != nil }
     public var me: Person? { people.first(where: \.me) }
     public var canWrite: Bool { engine.canWrite && status?.mode != .readOnly }
 
     public var selectedRows: [IssueRow] { visibleRows.filter { selection.contains($0.issue) } }
-    public var single: IssueRow? { selectedRows.count == 1 ? selectedRows.first : nil }
+    public var single: IssueRow? {
+        guard selection.count == 1, let id = selection.first else { return nil }
+        return rows.first { $0.issue == id }
+    }
 
     public func person(_ id: String?) -> Person? { id.flatMap { id in people.first { $0.person == id } } }
 
@@ -235,7 +167,6 @@ public final class WorkspaceModel {
         settings = try? await engine.call("workspace.settings")
         await views.load()
         views.restore()
-        if let segment = views.selected.segment { self.segment = segment }
         await reload()
         await restoreTabs()
         listen()
@@ -243,6 +174,7 @@ public final class WorkspaceModel {
 
     /// Closes the session. Open documents are released here; their tab list stays on disk.
     public func stop() {
+        views.stop()
         listening?.cancel()
         listening = nil
         engine.close()
@@ -266,17 +198,21 @@ public final class WorkspaceModel {
     func catchUp() async {
         // A personal view write leaves no change-feed item, so the catalog is read on every
         // catch-up: activation, a receipt or a notice (decision 49).
+        let observed = cursor
         await views.load()
-        guard let cursor else { return await reload() }
+        guard let observed else { return await reload() }
         do {
-            let changes = try await engine.run { try $0.changes(after: cursor, limit: 50, timeout: 2000) }
-            guard !changes.items.isEmpty || changes.next != nil else { return }
-            let touched = Set(changes.items.compactMap { $0["issue"]?.string })
+            let changes = try await engine.run { try $0.changes(after: observed, limit: 50, timeout: 2000) }
+            guard !changes.items.isEmpty || changes.next != nil else {
+                // A concurrent catalog read may already have seen this
+                // change without the new list having landed yet.
+                if applied?.query != query { await reload() }
+                return
+            }
             await reload()
             // With more changes than one page, any open document may be behind.
             // Any change can reshape an open issue's plan, such as a sub-issue added under one
             // of its items, so every open document re-reads. Local reads are cheap.
-            _ = touched
             for document in documents { await document.refresh() }
         } catch {
             await reload()
@@ -284,7 +220,7 @@ public final class WorkspaceModel {
     }
 
     private func parameters() -> [String: Value] {
-        // A saved view or an edited one runs as a query; nothing else may accompany it.
+        // Only helpers without the negotiated extension use flat v2 filters.
         if let query = views.query { return ["query": query, "limit": .integer(100)] }
         var params: [String: Value] = ["groupBy": .string("status"), "sortBy": .string("latestChange"),
                                        "showDone": .bool(showDone), "limit": .integer(100)]
@@ -306,7 +242,6 @@ public final class WorkspaceModel {
     /// Shows a built-in list or a saved view. Selection, cursors and counts start over.
     public func select(_ ref: ViewRef) async {
         guard ref != views.selected else { return }
-        if let segment = ref.segment { self.segment = segment }
         views.select(ref)
         next = nil
         await reload()
@@ -329,60 +264,63 @@ public final class WorkspaceModel {
         views.executesQuery ? views.current?.hidesClosed == false : showDone
     }
 
+    /// A text page covers candidates, including nonmatches. Traverse at
+    /// most five empty windows per request, then offer explicit continuation.
+    private func issuePage(_ params: [String: Value], ticket: String) async throws -> ListPage {
+        let first: ListPage = try await engine.call("issue.list", params)
+        guard first.items.isEmpty, first.next != nil else { return first }
+        var request = params
+        var page = first
+        for _ in 1..<5 {
+            guard let token = page.next, page.items.isEmpty, ticket == query, !Task.isCancelled else { break }
+            request["cursor"] = .string(token)
+            page = try await engine.call("issue.list", request)
+        }
+        return ListPage(prefill: first.prefill, items: page.items, counts: page.counts,
+                        next: page.next, viewSequence: page.viewSequence)
+    }
+
     /// Applies a snapshot unless the query changed or a newer snapshot already landed.
     /// Refreshes overlap when a write and the change feed both ask for one.
     public func reload() async {
         let ticket = query
         // A different selection or definition starts its own traversal.
-        if applied?.query != ticket { next = nil }
+        if applied?.query != ticket { next = nil; searchPaused = false }
         do {
             let status: WorkspaceStatus = try await engine.run { try $0.status() }
-            let page: ListPage = try await engine.call("issue.list", parameters())
+            let page = try await issuePage(parameters(), ticket: ticket)
             let sequence = Int(page.viewSequence) ?? 0
             guard ticket == query else { return }
             if let applied, applied.query == ticket, applied.sequence > sequence { return }
+            // A concurrent notice can reload the same snapshot after a
+            // text count completed. Never replace a known total with pending.
+            if applied?.query != ticket || applied?.sequence != sequence || page.counts != nil {
+                counts = page.counts
+            }
             applied = (ticket, sequence)
             self.status = status
             cursor = status.changeCursor
+            suggestions = page.prefill ?? []
             rows = page.items
+            if viewSequence != page.viewSequence { views.refreshCounts() }
             viewSequence = page.viewSequence
-            counts = page.counts
             next = page.next
+            searchPaused = page.items.isEmpty && page.next != nil
             selection = selection.intersection(rows.map(\.issue))
-            await learnIfEmpty(listed: page.items.isEmpty)
+            if !page.items.isEmpty || searchPaused { isEmpty = false }
+            else if views.supported {
+                let total = await engine.totals(for: .object([:]), pages: 20, sequence: page.viewSequence)
+                guard ticket == query, page.viewSequence == viewSequence else { return }
+                isEmpty = total.map { $0.total == 0 }
+            } else { isEmpty = segment == .all && !showDone ? true : nil }
             phase = .ready
-            if page.counts == nil, views.executesQuery { await countPending(ticket, sequence: page.viewSequence) }
+            if counts == nil, let selection = views.query,
+               let result = await engine.totals(for: selection, pages: 50, sequence: page.viewSequence,
+                                                current: { ticket == self.query && page.viewSequence == self.viewSequence }),
+               ticket == query, page.viewSequence == viewSequence { counts = result }
         } catch {
             guard ticket == query else { return }
             if rows.isEmpty { phase = .failed(Words.failure(error)) } else { show(Words.failure(error)) }
-        }
-    }
-
-    /// An empty list may only be filtered. One engine count of all active issues tells an
-    /// empty workspace apart, so it gets its own screen instead of "nothing matches".
-    private func learnIfEmpty(listed empty: Bool) async {
-        guard empty else { return isEmpty = false }
-        guard views.supported else { return isEmpty = !views.executesQuery && segment == .all && !showDone ? true : nil }
-        var params: [String: Value] = ["query": .object([:])]
-        for _ in 0..<20 {
-            guard let page: CountPage = try? await engine.call("issue.count", params) else { return isEmpty = nil }
-            if let counts = page.counts { return isEmpty = counts.total == 0 }
-            guard let next = page.next else { return isEmpty = nil }
-            params["cursor"] = .string(next)
-        }
-    }
-
-    /// Totals a text search couldn't finish in one page: the same query through
-    /// `issue.count` and its own continuation. Never summed from rows; pending until then.
-    private func countPending(_ ticket: String, sequence: String) async {
-        guard let query = views.query else { return }
-        var params: [String: Value] = ["query": query]
-        for _ in 0..<50 {
-            guard let page: CountPage = try? await engine.call("issue.count", params),
-                  ticket == self.query, sequence == viewSequence, page.viewSequence == sequence else { return }
-            if let counts = page.counts { self.counts = counts; return }
-            guard let next = page.next else { return }
-            params["cursor"] = .string(next)
         }
     }
 
@@ -393,10 +331,13 @@ public final class WorkspaceModel {
         var params = parameters()
         params["cursor"] = .string(next)
         do {
-            let page: ListPage = try await engine.call("issue.list", params)
+            let page = try await issuePage(params, ticket: ticket)
             guard ticket == query, next == self.next else { return }
-            rows += page.items.filter { item in !rows.contains { $0.issue == item.issue } }
+            guard page.viewSequence == viewSequence else { return await reload() }
+            // The engine binds cursor, order, selection and snapshot.
+            rows += page.items
             self.next = page.next
+            searchPaused = page.items.isEmpty && page.next != nil
             if let counts = page.counts { self.counts = counts }
         } catch let failure as Failure where failure.code == "cursor_reset" {
             await reload()

@@ -12,7 +12,7 @@ The Linux run can parse the shell and exercise the model against the real helper
 
 On 19 December 2026 the owner, who also owns the approved design, assigned the production native macOS interface. The assignment, in summary:
 
-- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 5.0.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
+- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 5.1.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
 - Qualify the renderer against the design and platform requirements before committing to the shell. Preserve typography, density, interaction patterns, motion and customization. Feel native.
 - Build complete working journeys on real engine-backed workspaces through the native helper and [the single integration contract](handoff.md). Never implement database access, domain rules, permissions, history, filtering semantics, conflict resolution, persistence or synchronization in the interface. No mock data or simulated success. Keep unsupported capabilities disabled and record missing systems support here for the systems owner.
 - Keep the interface responsive, keyboard-friendly and accessible. Follow the writing and AI/UX rules. Optional functions stay discoverable without crowding the default view. No god files, arbitrary size limits, speculative layers, unneeded dependencies or reinvented libraries. First-party TypeScript uses Effect.
@@ -21,8 +21,8 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 
 ## Governance and base
 
-- Bible 5.0.0 at `564905ad50e8e2f30082acab28e4683526551183`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
-- Base `6583183fe66a1cadaff2516ae2ecc32b5628ea25`. Applicable IDs: CORE-01 to CORE-05, UI-01 to UI-10, AI-01 to AI-03, AG-01 to AG-05, SE-08 to SE-10, PRIV-01, QA-01 to QA-07, ARC-01, ARC-03, ARC-06, UX-01 to UX-09.
+- Bible 5.1.0 at `1ae939b7c8e227abd908f7b9de898ae86df0c4f0`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
+- Base `6583183fe66a1cadaff2516ae2ecc32b5628ea25`. Applicable IDs: CORE-01 to CORE-05, UI-01 to UI-11, AI-01 to AI-03, AG-01 to AG-05, SE-08 to SE-10, PRIV-01, QA-01 to QA-07, ARC-01, ARC-03, ARC-06, UX-01 to UX-09.
 - Contract: [local v2](../../contracts/local/v2) through [FormolaProcess](../../apps/mac/README.md), one serial session per workspace off the main thread.
 
 ## Ownership
@@ -131,7 +131,7 @@ The owner tested `0.1.0-dev.18` by hand and reported eight problems. They asked 
 | 5 · Only a small grey circle showed your issues | Your avatar is a bright disc everywhere. The Assign tool and the selected line show the assignee, "You" for you |
 | 6 · The +1 read as "+11" | A thumbs up with its count beside it, filled when it's yours, naming who reacted on hover. The issue revision each +1 records no longer shows as "changed the issue" |
 | 7 · A long Plan pushed the Discussion away | A plan longer than seven shows five items and Show all, with a progress bar |
-| 8 · Nested plans were invisible | A plan item with its own plan shows that plan's progress. Plan rows carry no child counts, so each item's plan is read separately |
+| 8 · Nested plans were invisible | A plan item with its own plan shows that plan's progress. The original per-item read is now confined to older helpers without row progress |
 
 Also found: a document's first load could land after typing began and replace the typed text, and Escape within a quarter second of typing did nothing. Loads now run in turn with draft writes and keep fields being typed in. Escape before the first checkpoint restores the text directly (`testTypingDuringOpenIsKept`). Model journey `testStartWorkReactionsAndNestedPlans` covers 1, 6 and 8. The Mac test `testToolsLongPlanAndReactions` pictures 3 to 8.
 
@@ -166,7 +166,7 @@ Model journeys `testCreateInEmptyWorkspaceShowsAtOnce`, `testOpenCopyFromAnOpenW
 
 Assigned after Genesis merged the views engine in PR 18. Branch `interface/saved-views`. The design is approach A on the canvas Views page: the formula is the view.
 
-**Built on the engine.** `view.list`, `view.put`, `issue.list` and `issue.count` with `query`, negotiated through `supportsViews`; writes also need `canWrite` and `view.put`. The built-in All, Mine and Urgent keep their original requests and Show Done until edited. A saved view runs by `personal/<uuid>` or `shared/<uuid>`; an edited one runs its inline query. Nothing but `limit` and `cursor` goes with a query. Each selection or edit has its own request identity, so stale pages and counts are dropped and cursors start over. Totals are the engine's: from the page, or from `issue.count` and its own continuation while pending; never from rows. Groups follow the engine's order, one header per bucket across pages, none for hidden buckets, none in a flat list. Every write is journaled with its operation and incarnation and confirmed by its receipt.
+**Built on the engine.** `view.list`, `view.put`, `issue.list` and `issue.count` with `query`, negotiated through `supportsViews`; writes also need `canWrite` and `view.put`. All, Mine and Urgent use preset keys. Show Done composes the displayed preset with Done. Older helpers retain flat requests. A saved view runs by `personal/<uuid>` or `shared/<uuid>`; an edited one runs its inline query. Nothing but `limit` and `cursor` goes with a query. Each selection or edit has its own request identity, so stale pages and counts are dropped and cursors start over. Totals are the engine's: from the page, or from `issue.count` and its own continuation while pending; never from rows. Groups follow the engine's order, one header per bucket across pages, none for hidden buckets, none in a flat list. Every write is journaled with its operation and incarnation and confirmed by its receipt.
 
 **In the window.** The segment keeps All, Mine and Urgent; a saved view takes one slot after them, ⌄ lists yours and shared with the engine's counts, New View and Display. The formula line reads the view as tokens; click or Return opens one (values with is or is not, either-or groups), Delete removes it, + adds one by typing a field or value. A change shows a dot with Revert and Save. Save View asks Only me (on this Mac) or Everyone in the workspace, which needs `canShare`. Rename, Duplicate, Share (a copy with a fresh ID) and Delete with Undo. A save over a view changed elsewhere asks Use Theirs or Keep Mine as New; nothing retries on its own. A view deleted elsewhere returns to All with Save My Copy for unsaved changes. Group headers and rows offer Only and Hide. Display sets layout, grouping, up to three order terms, the properties on each issue, density and Done and Canceled. Board lays the view's groups out in columns at 600 pt and wider; dragging a card is the ordinary status or priority write; Done and Canceled fold. ⌘K names every view and every view action. No new letter keys. VoiceOver hears "Views", "Filter, label is Sync", "edited", the count once per change and each confirmation.
 
@@ -260,7 +260,6 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
 | Sync, join, add a device | Replica availability stays disabled | First run and Settings explain sync isn't available |
 | Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
-| Child counts on plan rows | `plan.list` items carry no count of their own sub-issues | The interface reads each item's plan, one bounded call per item |
 | Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
 | Duplicate | No operation defines what a copy carries | Disabled in More |
 | Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |

@@ -22,279 +22,6 @@ public struct ViewRef: Hashable, Codable, Sendable {
     public var segment: WorkspaceModel.Segment? { scope == .builtin ? WorkspaceModel.Segment(rawValue: id) : nil }
 }
 
-/// A definition exactly as the engine stores it. It is kept whole, so a field this build
-/// doesn't draw, such as a layout hint from another client, survives an edit (decision 49).
-public struct ViewDefinition: Equatable, Sendable {
-    public private(set) var fields: [String: Value]
-
-    public init?(_ value: Value?) {
-        guard case .object(let fields)? = value, case .object? = fields["query"] else { return nil }
-        self.fields = fields
-    }
-
-    /// The schema counts Unicode code points, not characters as Swift sees them.
-    public static func limited(_ text: String, _ count: Int) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.prefix(count)))
-    }
-
-    public var value: Value { .object(fields) }
-
-    public var name: String {
-        get { fields["name"]?.string ?? "" }
-        set { fields["name"] = .string(newValue) }
-    }
-
-    public var query: [String: Value] {
-        get { if case .object(let query)? = fields["query"] { query } else { [:] } }
-        set { fields["query"] = .object(newValue) }
-    }
-
-    public enum Grouping: String, CaseIterable, Sendable { case status, priority, none }
-
-    /// Status unless the definition says otherwise. Assignee, label, cycle and due are not
-    /// groups in the engine (decision 49), so they are never offered.
-    public var grouping: Grouping {
-        get { query["groupBy"]?.string.flatMap(Grouping.init) ?? .status }
-        set {
-            guard newValue != grouping else { return }
-            query["groupBy"] = .string(newValue.rawValue)
-            // Hidden buckets belong to one grouping; the engine refuses the others' names.
-            let keep = newValue == .priority ? Set(Priority.allCases.map(\.rawValue))
-                : newValue == .status ? Set(IssueStatus.allCases.map(\.rawValue)) : []
-            hidden = hidden.filter(keep.contains)
-        }
-    }
-
-    /// Buckets left out before counting and paging.
-    public var hidden: [String] {
-        get { strings(query["hide"]) }
-        set { query["hide"] = newValue.isEmpty ? nil : .array(newValue.map(Value.string)) }
-    }
-
-    public static let defaultOrder = ["-latestChange"]
-
-    /// Up to three terms after the group; the engine adds the UUID tie-breaker.
-    public var order: [String] {
-        get { let terms = strings(query["order"]); return terms.isEmpty ? Self.defaultOrder : terms }
-        set {
-            let terms = Array(newValue.prefix(3))
-            query["order"] = terms == Self.defaultOrder && query["order"] == nil ? nil : .array(terms.map(Value.string))
-        }
-    }
-
-    public var text: String {
-        get { query["text"]?.string ?? "" }
-        set { query["text"] = newValue.isEmpty ? nil : .string(Self.limited(newValue, 240)) }
-    }
-
-    public var filter: Value? {
-        get { query["where"] }
-        set { query["where"] = newValue }
-    }
-
-    /// The filter as the formula line draws it.
-    public var clauses: [Clause] {
-        get { Clause.parse(filter) }
-        set { filter = Clause.node(newValue) }
-    }
-
-    public var presentation: [String: Value] {
-        get { if case .object(let presentation)? = fields["presentation"] { presentation } else { [:] } }
-        set { fields["presentation"] = newValue.isEmpty ? nil : .object(newValue) }
-    }
-
-    public var layout: String? {
-        get { presentation["layout"]?.string }
-        set { presentation["layout"] = newValue.map(Value.string) }
-    }
-
-    public var density: String? {
-        get { presentation["density"]?.string }
-        set { presentation["density"] = newValue.map(Value.string) }
-    }
-
-    /// Nil means the standard row. Title always shows.
-    public var properties: [String]? {
-        get { presentation["properties"].map(strings) }
-        set { presentation["properties"] = newValue.map { .array($0.map(Value.string)) } }
-    }
-
-    /// The open statuses, as the built-in views filter them.
-    public static let openStatuses: [Value] = ["progress", "review", "todo", "backlog"].map(Value.string)
-    static let openClause = Clause(.match(field: "status", values: openStatuses))
-
-    /// Whether Done and Canceled are left out by the open-status condition.
-    public var hidesClosed: Bool { clauses.contains { $0.isOpenOnly } }
-
-    public mutating func showClosed(_ show: Bool) {
-        var list = clauses.filter { !$0.isOpenOnly }
-        if !show { list.insert(Self.openClause, at: 0) }
-        clauses = list
-    }
-
-    /// Adds a condition. A value for a field that already has an "is" condition joins it as
-    /// another choice ("status is Todo or In progress") instead of a second condition that
-    /// narrows the first; the built-in open filter is replaced by the status chosen.
-    public mutating func add(_ clause: Clause) {
-        var list = clauses
-        // Status and priority have a fixed set of values: a pick always means "show this".
-        // It joins the values the field already shows, or replaces the built-in open filter.
-        if !clause.negated, case let .match(field, values) = clause.body, Clause.universe[field] != nil,
-           let index = list.firstIndex(where: { $0.field == field && $0.shown != nil }) {
-            let picked = values.compactMap(\.string)
-            let next = list[index].isOpenOnly ? picked : (list[index].shown ?? []) + picked
-            if let merged = Clause.showing(field, next) { list[index] = merged } else { list.remove(at: index) }
-            clauses = list
-            return
-        }
-        if !clause.negated, case let .match(field, values) = clause.body,
-           let index = list.firstIndex(where: { !$0.negated && $0.field == field && $0.isMatch }) {
-            if list[index].isOpenOnly {
-                list[index] = clause
-            } else if case let .match(_, existing) = list[index].body {
-                list[index].body = .match(field: field, values: existing + values.filter { !existing.contains($0) })
-            }
-        } else {
-            list.append(clause)
-        }
-        clauses = list
-    }
-
-    /// Only this value for the field: any "is" condition on the field is replaced.
-    public mutating func only(_ field: String, _ value: Value) {
-        let replaced = { (clause: Clause) in !clause.negated && clause.field == field && clause.isMatch }
-        let position = clauses.firstIndex(where: replaced)
-        var list = clauses.filter { !replaced($0) }
-        list.insert(Clause(.match(field: field, values: [value])), at: min(position ?? list.count, list.count))
-        clauses = list
-    }
-
-    private func strings(_ value: Value?) -> [String] {
-        guard case .array(let items)? = value else { return [] }
-        return items.compactMap(\.string)
-    }
-}
-
-/// One condition in the formula. Anything deeper than one either-or group, as a CLI can
-/// write, is kept exactly and shown whole; it can be removed but isn't edited here.
-public struct Clause: Equatable, Sendable {
-    public enum Body: Equatable, Sendable {
-        case match(field: String, values: [Value])
-        case from(Int64)
-        case upTo(Int64)
-        case either([Clause])
-        case other(Value)
-    }
-
-    public var body: Body
-    public var negated: Bool
-
-    public init(_ body: Body, negated: Bool = false) {
-        self.body = body
-        self.negated = negated
-    }
-
-    public static let fields = ["status", "priority", "assignee", "label", "cycle", "parent", "key"]
-
-    var isMatch: Bool { if case .match = body { true } else { false } }
-
-    /// Fields with a fixed set of values, in the engine's order.
-    public static let universe: [String: [String]] = [
-        "status": IssueStatus.listOrder.map(\.rawValue), "priority": Priority.allCases.map(\.rawValue)]
-
-    /// For status or priority: the values this condition lets through, whichever way it is
-    /// written, so an editor can show them as plain choices.
-    public var shown: [String]? {
-        guard case let .match(field, values) = body, let all = Self.universe[field] else { return nil }
-        let names = Set(values.compactMap(\.string))
-        return negated ? all.filter { !names.contains($0) } : all.filter(names.contains)
-    }
-
-    /// The condition that lets exactly these values through, written as "is". Nil when that
-    /// is all of them or none, which needs no condition. The open statuses are written as
-    /// the built-in views write them, so they compare equal.
-    public static func showing(_ field: String, _ values: [String]) -> Clause? {
-        guard let all = universe[field] else { return nil }
-        let kept = all.filter(values.contains)
-        guard !kept.isEmpty, kept.count < all.count else { return nil }
-        return Clause(.match(field: field, values: kept.map(Value.string)))
-    }
-
-    public var field: String? {
-        switch body {
-        case .match(let field, _): field
-        case .from, .upTo: "cycle"
-        case .either, .other: nil
-        }
-    }
-
-    /// Leaves out Done and Canceled and nothing else: status is the four open ones, or
-    /// status is not Done or Canceled, as the CLI writes it.
-    public var isOpenOnly: Bool {
-        guard case let .match("status", values) = body else { return false }
-        let names = values.compactMap(\.string)
-        guard names.count == values.count, Set(names).count == names.count else { return false }
-        let open = Set(ViewDefinition.openStatuses.compactMap(\.string))
-        return negated ? Set(names) == ["done", "canceled"] : Set(names) == open
-    }
-
-    static func parse(_ filter: Value?) -> [Clause] {
-        guard let filter else { return [] }
-        if case .object(let fields) = filter, fields.count == 1, case .array(let items)? = fields["all"] {
-            return items.map { parse($0, nested: false) }
-        }
-        return [parse(filter, nested: false)]
-    }
-
-    static func parse(_ node: Value, nested: Bool) -> Clause {
-        guard case .object(let fields) = node, fields.count == 1, let (key, value) = fields.first else { return Clause(.other(node)) }
-        switch key {
-        case "not":
-            var inner = parse(value, nested: nested)
-            if case .other = inner.body { return Clause(.other(node)) }
-            if inner.negated { return Clause(.other(node)) }
-            inner.negated = true
-            return inner
-        case "any":
-            guard !nested, case .array(let items) = value else { return Clause(.other(node)) }
-            let children = items.map { parse($0, nested: true) }
-            let simple = children.allSatisfy { child in
-                switch child.body { case .either, .other: false; default: true }
-            }
-            return simple ? Clause(.either(children)) : Clause(.other(node))
-        case "cycleMin":
-            if case .integer(let number) = value { return Clause(.from(number)) }
-        case "cycleMax":
-            if case .integer(let number) = value { return Clause(.upTo(number)) }
-        default:
-            if fields.count == 1, Self.fields.contains(key), case .array(let values) = value, !values.isEmpty {
-                return Clause(.match(field: key, values: values))
-            }
-        }
-        return Clause(.other(node))
-    }
-
-    static func node(_ clauses: [Clause]) -> Value? {
-        switch clauses.count {
-        case 0: nil
-        case 1: clauses[0].node
-        default: .object(["all": .array(clauses.map(\.node))])
-        }
-    }
-
-    public var node: Value {
-        let base: Value
-        switch body {
-        case let .match(field, values): base = .object([field: .array(values)])
-        case .from(let number): base = .object(["cycleMin": .integer(number)])
-        case .upTo(let number): base = .object(["cycleMax": .integer(number)])
-        case .either(let children): base = .object(["any": .array(children.map(\.node))])
-        case .other(let value): return negated ? .object(["not": value]) : value
-        }
-        return negated ? .object(["not": base]) : base
-    }
-}
-
 /// `view.list`: the presets, yours and shared, with the revisions a write must name.
 public struct ViewCatalog: Equatable, Sendable {
     public let builtin: [String: ViewDefinition]
@@ -355,7 +82,7 @@ public final class ViewsModel {
     private var bases: [ViewRef: ViewDefinition] = [:]
     /// A save refused because the view changed elsewhere: theirs (nil when deleted) and mine.
     public private(set) var conflict: Conflict?
-    /// Open counts per view for the menu, from `issue.count`. Missing means pending.
+    /// Matching totals per view for the menu, from `issue.count`. Missing means pending.
     public private(set) var counts: [ViewRef: Int] = [:]
     /// Changes whenever the executed definition does, so stale replies are dropped.
     public private(set) var generation = 0
@@ -366,6 +93,7 @@ public final class ViewsModel {
     public private(set) var pinned: [ViewRef] = []
     public private(set) var recent: [ViewRef] = []
     public static let pinLimit = 4
+    private static let recentLimit = 6
     private var previous: ViewRef = .builtin(.all)
 
     public struct Conflict: Equatable, Sendable {
@@ -416,7 +144,7 @@ public final class ViewsModel {
         guard var definition = catalog?.definition(ref) else { return nil }
         if let segment = ref.segment {
             definition.name = segment.title
-            if workspace?.showDone == true { definition.showClosed(true) }
+            if workspace?.showDone == true { definition.addDone() }
         }
         return definition
     }
@@ -424,12 +152,17 @@ public final class ViewsModel {
     /// What the list is showing now: the unsaved draft, else the saved definition.
     public var current: ViewDefinition? { drafts[selected] ?? saved(selected) }
 
-    /// Presets without changes keep the original requests and Show Done.
+    /// Edited and saved views use their own presentation and Done controls.
     public var executesQuery: Bool { supported && (selected.scope != .builtin || drafts[selected] != nil) }
 
     var query: Value? {
-        guard executesQuery else { return nil }
+        guard supported else { return nil }
         if let draft = drafts[selected] { return .object(draft.query) }
+        // The original switch adds only Done. Compose that choice with the
+        // engine's preset without reimplementing Mine or Urgent.
+        if selected.scope == .builtin, workspace?.showDone == true {
+            return saved(selected).map { .object($0.query) }
+        }
         return .string(selected.reference)
     }
 
@@ -463,6 +196,9 @@ public final class ViewsModel {
     public func load() async {
         guard supported, let engine else { return }
         guard let value: Value = try? await engine.call("view.list"), let fresh = ViewCatalog(value) else { return }
+        let previous = catalog
+        guard fresh != previous else { return }
+        let before = current?.query
         catalog = fresh
         // Unsaved changes to a view deleted elsewhere are offered as a copy, never dropped.
         for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected
@@ -474,33 +210,32 @@ public final class ViewsModel {
         if selected.scope != .builtin, fresh.definition(selected) == nil, !self.fresh.contains(selected) {
             let lost = drafts.removeValue(forKey: selected)
             let name = lost?.name ?? "This view"
-            selected = .builtin(.all)
-            generation += 1
-            remember()
+            select(.builtin(.all))
             workspace?.present(Words.viewDeleted(name), action: lost.map { WorkspaceModel.Toast.Action.saveViewCopy($0) })
+            await workspace?.reload()
+        } else if previous != nil, selected.scope != .builtin, before != current?.query {
+            // Personal edits in another window have no change-feed entry.
+            generation += 1
             await workspace?.reload()
         }
         refreshCounts()
     }
 
+    func stop() { counting?.cancel() }
+
     /// Counts for the view menu, after the catalog or the issues change. Bounded by the
     /// catalog limit; a text view follows the count method's own continuation.
     func refreshCounts() {
         counting?.cancel()
-        guard let catalog, !catalog.isEmpty, let engine else { return counts = [:] }
-        let refs = catalog.sorted(.personal).map(\.ref) + catalog.sorted(.shared).map(\.ref)
+        counts = [:]
+        guard let catalog, !catalog.isEmpty, let engine else { return }
+        let refs = catalog.personal.keys.map { ViewRef(.personal, $0) } + catalog.shared.keys.map { ViewRef(.shared, $0) }
         counting = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
             var found: [ViewRef: Int] = [:]
             for ref in refs {
                 guard !Task.isCancelled else { return }
-                var params: [String: Value] = ["query": .string(ref.reference)]
-                for _ in 0..<20 {
-                        guard let page: CountPage = try? await engine.call("issue.count", params) else { break }
-                    if let counts = page.counts { found[ref] = counts.total; break }
-                    guard let next = page.next else { break }
-                    params["cursor"] = .string(next)
-                }
+                found[ref] = await engine.totals(for: .string(ref.reference), pages: 20)?.total
             }
             guard !Task.isCancelled else { return }
             self?.counts = found
@@ -511,13 +246,17 @@ public final class ViewsModel {
 
     func select(_ ref: ViewRef) {
         guard ref != selected else { return }
+        activate(ref)
+    }
+
+    private func activate(_ ref: ViewRef) {
         if !fresh.contains(ref) { previous = ref }
         selected = ref
         generation += 1
         if ref.scope != .builtin, !fresh.contains(ref) {
             recent.removeAll { $0 == ref }
             recent.insert(ref, at: 0)
-            recent = Array(recent.prefix(6))
+            recent = Array(recent.prefix(Self.recentLimit))
         }
         remember()
     }
@@ -541,9 +280,9 @@ public final class ViewsModel {
         let memory = (try? JSONDecoder().decode(Memory.self, from: data))
             ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0, pinned: [], recent: []) }
         guard let memory else { return }
-        pinned = memory.pinned
-        recent = memory.recent
-        guard memory.selected.scope == .builtin || catalog?.definition(memory.selected) != nil else { return }
+        pinned = Array(memory.pinned.prefix(Self.pinLimit))
+        recent = Array(memory.recent.prefix(Self.recentLimit))
+        guard memory.selected.segment != nil || catalog?.definition(memory.selected) != nil else { return }
         selected = memory.selected
         previous = memory.selected
         generation += 1
@@ -597,12 +336,7 @@ public final class ViewsModel {
         if case .saved = result {
             fresh.removeAll { $0 == draftRef }
             drafts[draftRef] = nil
-            selected = ref
-            previous = ref
-            recent.removeAll { $0 == ref }
-            recent.insert(ref, at: 0)
-            generation += 1
-            remember()
+            activate(ref)
             workspace?.show(Words.viewSaved(definition.name))
             await workspace?.reload()
         } else {
@@ -657,12 +391,6 @@ public final class ViewsModel {
         }
     }
 
-    private func show(_ ref: ViewRef) {
-        selected = ref
-        generation += 1
-        remember()
-    }
-
     /// Writes the changes over the view shown. A view changed or deleted since editing
     /// began keeps the changes and asks which to keep; nothing retries on its own.
     @discardableResult
@@ -698,7 +426,7 @@ public final class ViewsModel {
         let result = await put(ref, definition.value, summary: "Save \(definition.name)")
         if case .saved = result {
             if drafts[from] == sent { drafts[from] = nil }
-            show(ref)
+            select(ref)
             workspace?.show(Words.viewSaved(definition.name))
             await workspace?.reload()
         }
@@ -737,7 +465,7 @@ public final class ViewsModel {
         let copy = ViewRef(scope, newID())
         let result = await put(copy, definition.value, summary: "Copy \(definition.name)")
         if case .saved = result {
-            show(copy)
+            select(copy)
             workspace?.show(scope == .shared ? Words.viewShared(definition.name, workspace?.name ?? "")
                             : Words.viewSaved(definition.name))
             await workspace?.reload()
@@ -754,7 +482,7 @@ public final class ViewsModel {
         let result = await put(ref, .null, summary: "Delete \(definition.name)", base: definition)
         if case .saved = result {
             drafts[ref] = nil
-            if selected == ref { show(.builtin(.all)) }
+            if selected == ref { select(.builtin(.all)) }
             workspace?.present(Words.viewDeletedByYou(definition.name), action: .restoreView(ref, definition))
             await workspace?.reload()
         } else {
@@ -766,7 +494,7 @@ public final class ViewsModel {
     public func restoreDeleted(_ ref: ViewRef, _ definition: ViewDefinition) async {
         let result = await put(ref, definition.value, summary: "Restore \(definition.name)")
         if case .saved = result {
-            show(ref)
+            select(ref)
             workspace?.show(Words.viewRestored(definition.name))
             await workspace?.reload()
         } else {
@@ -779,7 +507,7 @@ public final class ViewsModel {
         let ref = ViewRef(.personal, newID())
         let result = await put(ref, definition.value, summary: "Save \(definition.name)")
         if case .saved = result {
-            show(ref)
+            select(ref)
             workspace?.show(Words.viewSaved(definition.name))
             await workspace?.reload()
         } else {
@@ -806,7 +534,7 @@ public final class ViewsModel {
         let result = await put(ref, mine.value, summary: "Save \(mine.name)")
         if case .saved = result {
             drafts[conflict.ref] = nil
-            show(ref)
+            select(ref)
             workspace?.show(Words.viewSaved(mine.name))
             await workspace?.reload()
         } else {
@@ -846,145 +574,3 @@ public final class ViewsModel {
         }
     }
 }
-
-// MARK: Words for values and the choices to filter by
-
-extension WorkspaceModel {
-    /// A condition value as words. A person or issue that can't be found stays visible as
-    /// unknown; the engine still matches by identity.
-    public func valueName(_ field: String, _ value: Value) -> String {
-        switch (field, value) {
-        case ("status", .string(let raw)): return Words.status(raw)
-        case ("priority", .string(let raw)): return Words.priority(raw)
-        case ("assignee", .string("me")): return "me"
-        case ("assignee", .null): return "nobody"
-        case ("assignee", .string(let id)): return person(id)?.name ?? "someone not in this workspace"
-        case ("parent", .null): return "none"
-        case ("parent", .string(let id)): return rows.first { $0.issue == id }?.key ?? "an issue not shown"
-        case ("cycle", .null): return "none"
-        case ("cycle", .integer(let number)): return "\(number)"
-        case (_, .string(let text)): return text
-        case (_, .integer(let number)): return "\(number)"
-        default: return "a value"
-        }
-    }
-
-    /// One thing to filter by: a field's value, or what was typed. `group` is the heading
-    /// it sits under and `label` the value alone, so the picker reads like the app's menus.
-    public struct FilterChoice: Identifiable, Equatable, Sendable {
-        public let group: String
-        public let label: String
-        public let clause: Clause?
-        public let text: String?
-        /// The field and value, for drawing the same mark the list uses.
-        public var field: String? { clause?.field }
-        public var value: Value? {
-            if case let .match(_, values)? = clause?.body { return values.first }
-            return nil
-        }
-        public var title: String { "\(group): \(label)" }
-        public var id: String { title }
-    }
-
-    public static let choiceGroups = ["Status", "Priority", "Assignee", "Label", "Cycle", "Parent", "Key", "Text"]
-
-    /// Every field's values that exist here, grouped by field, then what was typed read as
-    /// a label, a key, a cycle or text. The engine checks each condition when the list runs.
-    public func filterChoices(_ typed: String) -> [FilterChoice] {
-        func match(_ group: String, _ field: String, _ value: Value, _ label: String) -> FilterChoice {
-            FilterChoice(group: group, label: label, clause: Clause(.match(field: field, values: [value])), text: nil)
-        }
-        var choices: [FilterChoice] = []
-        for status in IssueStatus.listOrder {
-            choices.append(match("Status", "status", .string(status.rawValue), Words.status(status.rawValue)))
-        }
-        for priority in Priority.allCases {
-            choices.append(match("Priority", "priority", .string(priority.rawValue), Words.priority(priority.rawValue)))
-        }
-        choices.append(match("Assignee", "assignee", .string("me"), "Me"))
-        for person in people where !person.me && person.active {
-            choices.append(match("Assignee", "assignee", .string(person.person), person.name))
-        }
-        choices.append(match("Assignee", "assignee", .null, "Nobody"))
-        for label in labels { choices.append(match("Label", "label", .string(label), label)) }
-        for cycle in Set(rows.compactMap(\.cycle)).sorted() {
-            choices.append(match("Cycle", "cycle", .integer(Int64(cycle)), "Cycle \(cycle)"))
-        }
-        choices.append(match("Cycle", "cycle", .null, "No cycle"))
-        choices.append(match("Parent", "parent", .null, "Top-level issues only"))
-        let needle = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return choices }
-        var found = choices.filter {
-            $0.label.localizedCaseInsensitiveContains(needle) || $0.group.localizedCaseInsensitiveContains(needle)
-        }
-        for row in rows where row.key.localizedCaseInsensitiveContains(needle) {
-            found.append(match("Key", "key", .string(row.key), row.key))
-            found.append(match("Parent", "parent", .string(row.issue), "Sub-issues of \(row.key)"))
-        }
-        if !labels.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
-            found.append(match("Label", "label", .string(ViewDefinition.limited(needle, 40)), "“\(ViewDefinition.limited(needle, 40))”"))
-        }
-        if let number = Int64(needle), number > 0 {
-            found.append(match("Cycle", "cycle", .integer(number), "Cycle \(number)"))
-            found.append(FilterChoice(group: "Cycle", label: "Cycle \(number) and later", clause: Clause(.from(number)), text: nil))
-            found.append(FilterChoice(group: "Cycle", label: "Up to cycle \(number)", clause: Clause(.upTo(number)), text: nil))
-        }
-        found.append(FilterChoice(group: "Text", label: "Title or description has “\(needle)”", clause: nil,
-                                  text: ViewDefinition.limited(needle, 240)))
-        var seen = Set<String>()
-        let unique = found.filter { seen.insert($0.title).inserted }
-        // Grouped in the fixed field order, so headings never repeat.
-        return Self.choiceGroups.flatMap { group in unique.filter { $0.group == group } }
-    }
-
-    /// A value a new issue takes from the view it is created in, shown before Enter and
-    /// removable. The engine still decides whether the issue matches.
-    public struct Prefill: Identifiable, Equatable, Sendable {
-        public let field: String
-        public let value: Value
-        public let label: String
-        public var id: String { field }
-    }
-
-    /// What a new issue needs to land in the view shown: the first value of each "is"
-    /// condition on status, priority, assignee, label and cycle. Where the default
-    /// already fits, or nothing can be picked (text, keys, "is not"), nothing is set.
-    public func prefill() -> [Prefill] {
-        guard views.executesQuery, let definition = views.current else { return [] }
-        var found: [Prefill] = []
-        func add(_ field: String, _ value: Value, _ label: String) {
-            if !found.contains(where: { $0.field == field }) { found.append(Prefill(field: field, value: value, label: label)) }
-        }
-        for clause in definition.clauses {
-            guard case let .match(field, values) = clause.body else { continue }
-            if let shown = clause.shown, let first = shown.first {
-                if field == "status", !shown.contains(IssueStatus.todo.rawValue) {
-                    add("status", .string(first), Words.status(first))
-                }
-                if field == "priority", !shown.contains(Priority.none.rawValue) {
-                    add("priority", .string(first), Words.priority(first))
-                }
-                continue
-            }
-            guard !clause.negated, let first = values.first(where: { $0 != .null }) else { continue }
-            switch (field, first) {
-            case ("assignee", .string("me")):
-                if let me { add("assignee", .string(me.person), "Me") }
-            case ("assignee", .string(let id)):
-                if let person = person(id) { add("assignee", .string(id), person.name) }
-            case ("label", .string(let label)):
-                add("labels", .array([.string(label)]), label)
-            case ("cycle", .integer(let number)):
-                if settings?.cycles.enabled == true { add("cycle", .integer(number), "Cycle \(number)") }
-            default:
-                continue
-            }
-        }
-        return found
-    }
-
-    /// Whether this workspace holds no active issues at all, so the empty-workspace screen
-    /// shows instead of filters. Nil until known.
-    public var hasNoIssues: Bool { isEmpty == true }
-}
-

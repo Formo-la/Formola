@@ -25,7 +25,7 @@ fn size(value: &Value, limit: usize) -> Result<()> {
 fn definition(v: &Value) -> Result<()> {
     closed(v, "name query presentation")?;
     title(text(v, "name")?, 80)?;
-    query::compile(&v["query"], "me")?;
+    query::compile(&v["query"], "me", false)?;
     if let Some(p) = v.get("presentation") {
         closed(p, "layout density properties")?;
         read::option(p, "layout", "list", &["list", "board"])?;
@@ -116,16 +116,16 @@ impl State {
         Ok(list)
     }
 
-    pub(super) fn resolve_query(&self, value: &Value) -> Result<query::Plan> {
+    pub(super) fn resolve_query(&self, value: &Value, suggest: bool) -> Result<query::Plan> {
         let Some(reference) = value.as_str() else {
-            return query::compile(value, &self.person);
+            return query::compile(value, &self.person, suggest);
         };
         if let Some((scope, key)) = reference.split_once('/') {
             check(valid_id(key))?;
             let v = self.views(scope)?.get(key).ok_or(ABSENT)?;
-            query::compile(&v["query"], &self.person)
+            query::compile(&v["query"], &self.person, suggest)
         } else {
-            query::compile(&preset(reference)?["query"], &self.person)
+            query::compile(&preset(reference)?["query"], &self.person, false)
         }
     }
 

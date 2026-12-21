@@ -2,7 +2,7 @@
 
 Issues that stay small until you select one.
 
-Genesis 3.0.0 · 18 December 2026, governance adoption updated 19 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 5.0.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
+Genesis 3.0.0 · 18 December 2026, governance adoption updated 21 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 5.1.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
 
 See the [foundation amendment and release boundary](foundation.md) for decisions 28 to 33, evidence and remaining gates.
 
@@ -37,7 +37,7 @@ The approved site, two share images, downloads and Homebrew example are design t
 
 ## Apply the defaults
 
-UI-08 and UI-09 bind each host from its first usable build. Use UI-10 with [UX-08 and UX-09](design.md). Formola owns the default roles and reference values. Platform mappings respect native conventions and accessible behavior. Keep supported personal overrides device-local. Where a pixel match would harm access, preserve product intent and record and test the narrow adaptation.
+UI-08 and UI-09 bind each host from its first usable build. Apply UI-10 and UI-11 through [UX-08 and UX-09](design.md#resolve-roles-once) and the [portable roles](../../contracts/design/roles.json). Formola owns the default roles and reference values. Platform mappings respect native conventions and accessible behavior. Keep supported personal overrides device-local. Where a pixel match would harm access, preserve product intent and record and test the narrow adaptation.
 
 UI-05 delegates palette, radius and type to [the design system](design.md). The lit edge and state shapes preserve hierarchy in compact windows. UI-06 allows one quiet, dismissible setup strip while GitHub is disconnected. It addresses discovery of a hidden capability. The UX owner must test distraction and keyboard dismissal at W5 and W7 and remove the strip if it obstructs work. Keep supported tools in relative order. Retain optional setup routes through More and commands.
 

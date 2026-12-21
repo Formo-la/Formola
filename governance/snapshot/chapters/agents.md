@@ -46,6 +46,8 @@ For a shared contract, assign a single schema and fixture owner, separate produc
 
 A replacement verifies the repository, branch, actual head, ancestry, governance and worktree against the tracker before acting. Check for later commits and overlapping ownership. Inspect the recorded evidence. Distinguish a confirmed milestone from later local work. If a patch is inaccessible, mark the gap and recover from the last verified revision. Reconcile a lost response with the authoritative receipt or state before repeating an effect. Confirm ownership, then resume the next authorized step. Resolve conflicting scope before the affected action.
 
+Example review under AG-03 and AG-05. Compare the reviewed base, candidate and actual combined tree. When either input moves, revisit affected decisions and checks. Have an independent reader challenge a consequential boundary with a concrete failing case and inspect the implementation behind any summary. Record the disposition in the existing review. At a delivery checkpoint distinguish what was tested locally, merged upstream and verified in a distributed artifact. Resolve the revision from repository history and the artifact when available. A moving branch name or successful job alone cannot identify what someone received.
+
 ### Check recovery
 
 When adopting or materially changing the convention, interrupt a representative synthetic task. For example, use `Tracker — Preserve blank rows` with a mandate limited to a local export and round trip. Checkpoint the fixture, leave a candidate change unverified and interrupt after a write before its reply. Give an independent replacement only a fresh checkout and the tracker. Repeat with the issue service unavailable, starting at the repository entry point.

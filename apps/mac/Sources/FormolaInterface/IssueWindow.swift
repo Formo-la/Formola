@@ -79,7 +79,7 @@ struct IssueWindow: View {
     /// Back, the issue's path and its two actions share the bar: the path takes the room
     /// between them and gives up its outer steps first, so nothing overlaps.
     private func titleBar(_ document: IssueDocument, _ workspace: WorkspaceModel) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Gap.panel) {
             // Back returns to the issue shown before this one, such as a sub-issue's parent.
             Group {
                 if let back = workspace.backTarget {
@@ -106,17 +106,17 @@ struct IssueWindow: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel(document.ancestors.isEmpty ? document.key
                                 : "\(document.key), sub-issue of " + document.ancestors.reversed().map(\.key).joined(separator: ", "))
-            HStack(spacing: 8) {
+            HStack(spacing: Gap.control) {
                 if let row = document.detail?.row {
                     Button { ui.sheet = .share(row) } label: {
-                        Label("Share", systemImage: "square.and.arrow.up").font(look.ui(12, .medium))
+                        Label("Share", systemImage: "square.and.arrow.up").font(look.ui(TypeSize.label, .medium))
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Palette.ink2)
                     .help("Share  ⌘L")
                 }
-                Button { withAnimation(look.animation(180)) { properties.toggle() } } label: {
-                    Label("Properties", systemImage: "sidebar.right").font(look.ui(12, .medium))
+                Button { withAnimation(look.animation(MotionMs.expand)) { properties.toggle() } } label: {
+                    Label("Properties", systemImage: "sidebar.right").font(look.ui(TypeSize.label, .medium))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(properties ? Palette.ink : Palette.ink2)
@@ -131,18 +131,18 @@ struct IssueWindow: View {
 
     /// ƒ, then up to `steps` of the issues above this one, then its key.
     private func path(_ document: IssueDocument, _ workspace: WorkspaceModel, steps: Int) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Gap.inset) {
             FMark(size: 13, color: Palette.ink3)
-            if document.ancestors.count > steps { Text(steps == 0 ? "… ›" : "…").font(look.mono(12)).foregroundStyle(Palette.ink3) }
+            if document.ancestors.count > steps { Text(steps == 0 ? "… ›" : "…").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink3) }
             ForEach(document.ancestors.suffix(steps), id: \.issue) { ancestor in
                 Button { workspace.open(ancestor.issue) } label: {
-                    Text(ancestor.key).font(look.mono(12)).foregroundStyle(Palette.ink3)
+                    Text(ancestor.key).font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink3)
                 }
                 .buttonStyle(.plain)
                 .help("\(ancestor.key) \(ancestor.title)")
-                Text("›").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
+                Text("›").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink3).accessibilityHidden(true)
             }
-            Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink)
+            Text(document.key).font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink)
         }
         .fixedSize()
     }
@@ -174,21 +174,21 @@ struct DocumentView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let failure = document.failure {
-                    Text(failure).font(look.ui(13)).foregroundStyle(Palette.signal)
+                    Text(failure).font(look.ui(TypeSize.control)).foregroundStyle(Palette.signal)
                     Button("Try again") { Task { await document.load() } }.buttonStyle(Secondary())
                 }
                 if let detail = document.detail {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: Gap.panel) {
                         if let parent = document.parent { parentLink(parent) }
                         FormulaLine(detail: detail, workspace: workspace, properties: $properties)
                     }
-                    NativeText(text: $document.title, font: look.nsFont(24, .semibold), placeholder: "Issue title",
+                    NativeText(text: $document.title, font: look.nsFont(TypeSize.title, .semibold), placeholder: "Issue title",
                                singleLine: true, label: "Title", editable: workspace.canWrite,
                                onEdit: { document.edit(.title, composing: $0) },
                                onCommit: { trigger in Task { await document.commit(.title, trigger) } },
                                onEscape: { Task { await document.escape(.title) } })
                     recovery(detail)
-                    NativeText(text: $document.body, font: look.nsFont(15), color: NSColor(Palette.ink2),
+                    NativeText(text: $document.body, font: look.nsFont(TypeSize.body), color: NSColor(Palette.ink2),
                                placeholder: "Add a description", label: "Description", editable: workspace.canWrite,
                                onEdit: { document.edit(.body, composing: $0) },
                                onCommit: { trigger in Task { await document.commit(.body, trigger) } },
@@ -209,16 +209,16 @@ struct DocumentView: View {
     @ViewBuilder private func recovery(_ detail: IssueDetail) -> some View {
         switch document.saveState {
         case .stale:
-            VStack(alignment: .leading, spacing: 8) {
-                Text(Words.stale).font(look.ui(12.5, .medium)).foregroundStyle(Palette.progress)
+            VStack(alignment: .leading, spacing: Gap.control) {
+                Text(Words.stale).font(look.ui(TypeSize.item, .medium)).foregroundStyle(Palette.progress)
                 if document.staleFields.contains(.title) {
-                    Text("Latest title: \(detail.title)").font(look.ui(12.5)).foregroundStyle(Palette.ink2)
+                    Text("Latest title: \(detail.title)").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
                 }
                 if document.staleFields.contains(.body) {
                     Text("Latest description: \(detail.body.isEmpty ? "empty" : detail.body)")
-                        .font(look.ui(12.5)).foregroundStyle(Palette.ink2).lineLimit(4)
+                        .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2).lineLimit(4)
                 }
-                Text("Your text is kept until you choose.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                Text("Your text is kept until you choose.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
                 HStack {
                     Button("Keep my text") { Task { await document.keepDraft() } }.buttonStyle(Secondary())
                     Button("Use latest") { Task { await document.useLatest() } }.buttonStyle(Secondary())
@@ -228,7 +228,7 @@ struct DocumentView: View {
         case .uncertain:
             HStack {
                 Text(document.retryable ? "The change wasn't saved. Your text is kept." : Words.lostReply)
-                    .font(look.ui(12.5)).foregroundStyle(Palette.progress)
+                    .font(look.ui(TypeSize.item)).foregroundStyle(Palette.progress)
                 Spacer()
                 if document.retryable {
                     Button("Send again") { Task { await document.sendAgain() } }.buttonStyle(Secondary())
@@ -238,7 +238,7 @@ struct DocumentView: View {
             }
             .padding(12).slab(Palette.panel, radius: 10)
         case .failed(let message):
-            Text(message).font(look.ui(12.5)).foregroundStyle(Palette.signal)
+            Text(message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.signal)
         default:
             EmptyView()
         }
@@ -247,11 +247,11 @@ struct DocumentView: View {
     /// The way back up: the parent's key and title above a sub-issue.
     private func parentLink(_ parent: IssueRow) -> some View {
         Button { show(parent.issue) } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Gap.inset) {
                 Image(systemName: "arrow.turn.left.up").font(.system(size: 10.5, weight: .medium))
-                Text("Sub-issue of").font(look.ui(12))
-                Text(parent.key).font(look.mono(11.5))
-                Text(parent.title).font(look.ui(12)).lineLimit(1)
+                Text("Sub-issue of").font(look.ui(TypeSize.label))
+                Text(parent.key).font(look.mono(TypeSize.metadata))
+                Text(parent.title).font(look.ui(TypeSize.label)).lineLimit(1)
             }
             .foregroundStyle(Palette.ink3)
             .contentShape(Rectangle())
@@ -275,9 +275,9 @@ struct DocumentView: View {
         if !document.plan.isEmpty || workspace.canWrite {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("SUB-ISSUES").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                    Text("SUB-ISSUES").font(look.ui(TypeSize.caption, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
                     Spacer()
-                    if let progress = document.progressText { Text(progress).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
+                    if let progress = document.progressText { Text(progress).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3) }
                 }
                 .padding(.bottom, 4)
                 let items = Array(document.plan.enumerated())
@@ -295,20 +295,20 @@ struct DocumentView: View {
                     }
                 }
                 if planCollapses {
-                    Button { withAnimation(look.animation(180)) { planExpanded.toggle() } } label: {
+                    Button { withAnimation(look.animation(MotionMs.expand)) { planExpanded.toggle() } } label: {
                         Label(planExpanded ? "Show fewer" : "Show all \(document.plan.count)",
                               systemImage: planExpanded ? "chevron.up" : "chevron.down")
-                            .font(look.ui(12.5)).foregroundStyle(Palette.ink2)
+                            .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
                     }
                     .buttonStyle(.plain)
                     .frame(height: 28)
                     .accessibilityHint(planExpanded ? "Shows the first \(Self.planPreview) sub-issues" : "Shows every sub-issue")
                 }
                 if addingSubIssue {
-                    HStack(spacing: 9) {
+                    HStack(spacing: Gap.row) {
                         StatusMark(status: .todo)
                         TextField("", text: $subIssue, prompt: Text("Sub-issue title").foregroundStyle(Palette.ink3))
-                            .textFieldStyle(.plain).font(look.ui(13.5))
+                            .textFieldStyle(.plain).font(look.ui(TypeSize.input))
                             .onSubmit { Task { if await document.addSubIssue(title: subIssue) { subIssue = "" } } }
                             .onExitCommand { addingSubIssue = false; subIssue = "" }
                             .accessibilityLabel("New sub-issue title")
@@ -316,7 +316,7 @@ struct DocumentView: View {
                     .frame(height: 30)
                 } else if workspace.canWrite {
                     Button { addingSubIssue = true } label: {
-                        Label("Add sub-issue", systemImage: "plus").font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+                        Label("Add sub-issue", systemImage: "plus").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
                     }
                     .buttonStyle(.plain)
                     .frame(height: 28)
@@ -324,7 +324,7 @@ struct DocumentView: View {
             }
             .coordinateSpace(.named("plan"))
             .onPreferenceChange(PlanFrames.self) { rowFrames = $0 }
-            .animation(look.animation(140), value: drag?.to)
+            .animation(look.animation(MotionMs.reorder), value: drag?.to)
         }
     }
 
@@ -374,7 +374,7 @@ struct DocumentView: View {
     }
 
     private func planRow(_ item: IssueRow, index: Int) -> some View {
-        PlanLine(item: item, depth: 0, child: document.childPlans[item.issue], open: openItems.contains(item.issue),
+        PlanLine(item: item, depth: 0, child: item.nestedPlan, open: openItems.contains(item.issue),
                  toggle: { toggle(item.issue) }, show: { if !dragged { show(item.issue) } },
                  lifted: drag?.issue == item.issue)
         .contextMenu {
@@ -394,18 +394,18 @@ struct DocumentView: View {
     }
 
     private func toggle(_ issue: String) {
-        withAnimation(look.animation(180)) {
+        withAnimation(look.animation(MotionMs.expand)) {
             if openItems.contains(issue) { openItems.remove(issue) } else { openItems.insert(issue) }
         }
     }
 
     private func pullRequest(_ pull: PullRequest) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Gap.panel) {
             Image(systemName: "arrow.triangle.pull").foregroundStyle(Palette.ink2)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Pull request #\(pull.number)").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                Text("Pull request #\(pull.number)").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
                 Text(pull.simulated == true ? "\(pull.state.capitalized) · sample data, not on GitHub" : pull.state.capitalized)
-                    .font(look.ui(12)).foregroundStyle(Palette.ink3)
+                    .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
             }
             Spacer()
         }
@@ -417,18 +417,18 @@ struct DocumentView: View {
     /// Comments in full, each run of one person's changes as one line, then the reply.
     /// The history-only view lists every change.
     private var discussion: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: Gap.panel) {
             HStack {
-                Text(historyOnly ? "HISTORY" : "DISCUSSION").font(look.ui(11, .medium)).tracking(0.6)
+                Text(historyOnly ? "HISTORY" : "DISCUSSION").font(look.ui(TypeSize.caption, .medium)).tracking(0.6)
                     .foregroundStyle(Palette.ink3).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if !document.history.isEmpty {
                     Button(historyOnly ? "Show discussion" : "Show history") { historyOnly.toggle() }
-                        .buttonStyle(.plain).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                        .buttonStyle(.plain).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                 }
             }
             if document.discussionPartial {
-                Text("Showing the most recent part of a long discussion.").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                Text("Showing the most recent part of a long discussion.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
             }
             if historyOnly {
                 ForEach(document.history) { event in
@@ -453,14 +453,14 @@ struct DocumentView: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            NativeText(text: $document.reply, font: look.nsFont(13.5), placeholder: "Reply…", label: "Reply",
+        VStack(alignment: .leading, spacing: Gap.control) {
+            NativeText(text: $document.reply, font: look.nsFont(TypeSize.input), placeholder: "Reply…", label: "Reply",
                        editable: workspace.canWrite, onCommandReturn: { Task { await document.send() } })
                 .frame(minHeight: 36, alignment: .topLeading)
             HStack {
                 Spacer()
                 Button { Task { await document.send() } } label: {
-                    HStack(spacing: 6) { Text("Send"); KeyCap(text: "⌘↵") }
+                    HStack(spacing: Gap.inset) { Text("Send"); KeyCap(text: "⌘↵") }
                 }
                 .buttonStyle(Primary())
                 .disabled(document.reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || document.sending)
@@ -479,8 +479,8 @@ struct FormulaLine: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        HStack(spacing: 6) {
-            Button { withAnimation(look.animation(180)) { properties.toggle() } } label: { FMark(size: 13, color: Palette.ink3) }
+        HStack(spacing: Gap.inset) {
+            Button { withAnimation(look.animation(MotionMs.expand)) { properties.toggle() } } label: { FMark(size: 13, color: Palette.ink3) }
                 .buttonStyle(.plain)
                 .help("Properties")
                 .accessibilityLabel("Properties")
@@ -515,7 +515,7 @@ struct FormulaLine: View {
             }
             ForEach(detail.labels, id: \.self) { label in
                 dot
-                Text("#\(label)").font(look.mono(12)).foregroundStyle(Palette.ink2)
+                Text("#\(label)").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2)
             }
             if detail.level == Priority.none {
                 dot
@@ -533,11 +533,11 @@ struct FormulaLine: View {
         }
     }
 
-    private var dot: some View { Text("·").font(look.mono(12)).foregroundStyle(Palette.ink3).accessibilityHidden(true) }
+    private var dot: some View { Text("·").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink3).accessibilityHidden(true) }
 
     private func token<Items: View>(_ text: String, color: Color, label: String? = nil,
                                     @ViewBuilder items: () -> Items) -> some View {
-        Menu { items() } label: { Text(text).font(look.mono(12)).foregroundStyle(color) }
+        Menu { items() } label: { Text(text).font(look.mono(TypeSize.label)).foregroundStyle(color) }
             .accessibilityLabel(label ?? text)
             .menuStyle(.button)
             .buttonStyle(.plain)
@@ -566,15 +566,15 @@ struct CommentCard: View {
     @State private var editing: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Gap.control) {
+            HStack(spacing: Gap.control) {
                 Avatar(person: author, size: 20)
-                Text(author?.name ?? "Someone").font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
-                if comment.source != "person" { Text(comment.source).font(look.ui(12)).foregroundStyle(Palette.agent) }
+                Text(author?.name ?? "Someone").font(look.ui(TypeSize.control, .semibold)).foregroundStyle(Palette.ink)
+                if comment.source != "person" { Text(comment.source).font(look.ui(TypeSize.label)).foregroundStyle(Palette.agent) }
                 Spacer()
             }
             if let text = editing {
-                NativeText(text: Binding(get: { text }, set: { editing = $0 }), font: look.nsFont(13.5),
+                NativeText(text: Binding(get: { text }, set: { editing = $0 }), font: look.nsFont(TypeSize.input),
                            label: "Edit comment", onEscape: { editing = nil },
                            onCommandReturn: { Task { if await save(text) { editing = nil } } })
                 HStack {
@@ -583,7 +583,7 @@ struct CommentCard: View {
                     Button("Save") { Task { if await save(text) { editing = nil } } }.buttonStyle(Primary())
                 }
             } else {
-                Text(comment.body ?? "").font(look.ui(13.5)).foregroundStyle(Palette.ink2).textSelection(.enabled)
+                Text(comment.body ?? "").font(look.ui(TypeSize.input)).foregroundStyle(Palette.ink2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if react != nil || !comment.plusOne.isEmpty { reaction }
@@ -611,7 +611,7 @@ struct CommentCard: View {
         return Button { react?() } label: {
             HStack(spacing: 5) {
                 Image(systemName: added ? "hand.thumbsup.fill" : "hand.thumbsup").font(.system(size: 11, weight: .medium))
-                if count > 0 { Text("\(count)").font(look.ui(11.5, .semibold)).monospacedDigit() }
+                if count > 0 { Text("\(count)").font(look.ui(TypeSize.metadata, .semibold)).monospacedDigit() }
             }
             .foregroundStyle(added ? Palette.ink : Palette.ink3)
             .padding(.horizontal, 8).frame(height: 22)
@@ -636,10 +636,10 @@ struct EventLine: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Gap.control) {
             Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
             Text("\(actor?.name ?? "Someone") \(text)")
-                .font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+                .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
         }
         .accessibilityElement(children: .combine)
     }
@@ -657,9 +657,9 @@ struct ChangeLine: View {
         if events.count == 1 {
             EventLine(text: Words.change(events[0].changed), actor: actor)
         } else {
-            VStack(alignment: .leading, spacing: 6) {
-                Button { withAnimation(look.animation(120)) { expanded.toggle() } } label: {
-                    HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Button { withAnimation(look.animation(MotionMs.feedback)) { expanded.toggle() } } label: {
+                    HStack(spacing: Gap.control) {
                         Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
                         Text("\(actor?.name ?? "Someone") \(Words.changes(events))")
                             .foregroundStyle(Palette.ink3).lineLimit(1)
@@ -667,7 +667,7 @@ struct ChangeLine: View {
                         Image(systemName: expanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink3)
                     }
-                    .font(look.ui(12.5))
+                    .font(look.ui(TypeSize.item))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -690,19 +690,19 @@ struct TabBar: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Gap.inset) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: Gap.inset) {
                     ForEach(workspace.documents) { document in tab(document) }
                 }
                 .padding(.horizontal, 10)
             }
             Spacer(minLength: 8)
-            HStack(spacing: 6) {
+            HStack(spacing: Gap.inset) {
                 Circle().fill(active.saveState == .saved ? Palette.ink3 : Palette.progress).frame(width: 6, height: 6)
                 Text(active.saveState != .saved ? active.saveState.words : workspace.savedOnce ? Words.savedHere : "On this Mac")
             }
-            .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+            .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
             .padding(.trailing, 14)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.updatesFrequently)
@@ -718,10 +718,10 @@ struct TabBar: View {
                 HStack(spacing: 7) {
                     StatusMark(status: document.detail?.state, size: 12)
                     if let parent = document.parent {
-                        Text("\(parent.key) ›").font(look.mono(11.5)).foregroundStyle(Palette.ink3)
+                        Text("\(parent.key) ›").font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     }
-                    Text(document.detail == nil ? "Opening" : document.key).font(look.mono(11.5)).foregroundStyle(Palette.ink2)
-                    Text(document.detail?.title ?? "").font(look.ui(12)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
+                    Text(document.detail == nil ? "Opening" : document.key).font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink2)
+                    Text(document.detail?.title ?? "").font(look.ui(TypeSize.label)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
                         .lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                 }
                 .contentShape(Rectangle())
@@ -756,7 +756,7 @@ struct PlanLine: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: Gap.tight) {
             if depth > 0 { Color.clear.frame(width: CGFloat(depth) * 22, height: 1) }
             if child != nil {
                 Button(action: toggle) {
@@ -772,17 +772,17 @@ struct PlanLine: View {
                 Color.clear.frame(width: 18, height: 26).accessibilityHidden(true)
             }
             Button(action: show) {
-                HStack(spacing: 9) {
+                HStack(spacing: Gap.row) {
                     StatusMark(status: item.state).help(Words.status(item.status))
-                    Text(item.title).font(look.ui(13.5))
+                    Text(item.title).font(look.ui(TypeSize.input))
                         .foregroundStyle(item.state == .done ? Palette.ink3 : Palette.ink)
                         .strikethrough(item.state == .done, color: Palette.ink3)
                         .lineLimit(1)
                     Spacer()
                     if let child {
-                        Text(Words.childPlan(child)).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                        Text(Words.childPlan(child)).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     }
-                    Text(item.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
+                    Text(item.key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3)
                 }
                 .frame(height: 30)
                 .contentShape(Rectangle())
@@ -828,7 +828,7 @@ struct NestedPlan: View {
         VStack(alignment: .leading, spacing: 2) {
             if let items = document.children[parent] {
                 ForEach(items) { item in
-                    PlanLine(item: item, depth: depth, child: document.childPlans[item.issue], open: open.contains(item.issue),
+                    PlanLine(item: item, depth: depth, child: item.nestedPlan, open: open.contains(item.issue),
                              toggle: { toggle(item.issue) }, show: { show(item.issue) })
                     .contextMenu { Button("Open") { show(item.issue) } }
                     if open.contains(item.issue) {
@@ -836,7 +836,7 @@ struct NestedPlan: View {
                     }
                 }
             } else {
-                Text("Opening…").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                Text("Opening…").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
                     .padding(.leading, CGFloat(depth) * 22).frame(height: 26)
             }
         }
@@ -845,7 +845,7 @@ struct NestedPlan: View {
     }
 
     private func toggle(_ issue: String) {
-        withAnimation(look.animation(180)) {
+        withAnimation(look.animation(MotionMs.expand)) {
             if open.contains(issue) { open.remove(issue) } else { open.insert(issue) }
         }
     }

@@ -472,6 +472,10 @@ impl Directory {
                         }
                     } else if matches!(m, "issue.get" | "plan.list") {
                         issues.extend(self.index.children(id));
+                        if m == "plan.list" {
+                            plan.parent =
+                                Some((id.into(), header(local)?.page(m, p).map_err(code)?));
+                        }
                     }
                 }
             }
@@ -705,10 +709,20 @@ impl Directory {
             batch.rows.extend(selected);
         }
         batch.unpack_operations();
-        let segment = Segment::read(batch.rows).map_err(|_| "storage")?;
+        let mut segment = Segment::read(batch.rows).map_err(|_| "storage")?;
         // A digest binds the row to its key, but an older row at that same
         // key also has a valid digest. The sealed directory fixes its sequence.
         self.check_loaded(segment.issue_sequences(), false)?;
+        if let Some((root, page)) = plan.parent.take() {
+            for parent in segment.plan_targets(&root, page) {
+                for id in self.index.children(&parent) {
+                    let item = self.items.get(id).ok_or("storage")?;
+                    if item.live {
+                        segment.plan_witness(&parent, id, &item.status);
+                    }
+                }
+            }
+        }
         Ok(Engine(View::Browse(segment, history, Some(Box::new(plan)))))
     }
 }
@@ -968,6 +982,7 @@ struct Seek {
 pub(super) struct Plan {
     pub review: Option<Review>,
     pub request: Vec<u8>,
+    parent: Option<(String, (usize, usize))>,
     window: Option<Window>,
     count: Option<Count>,
     cycle_scan: Option<usize>,
@@ -1118,12 +1133,17 @@ mod tests {
             assert!(visited <= 55, "too many visited {visited}");
         }
         let compound = json!({"query":{"where":{"not":{"priority":["urgent"]}},"groupBy":"priority","order":["cycle","-key"]}});
+        index::PARTITIONS.set(0);
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (n, 0));
+        assert_eq!(index::PARTITIONS.replace(0), 6);
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (0, 0));
+        assert_eq!(index::PARTITIONS.get(), 0);
         assert_eq!(measure(&mut d, "issue.list", compound.clone()).1, 50);
+        assert_eq!(index::PARTITIONS.replace(0), 6);
         assert_eq!(measure(&mut d, "issue.list", compound.clone()), (0, 50));
         assert_eq!(measure(&mut d, "issue.count", compound.clone()), (0, 0));
         assert_eq!(measure(&mut d, "issue.list", compound), (0, 50));
+        assert_eq!(index::PARTITIONS.get(), 0);
         let (visited, loaded) = measure(&mut d, "issue.list", json!({"text":"rare"}));
         assert_eq!(loaded, 0);
         assert!(visited <= 100);
@@ -1410,7 +1430,12 @@ mod tests {
             }
         }
         index::VISITS.set(0);
-        compare(&mut d, "plan.list", json!({"issue":id(10)}), 0);
+        let page = compare(&mut d, "plan.list", json!({"issue":id(10)}), 0);
+        assert_eq!(page["items"][0]["plan"], json!({"total":1,"done":0}));
+        // One direct placement plus one indexed grandchild. No body read
+        // for the latter. The other detail paths still visit one posting.
+        assert_eq!(index::VISITS.get(), 2);
+        index::VISITS.set(0);
         let discussion = compare(&mut d, "comment.list", json!({"issue":id(12)}), 0);
         compare(
             &mut d,
@@ -1419,7 +1444,19 @@ mod tests {
             0,
         );
         compare(&mut d, "issue.history", json!({"issue":id(12)}), 0);
-        assert_eq!(index::VISITS.get(), 2);
+        assert_eq!(index::VISITS.get(), 1);
+        let page = compare(
+            &mut d,
+            "issue.list",
+            json!({"query":{"where":{"all":[
+            {"priority":["medium","high"]},{"status":["review"]},{"label":["red"]}]}}}),
+            0,
+        );
+        assert_eq!(
+            page["prefill"],
+            json!([{"field":"priority","value":"high"},
+            {"field":"status","value":"review"},{"field":"labels","value":["red"]}])
+        );
         assert_eq!(d.index.comment(&id(21)), Some(id(12).as_str()));
     }
 

@@ -455,6 +455,114 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(definition.filter, deep)
     }
 
+    func testPlanStatusAndPresetBindings() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        XCTAssertEqual(views.catalog?.builtin["all"]?.clauses, [ViewDefinition.openClause])
+        for segment in WorkspaceModel.Segment.allCases {
+            await workspace.choose(segment)
+            XCTAssertEqual(views.query, .string(segment.rawValue))
+            await workspace.setShowDone(true)
+            var legacy: [String: Value] = ["showDone": .bool(true)]
+            if segment == .mine { legacy["assignee"] = .string("me") }
+            if segment == .urgent { legacy["priority"] = .string("urgent") }
+            let page: ListPage = try await workspace.engine.call("issue.list", legacy)
+            XCTAssertEqual(workspace.rows, page.items)
+            XCTAssertEqual(workspace.counts, page.counts)
+            await workspace.setShowDone(false)
+        }
+        await views.edit { $0.grouping = .priority; $0.hidden = ["low"] }
+        XCTAssertEqual(workspace.boardColumns.map(\.bucket), ["urgent", "high", "medium", "none"])
+        XCTAssertEqual(workspace.boardColumns.flatMap(\.rows), workspace.rows)
+        XCTAssertEqual(workspace.groups.flatMap(\.rows), workspace.rows)
+        await app.finish()
+    }
+
+    func testLayoutAndSaveKeepPresetDoneFilter() async throws {
+        let (app, workspace) = try await sample()
+        let first = try XCTUnwrap(workspace.rows.first)
+        let last = try XCTUnwrap(workspace.rows.last)
+        await workspace.setStatus(.canceled, for: [first.issue])
+        await workspace.setStatus(.done, for: [last.issue])
+        await workspace.setShowDone(true)
+        let shown = workspace.rows
+        XCTAssertFalse(shown.contains { $0.issue == first.issue })
+        XCTAssertTrue(shown.contains { $0.issue == last.issue })
+        await workspace.views.edit { $0.add(Clause(.match(field: "status", values: [.string("canceled")]))) }
+        XCTAssertTrue(workspace.rows.contains { $0.issue == first.issue })
+        XCTAssertTrue(workspace.rows.allSatisfy { $0.status == "canceled" })
+        await workspace.views.revert()
+        await workspace.views.edit { $0.layout = "board" }
+        XCTAssertEqual(workspace.rows, shown)
+        await workspace.views.saveNew(name: "Open and done", scope: .personal)
+        XCTAssertEqual(workspace.rows, shown)
+        await workspace.views.edit { $0.add(Clause(.match(field: "status", values: [.string("canceled")]))) }
+        XCTAssertTrue(workspace.rows.contains { $0.issue == first.issue })
+        XCTAssertTrue(workspace.rows.contains { $0.issue == last.issue })
+        await app.finish()
+    }
+
+    func testMenuTotalsFollowReloadAheadOfChangeFeed() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await workspace.choose(.urgent)
+        await views.saveNew(name: "Menu", scope: .personal)
+        let ref = views.selected
+        func waitForCount(_ expected: Int) async throws {
+            for _ in 0..<60 where views.counts[ref] != expected {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(views.counts[ref], expected)
+        }
+        try await waitForCount(1)
+        let target = try XCTUnwrap(workspace.rows.first)
+        await workspace.setPriority(.low, for: [target.issue])
+        await workspace.reload()
+        await workspace.catchUp()
+        try await waitForCount(0)
+        await app.finish()
+    }
+
+    func testBoardReachesTextMatchBeyondEmptyPage() async throws {
+        let (app, workspace) = try await sample()
+        let engine = workspace.engine
+        for index in 0...100 {
+            let title = index == 0 ? "farneedle" : "filler"
+            let _: WriteReceipt = try await engine.call("issue.create", engine.write([
+                "issue": .string(newID()), "fields": .object(["title": .string(title)])], op: newID()))
+        }
+        await workspace.views.edit { $0.text = "farneedle"; $0.layout = "board" }
+        let first: ListPage = try await engine.call("issue.list", ["query": try XCTUnwrap(workspace.views.query)])
+        XCTAssertTrue(first.items.isEmpty)
+        XCTAssertNotNil(first.next)
+        XCTAssertEqual(workspace.boardColumns.flatMap(\.rows).map(\.title), ["farneedle"])
+        XCTAssertEqual(workspace.groups.flatMap(\.rows), workspace.rows)
+        XCTAssertEqual(workspace.counts?.total, 1)
+        await app.finish()
+    }
+
+    func testPersonalChangeWithoutIssueFeedRefreshesSelection() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.saveNew(name: "External", scope: .personal)
+        let ref = views.selected
+        let catalog = try XCTUnwrap(views.catalog)
+        let before = workspace.viewSequence
+        let oldCursor = try await workspace.engine.run { try $0.status().changeCursor }
+        var changed = try XCTUnwrap(catalog.personal[ref.id])
+        changed.only("priority", .string("urgent"))
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": changed.value], op: newID()))
+        await workspace.catchUp()
+        let updated = try await workspace.engine.run { try $0.status() }
+        XCTAssertEqual(updated.changeCursor, oldCursor)
+        XCTAssertNotEqual(workspace.viewSequence, before)
+        XCTAssertEqual(workspace.rows.map(\.priority), ["urgent"])
+        XCTAssertEqual(workspace.counts?.total, 1)
+        await app.finish()
+    }
+
     func testSegmentsUseEngineQueries() async throws {
         let (app, workspace) = try await sample()
         let all = try XCTUnwrap(workspace.openCount)
@@ -729,6 +837,8 @@ final class JourneyTests: XCTestCase {
         XCTAssertNil(workspace.backTarget, "Nothing to go back to yet")
 
         let child = try XCTUnwrap(parentDocument.plan.first)
+        XCTAssertEqual(child.plan, Progress(done: 0, total: 0))
+        XCTAssertNil(child.nestedPlan)
         let childDocument = workspace.open(child.issue)
         await childDocument.load()
         XCTAssertEqual(childDocument.parent?.issue, parent.issue)
@@ -792,7 +902,9 @@ final class JourneyTests: XCTestCase {
         let grandchild = await childDocument.addSubIssue(title: "Grandchild")
         XCTAssertTrue(grandchild)
         await document.refresh()
-        XCTAssertEqual(document.childPlans[child.issue], Progress(done: 0, total: 1))
+        XCTAssertEqual(document.plan.first { $0.issue == child.issue }?.nestedPlan, Progress(done: 0, total: 1))
+        let projected: Page<IssueRow> = try await workspace.engine.call("plan.list", ["issue": .string(issue)])
+        XCTAssertEqual(projected.items.first?.plan, Progress(done: 0, total: 1))
         XCTAssertEqual(Words.childPlan(Progress(done: 0, total: 1)), "1 sub-issue, none done")
         await app.finish()
     }
@@ -804,12 +916,12 @@ final class JourneyTests: XCTestCase {
         let root = try row(workspace, "COR-128")
         let rootDocument = workspace.open(root.issue)
         await rootDocument.load()
-        let item = try XCTUnwrap(rootDocument.plan.first { rootDocument.childPlans[$0.issue] == nil })
+        let item = try XCTUnwrap(rootDocument.plan.first { $0.nestedPlan == nil })
         let itemDocument = workspace.open(item.issue)
         await itemDocument.load()
         let added = await itemDocument.addSubIssue(title: "Deeper")
         XCTAssertTrue(added)
-        XCTAssertEqual(rootDocument.childPlans[item.issue]?.total, 1, "The parent tab learns of the new level")
+        XCTAssertEqual(rootDocument.plan.first { $0.issue == item.issue }?.nestedPlan?.total, 1, "The parent tab learns of the new level")
         await workspace.setStatus(.review, for: [item.issue])
         XCTAssertEqual(rootDocument.plan.first { $0.issue == item.issue }?.state, .review, "Its plan row follows the item's status")
         await rootDocument.loadChildren(of: item.issue)

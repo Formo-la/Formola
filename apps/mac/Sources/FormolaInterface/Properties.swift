@@ -20,7 +20,7 @@ struct PropertiesView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Properties").font(look.ui(13, .semibold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+                Text("Properties").font(look.ui(TypeSize.control, .semibold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
                 field("Status") {
                     choice(Words.status(detail.status), label: "Status") { StatusMark(status: detail.state) } items: {
                         ForEach(IssueStatus.allCases, id: \.self) { status in
@@ -79,10 +79,10 @@ struct PropertiesView: View {
                     }
                 }
                 field("Labels") {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: Gap.inset) {
                         ForEach(detail.labels, id: \.self) { name in
-                            HStack(spacing: 6) {
-                                Text("#\(name)").font(look.mono(12)).foregroundStyle(Palette.ink2)
+                            HStack(spacing: Gap.inset) {
+                                Text("#\(name)").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2)
                                 Spacer()
                                 Button { Task { await workspace.toggleLabel(name, for: detail.row) } } label: {
                                     Image(systemName: "xmark").font(.system(size: 8.5, weight: .semibold))
@@ -97,7 +97,7 @@ struct PropertiesView: View {
                         }
                         TextField("", text: $label, prompt: Text("Add a label").foregroundStyle(Palette.ink3))
                             .textFieldStyle(.plain)
-                            .font(look.ui(12.5))
+                            .font(look.ui(TypeSize.item))
                             .padding(.horizontal, 10)
                             .frame(height: 30)
                             .slab(Palette.raised, radius: 8)
@@ -113,14 +113,14 @@ struct PropertiesView: View {
                 field("Cycle") {
                     Text(workspace.settings?.cycles.enabled == true
                          ? "Moving between cycles isn't available in this build yet." : "Cycles are off.")
-                        .font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+                        .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
                 }
                 field("Parent") {
                     if let parent = detail.parent {
                         Button { workspace.open(parent); openWindow(id: WindowID.issue) } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: Gap.inset) {
                                 Image(systemName: "arrow.turn.left.up").font(.system(size: 10.5, weight: .medium))
-                                Text("Open parent").font(look.ui(12.5))
+                                Text("Open parent").font(look.ui(TypeSize.item))
                                 Spacer()
                             }
                             .foregroundStyle(Palette.ink2)
@@ -130,11 +130,11 @@ struct PropertiesView: View {
                         }
                         .buttonStyle(.plain)
                     } else {
-                        Text("None, it's a top-level issue").font(look.ui(12.5)).foregroundStyle(Palette.ink3)
+                        Text("None, it's a top-level issue").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
                     }
                 }
                 field("Key") {
-                    Text(detail.key).font(look.mono(12)).foregroundStyle(Palette.ink2).textSelection(.enabled)
+                    Text(detail.key).font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2).textSelection(.enabled)
                 }
             }
             .padding(16)
@@ -145,7 +145,7 @@ struct PropertiesView: View {
 
     private func field<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(look.ui(11, .medium)).foregroundStyle(Palette.ink3)
+            Text(title).font(look.ui(TypeSize.caption, .medium)).foregroundStyle(Palette.ink3)
             content()
         }
         .accessibilityElement(children: .contain)
@@ -157,9 +157,9 @@ struct PropertiesView: View {
                                                  @ViewBuilder icon: () -> Icon,
                                                  @ViewBuilder items: () -> Items) -> some View {
         Menu { items() } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: Gap.control) {
                 icon().frame(width: 16)
-                Text(value).font(look.ui(12.5)).foregroundStyle(color).lineLimit(1)
+                Text(value).font(look.ui(TypeSize.item)).foregroundStyle(color).lineLimit(1)
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.up.chevron.down").font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(Palette.ink3)
@@ -207,7 +207,7 @@ struct SingleIssueWindow: View {
         Group {
             if let workspace = app.workspace, let document {
                 VStack(spacing: 0) {
-                    Text(document.key).font(look.mono(12)).foregroundStyle(Palette.ink2).frame(height: 30)
+                    Text(document.key).font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2).frame(height: 30)
                     DocumentView(document: document, workspace: workspace, properties: $properties)
                 }
                 .inspector(isPresented: $properties) {

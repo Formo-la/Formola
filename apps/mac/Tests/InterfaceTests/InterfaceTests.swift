@@ -238,7 +238,19 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
-    /// Arrow, Space, P, then 1 sets Urgent through the real list keys and engine.
+    func testNativeDesignRoles() {
+        let standard = Look()
+        XCTAssertEqual(standard.rowHeight, RowHeight.standard)
+        XCTAssertEqual(Look(compact: true).rowHeight, RowHeight.compact)
+        XCTAssertNil(Look(reduceMotion: true).animation(MotionMs.expand))
+        XCTAssertNotNil(standard.animation(MotionMs.expand))
+        XCTAssertEqual(standard.nsFont(TypeSize.body).pointSize, TypeSize.body)
+        XCTAssertEqual(Look(systemFace: true).nsFont(TypeSize.control), NSFont.systemFont(ofSize: TypeSize.control, weight: .regular))
+        XCTAssertEqual(Palette.status(.progress), Palette.progress)
+        XCTAssertEqual(Palette.status(.done), Palette.done)
+        XCTAssertEqual(Palette.status(.canceled), Palette.backlog)
+    }
+
     func testSystemAppearanceAndResizeKeepSelection() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)
@@ -260,6 +272,7 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// Arrow, Space, P, then 1 sets Urgent through the real list keys and engine.
     func testKeyboardSetsPriority() async throws {
         let app = try await sample()
         let workspace = try XCTUnwrap(app.workspace)
@@ -416,7 +429,7 @@ final class InterfaceTests: XCTestCase {
         workspace.activeDocument = parent.issue
         await document.refresh()
         XCTAssertEqual(document.plan.count, 15)
-        XCTAssertEqual(document.childPlans[first.issue]?.total, 1)
+        XCTAssertEqual(document.plan.first { $0.issue == first.issue }?.nestedPlan?.total, 1)
         if let comment = document.discussion.compactMap({ if case .comment(let c) = $0 { c } else { nil } }).first(where: { _ in true }) {
             await document.react(comment)
         }

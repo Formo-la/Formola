@@ -58,6 +58,22 @@ public final class Engine: @unchecked Sendable {
         try await run { try $0.request(method, params, as: T.self) }
     }
 
+    /// A partial count has no usable total. Follow only its own cursor and
+    /// discard work superseded by a new selection or a newer snapshot.
+    @MainActor func totals(for query: Value, pages: Int, sequence: String? = nil,
+                           current: () -> Bool = { true }) async -> Counts? {
+        var params = ["query": query]
+        for _ in 0..<pages {
+            guard !Task.isCancelled, current(),
+                  let page: CountPage = try? await call("issue.count", params),
+                  sequence == nil || page.viewSequence == sequence else { return nil }
+            if let counts = page.counts { return counts }
+            guard let next = page.next else { break }
+            params["cursor"] = .string(next)
+        }
+        return nil
+    }
+
     /// Fields shared by every write. A fresh operation ID per user decision.
     public func write(_ params: [String: Value], op: String) -> [String: Value] {
         params.merging(["op": .string(op), "incarnation": .string(incarnation)]) { new, _ in new }

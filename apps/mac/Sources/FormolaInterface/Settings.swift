@@ -47,16 +47,16 @@ private struct Section<Content: View>: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased()).font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+        VStack(alignment: .leading, spacing: Gap.control) {
+            Text(title.uppercased()).font(look.ui(TypeSize.caption, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
                 .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: 12) { content() }
+            VStack(alignment: .leading, spacing: Gap.section) { content() }
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .slab(Palette.panel, radius: 12)
-            if let footer { Text(footer).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
+            if let footer { Text(footer).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3) }
         }
-        .font(look.ui(13))
+        .font(look.ui(TypeSize.control))
         .foregroundStyle(Palette.ink)
     }
 }
@@ -68,11 +68,11 @@ private struct Unavailable: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(look.ui(13)).foregroundStyle(Palette.ink)
-                Text(reason).font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                Text(reason).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Text("Off").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            Text("Off").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
         }
         .accessibilityElement(children: .combine)
     }
@@ -206,7 +206,7 @@ struct AccountPane: View {
             if let workspace = app.workspace {
                 Section("People in \(workspace.name)") {
                     ForEach(workspace.people) { person in
-                        HStack(spacing: 10) {
+                        HStack(spacing: Gap.panel) {
                             Avatar(person: person, size: 22)
                             Text(person.name)
                             if person.me { Text("You").foregroundStyle(Palette.ink3) }
@@ -232,7 +232,7 @@ struct TrashWindow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Trash").font(look.ui(15, .semibold)).foregroundStyle(Palette.ink)
+            Text("Trash").font(look.ui(TypeSize.body, .semibold)).foregroundStyle(Palette.ink)
                 .padding(.horizontal, 18).padding(.vertical, 14)
                 .accessibilityAddTraits(.isHeader)
             if let problem { Text(problem).foregroundStyle(Palette.signal).padding(.horizontal, 18) }
@@ -242,14 +242,14 @@ struct TrashWindow: View {
                 ScrollView {
                     VStack(spacing: 1) {
                         ForEach(rows) { row in
-                            HStack(spacing: 9) {
+                            HStack(spacing: Gap.row) {
                                 StatusMark(status: row.state)
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 7) {
-                                        Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
-                                        Text(row.title).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                        Text(row.key).font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+                                        Text(row.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).lineLimit(1)
                                     }
-                                    Text(Self.recovery(row.recovery)).font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                                    Text(Self.recovery(row.recovery)).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                                 }
                                 Spacer()
                                 Button("Restore") { Task { await restore(row) } }.buttonStyle(Secondary())
@@ -264,11 +264,11 @@ struct TrashWindow: View {
                 }
             }
             if app.workspace?.trashPartial == true {
-                Text("Showing the most recent 1,000 deleted issues.").font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                Text("Showing the most recent 1,000 deleted issues.").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     .padding(.horizontal, 14)
             }
             Text("Restoring brings back the issue with its sub-issues and discussion. Issues in Trash can be removed for good after the date shown.")
-                .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
+                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).padding(14)
         }
         .workspaceFrame(WindowSize.trash, minimumHeight: 360)
         .background(Palette.floor)

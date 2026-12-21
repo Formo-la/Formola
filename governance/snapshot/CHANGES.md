@@ -1,5 +1,13 @@
 # Revision history
 
+## 5.1.0 · 2026-12-21
+
+Minor under PIN-02. [UI-11](chapters/interaction.md#adapt-to-a-host) adds a compatible default for sharing visual roles. [SE-08 and SE-10](chapters/engineering.md) illustrate accumulated complexity and application decisions. AG-03, AG-05, QA-06 and WR-05 clarify integration, recovery, resource evidence and communication. See the [rationale](chapters/sources.md#shared-roles-and-repeated-work). Existing invariants, identifiers, snapshot paths and lock format 2 remain in force.
+
+For adoption compare a real consumer to its authority. Identify defaults, host adaptations and any departures. Exercise a stale mapping where applicable, check affected jobs and verify the delivered revision separately. Update the [pin and profile](chapters/agents.md#pin-a-snapshot) together. No new service, generator, renderer or tracker is required.
+
+Independent review of `6a76353` against `564905a` confirmed all 70 earlier definitions and the one new default, 13 snapshot paths and 63 local links. Missing destinations, bad anchors, undefined references and duplicate IDs failed controls. The review caught a stale version label and ambiguous binding language. The examples now preserve withheld totals, compatibility and proportional checks. Routine work retains its tracker exemption. The [prior interruption exercise](#500--2026-12-19) still applies. Adopters own local evidence.
+
 ## 5.0.0 · 2026-12-19
 
 Major under PIN-02. Two binding outcomes change acceptance. A change could previously satisfy individual boundary rules while shifting complexity to callers. A final handoff could leave an interrupted assignment unrecoverable. [SE-10](chapters/engineering.md#review-the-cost-of-change) requires proportionate evidence of simplicity. [AG-05](chapters/agents.md#size-the-handoff) requires durable continuity for substantial, multi-session or multi-contributor work.

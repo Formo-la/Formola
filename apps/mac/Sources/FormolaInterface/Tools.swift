@@ -36,7 +36,7 @@ struct SelectionTools: View {
     @Environment(\.look) private var look
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: Gap.inset) {
             selected
             HStack(spacing: 0) {
                 tool("Status", key: "S", menu: .status) { StatusMark(status: workspace.single?.state ?? .todo, size: 16) }
@@ -81,24 +81,24 @@ struct SelectionTools: View {
     private var assignee: Person? { workspace.single.flatMap { workspace.person($0.assignee) } }
 
     @ViewBuilder private var selected: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: Gap.control) {
             if let row = workspace.single {
-                Text(row.key).font(look.mono(11.5)).foregroundStyle(Palette.ink3)
-                Text(row.title).font(look.ui(12.5)).foregroundStyle(Palette.ink2).lineLimit(1)
+                Text(row.key).font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+                Text(row.title).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2).lineLimit(1)
                 Spacer(minLength: 6)
                 if let assignee {
                     HStack(spacing: 5) {
                         Avatar(person: assignee, size: 18)
-                        Text(assignee.me ? "You" : assignee.name).font(look.ui(12)).foregroundStyle(Palette.ink2).lineLimit(1)
+                        Text(assignee.me ? "You" : assignee.name).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2).lineLimit(1)
                     }
                     .accessibilityElement(children: .combine)
                 }
                 Button { open(row.issue) } label: {
-                    HStack(spacing: 6) { Text("Open"); KeyCap(text: "↵") }
+                    HStack(spacing: Gap.inset) { Text("Open"); KeyCap(text: "↵") }
                 }
                 .buttonStyle(Secondary())
             } else {
-                Text("\(workspace.selection.count) selected").font(look.ui(12.5)).foregroundStyle(Palette.ink2)
+                Text("\(workspace.selection.count) selected").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
                 Spacer()
                 Button("Clear") { workspace.selection = [] }.buttonStyle(Secondary())
             }
@@ -116,9 +116,9 @@ struct SelectionTools: View {
         return Button {
             if let menu { toggle(menu) } else if let row = workspace.single { ui.menu = nil; action?(row) }
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: Gap.tight) {
                 icon().frame(height: 16)
-                Text(name).font(look.ui(11)).lineLimit(1)
+                Text(name).font(look.ui(TypeSize.caption)).lineLimit(1)
             }
             .foregroundStyle(Palette.ink2)
             .frame(maxWidth: .infinity, minHeight: 46)
@@ -286,12 +286,12 @@ struct ChoiceMenu: View {
     }
 
     private func row(_ choice: Choice, highlighted: Bool) -> some View {
-        HStack(spacing: 9) {
+        HStack(spacing: Gap.row) {
             icon(choice.icon).frame(width: 16)
-            Text(choice.title).font(look.ui(13)).foregroundStyle(choice.danger ? Palette.signal : Palette.ink)
+            Text(choice.title).font(look.ui(TypeSize.control)).foregroundStyle(choice.danger ? Palette.signal : Palette.ink)
             Spacer(minLength: 8)
             if choice.current { Image(systemName: "checkmark").font(.system(size: 11)).foregroundStyle(Palette.ink2) }
-            if let hint = choice.hint { Text(hint).font(look.mono(11)).foregroundStyle(Palette.ink3) }
+            if let hint = choice.hint { Text(hint).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3) }
             if choice.submenu { Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Palette.ink3) }
         }
         .padding(.horizontal, 8)
@@ -387,8 +387,8 @@ struct ToastView: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Text(toast.message).font(look.ui(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
+        HStack(spacing: Gap.panel) {
+            Text(toast.message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink).lineLimit(2)
             Spacer(minLength: 6)
             if let title = toast.actionTitle {
                 Button(title) { act() }.buttonStyle(Secondary())

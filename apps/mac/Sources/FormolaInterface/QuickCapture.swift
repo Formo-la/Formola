@@ -88,8 +88,8 @@ struct QuickCaptureView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: Gap.control) {
+            HStack(spacing: Gap.panel) {
                 FMark(size: 18)
                 TextField("", text: $title, prompt: Text(app.workspace.map { "New issue in \($0.name)" }
                     ?? "Open a workspace in Formola first").foregroundStyle(Palette.ink3))
@@ -102,7 +102,7 @@ struct QuickCaptureView: View {
                     .accessibilityLabel("New issue title")
             }
             Text(note ?? "Enter to create · Escape to close")
-                .font(look.ui(11.5))
+                .font(look.ui(TypeSize.metadata))
                 .foregroundStyle(note == nil ? Palette.ink3 : Palette.signal)
         }
         .padding(16)

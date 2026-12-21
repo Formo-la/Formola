@@ -36,8 +36,8 @@ struct ListWindow: View {
             list
                 .overlayPreferenceValue(StatusAnchors.self) { anchors in
                     GeometryReader { geometry in menu(anchors, geometry) }
-                        .animation(look.animation(100), value: ui.menu)
-                        .animation(look.animation(100), value: ui.menuAnchor)
+                        .animation(look.animation(MotionMs.focus), value: ui.menu)
+                        .animation(look.animation(MotionMs.focus), value: ui.menuAnchor)
                 }
             if !workspace.selection.isEmpty {
                 SelectionTools(workspace: workspace, ui: ui, open: open)
@@ -46,11 +46,11 @@ struct ListWindow: View {
             footer
         }
         .ignoresSafeArea(edges: .top)
-        .animation(look.animation(160), value: workspace.selection.isEmpty)
-        .animation(look.animation(120), value: ui.capturing)
+        .animation(look.animation(MotionMs.selection), value: workspace.selection.isEmpty)
+        .animation(look.animation(MotionMs.feedback), value: ui.capturing)
         .overlay(alignment: .bottom) {
             ZStack(alignment: .bottom) { toast }
-                .animation(look.animation(120), value: visibleToast?.id)
+                .animation(look.animation(MotionMs.feedback), value: visibleToast?.id)
         }
         .overlay(alignment: .top) {
             if ui.commands {
@@ -100,7 +100,7 @@ struct ListWindow: View {
 
     private var titleRow: some View {
         ZStack {
-            Text("formola").font(look.wordmark(19)).foregroundStyle(Palette.ink)
+            Text("formola").font(look.wordmark(TypeSize.wordmark)).foregroundStyle(Palette.ink)
                 .accessibilityAddTraits(.isHeader)
             HStack {
                 Spacer()
@@ -119,12 +119,12 @@ struct ListWindow: View {
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: Gap.panel) {
             FMark(size: 26)
             VStack(alignment: .leading, spacing: 1) {
                 WorkspaceMenu(app: app, workspace: workspace)
                 if let settings = workspace.settings, settings.sample {
-                    Text("Sample workspace").font(look.ui(12)).foregroundStyle(Palette.ink3)
+                    Text("Sample workspace").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
                 }
             }
             Spacer()
@@ -144,18 +144,18 @@ struct ListWindow: View {
     // MARK: Capture
 
     private var capture: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: Gap.tight) {
+            HStack(spacing: Gap.control) {
                 StatusMark(status: prefill.first { $0.field == "status" }?.value.string.flatMap(IssueStatus.init) ?? .todo)
                 TextField("", text: $draft, prompt: Text("Issue title").foregroundStyle(Palette.ink3))
                     .textFieldStyle(.plain)
-                    .font(look.ui(13))
+                    .font(look.ui(TypeSize.control))
                     .focused($captureFocused)
                     .onSubmit(create)
                     .onExitCommand { endCapture() }
                     .accessibilityLabel("New issue title")
                 Button("Create", action: create)
-                    .buttonStyle(.plain).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+                    .buttonStyle(.plain).font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                     .disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
                     .help("Enter to create")
             }
@@ -167,14 +167,14 @@ struct ListWindow: View {
             if !prefill.isEmpty {
                 // What the issue takes from the view, so it lands here. Each can be taken off.
                 Flow(spacing: 5) {
-                    Text("Gets").font(look.ui(11.5)).foregroundStyle(Palette.ink3).frame(height: 22)
+                    Text("Gets").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).frame(height: 22)
                     ForEach(prefill) { value in
                         Button { dropped.insert(value.field) } label: {
                             HStack(spacing: 5) {
                                 ValueMark(workspace: workspace, field: value.field == "labels" ? "label" : value.field,
                                           value: value.field == "labels" ? nil : value.value)
                                     .scaleEffect(0.85)
-                                Text(value.label).font(look.ui(11.5)).foregroundStyle(Palette.ink)
+                                Text(value.label).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink)
                                 Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Palette.ink3)
                             }
                             .padding(.horizontal, 6).frame(height: 22)
@@ -189,7 +189,7 @@ struct ListWindow: View {
                 .padding(.leading, 10)
             }
             Text(captureNote ?? "Enter to create · Escape to close")
-                .font(look.ui(11.5)).foregroundStyle(captureNote == nil ? Palette.ink3 : Palette.signal)
+                .font(look.ui(TypeSize.metadata)).foregroundStyle(captureNote == nil ? Palette.ink3 : Palette.signal)
                 .padding(.leading, 10)
         }
         .padding(.horizontal, 12)
@@ -215,10 +215,10 @@ struct ListWindow: View {
 
     /// Issues exist, but none match: say so, and offer the ways back.
     @ViewBuilder private var viewEmpty: some View {
-        Text("No issues match these filters").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+        Text("No issues match these filters").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
         let hiding = workspace.views.current?.hidesClosed == true
         if hiding { Text("Done and Canceled aren't included.").foregroundStyle(Palette.ink3) }
-        HStack(spacing: 8) {
+        HStack(spacing: Gap.control) {
             if hiding {
                 Button("Include Done") { Task { await workspace.setShowDone(true) } }.buttonStyle(Secondary())
             }
@@ -298,7 +298,7 @@ struct ListWindow: View {
                             Text(workspace.views.current?.grouping == ViewDefinition.Grouping.none
                                  ? "A board needs a grouping. Showing the list."
                                  : "Board needs a window at least 600 pt wide. Showing the list until it's wider.")
-                                .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 18).padding(.bottom, 4)
                         }
@@ -311,14 +311,17 @@ struct ListWindow: View {
                                 case .row(let row): rowView(row)
                                 }
                             }
-                            if workspace.hasMore {
+                            if workspace.searchPaused {
+                                ContinueSearch(workspace: workspace)
+                            } else if workspace.hasMore {
                                 Quiet(text: "Opening issues").frame(height: 32)
+                                    .id(workspace.rows.count)
                                     .onAppear { Task { await workspace.loadMore() } }
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 10)
-                        .animation(look.animation(180), value: lines.map(\.id))
+                        .animation(look.animation(MotionMs.expand), value: lines.map(\.id))
                         emptyState
                     }
                     // Empty space behind the rows takes the clicks the rows don't, to clear the
@@ -385,9 +388,9 @@ struct ListWindow: View {
         HStack(spacing: 7) {
             if let priority = group.priority { PriorityMark(priority: priority, showNone: true).help(group.title) }
             else { StatusMark(status: group.status, size: 12).help(group.title) }
-            Text(group.title).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+            Text(group.title).font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
             // The engine's total for the whole selection; nothing while it is pending.
-            if let count = group.count { Text("\(count)").font(look.ui(12)).foregroundStyle(Palette.ink3) }
+            if let count = group.count { Text("\(count)").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3) }
         }
         .padding(.horizontal, 10)
         .padding(.top, 10)
@@ -430,7 +433,7 @@ struct ListWindow: View {
                          working: workspace.working.contains(row.issue),
                          changeStatus: { changeStatus(row) },
                          properties: workspace.views.executesQuery ? workspace.views.current?.properties : nil,
-                         parentKey: row.parent.flatMap { parent in workspace.rows.first { $0.issue == parent }?.key })
+                         parentKey: row.parentKey)
                 .contentShape(Rectangle())
         }
         .buttonStyle(Bare())
@@ -440,8 +443,8 @@ struct ListWindow: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if workspace.phase == .ready, workspace.rows.isEmpty {
-            VStack(spacing: 12) {
+        if workspace.phase == .ready, workspace.rows.isEmpty, !workspace.hasMore {
+            VStack(spacing: Gap.section) {
                 if workspaceIsEmpty {
                     Text(Words.emptyWorkspace).multilineTextAlignment(.center)
                     if ui.capturing {
@@ -461,15 +464,15 @@ struct ListWindow: View {
                     }
                 }
             }
-            .font(look.ui(13)).foregroundStyle(Palette.ink2)
+            .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
             .padding(.top, 60).padding(.horizontal, 28)
             .frame(maxWidth: .infinity)
         } else if case let .failed(message) = workspace.phase {
-            VStack(spacing: 12) {
+            VStack(spacing: Gap.section) {
                 Text(message).multilineTextAlignment(.center).foregroundStyle(Palette.ink2)
                 Button("Reopen") { Task { await app.reopen() } }.buttonStyle(Secondary())
             }
-            .font(look.ui(13)).padding(.top, 60).padding(.horizontal, 28).frame(maxWidth: .infinity)
+            .font(look.ui(TypeSize.control)).padding(.top, 60).padding(.horizontal, 28).frame(maxWidth: .infinity)
         }
     }
 
@@ -504,7 +507,7 @@ struct ListWindow: View {
                 Text("\(open) open")
             }
         }
-        .font(look.ui(11.5))
+        .font(look.ui(TypeSize.metadata))
         .foregroundStyle(Palette.ink3)
         .padding(.horizontal, 14)
         .frame(height: 30)
@@ -713,7 +716,7 @@ struct IssueRowView: View {
     @State private var slow = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: Gap.row) {
             Button(action: changeStatus) {
                 StatusMark(status: row.state)
                     .frame(width: 24, height: 24)
@@ -727,30 +730,30 @@ struct IssueRowView: View {
             .help("\(Words.status(row.status)). Change status  S")
             .anchorPreference(key: StatusAnchors.self, value: .bounds) { [row.issue: $0] }
             .padding(.horizontal, -5)
-            if shows("key") { Text(row.key).font(look.mono(11)).foregroundStyle(Palette.ink3).fixedSize() }
+            if shows("key") { Text(row.key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3).fixedSize() }
             Text(row.title)
-                .font(look.ui(13))
+                .font(look.ui(TypeSize.control))
                 .foregroundStyle(row.state == .done || row.state == .canceled ? Palette.ink3 : Palette.ink)
                 .strikethrough(row.state == .done, color: Palette.ink3)
                 .lineLimit(1)
             Spacer(minLength: 6)
             if row.needsReview {
-                Text("Review conflict").font(look.ui(11)).foregroundStyle(Palette.progress)
+                Text("Review conflict").font(look.ui(TypeSize.caption)).foregroundStyle(Palette.progress)
             }
             if shows("labels"), let label = row.labels.first {
                 Text(row.labels.count > 1 ? "\(label) +\(row.labels.count - 1)" : label)
-                    .font(look.ui(11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    .font(look.ui(TypeSize.caption)).foregroundStyle(Palette.ink3).lineLimit(1)
                     .help(row.labels.joined(separator: ", "))
             }
             if shows("parent"), let parentKey {
-                Text("↑ \(parentKey)").font(look.mono(10.5)).foregroundStyle(Palette.ink3).fixedSize()
+                Text("↑ \(parentKey)").font(look.mono(TypeSize.key)).foregroundStyle(Palette.ink3).fixedSize()
                     .help("Sub-issue of \(parentKey)")
             }
             if shows("cycle"), let cycle = row.cycle {
-                Text("C\(cycle)").font(look.mono(10.5)).foregroundStyle(Palette.ink3).fixedSize().help("Cycle \(cycle)")
+                Text("C\(cycle)").font(look.mono(TypeSize.key)).foregroundStyle(Palette.ink3).fixedSize().help("Cycle \(cycle)")
             }
             if shows("due"), let due = row.due, row.state?.isOpen == true, let hint = Words.dueHint(due) {
-                Text(hint).font(look.ui(11)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
+                Text(hint).font(look.ui(TypeSize.caption)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                     .help(Words.shortDate(due))
             }
             if shows("priority"), let level = row.level, level != Priority.none {
@@ -771,8 +774,8 @@ struct IssueRowView: View {
                     .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
             }
         }
-        .animation(look.animation(100), value: selected)
-        .animation(look.animation(100), value: ring)
+        .animation(look.animation(MotionMs.focus), value: selected)
+        .animation(look.animation(MotionMs.focus), value: ring)
         .task(id: working) {
             slow = false
             guard working else { return }
@@ -792,6 +795,15 @@ struct IssueRowView: View {
         if row.needsReview { parts.append("review conflict") }
         if working { parts.append("saving") }
         return parts.joined(separator: ", ")
+    }
+}
+
+struct ContinueSearch: View {
+    let workspace: WorkspaceModel
+
+    var body: some View {
+        Button("Continue search") { Task { await workspace.loadMore() } }
+            .buttonStyle(Secondary())
     }
 }
 
@@ -820,7 +832,7 @@ struct WorkspaceMenu: View {
             WorkspaceChoices(app: app)
         } label: {
             HStack(spacing: 5) {
-                Text(workspace.name).font(look.ui(15, .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                Text(workspace.name).font(look.ui(TypeSize.body, .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink3)
             }
             .contentShape(Rectangle())

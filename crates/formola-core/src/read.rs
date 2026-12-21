@@ -1,6 +1,8 @@
 //! Query semantics and scope-bound pagination.
+mod segment;
 use super::*;
 use crate::query::{Grouping, Totals};
+pub use segment::Segment;
 fn number_key(r: &Record) -> Option<(&str, u64)> {
     r.key
         .split_once('-')
@@ -37,6 +39,39 @@ fn hit(r: &Record, search: &str) -> Option<Option<&'static str>> {
 pub(super) struct PlanIndex {
     detached: BTreeSet<String>,
     children: BTreeMap<String, Vec<String>>,
+    // Sparse plans rank just the requested sibling set before loading counts.
+    ranked: Option<String>,
+    // Missing second-level payloads in a checked, read-only host projection.
+    supplemental: BTreeMap<String, (usize, usize)>,
+}
+
+impl PlanIndex {
+    fn children_of<'a>(
+        &self,
+        issues: &'a BTreeMap<String, Record>,
+        parent: &str,
+    ) -> Vec<&'a Record> {
+        let mut items = self
+            .children
+            .get(parent)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| issues.get(id))
+            .collect::<Vec<_>>();
+        if self.ranked.as_deref() != Some(parent) {
+            // Canonical spelling was already checked on input.
+            items.sort_by_key(|i| {
+                (
+                    i.value("placement")["rank"]
+                        .as_str()
+                        .and_then(|s| s.parse::<i64>().ok())
+                        .unwrap_or_default(),
+                    &i.id,
+                )
+            });
+        }
+        items
+    }
 }
 
 fn position(v: &Value) -> usize {
@@ -127,7 +162,7 @@ impl State {
         self.plans.get_or_init(|| {
             let mut result = PlanIndex {
                 detached: self.hidden_edges().into_iter().map(str::to_owned).collect(),
-                children: BTreeMap::new(),
+                ..Default::default()
             };
             for child in self.issues.values() {
                 if let Some(parent) = placement(child)
@@ -148,16 +183,7 @@ impl State {
         &self.plan_index().detached
     }
     pub(super) fn children(&self, r: &Record) -> Vec<&Record> {
-        let mut items = self
-            .plan_index()
-            .children
-            .get(&r.id)
-            .into_iter()
-            .flatten()
-            .filter_map(|id| self.issues.get(id))
-            .collect::<Vec<_>>();
-        items.sort_by_key(|i| (rank(&i.value("placement")["rank"]).unwrap_or(0), &i.id));
-        items
+        self.plan_index().children_of(&self.issues, &r.id)
     }
     fn summary(&self, r: &Record, hidden: bool) -> Value {
         let mut v = json!({"issue":r.id,"key":r.key,"revision":r.revision,"life":displayed_life(r),"conflicts":conflicts(r),"parent":if hidden{None}else{placement(r)},"detached":hidden,"pullRequest":null,"sequence":r.sequence.to_string()});
@@ -165,6 +191,9 @@ impl State {
             "title", "labels", "due", "status", "priority", "assignee", "cycle",
         ] {
             v[k] = r.value(k).clone();
+        }
+        if !hidden && let Some(parent) = placement(r).and_then(|id| self.issues.get(id)) {
+            v["parentKey"] = json!(parent.key);
         }
         if let Some(pr) = r.value("github")["pullRequests"]
             .as_array()
@@ -185,14 +214,23 @@ impl State {
         }
         v
     }
+    // Progress needs neither sibling order nor a copy of the children.
+    fn progress(&self, r: &Record) -> Value {
+        let index = self.plan_index();
+        let (mut total, mut done) = index.supplemental.get(&r.id).copied().unwrap_or_default();
+        for id in index.children.get(&r.id).into_iter().flatten() {
+            total += 1;
+            done += usize::from(self.issues[id].value("status") == "done");
+        }
+        json!({"total":total,"done":done})
+    }
     fn detail(&self, r: &Record) -> Value {
         let mut v = self.summary(r, self.detached().contains(r.id.as_str()));
-        let children = self.children(r);
         v["github"] = r.value("github").clone();
         v["body"] = r.value("body").clone();
         v["placement"] = r.value("placement").clone();
         v["rank"] = r.value("placement")["rank"].clone();
-        v["plan"] = json!({"total":children.len(),"done":children.iter().filter(|r|r.value("status")=="done").count()});
+        v["plan"] = self.progress(r);
         v["discussion"] = json!(r.id);
         details(r, &mut v);
         v
@@ -255,7 +293,7 @@ impl State {
         method: &str,
         p: &Value,
         total: usize,
-        mut render: impl FnMut(usize) -> Value,
+        render: &dyn Fn(usize) -> Value,
     ) -> Result<Value> {
         let (start, limit) = self.pagination(method, p)?;
         if start > total {
@@ -286,17 +324,19 @@ impl State {
             closed(p, "query limit cursor")?;
             let (start, limit) = self.pagination(method, p)?;
             let query::Plan {
+                prefill,
                 filter,
                 mut order,
                 group,
                 trash,
                 search,
-            } = self.resolve_query(value)?;
+            } = self.resolve_query(value, method == "issue.list" && start == 0)?;
             let by_key = order == [(query::Sort::Key, false)];
             if by_key || order == [(query::Sort::Change, true)] {
                 order.clear()
             }
             let mut selection = Selection {
+                prefill,
                 statuses: STATUS.to_vec(),
                 filter,
                 order,
@@ -312,6 +352,11 @@ impl State {
                 label: None,
                 cycle: None,
             };
+            selection.prefill.retain(|item| {
+                (item["field"] != "cycle" || self.field("cycle", &item["value"], true).is_ok())
+                    && (item["field"] != "assignee"
+                        || self.bindings.values().any(|(id, _)| item["value"] == *id))
+            });
             selection.extract_facets();
             return Ok(selection);
         }
@@ -369,6 +414,7 @@ impl State {
             })
             .collect();
         Ok(Selection {
+            prefill: Vec::new(),
             filter: None,
             order: Vec::new(),
             statuses,
@@ -402,7 +448,7 @@ impl State {
         if let Some(key) = &scope
             && let Some((page, window)) = self.cached_page(&q, key)?
         {
-            return self.render(method, p, &q, page.into_iter(), &window);
+            return self.render(method, p, &q, &mut page.into_iter(), &window);
         }
         let Selection {
             trash,
@@ -533,7 +579,7 @@ impl State {
             method,
             p,
             &q,
-            candidates[start..end].iter().map(|x| x.0).enumerate(),
+            &mut candidates[start..end].iter().map(|x| x.0).enumerate(),
             &Window {
                 total,
                 end,
@@ -583,7 +629,7 @@ impl State {
         method: &str,
         p: &Value,
         q: &Selection,
-        records: impl Iterator<Item = (usize, &'a Record)>,
+        records: &mut dyn Iterator<Item = (usize, &'a Record)>,
         window: &Window,
     ) -> Result<Value> {
         let search = q.search.as_str();
@@ -617,20 +663,24 @@ impl State {
                 }
                 v
             };
-            if scan || external {
-                let mut page = self.page(method, &json!({"limit":q.limit}), items.len(), row)?;
+            let mut page = if scan || external {
+                let mut page = self.page(method, &json!({"limit":q.limit}), items.len(), &row)?;
                 let used = page["items"].as_array().ok_or(INVALID)?.len();
                 let offset = items.get(used).map_or(window.end, |item| q.start + item.1);
                 page["next"] =
                     json!((offset < window.total).then(|| self.token(method, p, offset)));
-                if scan {
-                    page["counts"] = Value::Null;
-                    return Ok(page);
-                }
                 page
             } else {
-                self.page(method, p, items.len(), row)?
+                self.page(method, p, items.len(), &row)?
+            };
+            if !q.prefill.is_empty() {
+                page["prefill"] = Value::Array(q.prefill.clone());
             }
+            if scan {
+                page["counts"] = Value::Null;
+                return Ok(page);
+            }
+            page
         };
         let counts = window.counts.unwrap_or(counts);
         v["counts"] = counts.project(q.group)?;
@@ -679,33 +729,32 @@ impl State {
             "issue.count" | "issue.list" => self.list(method, p)?,
             "plan.list" => {
                 closed(p, "issue key cursor limit")?;
-                let children = self.children(self.issue_ref(p)?);
-                let mut v = self.page(method, p, children.len(), |i| {
+                let root = self.issue_ref(p)?;
+                let children = self.children(root);
+                let mut v = self.page(method, p, children.len(), &|i| {
                     let r = children[i];
                     let mut row = self.summary(r, false);
                     row["rank"] = r.value("placement")["rank"].clone();
+                    row["plan"] = self.progress(r);
                     row
                 })?;
-                v["total"] = json!(children.len());
-                v["done"] = json!(
-                    children
-                        .iter()
-                        .filter(|r| r.value("status") == "done")
-                        .count()
-                );
+                let progress = self.progress(root);
+                v["total"] = progress["total"].clone();
+                v["done"] = progress["done"].clone();
                 v
             }
             "people.list" => {
                 closed(p, "cursor limit")?;
                 let people = self.people.values().collect::<Vec<_>>();
-                self.page(method,p,people.len(),|i|{
+                self.page(method,p,people.len(),&|i|{
       let r=people[i];let mut v=json!({"person":r.id,"revision":r.revision,"name":r.value("name"),"avatar":r.value("avatar"),"active":self.bindings.values().any(|(id,_)|id==&r.id),"me":r.id==self.person});
       details(r,&mut v);v
     })?
             }
             "changes.list" => {
                 closed(p, "limit cursor")?;
-                let mut v = self.page(method, p, self.history.len(), |i| json!(self.history[i]))?;
+                let mut v =
+                    self.page(method, p, self.history.len(), &|i| json!(self.history[i]))?;
                 v["cursor"] = v["next"]
                     .as_str()
                     .map(|n| json!(n))
@@ -716,7 +765,7 @@ impl State {
                 closed(p, "issue key limit cursor")?;
                 let r = self.issue_ref(p)?;
                 let changes = self.recent_changes(&r.id).take(100).collect::<Vec<_>>();
-                self.page(method, p, changes.len(), |i| json!(changes[i]))?
+                self.page(method, p, changes.len(), &|i| json!(changes[i]))?
             }
             "comment.list" => self.discussion(p)?,
             "issue.deletePreview" => self.preview(p)?,
@@ -767,7 +816,7 @@ impl State {
     fn preview(&self, p: &Value) -> Result<Value> {
         closed(p, "issue key action limit cursor")?;
         let (rows, digest) = self.scope(self.issue_ref(p)?, text(p, "action")?)?;
-        let mut v=self.page("issue.deletePreview",p,rows.len(),|i|{
+        let mut v=self.page("issue.deletePreview",p,rows.len(),&|i|{
     let (kind,row)=rows[i];
     json!({"kind":kind,"target":row.id,"key":row.key,"revision":row.revision,"conflicts":conflicts(row)})
   })?;
@@ -788,7 +837,7 @@ impl State {
             .filter(|c| c.issue == r.id)
             .collect::<Vec<_>>();
         notes.sort_by_key(|n| (n.created_sequence, &n.id));
-        self.page("comment.list",p,notes.len(),|i|{
+        self.page("comment.list",p,notes.len(),&|i|{
    let n=notes[i];
    let mut v=json!({"comment":n.id,"issue":r.id,"author":n.author,"source":n.source,"replyTo":n.reply_to,"revision":n.revision,"life":displayed_life(n)});
    if n.live(){
@@ -833,7 +882,7 @@ impl State {
                 values.push((v, vec![op]));
             }
         }
-        let mut out = self.page(method, p, values.len(), |i| {
+        let mut out = self.page(method, p, values.len(), &|i| {
             let displayed = if k == "life" {
                 values[i].0 == displayed_life(r)
             } else {
@@ -957,6 +1006,7 @@ impl CountMemo {
 
 /// Validated domain filters and continuation for indexed hosts.
 pub struct Selection {
+    prefill: Vec<Value>,
     pub(super) filter: Option<query::Filter>,
     pub(super) order: query::Order,
     pub(super) statuses: Vec<&'static str>,
@@ -1106,242 +1156,9 @@ pub struct Window {
     pub ids: Vec<(usize, String)>,
 }
 
-/// A checked local storage host supplies one transaction's dependency closure.
-/// A segment cannot be exported, installed, joined or converted into a State.
-pub struct Segment(pub(super) State);
-impl Segment {
-    pub fn read(rows: Vec<StorageRow>) -> Result<Self> {
-        Ok(Self(State::decode_rows(rows)?))
-    }
-    pub fn matches(
-        &self,
-        workspace: &str,
-        incarnation: &str,
-        person: &str,
-        device: &str,
-        head: u64,
-    ) -> bool {
-        let s = &self.0;
-        s.workspace == workspace
-            && s.incarnation == incarnation
-            && s.person == person
-            && s.device == device
-            && s.head == head
-            && s.authorize(&Context::local("", 0)).is_ok()
-    }
-    pub fn name(&self) -> &str {
-        self.0.name()
-    }
-    pub fn prefix(&self) -> &str {
-        self.0.prefix()
-    }
-    pub fn owner(&self) -> bool {
-        self.0.is_owner()
-    }
-    pub fn can_delegate(&self) -> bool {
-        self.0.can_delegate()
-    }
-    pub fn head(&self) -> u64 {
-        self.0.head()
-    }
-    pub fn indexed_issue(&self, id: &str) -> Result<rows::IndexedIssue<'_>> {
-        self.0.indexed_issue(id)
-    }
-    pub fn retention_cutoff(now: u64) -> Option<u64> {
-        now.checked_sub(2_592_000)
-    }
-    pub fn retention_due(&self, now: u64) -> bool {
-        self.0.maintenance_summary(now)["retentionDue"] != "0"
-    }
-    pub fn cursor(&self, len: usize) -> String {
-        self.0.token("changes.list", &json!({}), len)
-    }
-    pub fn page(&self, method: &str, p: &Value) -> Result<(usize, usize)> {
-        self.0.pagination(method, p)
-    }
-    /// Identity of a validated list across pages and page sizes. Use the
-    /// same invalidation boundary as the corresponding continuation.
-    pub fn list_scope(&self, p: &Value) -> String {
-        self.0.token("issue.list", p, 0)
-    }
-    pub fn selection(&self, c: &Context, method: &str, p: &Value) -> Result<Selection> {
-        self.0.authorize(c)?;
-        if c.source != "person" {
-            return Err(DENIED);
-        }
-        self.0.selection(method, p)
-    }
-    pub fn list(&self, c: &Context, method: &str, p: &Value, w: &Window) -> Result<Value> {
-        let q = self.selection(c, method, p)?;
-        if method == "issue.list" && q.start > w.total {
-            return Err(RESET);
-        }
-        let records = w
-            .ids
-            .iter()
-            .map(|(i, id)| self.0.issues.get(id).map(|r| (*i, r)).ok_or(INVALID))
-            .collect::<Result<Vec<_>>>()?;
-        let result = self.0.render(method, p, &q, records.into_iter(), w)?;
-        check_size(result)
-    }
-    pub fn query(&self, c: &Context, method: &str, p: &Value, history_len: usize) -> Result<Value> {
-        if method == "changes.list" {
-            self.0.authorize(c)?;
-            if c.source != "person" {
-                return Err(DENIED);
-            }
-            closed(p, "cursor limit")?;
-            let (start, _) = self.page(method, p)?;
-            let mut v = self.0.page(method, p, history_len, |i| {
-                self.0
-                    .history
-                    .get(i - start)
-                    .map(|h| json!(h))
-                    .unwrap_or(Value::Null)
-            })?;
-            if v["items"]
-                .as_array()
-                .ok_or(INVALID)?
-                .iter()
-                .any(Value::is_null)
-            {
-                return Err(Error::storage_error());
-            }
-            v["cursor"] = if v["next"].is_null() {
-                json!(self.cursor(history_len))
-            } else {
-                v["next"].clone()
-            };
-            return check_size(v);
-        }
-        let mut v = self.0.query(c, method, p)?;
-        if method == "workspace.status" {
-            v["changeCursor"] = json!(self.cursor(history_len))
-        }
-        check_size(v)
-    }
-    pub fn local_edit(
-        &mut self,
-        c: &Context,
-        method: &str,
-        p: &Value,
-        history_len: usize,
-    ) -> Result<(Value, Vec<StorageRow>)> {
-        check(c.source == "person" && is_write(method))?;
-        self.edit_delta(c, method, p, history_len)
-    }
-
-    /// A trusted host supplies the same checked issue and comment dependencies
-    /// as for local edits. State::apply retains the source-specific field and
-    /// revision checks. Only the host can verify a live grant or repository fact.
-    pub fn mediated_edit(
-        &mut self,
-        c: &Context,
-        method: &str,
-        p: &Value,
-        history_len: usize,
-    ) -> Result<(Value, Vec<StorageRow>)> {
-        match (c.source.as_str(), method) {
-            ("agent" | "command", "comment.create" | "issue.update") if self.can_delegate() => {}
-            ("github", "issue.update") => {}
-            _ => return Err(DENIED),
-        }
-        self.edit_delta(c, method, p, history_len)
-    }
-
-    fn edit_delta(
-        &mut self,
-        c: &Context,
-        method: &str,
-        p: &Value,
-        history_len: usize,
-    ) -> Result<(Value, Vec<StorageRow>)> {
-        let value = self.0.apply(c, method, p)?;
-        let mut rows = self.0.delta()?;
-        for row in &mut rows {
-            if row.kind == "history" {
-                let index = history_len
-                    .checked_add(row.id.parse::<usize>().map_err(|_| INVALID)?)
-                    .ok_or(LIMIT)?;
-                row.id = format!("{index:020}");
-            }
-        }
-        Ok((value, rows))
-    }
-    pub fn shared(&self) -> bool {
-        self.0.shared
-    }
-}
 fn check_size(v: Value) -> Result<Value> {
     if serde_json::to_vec(&v).map_err(|_| INVALID)?.len() > 255 * 1024 {
         return Err(LIMIT);
     }
     Ok(v)
-}
-
-/// Identity of the checked local rows for read-only browser projections.
-impl Segment {
-    pub fn workspace(&self) -> &str {
-        self.0.workspace()
-    }
-    pub fn incarnation(&self) -> &str {
-        self.0.incarnation()
-    }
-    pub fn person(&self) -> &str {
-        self.0.person()
-    }
-    pub fn device(&self) -> &str {
-        self.0.device()
-    }
-    pub fn is_sample(&self) -> bool {
-        self.0.is_sample()
-    }
-}
-
-/// Rebuildable dependency edges for hosts with opaque physical records.
-/// History positions here are relative to the supplied snapshot or segment.
-impl State {
-    pub fn issue_sequences(&self) -> impl ExactSizeIterator<Item = (&str, u64)> {
-        self.issues
-            .iter()
-            .map(|(id, record)| (id.as_str(), record.sequence))
-    }
-    pub fn history_issue(&self, index: usize) -> Option<&str> {
-        self.history.get(index)?.issue.as_deref()
-    }
-    pub fn comment_issue(&self, id: &str) -> Option<&str> {
-        self.comments.get(id).map(|r| r.issue.as_str())
-    }
-    pub fn deletion_group(&self, id: &str) -> Option<&str> {
-        self.issues.get(id)?.group.as_deref()
-    }
-}
-impl Segment {
-    pub fn issue_sequences(&self) -> impl ExactSizeIterator<Item = (&str, u64)> {
-        self.0.issue_sequences()
-    }
-    pub fn history_issue(&self, index: usize) -> Option<&str> {
-        self.0.history_issue(index)
-    }
-    pub fn comment_issue(&self, id: &str) -> Option<&str> {
-        self.0.comment_issue(id)
-    }
-    pub fn deletion_group(&self, id: &str) -> Option<&str> {
-        self.0.deletion_group(id)
-    }
-}
-
-/// Review-only output for trusted hosts. Include the issue's plan, ancestry
-/// and at least 101 most recent matching history rows for a 100-row AI limit.
-impl Segment {
-    pub fn copy_preview(
-        &self,
-        c: &Context,
-        issue: &IssueId,
-        expected: &Revision,
-        view_sequence: u64,
-        mode: preview::CopyMode,
-    ) -> Result<preview::CopyPreview> {
-        self.0.copy_preview(c, issue, expected, view_sequence, mode)
-    }
 }

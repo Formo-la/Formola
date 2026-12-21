@@ -70,6 +70,8 @@ Each profile names a reference machine, build, dataset, cache state, workload, s
 
 Count transferred, installed and required runtime bytes separately. Measure memory across child processes, CPU during idle and sustained work, wakeups, redraws and energy where available. Distinguish package downloads, compilation, linking, checking, tests, waiting for runners and critical path. Sum parallel jobs for resource consumption. Measure elapsed time along the critical path. A changed device, workload or toolchain needs a bridge run before declaring an improvement.
 
+Example for a changed boundary. Trace one ordinary edit through invalidation, recompilation, regeneration and jobs. Include indirect consumers, repeated work across triggers and machine time spent on canceled attempts. A faster wall clock can hide an expensive fan-out. Consider a negative fixture in an existing check before adding a gate. For example, change a source default without updating its binding, then prove the affected lane runs and rejects it. Share a result only across equivalent inputs and trust boundaries. Compare counts of calls, rows or bytes for repeated work alongside timings.
+
 ## Evidence register
 
 Primary sources inspected 2026-12-13. These inform tool selection. Project profiles specify thresholds within the obligations above.

@@ -35,7 +35,7 @@ struct SheetTitle: View {
     @Environment(\.look) private var look
     let text: String
     var body: some View {
-        Text(text).font(look.ui(15, .semibold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+        Text(text).font(look.ui(TypeSize.body, .semibold)).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -44,7 +44,7 @@ struct Note: View {
     let text: String
     var color = Palette.ink2
     var body: some View {
-        Text(text).font(look.ui(12.5)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+        Text(text).font(look.ui(TypeSize.item)).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -60,10 +60,10 @@ struct OnceNote: View {
 
     var body: some View {
         if !ids.contains(id) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: Gap.inset) {
                 Note(text: text, color: Palette.ink3)
                 Button("Don't show this again") { hidden = (ids + [id]).joined(separator: ",") }
-                    .buttonStyle(.plain).font(look.ui(11.5)).foregroundStyle(Palette.ink3).underline()
+                    .buttonStyle(.plain).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).underline()
             }
         }
     }
@@ -140,7 +140,7 @@ struct ShareSheet: View {
             }
             if let preview {
                 ScrollView {
-                    Text(preview.text).font(look.mono(11)).foregroundStyle(Palette.ink2)
+                    Text(preview.text).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink2)
                         .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
                 }
                 .frame(maxHeight: 140)
@@ -159,8 +159,8 @@ struct ShareSheet: View {
     private func option(_ title: String, detail: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
-                Text(detail).font(look.ui(12)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                Text(title).font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
+                Text(detail).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
@@ -257,7 +257,7 @@ struct LabelSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetTitle(text: "New label for \(row.key)")
             TextField("Label", text: $name)
-                .textFieldStyle(.plain).font(look.ui(13))
+                .textFieldStyle(.plain).font(look.ui(TypeSize.control))
                 .padding(.horizontal, 10).frame(height: 32).slab(Palette.floor, radius: 8)
                 .onSubmit(add)
             HStack {
@@ -288,9 +288,9 @@ struct PendingSheet: View {
             SheetTitle(text: "Changes to check")
             Note(text: "Formola couldn't confirm these. Check each one before sending it again.")
             ForEach(workspace.pending) { write in
-                VStack(alignment: .leading, spacing: 8) {
-                    Text(write.summary).font(look.ui(13)).foregroundStyle(Palette.ink)
-                    HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: Gap.control) {
+                    Text(write.summary).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                    HStack(spacing: Gap.control) {
                         Button("Check again") { Task { await workspace.check(write.op) } }.buttonStyle(Secondary())
                         Button("Send again") { Task { await workspace.retry(write.op) } }.buttonStyle(Secondary())
                             .disabled(!workspace.absent.contains(write.op))

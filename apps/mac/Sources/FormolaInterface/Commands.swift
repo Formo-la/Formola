@@ -230,11 +230,11 @@ struct CommandField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: Gap.control) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(Palette.ink3)
                 TextField("", text: $query, prompt: Text("Find issues or do something").foregroundStyle(Palette.ink3))
                     .textFieldStyle(.plain)
-                    .font(look.ui(13.5))
+                    .font(look.ui(TypeSize.input))
                     .focused($focused)
                     .onSubmit(invoke)
                     .onKeyPress(.downArrow) { highlighted = min(count - 1, highlighted + 1); return .handled }
@@ -250,11 +250,11 @@ struct CommandField: View {
                     if !issues.isEmpty { heading("Issues") }
                     ForEach(Array(issues.enumerated()), id: \.element.id) { index, row in
                         item(index) {
-                            HStack(spacing: 9) {
+                            HStack(spacing: Gap.row) {
                                 StatusMark(status: row.state)
-                                Text(row.title).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                Text(row.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).lineLimit(1)
                                 Spacer()
-                                Text(row.key).font(look.mono(11)).foregroundStyle(Palette.ink3)
+                                Text(row.key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3)
                             }
                         }
                     }
@@ -262,14 +262,14 @@ struct CommandField: View {
                     ForEach(Array(actions.enumerated()), id: \.element.id) { offset, action in
                         item(issues.count + offset) {
                             HStack {
-                                Text(action.title).font(look.ui(13)).foregroundStyle(Palette.ink)
+                                Text(action.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
                                 Spacer()
-                                if let key = action.key { Text(key).font(look.mono(11)).foregroundStyle(Palette.ink3) }
+                                if let key = action.key { Text(key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3) }
                             }
                         }
                     }
                     if count == 0 {
-                        Text(Words.noMatches).font(look.ui(13)).foregroundStyle(Palette.ink3).padding(12)
+                        Text(Words.noMatches).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink3).padding(12)
                     }
                 }
                 .padding(6)
@@ -298,7 +298,7 @@ struct CommandField: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(look.ui(11, .medium)).foregroundStyle(Palette.ink3)
+        Text(text).font(look.ui(TypeSize.caption, .medium)).foregroundStyle(Palette.ink3)
             .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
             .accessibilityAddTraits(.isHeader)
     }

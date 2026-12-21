@@ -6,24 +6,7 @@ import SwiftUI
 /// Native appearance pairs keep the compact canvas hierarchy.
 /// Quiet text stays at or above 4.5 to 1 on every fill it sits on.
 enum Palette {
-    static let floor = Color(dark: 0x000000, light: 0xffffff)
-    static let panel = Color(dark: 0x0a0a0a, light: 0xf7f7f7)
-    static let raised = Color(dark: 0x141414, light: 0xececec)
-    static let line = Color(dark: 0x1a1a1a, light: 0xdedede)
-    static let line2 = Color(dark: 0x242424, light: 0xd0d0d0)
-    static let line3 = Color(dark: 0x333333, light: 0xb8b8b8)
-    static let ink = Color(dark: 0xf2f2f2, light: 0x171717)
-    static let ink2 = Color(dark: 0xa3a3a3, light: 0x434343)
-    static let ink3 = Color(dark: 0x909090, light: 0x595959)
     static let edge = ink.opacity(0.07)
-    static let progress = Color(dark: 0xf5a524, light: 0x804800)
-    static let review = Color(dark: 0x60a5fa, light: 0x175394)
-    static let done = Color(dark: 0x22c55e, light: 0x146636)
-    static let todo = Color(dark: 0xa3a3a3, light: 0x434343)
-    /// The canvas uses #5c5c5c; lifted so the dashed outline keeps 3 to 1 on raised rows.
-    static let backlog = Color(dark: 0x7a7a7a, light: 0x626262)
-    static let signal = Color(dark: 0xff4d2e, light: 0xb32615)
-    static let agent = Color(dark: 0xa5b4fc, light: 0x494998)
 
     static func status(_ status: IssueStatus?) -> Color {
         switch status {
@@ -53,19 +36,19 @@ struct Look {
     var systemFace = false
     var reduceMotion = false
 
-    var rowHeight: CGFloat { compact ? 28 : 32 }
+    var rowHeight: CGFloat { compact ? RowHeight.compact : RowHeight.standard }
 
     func ui(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        systemFace ? .system(size: size, weight: weight) : Typeface.font("Inter", size: size, weight: weight)
+        systemFace ? .system(size: size, weight: weight) : Typeface.font(Faces.ui, size: size, weight: weight)
     }
 
     func mono(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         systemFace ? .system(size: size, weight: weight, design: .monospaced)
-            : Typeface.font("Geist Mono", size: size, weight: weight)
+            : Typeface.font(Faces.mono, size: size, weight: weight)
     }
 
     /// The wordmark always uses the brand serif; it is identity, not body text.
-    func wordmark(_ size: CGFloat) -> Font { Typeface.font("Instrument Serif", size: size, weight: .regular) }
+    func wordmark(_ size: CGFloat) -> Font { Typeface.font(Faces.wordmark, size: size, weight: .regular) }
 
     func animation(_ milliseconds: Double) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: milliseconds / 1000)
@@ -96,12 +79,17 @@ enum Typeface {
     }
 
     static func font(_ family: String, size: CGFloat, weight: Font.Weight) -> Font {
-        let traits: [NSFontDescriptor.TraitKey: Any] = [.weight: nsWeight(weight).rawValue]
-        let descriptor = NSFontDescriptor(fontAttributes: [.family: family, .traits: traits])
-        guard let font = NSFont(descriptor: descriptor, size: size), font.familyName == family else {
-            return .system(size: size, weight: weight)
+        if let native = resolve(family, size: size, weight: nsWeight(weight)) {
+            return Font(native as CTFont)
         }
-        return Font(font as CTFont)
+        return .system(size: size, weight: weight)
+    }
+
+    static func resolve(_ family: String, size: CGFloat, weight: NSFont.Weight) -> NSFont? {
+        let traits: [NSFontDescriptor.TraitKey: Any] = [.weight: weight.rawValue]
+        let descriptor = NSFontDescriptor(fontAttributes: [.family: family, .traits: traits])
+        guard let font = NSFont(descriptor: descriptor, size: size), font.familyName == family else { return nil }
+        return font
     }
 
     private static func nsWeight(_ weight: Font.Weight) -> NSFont.Weight {
