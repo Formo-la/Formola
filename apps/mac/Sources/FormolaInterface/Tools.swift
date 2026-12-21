@@ -188,8 +188,8 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
     case .cycle:
         let shared = Set(rows.map(\.cycle)).count == 1 ? rows.first?.cycle : nil
         return workspace.cycleChoices.map { window in
-            Choice(title: CycleWords.title(window, workspace), icon: .symbol("arrow.triangle.2.circlepath"),
-                   current: shared == window.cycle) {
+            Choice(title: Words.cycle(window), icon: .symbol("arrow.triangle.2.circlepath"),
+                   hint: CycleWords.when(window, workspace), current: shared == window.cycle) {
                 Task { await workspace.setCycle(window.cycle, for: ids) }
             }
         } + [Choice(title: "No cycle", icon: .symbol("minus.circle"), current: !rows.isEmpty && shared == nil
@@ -473,12 +473,16 @@ struct FilterMenu: View {
 @MainActor
 enum CycleWords {
     static func title(_ window: CycleWindow, _ workspace: WorkspaceModel) -> String {
-        let choices = workspace.cycleChoices
+        when(window, workspace).map { "\($0.capitalized) · " + Words.cycle(window) } ?? Words.cycle(window)
+    }
+
+    /// "now" for the current cycle, "next" for the one after.
+    static func when(_ window: CycleWindow, _ workspace: WorkspaceModel) -> String? {
         let current = workspace.currentCycle
-        if window == current { return "Current · " + Words.cycle(window) }
-        if let current, window.cycle == current.cycle + 1 { return "Next · " + Words.cycle(window) }
-        if current == nil, window == choices.first { return "Next · " + Words.cycle(window) }
-        return Words.cycle(window)
+        if window == current { return "now" }
+        if let current, window.cycle == current.cycle + 1 { return "next" }
+        if current == nil, window == workspace.cycleChoices.first { return "next" }
+        return nil
     }
 }
 
