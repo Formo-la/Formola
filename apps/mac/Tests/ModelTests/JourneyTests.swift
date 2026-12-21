@@ -141,6 +141,23 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// dev.25: in a new, empty workspace each Enter must show its issue at once.
+    func testCreateInEmptyWorkspaceShowsAtOnce() async throws {
+        let app = await launch()
+        await app.create(name: "Testing")
+        let workspace = try XCTUnwrap(app.workspace)
+        XCTAssertEqual(workspace.phase, .ready)
+        XCTAssertTrue(workspace.rows.isEmpty)
+        for (count, title) in ["First", "Second", "Third"].enumerated() {
+            let created = await workspace.create(title: title)
+            guard case let .visible(id) = created else { return XCTFail("\(title): \(created)") }
+            XCTAssertEqual(workspace.rows.count, count + 1)
+            XCTAssertTrue(workspace.rows.contains { $0.issue == id })
+            XCTAssertEqual(workspace.selection, [id])
+        }
+        await app.finish()
+    }
+
     func testDraftSurvivesRestartThenSaves() async throws {
         let (app, workspace) = try await sample()
         let target = try row(workspace, "COR-127")

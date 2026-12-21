@@ -451,7 +451,35 @@ final class InterfaceTests: XCTestCase {
         ui.capturing = true
         await settle(0.4)
         try snapshot(window, "36-capture-in-place")
+        // dev.25: Enter creates one issue, it shows at once and the field clears.
+        await type(window, "First issue")
+        await press(window, "\r", code: 36)
+        let shown = await wait(3) { workspace.rows.count == 1 }
+        XCTAssertTrue(shown, "Enter shows the new issue at once")
+        let drawn = await wait(2) { ((try? self.selectedRowMiddle(window)) ?? nil) != nil }
+        XCTAssertTrue(drawn, "The new issue is drawn, selected, in place of the empty state")
+        try snapshot(window, "36b-first-issue")
+        await press(window, "\r", code: 36)
+        await settle(0.6)
+        XCTAssertEqual(workspace.rows.count, 1, "The field cleared, so a second Enter makes nothing")
+        await type(window, "Second issue")
+        await press(window, "\r", code: 36)
+        let second = await wait(3) { workspace.rows.count == 2 }
+        XCTAssertTrue(second, "The field stays open at the top for the next issue")
+        try snapshot(window, "36c-second-issue")
         await app.finish()
+    }
+
+    /// Types into whatever has focus in the window, one key at a time.
+    private func type(_ window: NSWindow, _ text: String) async {
+        for character in text {
+            let key = String(character)
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                               windowNumber: window.windowNumber, context: nil, characters: key,
+                                               charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0) else { continue }
+            window.sendEvent(event)
+        }
+        await settle(0.2)
     }
 
     func testIssueWindowAndDraft() async throws {
