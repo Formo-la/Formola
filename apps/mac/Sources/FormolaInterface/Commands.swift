@@ -33,7 +33,7 @@ struct FormolaCommands: Commands {
         CommandMenu("Issue") {
             Button("Find and Commands…") {
                 openWindow(id: WindowID.list)
-                ui.commands = true
+                ui.commands.toggle()
             }
             .keyboardShortcut("k", modifiers: .command)
             .disabled(workspace == nil)
@@ -113,7 +113,7 @@ struct CommandField: View {
 
     private var actions: [Action] {
         var list: [Action] = [
-            Action(id: "new", title: "New issue", key: "N") { ui.capturing = true },
+            Action(id: "new", title: "New issue", key: nil) { ui.capturing = true },
             Action(id: "all", title: "Show all", key: nil) { Task { await workspace.choose(.all) } },
             Action(id: "mine", title: "Show mine", key: nil) { Task { await workspace.choose(.mine) } },
             Action(id: "urgent", title: "Show urgent", key: nil) { Task { await workspace.choose(.urgent) } },
@@ -136,10 +136,11 @@ struct CommandField: View {
         ]
         if !workspace.selection.isEmpty {
             list += [
-                Action(id: "status", title: "Status…", key: "S") { ui.menu = .status },
-                Action(id: "priority", title: "Priority…", key: "P") { ui.menu = .priority },
-                Action(id: "assign", title: "Assign…", key: "A") { ui.menu = .assign },
-                Action(id: "due", title: "Due…", key: "D") { ui.menu = .due },
+                // Single-letter keys work in the list, not here, so none are shown.
+                Action(id: "status", title: "Status…", key: nil) { ui.menu = .status },
+                Action(id: "priority", title: "Priority…", key: nil) { ui.menu = .priority },
+                Action(id: "assign", title: "Assign…", key: nil) { ui.menu = .assign },
+                Action(id: "due", title: "Due…", key: nil) { ui.menu = .due },
             ]
         }
         if let row = workspace.single {
@@ -157,7 +158,7 @@ struct CommandField: View {
     /// Every view by name, and Filter, Group by, Display, Save, Revert (decision 49).
     private var viewActions: [Action] {
         let views = workspace.views
-        guard views.supported else { return [] }
+        guard views.supported, !workspace.hasNoIssues else { return [] }
         var list: [Action] = []
         for scope in [ViewScope.personal, .shared] {
             for entry in views.catalog?.sorted(scope) ?? [] where entry.ref != views.selected {
@@ -220,7 +221,6 @@ struct CommandField: View {
                     .onSubmit(invoke)
                     .onKeyPress(.downArrow) { highlighted = min(count - 1, highlighted + 1); return .handled }
                     .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
-                    .onExitCommand { ui.commands = false }
                     .accessibilityLabel("Find and commands")
                 KeyCap(text: "esc")
             }
@@ -260,7 +260,15 @@ struct CommandField: View {
         }
         .slab(Palette.panel, radius: 12)
         .shadow(color: .black.opacity(0.7), radius: 24, y: 10)
+        // Escape closes wherever focus is in the panel, as its esc key cap says.
+        .onExitCommand { ui.commands = false }
+        .onKeyPress(.escape) { ui.commands = false; return .handled }
         .onAppear { focused = true }
+        .task {
+            // The list can take focus back as the panel appears; the field gets it last.
+            try? await Task.sleep(for: .milliseconds(60))
+            focused = true
+        }
         .task(id: query) {
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }

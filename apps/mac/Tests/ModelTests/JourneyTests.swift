@@ -322,6 +322,48 @@ final class JourneyTests: XCTestCase {
         await relaunched.finish()
     }
 
+    /// dev.33: one condition per field, the app's status words, grouped choices, and an
+    /// empty workspace known as empty whatever is filtered.
+    func testFiltersReadPlainlyAndEmptyIsEmpty() async throws {
+        let app = await launch()
+        await app.create(name: "Empty")
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        XCTAssertEqual(workspace.isEmpty, true)
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        XCTAssertTrue(workspace.hasNoIssues, "Filtering an empty workspace is still an empty workspace")
+        await views.revert()
+        let created = await workspace.create(title: "One")
+        guard case .visible = created else { return XCTFail("\(created)") }
+        XCTAssertEqual(workspace.isEmpty, false)
+
+        // Picking a status replaces the built-in open filter; a second joins it with "or".
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("todo")]))) }
+        await views.edit { $0.add(self.label("Sync")) }
+        let clauses = try XCTUnwrap(views.current?.clauses)
+        XCTAssertEqual(clauses.count, 2)
+        XCTAssertEqual(clauses[0], Clause(.match(field: "status", values: [.string("progress"), .string("todo")])))
+        XCTAssertEqual(workspace.hasNoIssues, false)
+        await views.edit { $0.only("status", .string("backlog")) }
+        XCTAssertEqual(views.current?.clauses.first, Clause(.match(field: "status", values: [.string("backlog")])))
+
+        // The built-in open filter reads in the app's own status words.
+        let open = Clause(.match(field: "status", values: ViewDefinition.openStatuses))
+        XCTAssertEqual(Words.condition(open, name: workspace.valueName).sentence, "status is not Done or Canceled")
+
+        // Choices come grouped by field, each value once, no field name repeated.
+        let choices = workspace.filterChoices("")
+        let groups = choices.map(\.group).reduce(into: [String]()) { if $0.last != $1 { $0.append($1) } }
+        XCTAssertEqual(groups, ["Status", "Priority", "Assignee", "Cycle", "Parent"])
+        XCTAssertEqual(choices.first?.label, "In progress")
+        XCTAssertFalse(choices.contains { $0.label.hasPrefix("Status is") })
+        let typed = workspace.filterChoices("sync")
+        XCTAssertTrue(typed.contains { $0.group == "Label" })
+        XCTAssertEqual(typed.last?.group, "Text")
+        await app.finish()
+    }
+
     func testFormulaReadsAsWords() async throws {
         var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
         definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),

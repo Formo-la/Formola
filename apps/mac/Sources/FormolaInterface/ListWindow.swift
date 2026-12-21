@@ -27,7 +27,8 @@ struct ListWindow: View {
         VStack(spacing: 0) {
             titleRow
             header
-            ViewSegments(workspace: workspace, ui: ui)
+            // Views filter issues; with none yet, the window shows only how to make one.
+            if !workspace.hasNoIssues { ViewSegments(workspace: workspace, ui: ui) }
             if ViewFormula.shows(workspace, ui) { ViewFormula(workspace: workspace, ui: ui) }
             if ui.capturing && !captureInPlace { capture }
             list
@@ -51,10 +52,23 @@ struct ListWindow: View {
         }
         .overlay(alignment: .top) {
             if ui.commands {
-                CommandField(app: app, workspace: workspace, ui: ui, open: open)
-                    .padding(.top, 34)
-                    .padding(.horizontal, 10)
+                ZStack(alignment: .top) {
+                    // A click anywhere outside the panel closes it, as Escape does.
+                    Button { ui.commands = false } label: { Palette.floor.opacity(0.35).contentShape(Rectangle()) }
+                        .buttonStyle(Bare())
+                        .accessibilityLabel("Close Find and commands")
+                    CommandField(app: app, workspace: workspace, ui: ui, open: open)
+                        .padding(.top, 34)
+                        .padding(.horizontal, 10)
+                }
             }
+        }
+        // N starts a new issue from anywhere in the window but a text field or ⌘K.
+        .onKeyPress(characters: .letters, phases: .down) { press in
+            guard !ui.commands, !captureFocused, press.modifiers.isDisjoint(with: [.command, .control, .option]),
+                  press.characters.lowercased() == "n" else { return .ignored }
+            startCapture()
+            return .handled
         }
         .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
             ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
@@ -112,7 +126,7 @@ struct ListWindow: View {
                 }
             }
             Spacer()
-            Button { ui.commands = true } label: {
+            Button { ui.commands.toggle() } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(Palette.ink2)
                     .frame(width: 28, height: 28).contentShape(Rectangle())
             }
@@ -159,20 +173,28 @@ struct ListWindow: View {
 
     /// With no issues yet, the title field opens where New issue was, not at the top.
     private var captureInPlace: Bool {
-        workspace.phase == .ready && workspace.rows.isEmpty && workspace.segment == .all && !workspace.views.executesQuery
+        workspace.phase == .ready && workspace.rows.isEmpty && workspaceIsEmpty
     }
 
-    /// Says which view is empty and what it hides, with the two ways out.
+    /// No issues at all, whatever is filtered: the empty-workspace screen, never "no matches".
+    private var workspaceIsEmpty: Bool {
+        workspace.hasNoIssues || (workspace.isEmpty == nil && workspace.segment == .all && !workspace.views.executesQuery)
+    }
+
+    /// Issues exist, but none match: say so, and offer the ways back.
     @ViewBuilder private var viewEmpty: some View {
-        Text("Nothing matches \(workspace.views.selectedName)").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
-        if workspace.views.current?.hidesClosed == true {
-            Text("Done and Canceled are hidden in this view.").foregroundStyle(Palette.ink3)
-            HStack(spacing: 8) {
-                Button("Show Done") { Task { await workspace.setShowDone(true) } }.buttonStyle(Secondary())
-                Button("Edit the Formula") { ui.adding = true }.buttonStyle(Secondary())
+        Text("No issues match these filters").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+        let hiding = workspace.views.current?.hidesClosed == true
+        if hiding { Text("Done and Canceled aren't included.").foregroundStyle(Palette.ink3) }
+        HStack(spacing: 8) {
+            if hiding {
+                Button("Include Done") { Task { await workspace.setShowDone(true) } }.buttonStyle(Secondary())
             }
-        } else {
-            Button("Edit the Formula") { ui.adding = true }.buttonStyle(Secondary())
+            if workspace.views.isEdited {
+                Button("Revert") { Task { await workspace.views.revert() } }.buttonStyle(Secondary())
+            } else if workspace.views.selected != .builtin(.all) {
+                Button("Show All") { Task { await workspace.select(.builtin(.all)) } }.buttonStyle(Secondary())
+            }
         }
     }
 
@@ -357,7 +379,7 @@ struct ListWindow: View {
         Task {
             await workspace.views.edit { definition in
                 if only {
-                    definition.clauses.append(Clause(.match(field: field, values: [.string(group.bucket)])))
+                    definition.only(field, .string(group.bucket))
                 } else if !definition.hidden.contains(group.bucket) {
                     definition.hidden.append(group.bucket)
                 }
@@ -387,19 +409,23 @@ struct ListWindow: View {
     @ViewBuilder private var emptyState: some View {
         if workspace.phase == .ready, workspace.rows.isEmpty {
             VStack(spacing: 12) {
-                if workspace.views.executesQuery {
-                    viewEmpty
-                } else if workspace.segment == .all {
+                if workspaceIsEmpty {
                     Text(Words.emptyWorkspace).multilineTextAlignment(.center)
                     if ui.capturing {
                         capture.padding(.horizontal, -12)
                     } else {
                         Button("New issue") { startCapture() }.buttonStyle(Secondary())
                     }
+                } else if workspace.views.executesQuery {
+                    viewEmpty
                 } else {
                     Text(Words.noMatches)
                     Text(Words.breathe).foregroundStyle(Palette.ink3)
-                    Button("Clear filter") { Task { await workspace.choose(.all) } }.buttonStyle(Secondary())
+                    if workspace.segment == .all {
+                        Button("Show Done") { Task { await workspace.setShowDone(true) } }.buttonStyle(Secondary())
+                    } else {
+                        Button("Clear filter") { Task { await workspace.choose(.all) } }.buttonStyle(Secondary())
+                    }
                 }
             }
             .font(look.ui(13)).foregroundStyle(Palette.ink2)
@@ -582,6 +608,7 @@ struct ListWindow: View {
     }
 
     private func escape() -> KeyPress.Result {
+        if ui.commands { ui.commands = false; return .handled }
         if ui.menu != nil { ui.menu = nil; return .handled }
         if ui.capturing { endCapture(); return .handled }
         if !workspace.selection.isEmpty || keyboardFocus {

@@ -62,6 +62,8 @@ extension Words {
     /// Values read through `name`, which knows people and issue keys; a value it can't
     /// find stays visible as unknown rather than being guessed or dropped.
     @MainActor public static func condition(_ clause: Clause, name: @MainActor (String, Value) -> String) -> Condition {
+        // The built-in open filter reads in the statuses the app already names.
+        if clause.isOpenOnly { return Condition(field: "status", comparison: "is not", values: "Done or Canceled") }
         let comparison = clause.negated ? "is not" : "is"
         switch clause.body {
         case let .match(field, values):

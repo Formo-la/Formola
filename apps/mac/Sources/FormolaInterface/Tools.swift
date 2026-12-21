@@ -440,7 +440,7 @@ struct FilterMenu: View {
 
     @ViewBuilder private func choice(_ field: String, _ value: Value) -> some View {
         let words = "\(Words.field(field)) \(workspace.valueName(field, value))"
-        Button("Only \(words)") { add(Clause(.match(field: field, values: [value]))) }
+        Button("Only \(words)") { Task { await workspace.views.edit { $0.only(field, value) } } }
         Button("Hide \(words)") { add(Clause(.match(field: field, values: [value]), negated: true)) }
     }
 
