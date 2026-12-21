@@ -78,6 +78,7 @@ struct BoardView: View {
                     if workspace.hasMore, !workspace.searchPaused, !column.rows.isEmpty,
                        column.id == columns.last(where: { !$0.rows.isEmpty })?.id {
                         Quiet(text: "Opening issues").frame(height: 28)
+                            .id(workspace.rows.count)
                             .onAppear { Task { await workspace.loadMore() } }
                     }
                 }

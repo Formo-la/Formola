@@ -315,6 +315,7 @@ struct ListWindow: View {
                                 ContinueSearch(workspace: workspace)
                             } else if workspace.hasMore {
                                 Quiet(text: "Opening issues").frame(height: 32)
+                                    .id(workspace.rows.count)
                                     .onAppear { Task { await workspace.loadMore() } }
                             }
                         }

@@ -5,6 +5,9 @@ import FormolaProcess
 /// doesn't draw, such as a layout hint from another client, survives an edit (decision 49).
 public struct ViewDefinition: Equatable, Sendable {
     public private(set) var fields: [String: Value]
+    // Only the inherited switch is replaceable by the first status pick.
+    // An explicitly saved set of the same five values stays additive.
+    private var inheritedDone = false
 
     public init?(_ value: Value?) {
         guard case .object(let fields)? = value, case .object? = fields["query"] else { return nil }
@@ -74,7 +77,10 @@ public struct ViewDefinition: Equatable, Sendable {
     /// The filter as the formula line draws it.
     public var clauses: [Clause] {
         get { Clause.parse(filter) }
-        set { filter = Clause.node(newValue) }
+        set {
+            if !newValue.contains(Self.openAndDone) { inheritedDone = false }
+            filter = Clause.node(newValue)
+        }
     }
 
     public var presentation: [String: Value] {
@@ -101,6 +107,7 @@ public struct ViewDefinition: Equatable, Sendable {
     /// The open statuses, as the built-in views filter them.
     public static let openStatuses: [Value] = IssueStatus.listOrder.filter(\.isOpen).map { .string($0.rawValue) }
     static let openClause = Clause(.match(field: "status", values: openStatuses))
+    private static let openAndDone = Clause(.match(field: "status", values: openStatuses + [.string(IssueStatus.done.rawValue)]))
 
     /// Whether Done and Canceled are left out by the open-status condition.
     public var hidesClosed: Bool { clauses.contains { $0.isOpenOnly } }
@@ -108,12 +115,13 @@ public struct ViewDefinition: Equatable, Sendable {
     mutating func addDone() {
         var list = clauses
         guard let index = list.firstIndex(where: \.isOpenOnly) else { return }
-        list[index] = Clause(.match(field: "status", values: Self.openStatuses + [.string(IssueStatus.done.rawValue)]))
+        list[index] = Self.openAndDone
         clauses = list
+        inheritedDone = true
     }
 
     public mutating func showClosed(_ show: Bool) {
-        var list = clauses.filter { !$0.isOpenOnly }
+        var list = clauses.filter { !$0.isOpenOnly && !(inheritedDone && $0 == Self.openAndDone) }
         if !show { list.insert(Self.openClause, at: 0) }
         clauses = list
     }
@@ -128,7 +136,8 @@ public struct ViewDefinition: Equatable, Sendable {
         if !clause.negated, case let .match(field, values) = clause.body, Clause.universe[field] != nil,
            let index = list.firstIndex(where: { $0.field == field && $0.shown != nil }) {
             let picked = values.compactMap(\.string)
-            let next = list[index].isOpenOnly ? picked : (list[index].shown ?? []) + picked
+            let preset = list[index].isOpenOnly || (inheritedDone && list[index] == Self.openAndDone)
+            let next = preset ? picked : (list[index].shown ?? []) + picked
             if let merged = Clause.showing(field, next) { list[index] = merged } else { list.remove(at: index) }
             clauses = list
             return

@@ -488,10 +488,17 @@ final class JourneyTests: XCTestCase {
         let shown = workspace.rows
         XCTAssertFalse(shown.contains { $0.issue == first.issue })
         XCTAssertTrue(shown.contains { $0.issue == last.issue })
+        await workspace.views.edit { $0.add(Clause(.match(field: "status", values: [.string("canceled")]))) }
+        XCTAssertTrue(workspace.rows.contains { $0.issue == first.issue })
+        XCTAssertTrue(workspace.rows.allSatisfy { $0.status == "canceled" })
+        await workspace.views.revert()
         await workspace.views.edit { $0.layout = "board" }
         XCTAssertEqual(workspace.rows, shown)
         await workspace.views.saveNew(name: "Open and done", scope: .personal)
         XCTAssertEqual(workspace.rows, shown)
+        await workspace.views.edit { $0.add(Clause(.match(field: "status", values: [.string("canceled")]))) }
+        XCTAssertTrue(workspace.rows.contains { $0.issue == first.issue })
+        XCTAssertTrue(workspace.rows.contains { $0.issue == last.issue })
         await app.finish()
     }
 
