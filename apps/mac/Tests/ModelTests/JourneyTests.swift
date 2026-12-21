@@ -55,7 +55,7 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(workspace.phase, .ready)
         XCTAssertEqual(workspace.name, "Core")
         XCTAssertEqual(workspace.groups.map(\.status), [.progress, .review, .todo, .backlog])
-        XCTAssertEqual(workspace.openCount, workspace.groups.reduce(0) { $0 + $1.count })
+        XCTAssertEqual(workspace.openCount, workspace.groups.reduce(0) { $0 + ($1.count ?? 0) })
         XCTAssertNotNil(workspace.me)
         await app.finish()
 
@@ -83,6 +83,269 @@ final class JourneyTests: XCTestCase {
         let legacy: ListPage = try await engine.call("issue.list")
         XCTAssertNil(legacy.counts?.byPriority)
         await app.finish()
+    }
+
+    // MARK: Saved views (decision 49)
+
+    private func label(_ name: String) -> Clause { Clause(.match(field: "label", values: [.string(name)])) }
+
+    func testSavedViewJourneyAcrossRestart() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        XCTAssertTrue(views.supported)
+        XCTAssertEqual(views.selected, .builtin(.all))
+        XCTAssertEqual(views.catalog?.builtin.count, 3)
+        XCTAssertFalse(views.isEdited)
+        let allOpen = try XCTUnwrap(workspace.openCount)
+
+        // Filter from what you see, then group: an unsaved change to All.
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        XCTAssertTrue(views.isEdited)
+        XCTAssertFalse(workspace.rows.isEmpty)
+        XCTAssertTrue(workspace.rows.allSatisfy { $0.labels.contains("Sync") && $0.state?.isOpen == true })
+        XCTAssertLessThan(try XCTUnwrap(workspace.openCount), allOpen)
+        await views.edit { $0.grouping = .priority }
+        XCTAssertEqual(workspace.groups.first?.kind, .priority)
+        let shown = workspace.rows.map(\.issue)
+
+        // Matching the saved definition again clears the change, like an edited document.
+        await views.revert()
+        XCTAssertFalse(views.isEdited)
+        XCTAssertEqual(workspace.openCount, allOpen)
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        await views.edit { $0.grouping = .priority }
+
+        let result1 = await views.saveNew(name: "Sync bugs", scope: .personal)
+
+        XCTAssertEqual(result1, .saved)
+        let saved = views.selected
+        XCTAssertEqual(saved.scope, .personal)
+        XCTAssertFalse(views.isEdited)
+        XCTAssertFalse(views.isEdited(.builtin(.all)), "Saving consumed the change to All")
+        XCTAssertEqual(views.catalog?.personal[saved.id]?.name, "Sync bugs")
+        XCTAssertEqual(workspace.rows.map(\.issue), shown, "The saved view runs by reference with the same result")
+
+        await views.edit { $0.order = ["key"] }
+        let result2 = await views.save()
+        XCTAssertEqual(result2, .saved)
+        XCTAssertEqual(views.catalog?.personal[saved.id]?.order, ["key"])
+        let result3 = await views.rename(saved, to: "Sync work")
+        XCTAssertEqual(result3, .saved)
+        XCTAssertEqual(views.selectedName, "Sync work")
+        await app.finish()
+
+        // Offline restart: the catalog is the engine's, the last view shown is reopened.
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace)
+        XCTAssertEqual(reopened.views.selected, saved)
+        XCTAssertEqual(reopened.views.current?.name, "Sync work")
+        XCTAssertEqual(reopened.views.current?.grouping, .priority)
+        XCTAssertTrue(reopened.rows.allSatisfy { $0.labels.contains("Sync") })
+        await again.finish()
+    }
+
+    func testShareDeleteAndUndo() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        let result4 = await views.saveNew(name: "Mine to share", scope: .personal)
+        XCTAssertEqual(result4, .saved)
+        let personal = views.selected
+        XCTAssertTrue(views.canShare)
+        let result5 = await views.copy(personal, to: .shared)
+        XCTAssertEqual(result5, .saved)
+        let shared = views.selected
+        XCTAssertEqual(shared.scope, .shared)
+        XCTAssertNotEqual(shared.id, personal.id, "Sharing is a copy with a fresh identity")
+        XCTAssertEqual(views.catalog?.shared[shared.id]?.name, "Mine to share")
+        XCTAssertNotNil(views.catalog?.personal[personal.id], "The personal view stays")
+
+        let result6 = await views.delete(shared)
+
+        XCTAssertEqual(result6, .saved)
+        XCTAssertEqual(views.selected, .builtin(.all))
+        XCTAssertNil(views.catalog?.shared[shared.id])
+        guard case let .restoreView(ref, definition)? = workspace.toast?.action else { return XCTFail("No Undo") }
+        await views.restoreDeleted(ref, definition)
+        XCTAssertEqual(views.selected, shared)
+        XCTAssertEqual(views.catalog?.shared[shared.id]?.name, "Mine to share")
+
+        let result7 = await views.copy(shared, to: .personal)
+
+        XCTAssertEqual(result7, .saved)
+        XCTAssertEqual(views.selected.scope, .personal)
+        XCTAssertEqual(views.current?.name, "Mine to share", "A personal copy keeps the name")
+        await app.finish()
+    }
+
+    /// A save over a view changed elsewhere asks which to keep; it never overwrites theirs.
+    func testStaleViewSaveKeepsBoth() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        let result8 = await views.saveNew(name: "Review", scope: .personal)
+        XCTAssertEqual(result8, .saved)
+        let ref = views.selected
+        await views.edit { $0.grouping = .none }
+        let mine = try XCTUnwrap(views.draft)
+
+        // Another window changes the same view through the engine.
+        let catalog = try XCTUnwrap(views.catalog)
+        var theirs = try XCTUnwrap(catalog.personal[ref.id])
+        theirs.name = "Review (theirs)"
+        let op = newID()
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": theirs.value], op: op))
+
+        let result2 = await views.save()
+
+        XCTAssertEqual(result2, .stale)
+        let conflict = try XCTUnwrap(views.conflict)
+        XCTAssertEqual(conflict.mine, mine)
+        XCTAssertEqual(conflict.theirs?.name, "Review (theirs)")
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.name, "Review (theirs)", "Theirs is untouched")
+        XCTAssertEqual(views.draft, mine, "Mine is kept until a choice")
+
+        await views.resolve(keepMine: true)
+        XCTAssertNil(views.conflict)
+        XCTAssertNotEqual(views.selected, ref)
+        XCTAssertEqual(views.current?.grouping, ViewDefinition.Grouping.none)
+        XCTAssertEqual(views.catalog?.personal.count, 2)
+        await app.finish()
+    }
+
+    /// Deleted elsewhere: back to All with a toast, and unsaved changes can be kept.
+    func testViewDeletedElsewhereKeepsChanges() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        let result9 = await views.saveNew(name: "Gone soon", scope: .personal)
+        XCTAssertEqual(result9, .saved)
+        let ref = views.selected
+        await views.edit { $0.order = ["-key"] }
+        let catalog = try XCTUnwrap(views.catalog)
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": .null], op: newID()))
+        await views.load()
+        XCTAssertEqual(views.selected, .builtin(.all))
+        guard case let .saveViewCopy(kept)? = workspace.toast?.action else { return XCTFail("No Save my copy") }
+        XCTAssertEqual(kept.order, ["-key"])
+        await views.keepCopy(kept)
+        XCTAssertEqual(views.selected.scope, .personal)
+        XCTAssertNotEqual(views.selected, ref)
+        XCTAssertEqual(views.current?.order, ["-key"])
+        await app.finish()
+    }
+
+    /// Text, hidden buckets, Show Done in a formula and engine totals, never summed rows.
+    func testInlineQueryTotalsAndHiddenGroups() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await workspace.setShowDone(true)
+        let withDone = try XCTUnwrap(workspace.counts?.total)
+        await views.edit { $0.hidden = ["done"] }
+        XCTAssertTrue(views.isEdited)
+        XCTAssertFalse(workspace.groups.contains { $0.bucket == "done" }, "A hidden bucket has no header")
+        XCTAssertLessThan(try XCTUnwrap(workspace.counts?.total), withDone)
+        await views.edit { $0.hidden = []; $0.text = "s" }
+        let counts = try XCTUnwrap(workspace.counts, "Totals are the engine's, from the page or issue.count")
+        XCTAssertEqual(counts.byStatus.values.reduce(0, +), counts.total)
+        XCTAssertTrue(workspace.groups.allSatisfy { $0.count != nil })
+        await views.edit { $0.grouping = .none }
+        XCTAssertEqual(workspace.groups.count, 1)
+        XCTAssertEqual(workspace.groups.first?.kind, .flat)
+        await workspace.setShowDone(false)
+        XCTAssertFalse(workspace.showsClosed)
+        XCTAssertTrue(workspace.rows.allSatisfy { $0.state?.isOpen == true })
+        await app.finish()
+    }
+
+    /// Review findings on the first pass, each against the real helper.
+    func testViewEdgesFromReview() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+
+        // A hidden status bucket doesn't follow a switch to priority, which the engine refuses.
+        await views.edit { $0.hidden = ["todo"] }
+        await views.edit { $0.grouping = .priority }
+        XCTAssertEqual(views.current?.hidden, [])
+        XCTAssertNil(workspace.toast, "The engine accepted the query")
+        XCTAssertEqual(workspace.groups.first?.kind, .priority)
+        await views.revert()
+
+        // The CLI's way of leaving out Done and Canceled is recognised and removable.
+        var cli = try XCTUnwrap(ViewDefinition(.object(["name": .string("CLI"), "query": .object([
+            "where": .object(["not": .object(["status": .array([.string("done"), .string("canceled")])])])])])))
+        XCTAssertTrue(cli.hidesClosed)
+        cli.showClosed(true)
+        XCTAssertFalse(cli.hidesClosed)
+        XCTAssertNil(cli.filter)
+
+        // Rename never writes over a change made elsewhere since the catalog was read.
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        let created = await views.saveNew(name: "Edges", scope: .personal)
+        XCTAssertEqual(created, .saved)
+        let ref = views.selected
+        let catalog = try XCTUnwrap(views.catalog)
+        var theirs = try XCTUnwrap(catalog.personal[ref.id])
+        theirs.grouping = .priority
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": theirs.value], op: newID()))
+        let renamed = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(renamed, .stale)
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.grouping, .priority, "Their grouping stays")
+        let again = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(again, .saved, "Against the catalog just read, it saves")
+        let same = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(same, .saved, "An unchanged name writes nothing")
+        // Renaming a view with unsaved changes, then saving them, is no conflict.
+        await views.edit { $0.order = ["key"] }
+        let renamedEdited = await views.rename(ref, to: "Edges again")
+        XCTAssertEqual(renamedEdited, .saved)
+        let savedAfterRename = await views.save()
+        XCTAssertEqual(savedAfterRename, .saved)
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.name, "Edges again")
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.order, ["key"])
+
+        // A built-in view restored on launch is shown with its own query.
+        await workspace.select(.builtin(.mine))
+        let mine = workspace.openCount
+        await app.finish()
+        let relaunched = await launch()
+        let reopened = try XCTUnwrap(relaunched.workspace)
+        XCTAssertEqual(reopened.views.selected, .builtin(.mine))
+        XCTAssertEqual(reopened.segment, .mine)
+        XCTAssertEqual(reopened.openCount, mine)
+        await relaunched.finish()
+    }
+
+    func testFormulaReadsAsWords() async throws {
+        var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
+        definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),
+                              Clause(.either([Clause(.match(field: "priority", values: [.string("urgent")])),
+                                              Clause(.match(field: "assignee", values: [.null])) ]))]
+        definition.grouping = .priority
+        definition.order = ["-key"]
+        let name: @MainActor (String, Value) -> String = { field, value in
+            if field == "assignee", value == .null { return "nobody" }
+            if field == "priority" { return Words.priority(value.string ?? "") }
+            if field == "status" { return Words.status(value.string ?? "") }
+            return value.string ?? ""
+        }
+        XCTAssertEqual(Words.formula(definition, name: name),
+                       "label is Sync · status is not Done · priority is Urgent or assignee is nobody · grouped by priority · by key, reversed")
+        XCTAssertEqual(ViewDefinition(definition.value)?.clauses, definition.clauses, "The formula round-trips")
+        // A deeper rule from the CLI is kept exactly.
+        let deep: Value = .object(["any": .array([.object(["all": .array([.object(["cycleMin": .integer(1)]),
+                                                                          .object(["label": .array([.string("red")])])])])])])
+        definition.filter = deep
+        XCTAssertEqual(definition.clauses.count, 1)
+        XCTAssertEqual(definition.filter, deep)
+        definition.clauses = definition.clauses
+        XCTAssertEqual(definition.filter, deep)
     }
 
     func testSegmentsUseEngineQueries() async throws {

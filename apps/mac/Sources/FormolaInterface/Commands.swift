@@ -64,9 +64,9 @@ struct FormolaCommands: Commands {
             Button("Show All") { Task { await workspace?.choose(.all) } }.disabled(workspace == nil)
             Button("Show Mine") { Task { await workspace?.choose(.mine) } }.disabled(workspace == nil)
             Button("Show Urgent") { Task { await workspace?.choose(.urgent) } }.disabled(workspace == nil)
-            Button(workspace?.showDone == true ? "Hide Done" : "Show Done") {
+            Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
                 guard let workspace else { return }
-                Task { await workspace.setShowDone(!workspace.showDone) }
+                Task { await workspace.setShowDone(!workspace.showsClosed) }
             }
             .disabled(workspace == nil)
             Divider()
@@ -117,11 +117,12 @@ struct CommandField: View {
             Action(id: "all", title: "Show all", key: nil) { Task { await workspace.choose(.all) } },
             Action(id: "mine", title: "Show mine", key: nil) { Task { await workspace.choose(.mine) } },
             Action(id: "urgent", title: "Show urgent", key: nil) { Task { await workspace.choose(.urgent) } },
-            Action(id: "done", title: workspace.showDone ? "Hide done" : "Show done", key: nil) {
-                Task { await workspace.setShowDone(!workspace.showDone) }
+            Action(id: "done", title: workspace.showsClosed ? "Hide done" : "Show done", key: nil) {
+                Task { await workspace.setShowDone(!workspace.showsClosed) }
             },
             Action(id: "trash", title: "Trash", key: nil) { openWindow(id: WindowID.trash) },
         ]
+        list += viewActions
         // Workspaces are things to do here too, so switching never needs the menu bar.
         for registration in app.registrations where registration.workspace != workspace.engine.workspace {
             list.append(Action(id: "switch/" + registration.workspace, title: "Switch to \(registration.name)", key: nil) {
@@ -151,6 +152,59 @@ struct CommandField: View {
         }
         let needle = query.trimmingCharacters(in: .whitespaces).lowercased()
         return needle.isEmpty ? list : list.filter { $0.title.lowercased().contains(needle) }
+    }
+
+    /// Every view by name, and Filter, Group by, Display, Save, Revert (decision 49).
+    private var viewActions: [Action] {
+        let views = workspace.views
+        guard views.supported else { return [] }
+        var list: [Action] = []
+        for scope in [ViewScope.personal, .shared] {
+            for entry in views.catalog?.sorted(scope) ?? [] where entry.ref != views.selected {
+                list.append(Action(id: "view/" + entry.ref.reference, title: "View: \(entry.definition.name)", key: nil) {
+                    Task { await workspace.select(entry.ref) }
+                })
+            }
+        }
+        list += [
+            Action(id: "filter", title: "Filter…", key: nil) { ui.adding = true },
+            Action(id: "groupStatus", title: "Group by status", key: nil) { Task { await views.edit { $0.grouping = .status } } },
+            Action(id: "groupPriority", title: "Group by priority", key: nil) { Task { await views.edit { $0.grouping = .priority } } },
+            Action(id: "groupNone", title: "No grouping", key: nil) { Task { await views.edit { $0.grouping = .none } } },
+            Action(id: "display", title: "Display…", key: nil) { ui.display = true },
+            Action(id: "newView", title: "New view…", key: nil) {
+                Task { await workspace.select(.builtin(.all)); ui.adding = true }
+            },
+        ]
+        if views.isEdited {
+            list.append(Action(id: "saveView", title: "Save view", key: nil) {
+                if views.selected.scope != .builtin, views.canWrite(views.selected) {
+                    Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
+                } else {
+                    ui.viewSheet = .save
+                }
+            })
+            list.append(Action(id: "saveNewView", title: "Save as new view…", key: nil) { ui.viewSheet = .save })
+            list.append(Action(id: "revertView", title: "Revert view", key: nil) { Task { await views.revert() } })
+        }
+        let selected = views.selected
+        if selected.scope != .builtin {
+            if views.canWrite(selected) {
+                list.append(Action(id: "renameView", title: "Rename view…", key: nil) { ui.viewSheet = .rename(selected) })
+                list.append(Action(id: "deleteView", title: "Delete view…", key: nil) { ui.viewSheet = .delete(selected) })
+            }
+            if selected.scope == .personal, views.canShare {
+                list.append(Action(id: "shareView", title: "Share view with \(workspace.name)", key: nil) {
+                    Task { await views.copy(selected, to: .shared) }
+                })
+            }
+            if views.canSave {
+                list.append(Action(id: "duplicateView", title: "Duplicate view", key: nil) {
+                    Task { await views.copy(selected, to: .personal) }
+                })
+            }
+        }
+        return list
     }
 
     private var count: Int { issues.count + actions.count }

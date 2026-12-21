@@ -1,0 +1,992 @@
+import AppKit
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+
+/// Sheets for views: naming a new one, renaming, deleting and settling a stale save.
+enum ViewSheet: Identifiable {
+    case save
+    case rename(ViewRef)
+    case delete(ViewRef)
+    case conflict
+
+    var id: String {
+        switch self {
+        case .save: "save"
+        case .rename(let ref): "rename" + ref.id
+        case .delete(let ref): "delete" + ref.id
+        case .conflict: "conflict"
+        }
+    }
+}
+
+// MARK: Segment
+
+/// All, Mine and Urgent keep their place. A saved view takes one slot after them, and ⌄
+/// holds the rest (decision 49). A dot marks unsaved changes, as on an edited document.
+struct ViewSegments: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    @Environment(\.look) private var look
+    @FocusState private var focused: Bool
+    /// The ring shows while the keyboard moves through the segment, not after a click.
+    @State private var keyed = false
+
+    private var views: ViewsModel { workspace.views }
+
+    private var slots: [ViewRef] {
+        var refs = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
+        if views.selected.scope != .builtin { refs.append(views.selected) }
+        return refs
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            HStack(spacing: 0) {
+                ForEach(slots, id: \.self) { ref in slot(ref) }
+            }
+            .padding(2)
+            .slab(Palette.panel, radius: 9)
+            .overlay {
+                if focused, keyed {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                }
+            }
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(.leftArrow) { keyed = true; step(-1); return .handled }
+            .onKeyPress(.rightArrow) { keyed = true; step(1); return .handled }
+            .onKeyPress(.tab) { keyed = true; return .ignored }
+            .onChange(of: focused) { _, now in if !now { keyed = false } }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Views")
+            if views.supported { ViewMenu(workspace: workspace, ui: ui) }
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+
+    private func slot(_ ref: ViewRef) -> some View {
+        let selected = views.selected == ref
+        let edited = views.isEdited(ref)
+        let title = ref.segment?.title ?? views.selectedName
+        return Button { keyed = false; Task { await workspace.select(ref) } } label: {
+            HStack(spacing: 5) {
+                Text(title).lineLimit(1).truncationMode(.tail)
+                if edited { Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true) }
+            }
+            .font(look.ui(12.5, selected ? .medium : .regular))
+            .foregroundStyle(selected ? Palette.ink : Palette.ink3)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: ref.scope == .builtin ? .infinity : 150)
+            .frame(height: 28)
+            .background { if selected { Color.clear.slab(Palette.raised, radius: 7) } }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(ref.scope == .builtin ? title : views.selectedName)
+        .contextMenu { if ref.scope != .builtin { ViewActions(workspace: workspace, ui: ui, ref: ref) } }
+        .accessibilityLabel(edited ? "\(title), edited" : title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func step(_ offset: Int) {
+        guard let index = slots.firstIndex(of: views.selected) else { return }
+        let next = slots[(index + offset + slots.count) % slots.count]
+        Task { await workspace.select(next) }
+    }
+}
+
+/// ⌄: yours, then shared, each with the engine's count; then New View and Display.
+struct ViewMenu: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    @Environment(\.look) private var look
+
+    private var views: ViewsModel { workspace.views }
+
+    var body: some View {
+        Menu {
+            Section("Yours") {
+                let mine = views.catalog?.sorted(.personal) ?? []
+                if mine.isEmpty { Text(Words.noViewsYet) }
+                ForEach(mine, id: \.ref) { entry in item(entry.ref, entry.definition.name) }
+            }
+            Section("Shared in \(workspace.name)") {
+                let shared = views.catalog?.sorted(.shared) ?? []
+                if shared.isEmpty { Text("None yet.") }
+                ForEach(shared, id: \.ref) { entry in item(entry.ref, entry.definition.name) }
+            }
+            Divider()
+            Button("New View…") { startNew() }
+            Button("Display…") { ui.display = true }
+            if views.isEdited {
+                Button("Save as New View…") { ui.viewSheet = .save }
+            }
+            if views.selected.scope != .builtin {
+                Divider()
+                ViewActions(workspace: workspace, ui: ui, ref: views.selected)
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(Palette.ink2)
+                .frame(width: 26, height: 32)
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Views")
+        .accessibilityLabel("More views")
+        .popover(isPresented: Binding(get: { ui.display }, set: { ui.display = $0 }), arrowEdge: .bottom) {
+            DisplayPanel(workspace: workspace)
+        }
+    }
+
+    private func item(_ ref: ViewRef, _ name: String) -> some View {
+        Toggle(isOn: Binding(get: { views.selected == ref }, set: { on in if on { Task { await workspace.select(ref) } } })) {
+            Text(views.isEdited(ref) ? "\(name) •" : name)
+        }
+        .badge(views.counts[ref] ?? 0)
+    }
+
+    /// A new view starts from All with the add field open: filter, then Save View.
+    private func startNew() {
+        Task {
+            await workspace.select(.builtin(.all))
+            ui.adding = true
+        }
+    }
+}
+
+/// What can be done to one saved view. Unavailable actions stay visible with the reason.
+struct ViewActions: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    let ref: ViewRef
+
+    private var views: ViewsModel { workspace.views }
+
+    var body: some View {
+        let writable = views.canWrite(ref)
+        Button("Rename…") { ui.viewSheet = .rename(ref) }.disabled(!writable)
+        Button("Duplicate") { Task { await views.copy(ref, to: .personal) } }.disabled(!views.canSave)
+        if ref.scope == .personal {
+            Button("Share with \(workspace.name)…") { Task { await views.copy(ref, to: .shared) } }
+                .disabled(!views.canShare)
+            if views.canSave, !views.canShare { Text(Words.viewsShareRefused(workspace.name)) }
+        }
+        Divider()
+        Button("Delete…", role: .destructive) { ui.viewSheet = .delete(ref) }.disabled(!writable)
+        if !views.canSave, let reason = views.saveRefusal { Text(reason) }
+    }
+}
+
+// MARK: Formula line
+
+/// The view as a line you can read and change. Each condition is a token: click or
+/// Return opens it, Delete removes it, + adds one. Revert and Save show only when edited.
+struct ViewFormula: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    @Environment(\.look) private var look
+    @FocusState private var focused: Bool
+    @State private var highlighted = 0
+    @State private var editing: Int?
+
+    private var views: ViewsModel { workspace.views }
+
+    static func shows(_ workspace: WorkspaceModel, _ ui: ListUI) -> Bool {
+        workspace.views.supported && (workspace.views.selected.scope != .builtin || workspace.views.isEdited || ui.adding)
+    }
+
+    private enum Token: Identifiable {
+        case clause(Int, Clause)
+        case text(String)
+        case hidden([String])
+        case arrangement(String)
+        var id: String {
+            switch self {
+            case .clause(let index, _): "c\(index)"
+            case .text: "text"
+            case .hidden: "hidden"
+            case .arrangement: "arrangement"
+            }
+        }
+    }
+
+    private var tokens: [Token] {
+        guard let definition = views.current else { return [] }
+        var list = definition.clauses.enumerated().map { Token.clause($0.offset, $0.element) }
+        if !definition.text.isEmpty { list.append(.text(definition.text)) }
+        if !definition.hidden.isEmpty { list.append(.hidden(definition.hidden)) }
+        var arrangement: [String] = []
+        switch definition.grouping {
+        case .status: if definition.query["groupBy"] != nil { arrangement.append("by status") }
+        case .priority: arrangement.append("by priority")
+        case .none: arrangement.append("not grouped")
+        }
+        if definition.order != ViewDefinition.defaultOrder { arrangement.append(Words.order(definition.order)) }
+        if !arrangement.isEmpty { list.append(.arrangement(arrangement.joined(separator: ", "))) }
+        return list
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Flow(spacing: 5) {
+                ForEach(Array(tokens.enumerated()), id: \.element.id) { index, token in
+                    tokenView(token, index: index)
+                }
+                AddCondition(workspace: workspace, ui: ui, highlighted: focused && highlighted == tokens.count)
+                if views.isEdited {
+                    Button("Revert") { Task { await views.revert() } }
+                        .buttonStyle(.plain).font(look.ui(12)).foregroundStyle(Palette.ink2)
+                        .frame(height: 22)
+                    Button(saveTitle) { save() }
+                        .buttonStyle(.plain).font(look.ui(12, .medium)).foregroundStyle(Palette.ink)
+                        .padding(.horizontal, 8).frame(height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.raised))
+                        .disabled(!views.canSave)
+                        .help(views.saveRefusal ?? "Save the changes to this view")
+                }
+            }
+            if views.isEdited, let reason = views.saveRefusal {
+                Text(reason).font(look.ui(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 8)
+        .focusable()
+        .focused($focused)
+        .focusEffectDisabled()
+        .onKeyPress(.leftArrow) { highlighted = max(0, highlighted - 1); return .handled }
+        .onKeyPress(.rightArrow) { highlighted = min(tokens.count, highlighted + 1); return .handled }
+        .onKeyPress(.return) { open(highlighted); return .handled }
+        .onKeyPress(.delete) { remove(highlighted); return .handled }
+        .onKeyPress(.escape) { focused = false; ui.adding = false; return .handled }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Formula")
+    }
+
+    private var saveTitle: String {
+        views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save View"
+    }
+
+    private func save() {
+        if views.selected.scope != .builtin, views.canWrite(views.selected) {
+            Task {
+                if await views.save() == .stale { ui.viewSheet = .conflict }
+            }
+        } else {
+            ui.viewSheet = .save
+        }
+    }
+
+    @ViewBuilder private func tokenView(_ token: Token, index: Int) -> some View {
+        let ring = focused && highlighted == index
+        switch token {
+        case let .clause(position, clause):
+            let words = clause.isOpenOnly ? Words.Condition(field: "status", comparison: "is", values: "open")
+                : Words.condition(clause, name: workspace.valueName)
+            TokenChip(words: words, grouped: isGroup(clause), struck: unresolved(clause), ring: ring) {
+                editing = position
+            }
+            .popover(isPresented: Binding(get: { editing == position }, set: { if !$0 { editing = nil } }), arrowEdge: .bottom) {
+                ClauseEditor(workspace: workspace, index: position) { editing = nil }
+            }
+            .contextMenu { Button("Remove") { remove(index) } }
+        case .text(let text):
+            TokenChip(words: Words.Condition(field: "text", comparison: "has", values: "“\(text)”"), ring: ring) {
+                Task { await views.edit { $0.text = "" } }
+            }
+            .help("Click to remove")
+        case .hidden(let buckets):
+            TokenChip(words: Words.Condition(field: "hiding", comparison: "", values: buckets.map(Words.bucket).joined(separator: ", ")),
+                      ring: ring) { ui.display = true }
+        case .arrangement(let words):
+            TokenChip(words: Words.Condition(field: "", comparison: "", values: words), ring: ring) { ui.display = true }
+        }
+    }
+
+    private func isGroup(_ clause: Clause) -> Bool {
+        if case .either = clause.body { return true }
+        if case .other = clause.body { return true }
+        return false
+    }
+
+    /// A person no longer in the workspace: struck through, explained, never replaced.
+    private func unresolved(_ clause: Clause) -> Bool {
+        guard case let .match("assignee", values) = clause.body else { return false }
+        return values.contains { value in
+            if case .string(let id) = value, id != "me" { return workspace.person(id) == nil }
+            return false
+        }
+    }
+
+    private func open(_ index: Int) {
+        guard index < tokens.count else { return ui.adding = true }
+        switch tokens[index] {
+        case .clause(let position, _): editing = position
+        case .text: Task { await views.edit { $0.text = "" } }
+        case .hidden, .arrangement: ui.display = true
+        }
+    }
+
+    private func remove(_ index: Int) {
+        guard index < tokens.count else { return }
+        switch tokens[index] {
+        case .clause(let position, _):
+            Task { await views.edit { $0.clauses.remove(at: position) } }
+        case .text: Task { await views.edit { $0.text = "" } }
+        case .hidden: Task { await views.edit { $0.hidden = [] } }
+        case .arrangement: Task { await views.edit { $0.grouping = .status; $0.order = ViewDefinition.defaultOrder } }
+        }
+        highlighted = max(0, min(highlighted, tokens.count - 2))
+    }
+}
+
+/// field · comparison · value, in the formula's mono voice.
+struct TokenChip: View {
+    let words: Words.Condition
+    var grouped = false
+    var struck = false
+    var ring = false
+    let action: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if !words.field.isEmpty { Text(words.field).foregroundStyle(Palette.ink3) }
+                if !words.comparison.isEmpty { Text(words.comparison).foregroundStyle(Palette.ink3.opacity(0.75)) }
+                Text(words.values).foregroundStyle(Palette.ink).strikethrough(struck, color: Palette.ink3)
+            }
+            .font(look.mono(10.5))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .frame(height: 22)
+            .background {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(grouped ? Color.clear : Palette.raised)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(ring ? Color(nsColor: .keyboardFocusIndicatorColor) : Palette.line3,
+                                          style: StrokeStyle(lineWidth: ring ? 2 : 1, dash: grouped && !ring ? [3, 2] : []))
+                    }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(struck ? "This person isn't in the workspace now, so this matches nothing until you change it." : words.sentence)
+        .accessibilityLabel("Filter, \(words.sentence)" + (struck ? ", matches nothing" : ""))
+    }
+}
+
+/// + : type a field or a value, ↑ ↓ to choose, Return to add. What was typed can also
+/// be a label, a key, a cycle or text to search for.
+struct AddCondition: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    var highlighted = false
+    /// Adds into an either-or group instead of the formula.
+    var into: ((Clause) -> Void)?
+    @Environment(\.look) private var look
+    @State private var showing = false
+
+    var body: some View {
+        Button { present(true) } label: {
+            Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink2)
+                .frame(width: 22, height: 22)
+                .background {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(highlighted ? Color(nsColor: .keyboardFocusIndicatorColor) : Palette.line3,
+                                      lineWidth: highlighted ? 2 : 1)
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(into == nil ? "Add a condition" : "Another condition")
+        .accessibilityLabel(into == nil ? "Add a condition" : "Another condition")
+        .popover(isPresented: Binding(get: { into == nil ? ui.adding || showing : showing }, set: { present($0) }),
+                 arrowEdge: .bottom) {
+            ChoicePicker(workspace: workspace) { choice in
+                present(false)
+                if let into, let clause = choice.clause { return into(clause) }
+                Task {
+                    await workspace.views.edit { definition in
+                        if let clause = choice.clause { definition.clauses.append(clause) }
+                        if let text = choice.text { definition.text = text }
+                    }
+                }
+            }
+        }
+    }
+
+    private func present(_ show: Bool) {
+        showing = show
+        if into == nil, !show { ui.adding = false }
+    }
+}
+
+/// A searchable list of filter choices, keyboard first.
+struct ChoicePicker: View {
+    let workspace: WorkspaceModel
+    let choose: (WorkspaceModel.FilterChoice) -> Void
+    @Environment(\.look) private var look
+    @State private var typed = ""
+    @State private var highlighted = 0
+    @FocusState private var focused: Bool
+
+    private var choices: [WorkspaceModel.FilterChoice] { Array(workspace.filterChoices(typed).prefix(40)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TextField("", text: $typed, prompt: Text("Filter by…").foregroundStyle(Palette.ink3))
+                .textFieldStyle(.plain).font(look.ui(13))
+                .focused($focused)
+                .padding(.horizontal, 10).frame(height: 34)
+                .onSubmit { if choices.indices.contains(highlighted) { choose(choices[highlighted]) } }
+                .onKeyPress(.downArrow) { highlighted = min(choices.count - 1, highlighted + 1); return .handled }
+                .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
+                .onChange(of: typed) { highlighted = 0 }
+                .accessibilityLabel("Filter by")
+            Palette.line2.frame(height: 1)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
+                            Button { choose(choice) } label: {
+                                Text(choice.title).font(look.ui(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, 8).frame(height: 26)
+                                    .background { if index == highlighted { Color.clear.slab(Palette.raised, radius: 6) } }
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(Bare())
+                            .id(index)
+                        }
+                    }
+                    .padding(5)
+                }
+                .onChange(of: highlighted) { _, index in proxy.scrollTo(index) }
+            }
+            .frame(height: 240)
+        }
+        .frame(width: 260)
+        .background(Palette.panel)
+        .onAppear { focused = true }
+    }
+}
+
+/// One condition's values with is or is not. A value change applies at once; the list
+/// follows. An either-or group lists its parts, each removable, and can take another.
+struct ClauseEditor: View {
+    let workspace: WorkspaceModel
+    let index: Int
+    let done: () -> Void
+    @Environment(\.look) private var look
+    @State private var typed = ""
+
+    private var views: ViewsModel { workspace.views }
+    private var clause: Clause? {
+        let clauses = views.current?.clauses ?? []
+        return clauses.indices.contains(index) ? clauses[index] : nil
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let clause {
+                switch clause.body {
+                case let .match(field, values): matchEditor(clause, field: field, values: values)
+                case .from, .upTo:
+                    Text(Words.condition(clause, name: workspace.valueName).sentence).font(look.ui(13))
+                    negation(clause)
+                case .either(let children): groupEditor(clause, children)
+                case .other:
+                    Text(Words.condition(clause, name: workspace.valueName).sentence)
+                        .font(look.mono(11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
+                    Text("Made outside this window. It shows whole and can be removed.")
+                        .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                }
+                HStack {
+                    Button("Remove") { change { $0.remove(at: index) }; done() }
+                        .buttonStyle(.plain).font(look.ui(12)).foregroundStyle(Palette.signal)
+                    Spacer()
+                    Button("Done", action: done).buttonStyle(Secondary()).keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 270)
+        .background(Palette.panel)
+    }
+
+    private func negation(_ clause: Clause) -> some View {
+        Picker("", selection: Binding(get: { clause.negated }, set: { negated in
+            change { $0[index].negated = negated }
+        })) {
+            Text("is").tag(false)
+            Text("is not").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .accessibilityLabel("Match")
+    }
+
+    @ViewBuilder private func matchEditor(_ clause: Clause, field: String, values: [Value]) -> some View {
+        Text(Words.field(field).capitalized).font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
+        negation(clause)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(options(field, values).enumerated()), id: \.offset) { _, value in
+                    Toggle(workspace.valueName(field, value), isOn: Binding(
+                        get: { values.contains(value) },
+                        set: { on in toggle(field: field, value: value, on: on) }))
+                        .toggleStyle(.checkbox)
+                        .font(look.ui(12.5))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 220)
+        if ["label", "key"].contains(field) {
+            TextField("", text: $typed, prompt: Text(field == "label" ? "Another label" : "Another key").foregroundStyle(Palette.ink3))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit {
+                    let value = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !value.isEmpty else { return }
+                    toggle(field: field, value: .string(String(value.prefix(field == "label" ? 40 : 36))), on: true)
+                    typed = ""
+                }
+        }
+    }
+
+    /// The values this field can take here, with any already chosen kept in place.
+    private func options(_ field: String, _ chosen: [Value]) -> [Value] {
+        var all: [Value]
+        switch field {
+        case "status": all = IssueStatus.listOrder.map { .string($0.rawValue) }
+        case "priority": all = Priority.allCases.map { .string($0.rawValue) }
+        case "assignee":
+            all = [.string("me")] + workspace.people.filter { !$0.me && $0.active }.map { .string($0.person) } + [.null]
+        case "label": all = workspace.labels.map(Value.string)
+        case "cycle": all = Set(workspace.rows.compactMap(\.cycle)).sorted().map { .integer(Int64($0)) } + [.null]
+        default: all = []
+        }
+        for value in chosen where !all.contains(value) { all.append(value) }
+        return all
+    }
+
+    private func toggle(field: String, value: Value, on: Bool) {
+        // Unticking the last value removes the condition; close first so this editor never
+        // shows the next one in its place.
+        if !on, case let .match(_, values)? = clause?.body, values == [value] { done() }
+        change { clauses in
+            guard case var .match(_, values) = clauses[index].body else { return }
+            if on, !values.contains(value) { values.append(value) }
+            if !on { values.removeAll { $0 == value } }
+            if values.isEmpty { clauses.remove(at: index) } else { clauses[index].body = .match(field: field, values: values) }
+        }
+    }
+
+    @ViewBuilder private func groupEditor(_ clause: Clause, _ children: [Clause]) -> some View {
+        Text(clause.negated ? "None of these match" : "Either of these match")
+            .font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
+        Picker("", selection: Binding(get: { clause.negated }, set: { negated in change { $0[index].negated = negated } })) {
+            Text("match").tag(false)
+            Text("exclude").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden()
+        ForEach(Array(children.enumerated()), id: \.offset) { position, child in
+            HStack {
+                Text(Words.condition(child, name: workspace.valueName).sentence).font(look.mono(11)).lineLimit(2)
+                Spacer()
+                Button { removeChild(position) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(Palette.ink3)
+                    .accessibilityLabel("Remove \(Words.condition(child, name: workspace.valueName).sentence)")
+            }
+        }
+        HStack(spacing: 6) {
+            AddCondition(workspace: workspace, ui: ListUI(), into: { addChild($0) })
+            Text("Another condition").font(look.ui(12)).foregroundStyle(Palette.ink3)
+        }
+    }
+
+    private func addChild(_ child: Clause) {
+        change { clauses in
+            guard case var .either(children) = clauses[index].body else { return }
+            children.append(child)
+            clauses[index].body = .either(children)
+        }
+    }
+
+    private func removeChild(_ position: Int) {
+        change { clauses in
+            guard case var .either(children) = clauses[index].body else { return }
+            children.remove(at: position)
+            if children.count == 1 {
+                var single = children[0]
+                if clauses[index].negated { single.negated.toggle() }
+                clauses[index] = single
+            } else {
+                clauses[index].body = .either(children)
+            }
+        }
+    }
+
+    private func change(_ body: @escaping (inout [Clause]) -> Void) {
+        Task {
+            await views.edit { definition in
+                var clauses = definition.clauses
+                guard clauses.indices.contains(index) else { return }
+                body(&clauses)
+                definition.clauses = clauses
+            }
+        }
+    }
+}
+
+// MARK: Display
+
+/// Layout, grouping, order, what each issue shows, density and Done. All belong to the
+/// view: a change marks it edited until saved (decision 49 keeps no per-person copy).
+struct DisplayPanel: View {
+    let workspace: WorkspaceModel
+    @Environment(\.look) private var look
+
+    private var views: ViewsModel { workspace.views }
+    private var definition: ViewDefinition? { views.current }
+
+    static let standardProperties = ["priority", "assignee", "due"]
+    static let offered = ["priority", "assignee", "due", "key", "labels", "cycle", "parent"]
+
+    var body: some View {
+        if let definition {
+            Form {
+                Picker("Layout", selection: binding(definition.layout ?? "list") { $0.layout = $1 == "list" && definition.layout == nil ? nil : $1 }) {
+                    Text("List").tag("list")
+                    Text("Board").tag("board")
+                }
+                .pickerStyle(.segmented)
+                Picker("Group by", selection: binding(definition.grouping) { $0.grouping = $1 }) {
+                    ForEach(ViewDefinition.Grouping.allCases, id: \.self) { Text(Words.grouping($0)).tag($0) }
+                }
+                ForEach(0..<3, id: \.self) { position in orderRow(position, definition.order) }
+                Section("Show on each issue") {
+                    let shown = definition.properties ?? Self.standardProperties
+                    ForEach(Self.offered, id: \.self) { property in
+                        Toggle(Words.property(property), isOn: Binding(
+                            get: { shown.contains(property) },
+                            set: { on in edit { definition in
+                                var list = definition.properties ?? Self.standardProperties
+                                if on, !list.contains(property) { list.append(property) }
+                                if !on { list.removeAll { $0 == property } }
+                                definition.properties = list
+                            } }))
+                    }
+                }
+                Picker("Density", selection: binding(definition.density == "compact" ? "compact" : "standard") { definition, value in
+                    definition.density = value
+                }) {
+                    Text("Default").tag("standard")
+                    Text("Compact").tag("compact")
+                }
+                .pickerStyle(.segmented)
+                Picker("Done and Canceled", selection: binding(!definition.hidesClosed) { $0.showClosed($1) }) {
+                    Text("Hide").tag(false)
+                    Text("Show").tag(true)
+                }
+                .pickerStyle(.segmented)
+                Text(views.selected.scope == .builtin
+                     ? "Changes here belong to the view. Save View keeps them as a view of yours."
+                     : "Changes here belong to the view and show the dot until you save or revert.")
+                    .font(look.ui(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+            .formStyle(.grouped)
+            .frame(width: 320)
+            .frame(maxHeight: 560)
+        } else {
+            Text(Words.viewsUnsupported).padding(16)
+        }
+    }
+
+    @ViewBuilder private func orderRow(_ position: Int, _ order: [String]) -> some View {
+        if position <= order.count {
+            let term = position < order.count ? order[position] : nil
+            let field = term.map { $0.hasPrefix("-") ? String($0.dropFirst()) : $0 }
+            HStack {
+                Picker(position == 0 ? "Order by" : "Then by", selection: Binding(get: { field ?? "" }, set: { value in
+                    edit { definition in
+                        var terms = definition.order
+                        if value.isEmpty { terms = Array(terms.prefix(position)) }
+                        else if position < terms.count { terms[position] = (term?.hasPrefix("-") == true ? "-" : "") + value }
+                        else { terms.append(value) }
+                        var seen = Set<String>()
+                        definition.order = terms.filter { seen.insert($0.hasPrefix("-") ? String($0.dropFirst()) : $0).inserted }
+                    }
+                })) {
+                    if position > 0 { Text("Nothing").tag("") }
+                    ForEach(Words.orderTerms, id: \.self) { Text(Words.orderTerm($0)).tag($0) }
+                }
+                if let term {
+                    Button {
+                        edit { definition in
+                            var terms = definition.order
+                            terms[position] = term.hasPrefix("-") ? String(term.dropFirst()) : "-" + term
+                            definition.order = terms
+                        }
+                    } label: {
+                        Image(systemName: term.hasPrefix("-") ? "arrow.down" : "arrow.up").font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
+                    .help(term.hasPrefix("-") ? "Descending" : "Ascending")
+                    .accessibilityLabel(term.hasPrefix("-") ? "Descending" : "Ascending")
+                }
+            }
+        }
+    }
+
+    private func binding<T: Equatable>(_ value: T, _ apply: @escaping (inout ViewDefinition, T) -> Void) -> Binding<T> {
+        Binding(get: { value }, set: { new in edit { apply(&$0, new) } })
+    }
+
+    private func edit(_ change: @escaping (inout ViewDefinition) -> Void) {
+        Task { await views.edit(change) }
+    }
+}
+
+// MARK: Sheets
+
+struct ViewSheetView: View {
+    let sheet: ViewSheet
+    let workspace: WorkspaceModel
+    let ui: ListUI
+
+    var body: some View {
+        Group {
+            switch sheet {
+            case .save: SaveViewSheet(workspace: workspace, done: dismiss)
+            case .rename(let ref): RenameViewSheet(workspace: workspace, ref: ref, done: dismiss)
+            case .delete(let ref): DeleteViewSheet(workspace: workspace, ref: ref, done: dismiss)
+            case .conflict: ConflictSheet(workspace: workspace, done: dismiss)
+            }
+        }
+        .padding(20)
+        .frame(width: 360)
+        .background(Palette.panel)
+    }
+
+    private func dismiss() { ui.viewSheet = nil }
+}
+
+/// Only me, on this Mac, or everyone in the workspace: chosen before anything is written.
+struct SaveViewSheet: View {
+    let workspace: WorkspaceModel
+    let done: () -> Void
+    @Environment(\.look) private var look
+    @State private var name = ""
+    @State private var scope: ViewScope = .personal
+    @State private var problem: String?
+
+    private var views: ViewsModel { workspace.views }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(text: "Save as a view")
+            TextField("Name", text: $name, prompt: Text("Name").foregroundStyle(Palette.ink3))
+                .textFieldStyle(.roundedBorder)
+                .onSubmit(save)
+            VStack(alignment: .leading, spacing: 8) {
+                choice(.personal, "Only me", Words.viewsMeaning)
+                choice(.shared, "Everyone in \(workspace.name)",
+                       views.canShare ? "Others see it under Shared. Earlier copies can't be recalled."
+                                      : Words.viewsShareRefused(workspace.name))
+                    .disabled(!views.canShare)
+            }
+            if let current = views.current {
+                Text(Words.formula(current, name: workspace.valueName))
+                    .font(look.mono(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem { Note(text: problem, color: Palette.signal) }
+            HStack {
+                Spacer()
+                Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+                Button("Save View", action: save).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || !views.canSave)
+            }
+        }
+        .onAppear {
+            let current = views.selected.scope == .builtin ? "" : views.selectedName
+            name = current
+        }
+    }
+
+    private func choice(_ value: ViewScope, _ title: String, _ detail: String) -> some View {
+        Button { scope = value } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: scope == value ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(scope == value ? Palette.ink : Palette.ink3)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+                    Text(detail).font(look.ui(11.5)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(scope == value ? .isSelected : [])
+    }
+
+    private func save() {
+        Task {
+            switch await views.saveNew(name: name, scope: scope) {
+            case .saved, .uncertain: done()
+            case .stale: problem = Words.viewChangedElsewhere(name)
+            case .failed(let message): problem = message
+            }
+        }
+    }
+}
+
+struct RenameViewSheet: View {
+    let workspace: WorkspaceModel
+    let ref: ViewRef
+    let done: () -> Void
+    @State private var name = ""
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(text: "Rename view")
+            TextField("Name", text: $name).textFieldStyle(.roundedBorder).onSubmit(rename)
+            if let problem { Note(text: problem, color: Palette.signal) }
+            HStack {
+                Spacer()
+                Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+                Button("Rename", action: rename).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .onAppear { name = workspace.views.name(ref) }
+    }
+
+    private func rename() {
+        Task {
+            switch await workspace.views.rename(ref, to: name) {
+            case .saved, .uncertain: done()
+            case .stale: problem = Words.viewChangedElsewhere(workspace.views.name(ref))
+            case .failed(let message): problem = message
+            }
+        }
+    }
+}
+
+struct DeleteViewSheet: View {
+    let workspace: WorkspaceModel
+    let ref: ViewRef
+    let done: () -> Void
+
+    var body: some View {
+        let name = workspace.views.name(ref)
+        VStack(alignment: .leading, spacing: 14) {
+            SheetTitle(text: "Delete \(name)?")
+            Note(text: ref.scope == .personal
+                 ? "It's only yours, so only you lose it. No issue changes."
+                 : "Everyone in \(workspace.name) loses it. No issue changes. Copies already on other devices can't be recalled.")
+            Note(text: "Undo stays in the message for a moment.", color: Palette.ink3)
+            HStack {
+                Spacer()
+                Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+                Button("Delete View") {
+                    done()
+                    Task { await workspace.views.delete(ref) }
+                }
+                .buttonStyle(Secondary(danger: true))
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+    }
+}
+
+/// A save refused because the view changed elsewhere. The engine's revision decides; the
+/// person chooses what to keep. Nothing is retried on its own.
+struct ConflictSheet: View {
+    let workspace: WorkspaceModel
+    let done: () -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        let views = workspace.views
+        VStack(alignment: .leading, spacing: 14) {
+            if let conflict = views.conflict {
+                SheetTitle(text: "\(conflict.mine.name) changed while you edited")
+                compare("Yours", Words.formula(conflict.mine, name: workspace.valueName))
+                if let theirs = conflict.theirs {
+                    compare("Now saved", Words.formula(theirs, name: workspace.valueName))
+                } else {
+                    Note(text: "It was deleted.", color: Palette.ink3)
+                }
+                HStack {
+                    Spacer()
+                    Button(conflict.theirs == nil ? "Discard Mine" : "Use Theirs") {
+                        done()
+                        Task { await views.resolve(keepMine: false) }
+                    }
+                    .buttonStyle(Secondary())
+                    Button("Keep Mine as New") {
+                        done()
+                        Task { await views.resolve(keepMine: true) }
+                    }
+                    .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                    .disabled(!views.canSave)
+                }
+            } else {
+                Note(text: "Nothing to settle.")
+                HStack { Spacer(); Button("Close", action: done).buttonStyle(Secondary()) }
+            }
+        }
+    }
+
+    private func compare(_ title: String, _ formula: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(look.ui(11.5, .medium)).foregroundStyle(Palette.ink3)
+            Text(formula).font(look.mono(11)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+// MARK: Layout
+
+/// Lays tokens out in rows, wrapping at the window's width.
+struct Flow: Layout {
+    var spacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        var x: CGFloat = 0, y: CGFloat = 0, line: CGFloat = 0, widest: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > 0, x + size.width > width { x = 0; y += line + spacing; line = 0 }
+            x += size.width + spacing
+            line = max(line, size.height)
+            widest = max(widest, x - spacing)
+        }
+        return CGSize(width: min(widest, width), height: y + line)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX, y = bounds.minY, line: CGFloat = 0
+        for view in subviews {
+            let size = view.sizeThatFits(.unspecified)
+            if x > bounds.minX, x + size.width > bounds.maxX { x = bounds.minX; y += line + spacing; line = 0 }
+            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            line = max(line, size.height)
+        }
+    }
+}

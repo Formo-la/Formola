@@ -31,6 +31,7 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     public var due: String?
     public var labels: [String]
     public var revision: String
+    public let cycle: Int?
     public let parent: String?
     public let pullRequest: PullRequest?
     public let life: String
@@ -75,6 +76,13 @@ public struct ListPage: Decodable, Sendable {
     public let viewSequence: String
 }
 
+/// `issue.count`: totals for a selection, or a continuation while they are pending.
+public struct CountPage: Decodable, Sendable {
+    public let counts: Counts?
+    public let next: String?
+    public let viewSequence: String
+}
+
 public struct Progress: Decodable, Sendable, Equatable {
     public let done: Int
     public let total: Int
@@ -104,7 +112,7 @@ public struct IssueDetail: Decodable, Sendable, Equatable {
 
     public var row: IssueRow {
         IssueRow(issue: issue, key: key, title: title, status: status, priority: priority, assignee: assignee,
-                 due: due, labels: labels, revision: revision, parent: parent, pullRequest: pullRequest,
+                 due: due, labels: labels, revision: revision, cycle: cycle, parent: parent, pullRequest: pullRequest,
                  life: life, conflicts: conflicts, recovery: nil, rank: nil)
     }
 }

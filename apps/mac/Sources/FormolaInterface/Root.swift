@@ -35,6 +35,10 @@ final class ListUI {
     var menuAnchor: String?
     var commands = false
     var capturing = false
+    /// Views: a sheet, the Display popover and the formula line's add field.
+    var viewSheet: ViewSheet?
+    var display = false
+    var adding = false
     /// Keys for an open menu arrive through the list, which keeps focus.
     var menuCommand: MenuCommand?
 }
