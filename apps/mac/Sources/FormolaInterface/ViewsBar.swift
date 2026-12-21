@@ -5,14 +5,12 @@ import SwiftUI
 
 /// Sheets for views: naming a new one, renaming, deleting and settling a stale save.
 enum ViewSheet: Identifiable {
-    case save
     case rename(ViewRef)
     case delete(ViewRef)
     case conflict
 
     var id: String {
         switch self {
-        case .save: "save"
         case .rename(let ref): "rename" + ref.id
         case .delete(let ref): "delete" + ref.id
         case .conflict: "conflict"
@@ -22,23 +20,20 @@ enum ViewSheet: Identifiable {
 
 // MARK: Segment
 
-/// All, Mine and Urgent keep their place. A saved view takes one slot after them, and ⌄
-/// holds the rest (decision 49). A dot marks unsaved changes, as on an edited document.
+/// All, Mine and Urgent, then pinned views, new ones and the view shown; ⌘1 to ⌘9 follow
+/// this order. ⌄ holds the rest. A dot marks unsaved changes, as on an edited document.
+/// A new view is named right in its tab.
 struct ViewSegments: View {
     let workspace: WorkspaceModel
     let ui: ListUI
     @Environment(\.look) private var look
     @FocusState private var focused: Bool
+    @FocusState private var naming: Bool
     /// The ring shows while the keyboard moves through the segment, not after a click.
     @State private var keyed = false
 
     private var views: ViewsModel { workspace.views }
-
-    private var slots: [ViewRef] {
-        var refs = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
-        if views.selected.scope != .builtin { refs.append(views.selected) }
-        return refs
-    }
+    private var slots: [ViewRef] { views.tabs }
 
     var body: some View {
         HStack(spacing: 4) {
@@ -56,8 +51,9 @@ struct ViewSegments: View {
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(.leftArrow) { keyed = true; step(-1); return .handled }
-            .onKeyPress(.rightArrow) { keyed = true; step(1); return .handled }
+            // Arrows move between tabs, except while a new view's name is being typed.
+            .onKeyPress(.leftArrow) { guard !naming else { return .ignored }; keyed = true; step(-1); return .handled }
+            .onKeyPress(.rightArrow) { guard !naming else { return .ignored }; keyed = true; step(1); return .handled }
             .onKeyPress(.tab) { keyed = true; return .ignored }
             .onChange(of: focused) { _, now in if !now { keyed = false } }
             .accessibilityElement(children: .contain)
@@ -66,12 +62,44 @@ struct ViewSegments: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+        .onChange(of: naming) { _, now in ui.naming = now }
+        .onChange(of: views.selected) { _, ref in if views.isFresh(ref) { naming = true } }
+        .onAppear { if views.isFresh(views.selected) { naming = true } }
     }
 
-    private func slot(_ ref: ViewRef) -> some View {
+    @ViewBuilder private func slot(_ ref: ViewRef) -> some View {
+        if views.isFresh(ref), views.selected == ref {
+            nameField(ref)
+        } else {
+            tab(ref)
+        }
+    }
+
+    /// The new view's name, typed in place. Return goes on to add a filter.
+    private func nameField(_ ref: ViewRef) -> some View {
+        TextField("", text: Binding(get: { views.name(ref) }, set: { views.setName($0) }),
+                  prompt: Text(Words.untitledView).foregroundStyle(Palette.ink3))
+            .textFieldStyle(.plain)
+            .font(look.ui(12.5, .medium))
+            .foregroundStyle(Palette.ink)
+            .focused($naming)
+            .onSubmit { naming = false; ui.adding = true }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: 170)
+            .frame(height: 28)
+            .background {
+                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.raised)
+                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .strokeBorder(naming ? Palette.ink3 : Color.clear, lineWidth: 1))
+            }
+            .accessibilityLabel("New view name")
+    }
+
+    private func tab(_ ref: ViewRef) -> some View {
         let selected = views.selected == ref
         let edited = views.isEdited(ref)
-        let title = ref.segment?.title ?? views.selectedName
+        let title = views.name(ref).isEmpty ? Words.untitledView : views.name(ref)
+        let index = slots.firstIndex(of: ref)
         return Button { keyed = false; Task { await workspace.select(ref) } } label: {
             HStack(spacing: 5) {
                 Text(title).lineLimit(1).truncationMode(.tail)
@@ -80,14 +108,20 @@ struct ViewSegments: View {
             .font(look.ui(12.5, selected ? .medium : .regular))
             .foregroundStyle(selected ? Palette.ink : Palette.ink3)
             .padding(.horizontal, 8)
-            .frame(maxWidth: ref.scope == .builtin ? .infinity : 150)
+            .frame(maxWidth: ref.scope == .builtin ? .infinity : 140)
             .frame(height: 28)
             .background { if selected { Color.clear.slab(Palette.raised, radius: 7) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(ref.scope == .builtin ? title : views.selectedName)
-        .contextMenu { if ref.scope != .builtin { ViewActions(workspace: workspace, ui: ui, ref: ref) } }
+        .help(index.map { $0 < 9 ? "\(title)  ⌘\($0 + 1)" : title } ?? title)
+        .contextMenu {
+            if views.isFresh(ref) {
+                Button("Discard New View") { Task { await workspace.select(ref); await views.discardFresh() } }
+            } else if ref.scope != .builtin {
+                ViewActions(workspace: workspace, ui: ui, ref: ref)
+            }
+        }
         .accessibilityLabel(edited ? "\(title), edited" : title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -99,7 +133,8 @@ struct ViewSegments: View {
     }
 }
 
-/// ⌄: yours, then shared, each with the engine's count; then New View and Display.
+/// ⌄: recent views first, then yours and shared, each with the engine's count; then New
+/// View and Display.
 struct ViewMenu: View {
     let workspace: WorkspaceModel
     let ui: ListUI
@@ -109,6 +144,11 @@ struct ViewMenu: View {
 
     var body: some View {
         Menu {
+            if !views.recentViews.isEmpty {
+                Section("Recent") {
+                    ForEach(views.recentViews, id: \.self) { ref in item(ref, views.name(ref)) }
+                }
+            }
             Section("Yours") {
                 let mine = views.catalog?.sorted(.personal) ?? []
                 if mine.isEmpty { Text(Words.noViewsYet) }
@@ -120,12 +160,12 @@ struct ViewMenu: View {
                 ForEach(shared, id: \.ref) { entry in item(entry.ref, entry.definition.name) }
             }
             Divider()
-            Button("New View…") { startNew() }
+            Button("New View") { Task { await views.startNew() } }.disabled(!views.canSave)
             Button("Display…") { ui.display = true }
-            if views.isEdited {
-                Button("Save as New View…") { ui.viewSheet = .save }
+            if views.isEdited, !views.isFresh(views.selected) {
+                Button("Save as New View") { Task { await views.startNew(from: views.current) } }.disabled(!views.canSave)
             }
-            if views.selected.scope != .builtin {
+            if views.selected.scope != .builtin, !views.isFresh(views.selected) {
                 Divider()
                 ViewActions(workspace: workspace, ui: ui, ref: views.selected)
             }
@@ -153,14 +193,6 @@ struct ViewMenu: View {
         }
         .badge(views.counts[ref] ?? 0)
     }
-
-    /// A new view starts from All with the add field open: filter, then Save View.
-    private func startNew() {
-        Task {
-            await workspace.select(.builtin(.all))
-            ui.adding = true
-        }
-    }
 }
 
 /// What can be done to one saved view. Unavailable actions stay visible with the reason.
@@ -173,6 +205,13 @@ struct ViewActions: View {
 
     var body: some View {
         let writable = views.canWrite(ref)
+        if views.isPinned(ref) {
+            Button("Unpin from Tabs") { views.unpin(ref) }
+        } else {
+            Button("Pin to Tabs") { views.pin(ref) }
+                .help(views.pinned.count >= ViewsModel.pinLimit ? "Up to \(ViewsModel.pinLimit) tabs; the oldest pin makes room" : "")
+        }
+        Divider()
         Button("Rename…") { ui.viewSheet = .rename(ref) }.disabled(!writable)
         Button("Duplicate") { Task { await views.copy(ref, to: .personal) } }.disabled(!views.canSave)
         if ref.scope == .personal {
@@ -197,6 +236,7 @@ struct ViewFormula: View {
     @FocusState private var focused: Bool
     @State private var highlighted = 0
     @State private var editing: Int?
+    @State private var scope: ViewScope = .personal
 
     private var views: ViewsModel { workspace.views }
 
@@ -276,20 +316,34 @@ struct ViewFormula: View {
     }
 
     /// Says in words that the view has changes, with both ways out side by side.
-    private var unsaved: some View {
+    /// Says in words that the view has changes, with the ways out side by side. A new view
+    /// chooses who sees it and saves; an edited list becomes a new view, named in its tab.
+    @ViewBuilder private var unsaved: some View {
+        let isNew = views.isFresh(views.selected)
         HStack(spacing: 8) {
             Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(views.saveRefusal ?? "Changes to \(views.selectedName) aren't saved")
+            Text(views.saveRefusal ?? (isNew ? "New view, not saved yet" : "Changes to \(views.selectedName) aren't saved"))
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink2).lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            Button("Revert") { Task { await views.revert() } }
+            if isNew, views.canSave {
+                Menu {
+                    Button { scope = .personal } label: { Text("Only Me, on This Mac") }
+                    Button { scope = .shared } label: { Text("Everyone in \(workspace.name)") }.disabled(!views.canShare)
+                    if !views.canShare { Text(Words.viewsShareRefused(workspace.name)) }
+                } label: {
+                    Text(scope == .shared ? "Everyone" : "Only me").font(look.ui(12)).foregroundStyle(Palette.ink2)
+                }
+                .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                .help("Who sees this view")
+            }
+            Button(isNew ? "Discard" : "Revert") { Task { await views.revert() } }
                 .buttonStyle(Small())
-                .help("Back to the saved \(views.name(views.selected))")
+                .help(isNew ? "Drop this new view" : "Back to the saved \(views.name(views.selected))")
             if views.canSave {
                 Button(saveTitle) { save() }
                     .buttonStyle(Small(primary: true))
-                    .help(saveTitle == "Save" ? "Save the changes to this view" : "Keep this as a view of yours")
+                    .help(saveTitle == "Save" ? "Save the changes to this view" : "Name it in its tab, then save")
             }
         }
         .padding(.leading, 10).padding(.trailing, 5)
@@ -300,16 +354,17 @@ struct ViewFormula: View {
     }
 
     private var saveTitle: String {
-        views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save View…"
+        if views.isFresh(views.selected) { return "Save View" }
+        return views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save as View"
     }
 
     private func save() {
-        if views.selected.scope != .builtin, views.canWrite(views.selected) {
-            Task {
-                if await views.save() == .stale { ui.viewSheet = .conflict }
-            }
+        if views.isFresh(views.selected) {
+            Task { await views.saveFresh(scope: scope) }
+        } else if views.selected.scope != .builtin, views.canWrite(views.selected) {
+            Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
         } else {
-            ui.viewSheet = .save
+            Task { await views.startNew(from: views.current) }
         }
     }
 
@@ -601,19 +656,13 @@ struct ClauseEditor: View {
         return clauses.indices.contains(index) ? clauses[index] : nil
     }
 
-    /// The built-in open filter is shown as the app names it: is not Done or Canceled.
-    private var shown: Clause? {
-        guard let clause else { return nil }
-        if clause.isOpenOnly, !clause.negated {
-            return Clause(.match(field: "status", values: [.string("done"), .string("canceled")]), negated: true)
-        }
-        return clause
-    }
+    private var shown: Clause? { clause }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let shown {
                 switch shown.body {
+                case let .match(field, _) where shown.shown != nil: setEditor(field, shown.shown ?? [])
                 case let .match(field, values): matchEditor(shown, field: field, values: values)
                 case .from, .upTo:
                     header(Words.field("cycle"), shown)
@@ -666,6 +715,39 @@ struct ClauseEditor: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line2))
         }
         .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+    }
+
+    /// Status and priority: tick what shows. A tick always means "show these issues";
+    /// there is no "is not" to read backwards (dev.35).
+    @ViewBuilder private func setEditor(_ field: String, _ showing: [String]) -> some View {
+        HStack {
+            Text(Words.field(field).capitalizedFirst).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+            Spacer()
+            Text("Shows").font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+        }
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+        ForEach(Clause.universe[field] ?? [], id: \.self) { raw in
+            let on = showing.contains(raw)
+            Button { show(field, raw, !on, showing) } label: {
+                HStack(spacing: 9) {
+                    ValueMark(workspace: workspace, field: field, value: .string(raw))
+                    Text(field == "status" ? Words.status(raw) : Words.priority(raw)).font(look.ui(13)).foregroundStyle(Palette.ink)
+                    Spacer(minLength: 8)
+                    if on { Image(systemName: "checkmark").font(.system(size: 11)).foregroundStyle(Palette.ink2) }
+                }
+                .padding(.horizontal, 8).frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Bare())
+            .accessibilityLabel(field == "status" ? Words.status(raw) : Words.priority(raw))
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+    }
+
+    /// Every value or none needs no condition, so it goes and the editor closes.
+    private func show(_ field: String, _ raw: String, _ on: Bool, _ showing: [String]) {
+        let next = on ? showing + [raw] : showing.filter { $0 != raw }
+        if let condition = Clause.showing(field, next) { replace(condition) } else { removeCondition() }
     }
 
     @ViewBuilder private func matchEditor(_ clause: Clause, field: String, values: [Value]) -> some View {
@@ -809,6 +891,7 @@ struct ClauseEditor: View {
 
 extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 // MARK: Display
@@ -930,7 +1013,6 @@ struct ViewSheetView: View {
     var body: some View {
         Group {
             switch sheet {
-            case .save: SaveViewSheet(workspace: workspace, done: dismiss)
             case .rename(let ref): RenameViewSheet(workspace: workspace, ref: ref, done: dismiss)
             case .delete(let ref): DeleteViewSheet(workspace: workspace, ref: ref, done: dismiss)
             case .conflict: ConflictSheet(workspace: workspace, done: dismiss)
@@ -942,75 +1024,6 @@ struct ViewSheetView: View {
     }
 
     private func dismiss() { ui.viewSheet = nil }
-}
-
-/// Only me, on this Mac, or everyone in the workspace: chosen before anything is written.
-struct SaveViewSheet: View {
-    let workspace: WorkspaceModel
-    let done: () -> Void
-    @Environment(\.look) private var look
-    @State private var name = ""
-    @State private var scope: ViewScope = .personal
-    @State private var problem: String?
-
-    private var views: ViewsModel { workspace.views }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SheetTitle(text: "Save as a view")
-            TextField("Name", text: $name, prompt: Text("Name").foregroundStyle(Palette.ink3))
-                .textFieldStyle(.roundedBorder)
-                .onSubmit(save)
-            VStack(alignment: .leading, spacing: 8) {
-                choice(.personal, "Only me", Words.viewsMeaning)
-                choice(.shared, "Everyone in \(workspace.name)",
-                       views.canShare ? "Others see it under Shared. Earlier copies can't be recalled."
-                                      : Words.viewsShareRefused(workspace.name))
-                    .disabled(!views.canShare)
-            }
-            if let current = views.current {
-                Text(Words.formula(current, name: workspace.valueName))
-                    .font(look.mono(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-            }
-            if let problem { Note(text: problem, color: Palette.signal) }
-            HStack {
-                Spacer()
-                Button("Cancel", action: done).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-                Button("Save View", action: save).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || !views.canSave)
-            }
-        }
-        .onAppear {
-            let current = views.selected.scope == .builtin ? "" : views.selectedName
-            name = current
-        }
-    }
-
-    private func choice(_ value: ViewScope, _ title: String, _ detail: String) -> some View {
-        Button { scope = value } label: {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: scope == value ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(scope == value ? Palette.ink : Palette.ink3)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
-                    Text(detail).font(look.ui(11.5)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(scope == value ? .isSelected : [])
-    }
-
-    private func save() {
-        Task {
-            switch await views.saveNew(name: name, scope: scope) {
-            case .saved, .uncertain: done()
-            case .stale: problem = Words.viewChangedElsewhere(name)
-            case .failed(let message): problem = message
-            }
-        }
-    }
 }
 
 struct RenameViewSheet: View {
