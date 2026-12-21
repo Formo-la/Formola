@@ -162,6 +162,35 @@ The owner tested `0.1.0-dev.25` in a new workspace and reported four problems. D
 
 Model journeys `testCreateInEmptyWorkspaceShowsAtOnce`, `testOpenCopyFromAnOpenWorkspace` and `testStatusReportsConfirmedChanges`. Mac tests `testEmptyWorkspaceCapturesInPlace` (types with real key codes, checks the exact title, the drawn row and that a second Enter makes nothing) and `testDragReordersSubIssues`.
 
+## Saved views, decision 49, 21 December 2026
+
+Assigned after Genesis merged the views engine in PR 18. Branch `interface/saved-views`. The design is approach A on the canvas Views page: the formula is the view.
+
+**Built on the engine.** `view.list`, `view.put`, `issue.list` and `issue.count` with `query`, negotiated through `supportsViews`; writes also need `canWrite` and `view.put`. The built-in All, Mine and Urgent keep their original requests and Show Done until edited. A saved view runs by `personal/<uuid>` or `shared/<uuid>`; an edited one runs its inline query. Nothing but `limit` and `cursor` goes with a query. Each selection or edit has its own request identity, so stale pages and counts are dropped and cursors start over. Totals are the engine's: from the page, or from `issue.count` and its own continuation while pending; never from rows. Groups follow the engine's order, one header per bucket across pages, none for hidden buckets, none in a flat list. Every write is journaled with its operation and incarnation and confirmed by its receipt.
+
+**In the window.** The segment keeps All, Mine and Urgent; a saved view takes one slot after them, ⌄ lists yours and shared with the engine's counts, New View and Display. The formula line reads the view as tokens; click or Return opens one (values with is or is not, either-or groups), Delete removes it, + adds one by typing a field or value. A change shows a dot with Revert and Save. Save View asks Only me (on this Mac) or Everyone in the workspace, which needs `canShare`. Rename, Duplicate, Share (a copy with a fresh ID) and Delete with Undo. A save over a view changed elsewhere asks Use Theirs or Keep Mine as New; nothing retries on its own. A view deleted elsewhere returns to All with Save My Copy for unsaved changes. Group headers and rows offer Only and Hide. Display sets layout, grouping, up to three order terms, the properties on each issue, density and Done and Canceled. Board lays the view's groups out in columns at 600 pt and wider; dragging a card is the ordinary status or priority write; Done and Canceled fold. ⌘K names every view and every view action. No new letter keys. VoiceOver hears "Views", "Filter, label is Sync", "edited", the count once per change and each confirmation.
+
+**Design and engine differences, reported, not worked around.**
+
+| Design | Engine contract | In this build |
+| --- | --- | --- |
+| Due as a filter and as an order ("due is late", "by due") | No due filter or due ordering (views.md, group boundaries) | Not offered |
+| Group or board by assignee, label or cycle | Status, priority and none only | Not offered |
+| Layout, properties and density "remembered for you, on every device"; "make this the default for everyone" | Presentation lives only inside a definition; no per-person preference (VE-06) | Display changes belong to the view and show the dot until saved |
+| Unsaved changes kept across restarts | No view drafts in the engine (VE-06) | Kept for the session; the last view shown reopens, stored by identity only |
+| Personal views on every device | Personal is this installation only, never replicated | Says "Only you, on this Mac" |
+| Reorder views by dragging in the menu | Catalogs are maps without order (VE-08) | Sorted by name, then identity |
+| Copy link to a view | No view links (VE-11) | Not offered |
+| The engine reports a missing value (VE-10) | Not reported; labels are free text | A person no longer in the workspace is struck through and explained; the query is unchanged |
+| Who changed or deleted a shared view (VE-12) | Personal changes have no shared history event; the catalog only says what exists | "X was deleted. You're back on All." without a name |
+| Board hand ordering | No rank for issues in a group (VE-17) | Cards follow the view's order |
+| Sub-issue progress as a row property | Not in the presentation properties | Not offered |
+| Counts per view in the menu (VE-07) | No dedicated method | `issue.count` per view, debounced, bounded by the 64-view catalog limit |
+
+A save reads a fresh catalog first and writes only if the view itself is unchanged since editing began, because the scope revision also moves with unrelated edits. A changed or deleted view is shown for the person to decide.
+
+**Independent review.** A separate reviewer read the change against the handoff and probed the helper. It found ten defects, all fixed with tests: the formula test didn't compile; a status bucket stayed hidden after switching to priority, which the engine refuses; rename and delete could write a stale definition because personal writes leave no change-feed item (the catalog is now read on every catch-up and both carry a base); a restored built-in view didn't set its segment; drafts of views deleted elsewhere were dropped and a failed Keep Mine lost them; Show Done in the menu bar and ⌘K ignored saved views; the CLI's `not status done, canceled` wasn't recognised as hiding closed work; a lost reply's Check again was overwritten; the condition editor could jump to the next condition; and names were limited by characters, not code points. Model journey `testViewEdgesFromReview` covers them.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

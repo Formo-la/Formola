@@ -64,9 +64,9 @@ struct FormolaCommands: Commands {
             Button("Show All") { Task { await workspace?.choose(.all) } }.disabled(workspace == nil)
             Button("Show Mine") { Task { await workspace?.choose(.mine) } }.disabled(workspace == nil)
             Button("Show Urgent") { Task { await workspace?.choose(.urgent) } }.disabled(workspace == nil)
-            Button(workspace?.showDone == true ? "Hide Done" : "Show Done") {
+            Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
                 guard let workspace else { return }
-                Task { await workspace.setShowDone(!workspace.showDone) }
+                Task { await workspace.setShowDone(!workspace.showsClosed) }
             }
             .disabled(workspace == nil)
             Divider()
@@ -117,8 +117,8 @@ struct CommandField: View {
             Action(id: "all", title: "Show all", key: nil) { Task { await workspace.choose(.all) } },
             Action(id: "mine", title: "Show mine", key: nil) { Task { await workspace.choose(.mine) } },
             Action(id: "urgent", title: "Show urgent", key: nil) { Task { await workspace.choose(.urgent) } },
-            Action(id: "done", title: workspace.showDone ? "Hide done" : "Show done", key: nil) {
-                Task { await workspace.setShowDone(!workspace.showDone) }
+            Action(id: "done", title: workspace.showsClosed ? "Hide done" : "Show done", key: nil) {
+                Task { await workspace.setShowDone(!workspace.showsClosed) }
             },
             Action(id: "trash", title: "Trash", key: nil) { openWindow(id: WindowID.trash) },
         ]

@@ -29,6 +29,8 @@ struct ViewSegments: View {
     let ui: ListUI
     @Environment(\.look) private var look
     @FocusState private var focused: Bool
+    /// The ring shows while the keyboard moves through the segment, not after a click.
+    @State private var keyed = false
 
     private var views: ViewsModel { workspace.views }
 
@@ -46,7 +48,7 @@ struct ViewSegments: View {
             .padding(2)
             .slab(Palette.panel, radius: 9)
             .overlay {
-                if focused {
+                if focused, keyed {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
                 }
@@ -54,8 +56,10 @@ struct ViewSegments: View {
             .focusable()
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(.leftArrow) { step(-1); return .handled }
-            .onKeyPress(.rightArrow) { step(1); return .handled }
+            .onKeyPress(.leftArrow) { keyed = true; step(-1); return .handled }
+            .onKeyPress(.rightArrow) { keyed = true; step(1); return .handled }
+            .onKeyPress(.tab) { keyed = true; return .ignored }
+            .onChange(of: focused) { _, now in if !now { keyed = false } }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Views")
             if views.supported { ViewMenu(workspace: workspace, ui: ui) }
@@ -68,7 +72,7 @@ struct ViewSegments: View {
         let selected = views.selected == ref
         let edited = views.isEdited(ref)
         let title = ref.segment?.title ?? views.selectedName
-        return Button { Task { await workspace.select(ref) } } label: {
+        return Button { keyed = false; Task { await workspace.select(ref) } } label: {
             HStack(spacing: 5) {
                 Text(title).lineLimit(1).truncationMode(.tail)
                 if edited { Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true) }
@@ -254,6 +258,7 @@ struct ViewFormula: View {
                 Text(reason).font(look.ui(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.bottom, 8)
         .focusable()
@@ -286,7 +291,8 @@ struct ViewFormula: View {
         let ring = focused && highlighted == index
         switch token {
         case let .clause(position, clause):
-            let words = Words.condition(clause, name: workspace.valueName)
+            let words = clause.isOpenOnly ? Words.Condition(field: "status", comparison: "is", values: "open")
+                : Words.condition(clause, name: workspace.valueName)
             TokenChip(words: words, grouped: isGroup(clause), struck: unresolved(clause), ring: ring) {
                 editing = position
             }
@@ -577,13 +583,15 @@ struct ClauseEditor: View {
     }
 
     private func toggle(field: String, value: Value, on: Bool) {
+        // Unticking the last value removes the condition; close first so this editor never
+        // shows the next one in its place.
+        if !on, case let .match(_, values)? = clause?.body, values == [value] { done() }
         change { clauses in
             guard case var .match(_, values) = clauses[index].body else { return }
             if on, !values.contains(value) { values.append(value) }
             if !on { values.removeAll { $0 == value } }
             if values.isEmpty { clauses.remove(at: index) } else { clauses[index].body = .match(field: field, values: values) }
         }
-        if !on, case let .match(_, values)? = clause?.body, values.isEmpty { done() }
     }
 
     @ViewBuilder private func groupEditor(_ clause: Clause, _ children: [Clause]) -> some View {
@@ -837,7 +845,7 @@ struct SaveViewSheet: View {
     private func save() {
         Task {
             switch await views.saveNew(name: name, scope: scope) {
-            case .saved: done()
+            case .saved, .uncertain: done()
             case .stale: problem = Words.viewChangedElsewhere(name)
             case .failed(let message): problem = message
             }
@@ -870,7 +878,7 @@ struct RenameViewSheet: View {
     private func rename() {
         Task {
             switch await workspace.views.rename(ref, to: name) {
-            case .saved: done()
+            case .saved, .uncertain: done()
             case .stale: problem = Words.viewChangedElsewhere(workspace.views.name(ref))
             case .failed(let message): problem = message
             }

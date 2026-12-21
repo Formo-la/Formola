@@ -19,11 +19,14 @@ extension Words {
     public static func viewShared(_ name: String, _ workspace: String) -> String { "Shared \(name) with \(workspace)" }
     public static func viewRestored(_ name: String) -> String { "Restored \(name)" }
     public static func viewDeletedByYou(_ name: String) -> String { "Deleted \(name)" }
-    public static func viewDeleted(_ name: String) -> String { "\(name) was deleted. You're back on All." }
+    public static func viewDeleted(_ name: String, current: Bool = true) -> String {
+        current ? "\(name) was deleted. You're back on All." : "\(name) was deleted. Your unsaved changes to it are kept here."
+    }
+    public static func viewNotKept(_ name: String) -> String { "\(name) isn't saved yet." }
     public static func viewChangedElsewhere(_ name: String) -> String {
         "\(name) changed somewhere else. Nothing was saved; look again before trying."
     }
-    public static func copyName(_ name: String) -> String { String("\(name) copy".prefix(80)) }
+    public static func copyName(_ name: String) -> String { ViewDefinition.limited("\(name) copy", 80) }
 
     /// "5 issues", said once when a view settles.
     public static func issueCount(_ count: Int) -> String { count == 1 ? "1 issue" : "\(count) issues" }

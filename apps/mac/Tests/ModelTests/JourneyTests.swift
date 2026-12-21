@@ -262,6 +262,58 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Review findings on the first pass, each against the real helper.
+    func testViewEdgesFromReview() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+
+        // A hidden status bucket doesn't follow a switch to priority, which the engine refuses.
+        await views.edit { $0.hidden = ["todo"] }
+        await views.edit { $0.grouping = .priority }
+        XCTAssertEqual(views.current?.hidden, [])
+        XCTAssertNil(workspace.toast, "The engine accepted the query")
+        XCTAssertEqual(workspace.groups.first?.kind, .priority)
+        await views.revert()
+
+        // The CLI's way of leaving out Done and Canceled is recognised and removable.
+        var cli = try XCTUnwrap(ViewDefinition(.object(["name": .string("CLI"), "query": .object([
+            "where": .object(["not": .object(["status": .array([.string("done"), .string("canceled")])])])])])))
+        XCTAssertTrue(cli.hidesClosed)
+        cli.showClosed(true)
+        XCTAssertFalse(cli.hidesClosed)
+        XCTAssertNil(cli.filter)
+
+        // Rename never writes over a change made elsewhere since the catalog was read.
+        await views.edit { $0.clauses.append(self.label("Sync")) }
+        let created = await views.saveNew(name: "Edges", scope: .personal)
+        XCTAssertEqual(created, .saved)
+        let ref = views.selected
+        let catalog = try XCTUnwrap(views.catalog)
+        var theirs = try XCTUnwrap(catalog.personal[ref.id])
+        theirs.grouping = .priority
+        let _: WriteReceipt = try await workspace.engine.call("view.put", workspace.engine.write([
+            "scope": .string("personal"), "id": .string(ref.id), "expected": .string(catalog.personalRevision),
+            "definition": theirs.value], op: newID()))
+        let renamed = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(renamed, .stale)
+        XCTAssertEqual(views.catalog?.personal[ref.id]?.grouping, .priority, "Their grouping stays")
+        let again = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(again, .saved, "Against the catalog just read, it saves")
+        let same = await views.rename(ref, to: "Edges renamed")
+        XCTAssertEqual(same, .saved, "An unchanged name writes nothing")
+
+        // A built-in view restored on launch is shown with its own query.
+        await workspace.select(.builtin(.mine))
+        let mine = workspace.openCount
+        await app.finish()
+        let relaunched = await launch()
+        let reopened = try XCTUnwrap(relaunched.workspace)
+        XCTAssertEqual(reopened.views.selected, .builtin(.mine))
+        XCTAssertEqual(reopened.segment, .mine)
+        XCTAssertEqual(reopened.openCount, mine)
+        await relaunched.finish()
+    }
+
     func testFormulaReadsAsWords() async throws {
         var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
         definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),

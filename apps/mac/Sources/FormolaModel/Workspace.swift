@@ -233,6 +233,7 @@ public final class WorkspaceModel {
         settings = try? await engine.call("workspace.settings")
         await views.load()
         views.restore()
+        if let segment = views.selected.segment { self.segment = segment }
         await reload()
         await restoreTabs()
         listen()
@@ -261,12 +262,14 @@ public final class WorkspaceModel {
     public func signal() { engine.invalidations.signal() }
 
     func catchUp() async {
+        // A personal view write leaves no change-feed item, so the catalog is read on every
+        // catch-up: activation, a receipt or a notice (decision 49).
+        await views.load()
         guard let cursor else { return await reload() }
         do {
             let changes = try await engine.run { try $0.changes(after: cursor, limit: 50, timeout: 2000) }
             guard !changes.items.isEmpty || changes.next != nil else { return }
             let touched = Set(changes.items.compactMap { $0["issue"]?.string })
-            await views.load()
             await reload()
             // With more changes than one page, any open document may be behind.
             // Any change can reshape an open issue's plan, such as a sub-issue added under one
@@ -328,6 +331,8 @@ public final class WorkspaceModel {
     /// Refreshes overlap when a write and the change feed both ask for one.
     public func reload() async {
         let ticket = query
+        // A different selection or definition starts its own traversal.
+        if applied?.query != ticket { next = nil }
         do {
             let status: WorkspaceStatus = try await engine.run { try $0.status() }
             let page: ListPage = try await engine.call("issue.list", parameters())
