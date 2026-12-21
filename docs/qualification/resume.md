@@ -1,4 +1,16 @@
-# Tracker — composable queries and saved views
+# Tracker — architecture and integration
+
+Integration owner on `interface/architectural-consolidation` from `f1b53bdf87f3bb53b14d0dcda7ca954d972e69ad` (PR 20). Preserve the native journeys, v2, data, tested budgets and current design. Consolidate repeated application decisions behind Rust, align native presentation with reusable defaults and adopt reviewed governance. One writer across contracts, core, adapters, Mac, checks and handoff. Use [the pin](../../governance/README.md), SE-08/10, AG-03/05, QA-06/07, UI and [Genesis](../genesis/README.md). No new renderer, deployment or product rollout.
+
+Recovery starts with `git status -sb`, `git log -6`, `git fetch origin main` and `python3 tools/check.py --graph`. Check open PR heads and existing workflow runs before retrying a push or build. Base pin and graph verified. Compare baseline [views](runs/views.md) and [native journeys](interface.md) against this checkout. Baseline on the PR 20 tree passed 68 Swift tests, 21 browser tests and scoped Rust tests. The Mac interface evidence is [run 50733249428](https://github.com/Formo-la/Formola/actions/runs/50733249428) at `8d8bd28` (identical product tree). Next adopt reviewed governance, consolidate queries, nested progress and visual defaults, compare with the same inputs, review the combined candidate, merge and verify main and the development artifact before handoff.
+
+Authorized scope and stop conditions from the assignment and owner steering, 21 December 2026
+
+* Activate Bible #1 and #2 together. Reuse the 5.0 interruption exercise, templates, literature and SE-10 review questions. Verify adoption through this tracker, independent recovery, real caller removal, measured costs and negative controls. Publish the standalone revision before pinning it here.
+* Reconcile [Formola #2](https://github.com/Formo-la/Formola/issues/2) with [the prior integration](simplification.md) and [browser evidence](../genesis/research/browser-database.md). Keep that storage decision and the original performance and correctness gates. Resolve architectural and engine integration gaps in [#3](https://github.com/Formo-la/Formola/issues/3) across Rust, public contracts, adapters, Mac and reusable design roles. Compare real journeys, compilation, resource costs and rendering. Preserve design, native behavior, workflows, accessibility, keys, preferences and compatibility. Leave creative design and further platform shells to Claude.
+* Preserve the complete assignments for [#1 migration](https://github.com/Formo-la/Formola/issues/1), [#4 release qualification](https://github.com/Formo-la/Formola/issues/4) and [#5 onboarding and launch](https://github.com/Formo-la/Formola/issues/5) for later. Close only resolved issues with evidence. Publish a verified development build through the existing pipeline and update [the integration handoff](handoff.md). No deployment, release qualification or launch.
+
+## Previous checkpoint — composable queries and saved views
 
 [PR 18](https://github.com/Formo-la/Formola/pull/18) integrates `feature/composable-views` into `main`. Start with `git status -sb`, `git log --first-parent -6` and `python3 tools/check.py --graph`. Use the PR merge commit to reproduce the integration. The development workflow on that commit publishes the Mac build. Verify the artifact's `FormolaCommit`, helper hash and `SHA256SUMS`. Check both Systems and Mac development build on the same revision before consuming it. No services or local fixtures need recovery.
 
