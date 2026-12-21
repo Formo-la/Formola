@@ -121,10 +121,20 @@ public struct DevicePreferences<Settings: Codable & Sendable>: Sendable {
     }
 
     private func locked<T>(_ body: (Int32) throws -> T) throws -> T {
-        guard directory.isFileURL, !directory.path.utf8.contains(0),
-              directory.resolvingSymlinksInPath().path == directory.path
-        else { throw PreferenceFailure.unavailable }
-        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let path = directory.path
+        guard directory.isFileURL, let resolved = resolvedLocalPath(path) else { throw PreferenceFailure.unavailable }
+        if !resolved.utf8.elementsEqual(path.utf8) {
+            #if os(macOS)
+            // Earlier preference callers supplied Foundation's /var spelling.
+            // Only accept its exact /private counterpart, never arbitrary links.
+            guard resolved.utf8.elementsEqual(("/private" + path).utf8),
+                  directory.resolvingSymlinksInPath().path.utf8.elementsEqual(path.utf8)
+            else { throw PreferenceFailure.unavailable }
+            #else
+            throw PreferenceFailure.unavailable
+            #endif
+        }
+        let fd = open(resolved, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else { throw PreferenceFailure.unavailable }
         defer { _ = close(fd) }
         var info = stat()

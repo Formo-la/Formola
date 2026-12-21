@@ -245,6 +245,10 @@ Provisional selection, recorded under [the comparison](../genesis/research/compa
 - The canvas keys and the More slot replace the old appendix (decision 36).
 - The engine's synthetic sample still uses the earlier Core titles. The canvas shows a neutral shop project. The interface shows whatever the engine returns.
 
+## Profile path consistency
+
+The helper, native configuration and local recovery bindings use one POSIX spelling for existing data paths. Earlier builds could reject physical `/private/var` preference directories on macOS. Keep the exact legacy Foundation spelling for preferences when it denotes the same physical directory. Arbitrary aliases and links remain invalid. Temporary-directory model and window journeys exercise the same setup as the app. The [preference tests](../../apps/mac/Tests/SessionTests/PreferenceTests.swift) check record identity and rejection of final and intermediate links. Signing and executable verification remain separate.
+
 ## Interrupted or uncertain
 
 None.
@@ -264,7 +268,6 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Duplicate | No operation defines what a copy carries | Disabled in More |
 | Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |
 | Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
-| One canonical path rule | The helper requires `realpath` paths. `DevicePreferences` compares with Foundation's `resolvingSymlinksInPath`, which drops `/private` on macOS. A preference folder under `/private/var` is refused | Production folders in Application Support are unaffected. Tests use a folder under home |
 | Signed helper | Release builds need the distribution team constant (W11) | A release build says it can't verify its helper and opens no data. Debug builds accept `FORMOLA_DEVELOPMENT_HELPER` only |
 
 ## Remaining
