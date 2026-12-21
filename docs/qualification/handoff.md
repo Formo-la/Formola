@@ -93,6 +93,24 @@ let first: ListPage = try await engine.call("issue.list", params)
 
 The current [workspace model](../../apps/mac/Sources/FormolaModel/Workspace.swift) still sends the legacy fields for All, Mine, Urgent and Show Done. Keep that path for existing controls. For a named view use `personal/<uuid>` or `shared/<uuid>` instead of `mine`. Use a separate request identity for each selection or inline draft. Apply it to refresh, pagination, overlapping replies and saved edits. Reset the item and count cursors together when the definition changes. Never append legacy flags to `query`. The preset All means open. Inline `{}` includes closed work. Use [the query contract](../genesis/views.md#contract) for nested predicates, hidden groups, up to three sort terms and their tie-breaker. A parent filter uses the recorded placement, even when the row displays as detached.
 
+### Complete totals
+
+A priority view needs no client scan. Read `first.counts?.byPriority` on [ListPage](../../apps/mac/Sources/FormolaModel/Records.swift). [The native integration test](../../apps/mac/Tests/ModelTests/JourneyTests.swift) exercises this against the actual helper. The [test requests](../../contracts/local/v2/view-pages.json) include nested filters, hidden buckets and multiple sort keys.
+
+* When complete, `counts.total`, `open` and `byStatus` cover the whole selection. Priority grouping adds `byPriority` for urgent, high, medium, low and none, in that display order. Show one header per visible bucket across pages. Respect `hide` even when the count is zero. A flat list needs no group headers. Preserve the order Rust returned.
+* Null `counts` is pending. Traverse `issue.count` separately with the same query. Check the selection identity and `viewSequence` before combining replies. An older preview helper can omit `byPriority` even with the same parameter digest. Keep the subtotal unavailable in that case and use a matching main build. Never synthesize totals from the loaded rows.
+* Only status, priority and flat grouping are supported. Assignee and cycle are filters. Cycle can also order rows. Labels can overlap and due dates are presentation properties. Do not expose label, assignee or cycle groups or due-date sorting. See [the decision](../genesis/views.md#group-boundaries).
+
+### Direct Rust use
+
+[`query::list_pages` and `count_pages`](../../crates/formola-core/src/query.rs) keep separate opaque cursors and stop after an error. Each pull calls the normal authorized query operation once. Empty pages may still have a continuation. Stop pulling when the reader closes the view. Use [the embedded example](../../crates/formola-core/examples/embedded.rs) or [the SQLite consumer](../../crates/formola-store/tests/views.rs).
+
+```rust
+let mut pages = formola_core::query::list_pages(serde_json::json!("mine"), 50,
+    |method, params| workspace.query(method, params, &|| false));
+let first = pages.next().transpose()?;
+```
+
 ### Behavior and boundaries
 
 1. Fetch `view.list {}`. Use its preset keys as stable identities and localize built-in names. User names need not be unique. Use scope plus UUID for selection. Respect read-only mode and `canShare`. No new setup or default panels are required.
@@ -100,4 +118,4 @@ The current [workspace model](../../apps/mac/Sources/FormolaModel/Workspace.swif
 3. Preview changes by executing the draft query inline. Keep the returned presentation separate from executable params. Respect platform text scaling, reading order and column affordances. A layout hint cannot authorize more data. Preserve unsupported hints when editing.
 4. Use [the CLI examples](../../apps/cli/README.md#saved-views) for actual request shapes. Rust embeddings use `Workspace::query` and `Workspace::execute`. Browser clients use `DeviceClient.request`. Confirm only after durable receipt. Reconcile lost replies with `operation.get`. A stale write requires a fresh catalog and deliberate reapplication. Reload catalogs on activation, local save or a settings change. Personal changes advance local head without a shared history event. If deleted elsewhere, retain the unsaved draft and offer an explicit new copy.
 5. Personal definitions belong to the bound person on this installation and stay out of portable copies and replication. Shared definitions are visible to all members and writable only by the owner device. Explicitly copy to share. Use a fresh view ID and operation ID. Each catalog holds at most 32 definitions or 16 KiB, with 4 KiB per definition. Send the complete definition on replace or explicit null on delete. A stale revision can reflect another edit in the same scope. Never retry against a new revision automatically.
-6. Only trusted clients can query the workspace. Preserve the issue-scoped machine boundary. Test offline restart, stale edits, query changes during pagination, native accessibility and unsupported layout fallback. Maintain the [existing interface gates](interface.md). [Browser latency and launch qualification](runs/views.md#integration-on-main) remain systems responsibilities. The development artifact exercises the helper and existing shell. It does not add a saved-view editor or constitute a production release.
+6. Only trusted clients can query the workspace. Preserve the issue-scoped machine boundary. Test offline restart, stale edits, query changes during pagination, native accessibility and unsupported layout fallback. Maintain the [existing interface gates](interface.md). [Browser latency and launch qualification](runs/views.md#pre-merge-refinement) remain systems responsibilities. The development artifact exercises the helper and existing shell. It does not add a saved-view editor or constitute a production release.
