@@ -43,6 +43,10 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     /// Position among siblings in a plan, chosen by the client and checked by the engine.
     public let rank: String?
 
+    /// Direct descendants on plan.list rows. Absent on ordinary list results and older helpers.
+    public var plan: Progress?
+    public var nestedPlan: Progress? { plan.flatMap { $0.total == 0 ? nil : $0 } }
+
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
     public var level: Priority? { Priority(rawValue: priority) }
     public var needsReview: Bool { !conflicts.isEmpty }

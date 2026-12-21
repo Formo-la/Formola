@@ -416,7 +416,7 @@ final class InterfaceTests: XCTestCase {
         workspace.activeDocument = parent.issue
         await document.refresh()
         XCTAssertEqual(document.plan.count, 15)
-        XCTAssertEqual(document.childPlans[first.issue]?.total, 1)
+        XCTAssertEqual(document.plan.first { $0.issue == first.issue }?.nestedPlan?.total, 1)
         if let comment = document.discussion.compactMap({ if case .comment(let c) = $0 { c } else { nil } }).first(where: { _ in true }) {
             await document.react(comment)
         }

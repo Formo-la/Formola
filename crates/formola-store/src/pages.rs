@@ -817,6 +817,22 @@ pub(super) fn query(
                         std::iter::once(id.clone()),
                         matches!(method, "issue.get" | "plan.list"),
                     )?;
+                    if method == "plan.list" {
+                        let mut segment = decode(rows)?;
+                        let parents = segment.plan_targets(&id, h.page(method, p)?);
+                        // One indexed read over this page. Descendant bodies
+                        // never enter the closure, even with wide subtrees.
+                        let mut stmt = db.prepare_cached(
+                            "SELECT parent,id,status FROM issues
+                             WHERE parent IN (SELECT value FROM json_each(?)) AND live=1",
+                        )?;
+                        let mut data = stmt.query([json!(parents).to_string()])?;
+                        while let Some(row) = data.next()? {
+                            let field = |n| row.get_ref(n)?.as_str().map_err(|_| Error::storage());
+                            segment.plan_witness(field(0)?, field(1)?, field(2)?);
+                        }
+                        return Ok(segment.query(c, method, p, 0)?);
+                    }
                     if method == "comment.list" {
                         comments(db, &mut rows, &id)?;
                     }

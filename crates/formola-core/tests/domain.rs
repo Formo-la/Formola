@@ -306,6 +306,12 @@ fn plan_cycle_delete_scope_undo_and_purge() {
         place(&mut s, 10, 53, 12, "0").unwrap_err().code(),
         "conflict"
     );
+    let progress = |s: &State| {
+        query(s, "plan.list", json!({"issue":id(10),"limit":1}))["items"][0]["plan"].clone()
+    };
+    assert_eq!(progress(&s), json!({"total":1,"done":0}));
+    update(&mut s, 12, 53, json!({"status":"done"})).unwrap();
+    assert_eq!(progress(&s), json!({"total":1,"done":1}));
     let preview = scope(&s, 10, "delete");
     update(&mut s, 12, 54, json!({"priority":"low"})).unwrap();
     assert_eq!(

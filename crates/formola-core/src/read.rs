@@ -37,6 +37,8 @@ fn hit(r: &Record, search: &str) -> Option<Option<&'static str>> {
 pub(super) struct PlanIndex {
     detached: BTreeSet<String>,
     children: BTreeMap<String, Vec<String>>,
+    // Missing second-level payloads in a checked, read-only host projection.
+    supplemental: BTreeMap<String, (usize, usize)>,
 }
 
 fn position(v: &Value) -> usize {
@@ -127,7 +129,7 @@ impl State {
         self.plans.get_or_init(|| {
             let mut result = PlanIndex {
                 detached: self.hidden_edges().into_iter().map(str::to_owned).collect(),
-                children: BTreeMap::new(),
+                ..Default::default()
             };
             for child in self.issues.values() {
                 if let Some(parent) = placement(child)
@@ -185,14 +187,23 @@ impl State {
         }
         v
     }
+    // Progress needs neither sibling order nor a copy of the children.
+    fn progress(&self, r: &Record) -> Value {
+        let index = self.plan_index();
+        let (mut total, mut done) = index.supplemental.get(&r.id).copied().unwrap_or_default();
+        for id in index.children.get(&r.id).into_iter().flatten() {
+            total += 1;
+            done += usize::from(self.issues[id].value("status") == "done");
+        }
+        json!({"total":total,"done":done})
+    }
     fn detail(&self, r: &Record) -> Value {
         let mut v = self.summary(r, self.detached().contains(r.id.as_str()));
-        let children = self.children(r);
         v["github"] = r.value("github").clone();
         v["body"] = r.value("body").clone();
         v["placement"] = r.value("placement").clone();
         v["rank"] = r.value("placement")["rank"].clone();
-        v["plan"] = json!({"total":children.len(),"done":children.iter().filter(|r|r.value("status")=="done").count()});
+        v["plan"] = self.progress(r);
         v["discussion"] = json!(r.id);
         details(r, &mut v);
         v
@@ -684,6 +695,7 @@ impl State {
                     let r = children[i];
                     let mut row = self.summary(r, false);
                     row["rank"] = r.value("placement")["rank"].clone();
+                    row["plan"] = self.progress(r);
                     row
                 })?;
                 v["total"] = json!(children.len());
@@ -1112,6 +1124,33 @@ pub struct Segment(pub(super) State);
 impl Segment {
     pub fn read(rows: Vec<StorageRow>) -> Result<Self> {
         Ok(Self(State::decode_rows(rows)?))
+    }
+    /// Resolve the bounded parent set before reading nested progress. Use
+    /// only the validated page and the plan's own rank and detach rules.
+    pub fn plan_targets(&self, root: &str, (start, limit): (usize, usize)) -> Vec<String> {
+        self.0
+            .issues
+            .get(root)
+            .into_iter()
+            .flat_map(|r| self.0.children(r))
+            .skip(start)
+            .take(limit.min(100))
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Supply a live grandchild from the checked placement index once, in
+    /// the same snapshot as a plan read. A cycle can only close through a
+    /// loaded ancestor. Leave all such edges to the normal detach rule.
+    pub fn plan_witness(&mut self, parent: &str, id: &str, status: &str) {
+        if self.0.issues.contains_key(id) {
+            return;
+        }
+        self.0.plan_index();
+        let index = self.0.plans.get_mut().expect("initialized above");
+        let (total, done) = index.supplemental.entry(parent.into()).or_default();
+        *total += 1;
+        *done += usize::from(status == "done");
     }
     pub fn matches(
         &self,

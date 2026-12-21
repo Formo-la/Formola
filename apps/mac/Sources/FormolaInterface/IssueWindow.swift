@@ -374,7 +374,7 @@ struct DocumentView: View {
     }
 
     private func planRow(_ item: IssueRow, index: Int) -> some View {
-        PlanLine(item: item, depth: 0, child: document.childPlans[item.issue], open: openItems.contains(item.issue),
+        PlanLine(item: item, depth: 0, child: item.nestedPlan, open: openItems.contains(item.issue),
                  toggle: { toggle(item.issue) }, show: { if !dragged { show(item.issue) } },
                  lifted: drag?.issue == item.issue)
         .contextMenu {
@@ -828,7 +828,7 @@ struct NestedPlan: View {
         VStack(alignment: .leading, spacing: 2) {
             if let items = document.children[parent] {
                 ForEach(items) { item in
-                    PlanLine(item: item, depth: depth, child: document.childPlans[item.issue], open: open.contains(item.issue),
+                    PlanLine(item: item, depth: depth, child: item.nestedPlan, open: open.contains(item.issue),
                              toggle: { toggle(item.issue) }, show: { show(item.issue) })
                     .contextMenu { Button("Open") { show(item.issue) } }
                     if open.contains(item.issue) {
