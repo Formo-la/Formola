@@ -38,7 +38,7 @@ CAPACITY_TEMP_PROFILE=$(mktemp -d) node test/capacity.mjs "$fixture" 10000 archi
 
 ## Evidence
 
-The `258d6cc` Chromium 156.0.8078.79 file run used an initially clean, nonpersistent storage grant and a 1280 × 800 viewport. Input SHA-256 `da33ed55e6ef6c065564146bc95118eabf84b35843721b3726a6f8468897de33`. Three offline restarts, zero origin requests, 40 text count windows on the final restart, 10,000 issues and 30,213 history entries on export. The process tree sampler measured a 145.14 MiB maximum delta from blank and 126.03 MiB during the last active interval. The final package (Wasm SHA-256 `0bc95d1effa5e9537ff95a12118a1a1f3dd3d244370a563bacfe34702a987c86`) repeated those integrity and offline checks. Peak sampled delta was 157.98 MiB. Those samples cannot rule out shorter spikes.
+The `258d6cc` Chromium 156.0.8078.79 file run used an initially clean, nonpersistent storage grant and a 1280 × 800 viewport. Input SHA-256 `da33ed55e6ef6c065564146bc95118eabf84b35843721b3726a6f8468897de33`. Three offline restarts, zero origin requests, 40 text count windows on the final restart, 10,000 issues and 30,213 history entries on export. The process tree sampler measured a 145.14 MiB maximum delta from blank and 126.03 MiB during the last active interval. The `36e9464` package (Wasm SHA-256 `0bc95d1effa5e9537ff95a12118a1a1f3dd3d244370a563bacfe34702a987c86`) repeated those integrity and offline checks. Peak sampled delta was 157.98 MiB. Those samples cannot rule out shorter spikes.
 
 * The first SQLite plan recounted and sorted all matches for every page. Resolve categorical prefixes once, reuse up to 30 bucket sizes under the cursor scope and read through existing indexes. Three requested rows without ancestors cost three issue payloads, and counting reads none. See [the structural check](../../../crates/formola-store/src/tests.rs).
 * The browser reads a checked base and any edits in one transaction. Profiling showed 50 separate overlay lookups even on a fresh import. Fetch up to 65 overlay keys in the same transaction. A complete set of at most 64 can prove absence. Larger sets use point reads. Verify each selected row against the Rust directory and preserve plan order, including when the last read completes first. The automated 130-issue fixture checks one overlay read for one modified issue on a page of 50. Neither approach caches decoded pages.
@@ -57,9 +57,9 @@ Browser round trips in milliseconds on the same Linux host. Use the file command
 | `258d6cc` paired | 16.5 / 27.9 | 44.4 | 14.1 / 33.1 |
 | `258d6cc` earlier standalone | 16.6 / 28.2 | 51.9 | 15.15 / 42.3 |
 | `258d6cc` with PSS sampling | 16.5 / 36.3 | 62.4 | 17.2 / 44.5 |
-| Final count reuse with PSS sampling | 17.65 / 33.6 | 65.2 | 17.75 / 32.7 |
+| `36e9464` with PSS sampling | 17.65 / 33.6 | 65.2 | 17.75 / 32.7 |
 
-The 20 ms filtered page p95 target remains open. All three final offline first-page requests also exceeded 600 ms (856, 647 and 677 ms). The paired trial's existing get and edit p95 were 14.9 and 38 ms on main and 15.6 and 36.2 ms on the branch. Do not claim full PERF-02, infer a statistically significant change from one pair or remove the transaction and integrity checks to meet a latency target. System owners retain browser performance qualification on the reference devices, separately from the creative handoff. If the reference run confirms the excess, trace IDB range count, base reads and post-transaction delivery separately from directory selection. Keep physical row accounting and digest checks intact.
+The 20 ms filtered page p95 target remains open. All three `36e9464` offline first-page requests also exceeded 600 ms (856, 647 and 677 ms). The paired trial's existing get and edit p95 were 14.9 and 38 ms on main and 15.6 and 36.2 ms on the branch. Do not claim full PERF-02, infer a statistically significant change from one pair or remove the transaction and integrity checks to meet a latency target. System owners retain browser performance qualification on the reference devices, separately from the creative handoff. If the reference run confirms the excess, trace IDB range count, base reads and post-transaction delivery separately from directory selection. Keep physical row accounting and digest checks intact.
 
 
 ### Count reuse
@@ -67,3 +67,31 @@ The 20 ms filtered page p95 target remains open. All three final offline first-p
 The [directory test](../../../crates/formola-web/src/directory.rs) caught a repeated full walk on count after list. It now requires zero visits and zero payloads for repeat totals and count after list. A count without a list holds six integers for results. The next list must still establish order. Any text predicate still requires the checked text path.
 
 The [release probe](../../../crates/formola-web/src/directory/cost.rs) runs the browser directory on the host with its own projected fixture. Warm compound-count median and p95 after list were 8.161 and 8.865 microseconds for 10,000 issues and 8.131 and 8.979 microseconds for 100,000. This isolates Rust planning and excludes actual browser transport, full record reads and rendering. Use the visit assertions for regression control. The probe ran alongside other work.
+
+### Integration on main
+
+[PR 18](https://github.com/Formo-la/Formola/pull/18) keeps the native controls, model, decision 48, v2 base schema, dependency locks and workflows from `b1d2d1e`. Only the process adapter and its tests change on Mac. Require the views schema and operation before extended calls. A new helper test saves, closes, reopens, checks the receipt and compares list and count. Separate peers omit the extension or supply an unknown digest. Both retain the original list. The first local run started before these fixtures were installed. A fresh run passed all 59 Linux Swift tests. The five Rust packages above passed 140 tests. Keep [the interface contract](../handoff.md#saved-views-integration) with the matching build.
+
+The browser directory compares each canonical UUID by its unsigned value. Rust checks the original spelling, version and variant and keeps the text for payload lookup. No order or on-disk representation changes. An exploratory Node Wasm probe timed ten fresh loads of 64 synthetic shards with 10,000 projections, including root creation, per process. Excluding each first load, medians were 119 and 144 ms before, 95 and 94 ms after. Linear memory after the loops increased from 10,158,080 to 10,551,296 bytes. This isolates repeated construction in a warmed runtime. It cannot predict cold navigation.
+
+For a complete sparse overlay the browser can queue the first packed base read alongside edits. Wait for both before delivering any group to Rust. The browser test checks request order, one exact lookup and a full page with the edit first. Preserve the dense fallback, physical row count, digest checks and transaction boundary.
+
+To repeat the file comparison, run the command above at `36e9464` and `8065b3d` in the order below. For the intermediate build in a disposable checkout of `8065b3d` restore only `apps/web/src/worker.ts` from `36e9464` before building to isolate the first two changes. Restore the matching worker for the final trials. Each run used a new profile, the same Chromium version and the same archive as above. The offline column measures navigation through the first 50 rows, including adapter setup, on three separate restarts. The request alone excludes navigation and setup. All times in ms.
+
+| Build | Compound median / p95 | Edit / get / existing list p95 | Offline first request | Offline navigation |
+| --- | ---: | ---: | --- | --- |
+| `36e9464` | 13.0 / 32.9 | 30.3 / 13.3 / 20.7 | 459, 496, 421 | 1093, 888, 642 |
+| Numeric comparison and overlapping reads | 12.1 / 21.0 | 34.6 / 15.0 / 24.0 | 1177, 556, 559 | 2178, 1232, 888 |
+| Same, repeated | 11.3 / 23.3 | 27.6 / 13.9 / 25.1 | 626, 672, 439 | 1016, 1217, 805 |
+| `36e9464` | 13.0 / 23.0 | 30.2 / 12.7 / 23.8 | 700, 527, 651 | 1079, 877, 999 |
+
+The paired runs show variable tail latency and slower offline navigation in the modified build. A separate standalone run on that build reached 43.6 ms compound p95. With sampling it reached 38.6 ms and a peak delta of 165.53 MiB. Preserve these unfavorable results when comparing later builds.
+
+The integration build `8065b3d` also replaces opening a Cache and then matching each asset with one generation-specific lookup. Eviction returns 503 without recreating the cache or serving another generation. All 21 browser package tests passed, including damaged updates, offline reopen, cancellation and eviction. Test gzip sizes in bytes were 284,859 Wasm, 55,560 client and 20,848 worker. Wasm SHA-256 `a66997e3103557604235fb83ac5197d93c434c50d58b97dae065211aa1ae51c9`. The worker change leaves the Wasm digest unchanged.
+
+| `8065b3d` | Compound first / median / p95 | Edit / get / existing list p95 | Offline first request | Offline navigation |
+| --- | ---: | ---: | --- | --- |
+| Standalone | 55.7 / 14.05 / 28.2 | 44.6 / 20.2 / 36.1 | 686, 474, 597 | 1018, 906, 1252 |
+| With PSS sampling | 53.7 / 15.1 / 38.6 | 44.0 / 19.2 / 38.9 | 604, 486, 430 | 1128, 963, 1007 |
+
+Both final runs completed three offline restarts with no origin requests, 40 count windows on the last restart and an export of 10,000 issues and 30,213 history entries. Peak sampled process tree delta was 163.94 MiB. The smaller number of lookups and faster isolated directory builds did not reliably translate into a faster launch. PERF-02 stays open against 20 ms filtered, 5 ms get, 30 ms edit and 600 ms offline. Measure again on the reference browsers, separate page navigation and client setup from directory verification and IDB work, and retain every storage check. PERF-05 and release qualification remain open.
