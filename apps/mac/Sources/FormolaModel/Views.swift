@@ -93,6 +93,7 @@ public final class ViewsModel {
     public private(set) var pinned: [ViewRef] = []
     public private(set) var recent: [ViewRef] = []
     public static let pinLimit = 4
+    private static let recentLimit = 6
     private var previous: ViewRef = .builtin(.all)
 
     public struct Conflict: Equatable, Sendable {
@@ -143,7 +144,7 @@ public final class ViewsModel {
         guard var definition = catalog?.definition(ref) else { return nil }
         if let segment = ref.segment {
             definition.name = segment.title
-            if workspace?.showDone == true { definition.showClosed(true) }
+            if workspace?.showDone == true { definition.addDone() }
         }
         return definition
     }
@@ -160,9 +161,7 @@ public final class ViewsModel {
         // The original switch adds only Done. Compose that choice with the
         // engine's preset without reimplementing Mine or Urgent.
         if selected.scope == .builtin, workspace?.showDone == true {
-            guard var definition = catalog?.definition(selected) else { return nil }
-            definition.addDone()
-            return .object(definition.query)
+            return saved(selected).map { .object($0.query) }
         }
         return .string(selected.reference)
     }
@@ -228,7 +227,8 @@ public final class ViewsModel {
     /// catalog limit; a text view follows the count method's own continuation.
     func refreshCounts() {
         counting?.cancel()
-        guard let catalog, !catalog.isEmpty, let engine else { return counts = [:] }
+        counts = [:]
+        guard let catalog, !catalog.isEmpty, let engine else { return }
         let refs = catalog.personal.keys.map { ViewRef(.personal, $0) } + catalog.shared.keys.map { ViewRef(.shared, $0) }
         counting = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
@@ -246,13 +246,17 @@ public final class ViewsModel {
 
     func select(_ ref: ViewRef) {
         guard ref != selected else { return }
+        activate(ref)
+    }
+
+    private func activate(_ ref: ViewRef) {
         if !fresh.contains(ref) { previous = ref }
         selected = ref
         generation += 1
         if ref.scope != .builtin, !fresh.contains(ref) {
             recent.removeAll { $0 == ref }
             recent.insert(ref, at: 0)
-            recent = Array(recent.prefix(6))
+            recent = Array(recent.prefix(Self.recentLimit))
         }
         remember()
     }
@@ -276,8 +280,8 @@ public final class ViewsModel {
         let memory = (try? JSONDecoder().decode(Memory.self, from: data))
             ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0, pinned: [], recent: []) }
         guard let memory else { return }
-        pinned = memory.pinned
-        recent = memory.recent
+        pinned = Array(memory.pinned.prefix(Self.pinLimit))
+        recent = Array(memory.recent.prefix(Self.recentLimit))
         guard memory.selected.segment != nil || catalog?.definition(memory.selected) != nil else { return }
         selected = memory.selected
         previous = memory.selected
@@ -332,12 +336,7 @@ public final class ViewsModel {
         if case .saved = result {
             fresh.removeAll { $0 == draftRef }
             drafts[draftRef] = nil
-            selected = ref
-            previous = ref
-            recent.removeAll { $0 == ref }
-            recent.insert(ref, at: 0)
-            generation += 1
-            remember()
+            activate(ref)
             workspace?.show(Words.viewSaved(definition.name))
             await workspace?.reload()
         } else {

@@ -33,6 +33,9 @@ struct BoardView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 10)
         }
+        .safeAreaInset(edge: .bottom) {
+            if workspace.searchPaused { ContinueSearch(workspace: workspace) }
+        }
         .scrollContentBackground(.hidden)
         .focusable()
         .focused($focused)
@@ -72,7 +75,8 @@ struct BoardView: View {
             ScrollView {
                 LazyVStack(spacing: Gap.inset) {
                     ForEach(column.rows) { row in card(row) }
-                    if workspace.hasMore, column.rows.isEmpty == false, column.id == columns.last(where: { !$0.rows.isEmpty })?.id {
+                    if workspace.hasMore, !workspace.searchPaused, !column.rows.isEmpty,
+                       column.id == columns.last(where: { !$0.rows.isEmpty })?.id {
                         Quiet(text: "Opening issues").frame(height: 28)
                             .onAppear { Task { await workspace.loadMore() } }
                     }

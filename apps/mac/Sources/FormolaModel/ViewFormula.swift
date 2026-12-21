@@ -406,4 +406,3 @@ extension WorkspaceModel {
     /// shows instead of filters. Nil until known.
     public var hasNoIssues: Bool { isEmpty == true }
 }
-

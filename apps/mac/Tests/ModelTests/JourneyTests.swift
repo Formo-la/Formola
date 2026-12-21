@@ -478,6 +478,62 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    func testLayoutAndSaveKeepPresetDoneFilter() async throws {
+        let (app, workspace) = try await sample()
+        let first = try XCTUnwrap(workspace.rows.first)
+        let last = try XCTUnwrap(workspace.rows.last)
+        await workspace.setStatus(.canceled, for: [first.issue])
+        await workspace.setStatus(.done, for: [last.issue])
+        await workspace.setShowDone(true)
+        let shown = workspace.rows
+        XCTAssertFalse(shown.contains { $0.issue == first.issue })
+        XCTAssertTrue(shown.contains { $0.issue == last.issue })
+        await workspace.views.edit { $0.layout = "board" }
+        XCTAssertEqual(workspace.rows, shown)
+        await workspace.views.saveNew(name: "Open and done", scope: .personal)
+        XCTAssertEqual(workspace.rows, shown)
+        await app.finish()
+    }
+
+    func testMenuTotalsFollowReloadAheadOfChangeFeed() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await workspace.choose(.urgent)
+        await views.saveNew(name: "Menu", scope: .personal)
+        let ref = views.selected
+        func waitForCount(_ expected: Int) async throws {
+            for _ in 0..<60 where views.counts[ref] != expected {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertEqual(views.counts[ref], expected)
+        }
+        try await waitForCount(1)
+        let target = try XCTUnwrap(workspace.rows.first)
+        await workspace.setPriority(.low, for: [target.issue])
+        await workspace.reload()
+        await workspace.catchUp()
+        try await waitForCount(0)
+        await app.finish()
+    }
+
+    func testBoardReachesTextMatchBeyondEmptyPage() async throws {
+        let (app, workspace) = try await sample()
+        let engine = workspace.engine
+        for index in 0...100 {
+            let title = index == 0 ? "farneedle" : "filler"
+            let _: WriteReceipt = try await engine.call("issue.create", engine.write([
+                "issue": .string(newID()), "fields": .object(["title": .string(title)])], op: newID()))
+        }
+        await workspace.views.edit { $0.text = "farneedle"; $0.layout = "board" }
+        let first: ListPage = try await engine.call("issue.list", ["query": try XCTUnwrap(workspace.views.query)])
+        XCTAssertTrue(first.items.isEmpty)
+        XCTAssertNotNil(first.next)
+        XCTAssertEqual(workspace.boardColumns.flatMap(\.rows).map(\.title), ["farneedle"])
+        XCTAssertEqual(workspace.groups.flatMap(\.rows), workspace.rows)
+        XCTAssertEqual(workspace.counts?.total, 1)
+        await app.finish()
+    }
+
     func testPersonalChangeWithoutIssueFeedRefreshesSelection() async throws {
         let (app, workspace) = try await sample()
         let views = workspace.views

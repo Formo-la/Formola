@@ -94,6 +94,8 @@ public final class WorkspaceModel {
     private var retracing = false
 
     private var next: String?
+    /// An empty scan window with a continuation is not an empty result.
+    public private(set) var searchPaused = false
     private var cursor: String?
     private var suggestions: [ListPage.Suggestion] = []
     var creationSuggestions: [ListPage.Suggestion] { applied?.query == query ? suggestions : [] }
@@ -207,7 +209,6 @@ public final class WorkspaceModel {
                 if applied?.query != query { await reload() }
                 return
             }
-            views.refreshCounts()
             await reload()
             // With more changes than one page, any open document may be behind.
             // Any change can reshape an open issue's plan, such as a sub-issue added under one
@@ -263,36 +264,59 @@ public final class WorkspaceModel {
         views.executesQuery ? views.current?.hidesClosed == false : showDone
     }
 
+    /// A text page covers candidates, including nonmatches. Traverse at
+    /// most five empty windows per request, then offer explicit continuation.
+    private func issuePage(_ params: [String: Value], ticket: String) async throws -> ListPage {
+        let first: ListPage = try await engine.call("issue.list", params)
+        guard first.items.isEmpty, first.next != nil else { return first }
+        var request = params
+        var page = first
+        for _ in 1..<5 {
+            guard let token = page.next, page.items.isEmpty, ticket == query, !Task.isCancelled else { break }
+            request["cursor"] = .string(token)
+            page = try await engine.call("issue.list", request)
+        }
+        return ListPage(prefill: first.prefill, items: page.items, counts: page.counts,
+                        next: page.next, viewSequence: page.viewSequence)
+    }
+
     /// Applies a snapshot unless the query changed or a newer snapshot already landed.
     /// Refreshes overlap when a write and the change feed both ask for one.
     public func reload() async {
         let ticket = query
         // A different selection or definition starts its own traversal.
-        if applied?.query != ticket { next = nil }
+        if applied?.query != ticket { next = nil; searchPaused = false }
         do {
             let status: WorkspaceStatus = try await engine.run { try $0.status() }
-            let page: ListPage = try await engine.call("issue.list", parameters())
+            let page = try await issuePage(parameters(), ticket: ticket)
             let sequence = Int(page.viewSequence) ?? 0
             guard ticket == query else { return }
             if let applied, applied.query == ticket, applied.sequence > sequence { return }
+            // A concurrent notice can reload the same snapshot after a
+            // text count completed. Never replace a known total with pending.
+            if applied?.query != ticket || applied?.sequence != sequence || page.counts != nil {
+                counts = page.counts
+            }
             applied = (ticket, sequence)
             self.status = status
             cursor = status.changeCursor
             suggestions = page.prefill ?? []
             rows = page.items
+            if viewSequence != page.viewSequence { views.refreshCounts() }
             viewSequence = page.viewSequence
-            counts = page.counts
             next = page.next
+            searchPaused = page.items.isEmpty && page.next != nil
             selection = selection.intersection(rows.map(\.issue))
-            if !page.items.isEmpty { isEmpty = false }
+            if !page.items.isEmpty || searchPaused { isEmpty = false }
             else if views.supported {
                 let total = await engine.totals(for: .object([:]), pages: 20, sequence: page.viewSequence)
                 guard ticket == query, page.viewSequence == viewSequence else { return }
                 isEmpty = total.map { $0.total == 0 }
             } else { isEmpty = segment == .all && !showDone ? true : nil }
             phase = .ready
-            if page.counts == nil, let selection = views.query,
-               let result = await engine.totals(for: selection, pages: 50, sequence: page.viewSequence),
+            if counts == nil, let selection = views.query,
+               let result = await engine.totals(for: selection, pages: 50, sequence: page.viewSequence,
+                                                current: { ticket == self.query && page.viewSequence == self.viewSequence }),
                ticket == query, page.viewSequence == viewSequence { counts = result }
         } catch {
             guard ticket == query else { return }
@@ -307,12 +331,13 @@ public final class WorkspaceModel {
         var params = parameters()
         params["cursor"] = .string(next)
         do {
-            let page: ListPage = try await engine.call("issue.list", params)
+            let page = try await issuePage(params, ticket: ticket)
             guard ticket == query, next == self.next else { return }
             guard page.viewSequence == viewSequence else { return await reload() }
             // The engine binds cursor, order, selection and snapshot.
             rows += page.items
             self.next = page.next
+            searchPaused = page.items.isEmpty && page.next != nil
             if let counts = page.counts { self.counts = counts }
         } catch let failure as Failure where failure.code == "cursor_reset" {
             await reload()

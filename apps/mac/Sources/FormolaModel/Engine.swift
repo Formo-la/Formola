@@ -60,10 +60,11 @@ public final class Engine: @unchecked Sendable {
 
     /// A partial count has no usable total. Follow only its own cursor and
     /// discard work superseded by a new selection or a newer snapshot.
-    func totals(for query: Value, pages: Int, sequence: String? = nil) async -> Counts? {
+    @MainActor func totals(for query: Value, pages: Int, sequence: String? = nil,
+                           current: () -> Bool = { true }) async -> Counts? {
         var params = ["query": query]
         for _ in 0..<pages {
-            guard !Task.isCancelled,
+            guard !Task.isCancelled, current(),
                   let page: CountPage = try? await call("issue.count", params),
                   sequence == nil || page.viewSequence == sequence else { return nil }
             if let counts = page.counts { return counts }

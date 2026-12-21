@@ -311,7 +311,9 @@ struct ListWindow: View {
                                 case .row(let row): rowView(row)
                                 }
                             }
-                            if workspace.hasMore {
+                            if workspace.searchPaused {
+                                ContinueSearch(workspace: workspace)
+                            } else if workspace.hasMore {
                                 Quiet(text: "Opening issues").frame(height: 32)
                                     .onAppear { Task { await workspace.loadMore() } }
                             }
@@ -440,7 +442,7 @@ struct ListWindow: View {
     }
 
     @ViewBuilder private var emptyState: some View {
-        if workspace.phase == .ready, workspace.rows.isEmpty {
+        if workspace.phase == .ready, workspace.rows.isEmpty, !workspace.hasMore {
             VStack(spacing: Gap.section) {
                 if workspaceIsEmpty {
                     Text(Words.emptyWorkspace).multilineTextAlignment(.center)
@@ -792,6 +794,15 @@ struct IssueRowView: View {
         if row.needsReview { parts.append("review conflict") }
         if working { parts.append("saving") }
         return parts.joined(separator: ", ")
+    }
+}
+
+struct ContinueSearch: View {
+    let workspace: WorkspaceModel
+
+    var body: some View {
+        Button("Continue search") { Task { await workspace.loadMore() } }
+            .buttonStyle(Secondary())
     }
 }
 
