@@ -1,0 +1,644 @@
+import Foundation
+import Observation
+import FormolaProcess
+
+/// Where a view lives: a built-in preset, yours on this Mac, or shared with the workspace.
+public enum ViewScope: String, Codable, Sendable { case builtin, personal, shared }
+
+/// One view by identity. Names need not be unique, so selection always uses this.
+public struct ViewRef: Hashable, Codable, Sendable {
+    public let scope: ViewScope
+    public let id: String
+
+    public init(_ scope: ViewScope, _ id: String) {
+        self.scope = scope
+        self.id = id
+    }
+
+    public static func builtin(_ segment: WorkspaceModel.Segment) -> ViewRef { ViewRef(.builtin, segment.rawValue) }
+
+    /// What `issue.list` and `issue.count` take: a preset key or scope/UUID, verbatim.
+    public var reference: String { scope == .builtin ? id : "\(scope.rawValue)/\(id)" }
+    public var segment: WorkspaceModel.Segment? { scope == .builtin ? WorkspaceModel.Segment(rawValue: id) : nil }
+}
+
+/// A definition exactly as the engine stores it. It is kept whole, so a field this build
+/// doesn't draw, such as a layout hint from another client, survives an edit (decision 49).
+public struct ViewDefinition: Equatable, Sendable {
+    public private(set) var fields: [String: Value]
+
+    public init?(_ value: Value?) {
+        guard case .object(let fields)? = value, case .object? = fields["query"] else { return nil }
+        self.fields = fields
+    }
+
+    public var value: Value { .object(fields) }
+
+    public var name: String {
+        get { fields["name"]?.string ?? "" }
+        set { fields["name"] = .string(newValue) }
+    }
+
+    public var query: [String: Value] {
+        get { if case .object(let query)? = fields["query"] { query } else { [:] } }
+        set { fields["query"] = .object(newValue) }
+    }
+
+    public enum Grouping: String, CaseIterable, Sendable { case status, priority, none }
+
+    /// Status unless the definition says otherwise. Assignee, label, cycle and due are not
+    /// groups in the engine (decision 49), so they are never offered.
+    public var grouping: Grouping {
+        get { query["groupBy"]?.string.flatMap(Grouping.init) ?? .status }
+        set { query["groupBy"] = newValue == .status && query["groupBy"] == nil ? nil : .string(newValue.rawValue) }
+    }
+
+    /// Buckets left out before counting and paging.
+    public var hidden: [String] {
+        get { strings(query["hide"]) }
+        set { query["hide"] = newValue.isEmpty ? nil : .array(newValue.map(Value.string)) }
+    }
+
+    public static let defaultOrder = ["-latestChange"]
+
+    /// Up to three terms after the group; the engine adds the UUID tie-breaker.
+    public var order: [String] {
+        get { let terms = strings(query["order"]); return terms.isEmpty ? Self.defaultOrder : terms }
+        set {
+            let terms = Array(newValue.prefix(3))
+            query["order"] = terms == Self.defaultOrder && query["order"] == nil ? nil : .array(terms.map(Value.string))
+        }
+    }
+
+    public var text: String {
+        get { query["text"]?.string ?? "" }
+        set { query["text"] = newValue.isEmpty ? nil : .string(String(newValue.prefix(240))) }
+    }
+
+    public var filter: Value? {
+        get { query["where"] }
+        set { query["where"] = newValue }
+    }
+
+    /// The filter as the formula line draws it.
+    public var clauses: [Clause] {
+        get { Clause.parse(filter) }
+        set { filter = Clause.node(newValue) }
+    }
+
+    public var presentation: [String: Value] {
+        get { if case .object(let presentation)? = fields["presentation"] { presentation } else { [:] } }
+        set { fields["presentation"] = newValue.isEmpty ? nil : .object(newValue) }
+    }
+
+    public var layout: String? {
+        get { presentation["layout"]?.string }
+        set { presentation["layout"] = newValue.map(Value.string) }
+    }
+
+    public var density: String? {
+        get { presentation["density"]?.string }
+        set { presentation["density"] = newValue.map(Value.string) }
+    }
+
+    /// Nil means the standard row. Title always shows.
+    public var properties: [String]? {
+        get { presentation["properties"].map(strings) }
+        set { presentation["properties"] = newValue.map { .array($0.map(Value.string)) } }
+    }
+
+    /// The open statuses, as the built-in views filter them.
+    public static let openStatuses: [Value] = ["progress", "review", "todo", "backlog"].map(Value.string)
+    static let openClause = Clause(.match(field: "status", values: openStatuses))
+
+    /// Whether Done and Canceled are left out by the open-status condition.
+    public var hidesClosed: Bool { clauses.contains { $0.isOpenOnly } }
+
+    public mutating func showClosed(_ show: Bool) {
+        var list = clauses.filter { !$0.isOpenOnly }
+        if !show { list.insert(Self.openClause, at: 0) }
+        clauses = list
+    }
+
+    private func strings(_ value: Value?) -> [String] {
+        guard case .array(let items)? = value else { return [] }
+        return items.compactMap(\.string)
+    }
+}
+
+/// One condition in the formula. Anything deeper than one either-or group, as a CLI can
+/// write, is kept exactly and shown whole; it can be removed but isn't edited here.
+public struct Clause: Equatable, Sendable {
+    public enum Body: Equatable, Sendable {
+        case match(field: String, values: [Value])
+        case from(Int64)
+        case upTo(Int64)
+        case either([Clause])
+        case other(Value)
+    }
+
+    public var body: Body
+    public var negated: Bool
+
+    public init(_ body: Body, negated: Bool = false) {
+        self.body = body
+        self.negated = negated
+    }
+
+    public static let fields = ["status", "priority", "assignee", "label", "cycle", "parent", "key"]
+
+    public var field: String? {
+        switch body {
+        case .match(let field, _): field
+        case .from, .upTo: "cycle"
+        case .either, .other: nil
+        }
+    }
+
+    var isOpenOnly: Bool {
+        guard !negated, case let .match("status", values) = body else { return false }
+        let names = values.compactMap(\.string)
+        let open = ViewDefinition.openStatuses.compactMap(\.string)
+        return names.count == open.count && Set(names) == Set(open)
+    }
+
+    static func parse(_ filter: Value?) -> [Clause] {
+        guard let filter else { return [] }
+        if case .object(let fields) = filter, fields.count == 1, case .array(let items)? = fields["all"] {
+            return items.map { parse($0, nested: false) }
+        }
+        return [parse(filter, nested: false)]
+    }
+
+    static func parse(_ node: Value, nested: Bool) -> Clause {
+        guard case .object(let fields) = node, fields.count == 1, let (key, value) = fields.first else { return Clause(.other(node)) }
+        switch key {
+        case "not":
+            var inner = parse(value, nested: nested)
+            if case .other = inner.body { return Clause(.other(node)) }
+            if inner.negated { return Clause(.other(node)) }
+            inner.negated = true
+            return inner
+        case "any":
+            guard !nested, case .array(let items) = value else { return Clause(.other(node)) }
+            let children = items.map { parse($0, nested: true) }
+            let simple = children.allSatisfy { child in
+                switch child.body { case .either, .other: false; default: true }
+            }
+            return simple ? Clause(.either(children)) : Clause(.other(node))
+        case "cycleMin":
+            if case .integer(let number) = value { return Clause(.from(number)) }
+        case "cycleMax":
+            if case .integer(let number) = value { return Clause(.upTo(number)) }
+        default:
+            if fields.count == 1, Self.fields.contains(key), case .array(let values) = value, !values.isEmpty {
+                return Clause(.match(field: key, values: values))
+            }
+        }
+        return Clause(.other(node))
+    }
+
+    static func node(_ clauses: [Clause]) -> Value? {
+        switch clauses.count {
+        case 0: nil
+        case 1: clauses[0].node
+        default: .object(["all": .array(clauses.map(\.node))])
+        }
+    }
+
+    public var node: Value {
+        let base: Value
+        switch body {
+        case let .match(field, values): base = .object([field: .array(values)])
+        case .from(let number): base = .object(["cycleMin": .integer(number)])
+        case .upTo(let number): base = .object(["cycleMax": .integer(number)])
+        case .either(let children): base = .object(["any": .array(children.map(\.node))])
+        case .other(let value): return negated ? .object(["not": value]) : value
+        }
+        return negated ? .object(["not": base]) : base
+    }
+}
+
+/// `view.list`: the presets, yours and shared, with the revisions a write must name.
+public struct ViewCatalog: Equatable, Sendable {
+    public let builtin: [String: ViewDefinition]
+    public let personal: [String: ViewDefinition]
+    public let shared: [String: ViewDefinition]
+    public let personalRevision: String
+    public let sharedRevision: String
+    public let canShare: Bool
+
+    init?(_ value: Value) {
+        guard let personalRevision = value["personalRevision"]?.string,
+              let sharedRevision = value["sharedRevision"]?.string,
+              case .bool(let canShare)? = value["canShare"] else { return nil }
+        func map(_ key: String) -> [String: ViewDefinition] {
+            guard case .object(let entries)? = value[key] else { return [:] }
+            return entries.compactMapValues { ViewDefinition($0) }
+        }
+        builtin = map("builtin")
+        personal = map("personal")
+        shared = map("shared")
+        self.personalRevision = personalRevision
+        self.sharedRevision = sharedRevision
+        self.canShare = canShare
+    }
+
+    public func definition(_ ref: ViewRef) -> ViewDefinition? {
+        switch ref.scope {
+        case .builtin: builtin[ref.id]
+        case .personal: personal[ref.id]
+        case .shared: shared[ref.id]
+        }
+    }
+
+    /// Names first, then identity, so two views with one name keep a stable place.
+    public func sorted(_ scope: ViewScope) -> [(ref: ViewRef, definition: ViewDefinition)] {
+        let entries = scope == .personal ? personal : shared
+        return entries.map { (ViewRef(scope, $0.key), $0.value) }.sorted {
+            let order = $0.definition.name.localizedStandardCompare($1.definition.name)
+            return order == .orderedSame ? $0.ref.id < $1.ref.id : order == .orderedAscending
+        }
+    }
+
+    public var isEmpty: Bool { personal.isEmpty && shared.isEmpty }
+}
+
+/// The views of one open workspace: the catalog, which view is shown, and unsaved changes
+/// to each. Queries, counts, persistence and permission stay in the engine.
+@MainActor @Observable
+public final class ViewsModel {
+    public private(set) var catalog: ViewCatalog?
+    public private(set) var selected: ViewRef = .builtin(.all)
+    /// Unsaved changes by view. Session only: the engine keeps no drafts of views.
+    public private(set) var drafts: [ViewRef: ViewDefinition] = [:] {
+        didSet { for ref in bases.keys where drafts[ref] == nil { bases[ref] = nil } }
+    }
+    /// Each draft's view as it was when editing began. Saving over a view that changed
+    /// since is a conflict for the person to settle, never a silent overwrite.
+    private var bases: [ViewRef: ViewDefinition] = [:]
+    /// A save refused because the view changed elsewhere: theirs (nil when deleted) and mine.
+    public private(set) var conflict: Conflict?
+    /// Open counts per view for the menu, from `issue.count`. Missing means pending.
+    public private(set) var counts: [ViewRef: Int] = [:]
+    /// Changes whenever the executed definition does, so stale replies are dropped.
+    public private(set) var generation = 0
+
+    public struct Conflict: Equatable, Sendable {
+        public let ref: ViewRef
+        public let mine: ViewDefinition
+        public let theirs: ViewDefinition?
+    }
+
+    weak var workspace: WorkspaceModel?
+    private let file: URL
+    private var counting: Task<Void, Never>?
+
+    init(file: URL) { self.file = file }
+
+    var engine: Engine? { workspace?.engine }
+
+    /// Reads need the negotiated extension; a missing one leaves the list as it was.
+    public var supported: Bool { engine?.capabilities.supportsViews == true }
+    public var canSave: Bool {
+        guard let engine, supported else { return false }
+        return engine.canWrite && engine.supports("view.put") && workspace?.canWrite == true
+    }
+    public var canShare: Bool { canSave && catalog?.canShare == true }
+
+    /// Why Save or Share can't happen here, in the engine's terms.
+    public var saveRefusal: String? {
+        if !supported { return Words.viewsUnsupported }
+        if !canSave { return Words.viewsReadOnly }
+        return nil
+    }
+
+    public func canWrite(_ ref: ViewRef) -> Bool {
+        switch ref.scope {
+        case .builtin: false
+        case .personal: canSave
+        case .shared: canShare
+        }
+    }
+
+    // MARK: What is shown
+
+    public var draft: ViewDefinition? { drafts[selected] }
+    public var isEdited: Bool { drafts[selected] != nil }
+    public func isEdited(_ ref: ViewRef) -> Bool { drafts[ref] != nil }
+
+    /// The definition as saved, or for a preset as shown, with Show Done applied.
+    public func saved(_ ref: ViewRef) -> ViewDefinition? {
+        guard var definition = catalog?.definition(ref) else { return nil }
+        if let segment = ref.segment {
+            definition.name = segment.title
+            if workspace?.showDone == true { definition.showClosed(true) }
+        }
+        return definition
+    }
+
+    /// What the list is showing now: the unsaved draft, else the saved definition.
+    public var current: ViewDefinition? { drafts[selected] ?? saved(selected) }
+
+    /// Presets without changes keep the original requests and Show Done.
+    var executesQuery: Bool { supported && (selected.scope != .builtin || drafts[selected] != nil) }
+
+    var query: Value? {
+        guard executesQuery else { return nil }
+        if let draft = drafts[selected] { return .object(draft.query) }
+        return .string(selected.reference)
+    }
+
+    var identity: String { "\(selected.reference)#\(generation)" }
+
+    public func name(_ ref: ViewRef) -> String {
+        ref.segment?.title ?? catalog?.definition(ref)?.name ?? ""
+    }
+
+    public var selectedName: String { drafts[selected]?.name ?? name(selected) }
+
+    // MARK: Reading
+
+    /// Reloads the catalog. A view deleted elsewhere returns the list to All; unsaved
+    /// changes to it can be kept as a new view of yours.
+    public func load() async {
+        guard supported, let engine else { return }
+        guard let value: Value = try? await engine.call("view.list"), let fresh = ViewCatalog(value) else { return }
+        catalog = fresh
+        for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected {
+            drafts[ref] = nil
+        }
+        if selected.scope != .builtin, fresh.definition(selected) == nil {
+            let lost = drafts.removeValue(forKey: selected)
+            let name = lost?.name ?? "This view"
+            selected = .builtin(.all)
+            generation += 1
+            remember()
+            workspace?.present(Words.viewDeleted(name), action: lost.map { WorkspaceModel.Toast.Action.saveViewCopy($0) })
+            await workspace?.reload()
+        }
+        refreshCounts()
+    }
+
+    /// Counts for the view menu, after the catalog or the issues change. Bounded by the
+    /// catalog limit; a text view follows the count method's own continuation.
+    func refreshCounts() {
+        counting?.cancel()
+        guard let catalog, !catalog.isEmpty, let engine else { return counts = [:] }
+        let refs = catalog.sorted(.personal).map(\.ref) + catalog.sorted(.shared).map(\.ref)
+        counting = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(400))
+            var found: [ViewRef: Int] = [:]
+            for ref in refs {
+                guard !Task.isCancelled else { return }
+                var params: [String: Value] = ["query": .string(ref.reference)]
+                for _ in 0..<20 {
+                        guard let page: CountPage = try? await engine.call("issue.count", params) else { break }
+                    if let counts = page.counts { found[ref] = counts.total; break }
+                    guard let next = page.next else { break }
+                    params["cursor"] = .string(next)
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self?.counts = found
+        }
+    }
+
+    // MARK: Choosing
+
+    func select(_ ref: ViewRef) {
+        guard ref != selected else { return }
+        selected = ref
+        generation += 1
+        remember()
+    }
+
+    /// The last view shown, by identity only, so it opens again next time. No names or filters.
+    private func remember() {
+        guard let data = try? JSONEncoder().encode(selected) else { return }
+        try? data.write(to: file, options: .atomic)
+    }
+
+    func restore() {
+        guard let data = try? Data(contentsOf: file), let ref = try? JSONDecoder().decode(ViewRef.self, from: data),
+              ref.scope == .builtin || catalog?.definition(ref) != nil else { return }
+        selected = ref
+        generation += 1
+    }
+
+    // MARK: Changing what is shown
+
+    /// Every edit becomes an unsaved change to the view shown. Matching the saved
+    /// definition again clears it, as an edited document does.
+    public func edit(_ change: (inout ViewDefinition) -> Void) async {
+        guard supported, var definition = current else { return }
+        change(&definition)
+        if drafts[selected] == nil, selected.scope != .builtin { bases[selected] = catalog?.definition(selected) }
+        drafts[selected] = definition == saved(selected) ? nil : definition
+        generation += 1
+        await workspace?.reload()
+    }
+
+    public func revert() async {
+        guard drafts[selected] != nil else { return }
+        drafts[selected] = nil
+        generation += 1
+        workspace?.show(Words.viewReverted(name(selected)))
+        await workspace?.reload()
+    }
+
+    // MARK: Saving
+
+    public enum Saved: Equatable { case saved, stale, failed(String) }
+
+    /// Writes the changes over the view shown. A stale revision keeps the changes and
+    /// asks which to keep; it never retries against the new revision on its own.
+    @discardableResult
+    public func save() async -> Saved {
+        guard let draft = drafts[selected], selected.scope != .builtin else { return .failed(Words.viewsReadOnly) }
+        let ref = selected
+        let result = await put(ref, draft.value, summary: "Save \(draft.name)", base: bases[ref])
+        switch result {
+        case .saved:
+            drafts[ref] = nil
+            generation += 1
+            workspace?.show(Words.viewSaved(draft.name))
+            await workspace?.reload()
+        case .stale:
+            conflict = Conflict(ref: ref, mine: draft, theirs: catalog?.definition(ref))
+        case .failed(let message):
+            workspace?.show(message)
+        }
+        return result
+    }
+
+    /// Saves what is shown as a new view, yours or shared, and shows it.
+    @discardableResult
+    public func saveNew(name: String, scope: ViewScope) async -> Saved {
+        guard var definition = current else { return .failed(Words.viewsUnsupported) }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failed(Words.viewNameNeeded) }
+        definition.name = String(trimmed.prefix(80))
+        let from = selected
+        let ref = ViewRef(scope, newID())
+        let result = await put(ref, definition.value, summary: "Save \(definition.name)")
+        if case .saved = result {
+            drafts[from] = nil
+            selected = ref
+            generation += 1
+            remember()
+            workspace?.show(Words.viewSaved(definition.name))
+            await workspace?.reload()
+        } else if case .failed(let message) = result {
+            workspace?.show(message)
+        }
+        return result
+    }
+
+    @discardableResult
+    public func rename(_ ref: ViewRef, to name: String) async -> Saved {
+        guard var definition = catalog?.definition(ref) else { return .failed(Words.gone) }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return .failed(Words.viewNameNeeded) }
+        let before = definition.name
+        definition.name = String(trimmed.prefix(80))
+        let result = await put(ref, definition.value, summary: "Rename \(before)")
+        switch result {
+        case .saved:
+            if var draft = drafts[ref] { draft.name = definition.name; drafts[ref] = draft }
+            workspace?.show(Words.viewRenamed(before, definition.name))
+        case .stale: workspace?.show(Words.viewChangedElsewhere(before))
+        case .failed(let message): workspace?.show(message)
+        }
+        return result
+    }
+
+    /// A new view of yours, or shared, from another one. Sharing is always a copy with a
+    /// fresh identity, never a move (decision 49).
+    @discardableResult
+    public func copy(_ ref: ViewRef, to scope: ViewScope) async -> Saved {
+        guard var definition = drafts[ref] ?? saved(ref) else { return .failed(Words.gone) }
+        if scope == ref.scope { definition.name = Words.copyName(definition.name) }
+        let copy = ViewRef(scope, newID())
+        let result = await put(copy, definition.value, summary: "Copy \(definition.name)")
+        switch result {
+        case .saved:
+            selected = copy
+            generation += 1
+            remember()
+            workspace?.show(scope == .shared ? Words.viewShared(definition.name, workspace?.name ?? "")
+                            : Words.viewSaved(definition.name))
+            await workspace?.reload()
+        case .stale: workspace?.show(Words.viewChangedElsewhere(definition.name))
+        case .failed(let message): workspace?.show(message)
+        }
+        return result
+    }
+
+    /// Deletes a view; no issue changes. Undo writes the same definition back.
+    @discardableResult
+    public func delete(_ ref: ViewRef) async -> Saved {
+        guard let definition = catalog?.definition(ref) else { return .failed(Words.gone) }
+        let result = await put(ref, .null, summary: "Delete \(definition.name)")
+        switch result {
+        case .saved:
+            drafts[ref] = nil
+            if selected == ref {
+                selected = .builtin(.all)
+                generation += 1
+                remember()
+            }
+            workspace?.present(Words.viewDeletedByYou(definition.name), action: .restoreView(ref, definition))
+            await workspace?.reload()
+        case .stale: workspace?.show(Words.viewChangedElsewhere(definition.name))
+        case .failed(let message): workspace?.show(message)
+        }
+        return result
+    }
+
+    func restoreDeleted(_ ref: ViewRef, _ definition: ViewDefinition) async {
+        let result = await put(ref, definition.value, summary: "Restore \(definition.name)")
+        switch result {
+        case .saved:
+            selected = ref
+            generation += 1
+            remember()
+            workspace?.show(Words.viewRestored(definition.name))
+            await workspace?.reload()
+        case .stale: workspace?.show(Words.viewChangedElsewhere(definition.name))
+        case .failed(let message): workspace?.show(message)
+        }
+    }
+
+    /// Keeps a draft whose view was deleted elsewhere as a new view of yours.
+    func keepCopy(_ definition: ViewDefinition) async {
+        drafts[.builtin(.all)] = nil
+        let ref = ViewRef(.personal, newID())
+        switch await put(ref, definition.value, summary: "Save \(definition.name)") {
+        case .saved:
+            selected = ref
+            generation += 1
+            remember()
+            workspace?.show(Words.viewSaved(definition.name))
+            await workspace?.reload()
+        case .stale: workspace?.show(Words.viewChangedElsewhere(definition.name))
+        case .failed(let message): workspace?.show(message)
+        }
+    }
+
+    /// After a stale save: take their version, or keep mine as a new view of yours.
+    public func resolve(keepMine: Bool) async {
+        guard let conflict else { return }
+        self.conflict = nil
+        if keepMine {
+            drafts[conflict.ref] = nil
+            let ref = ViewRef(.personal, newID())
+            var mine = conflict.mine
+            mine.name = Words.copyName(mine.name)
+            switch await put(ref, mine.value, summary: "Save \(mine.name)") {
+            case .saved:
+                selected = ref
+                remember()
+                workspace?.show(Words.viewSaved(mine.name))
+            case .stale: workspace?.show(Words.viewChangedElsewhere(mine.name))
+            case .failed(let message): workspace?.show(message)
+            }
+        } else {
+            drafts[conflict.ref] = nil
+        }
+        generation += 1
+        await workspace?.reload()
+    }
+
+    public func dismissConflict() { conflict = nil }
+
+    /// One `view.put` through the journal: the exact intent is recorded before sending and
+    /// confirmed only by its receipt. The revision comes from the catalog just read.
+    private func put(_ ref: ViewRef, _ definition: Value, summary: String, base: ViewDefinition? = nil) async -> Saved {
+        guard ref.scope != .builtin, let workspace, let engine else { return .failed(Words.viewsReadOnly) }
+        guard canWrite(ref) || (ref.scope == .personal && canSave) else {
+            return .failed(ref.scope == .shared ? Words.viewsShareRefused(workspace.name) : Words.viewsReadOnly)
+        }
+        await load()
+        guard let catalog = self.catalog else { return .failed(Words.viewsUnsupported) }
+        // The scope revision covers every view in it, so it is read fresh; this view itself
+        // must still be the one the changes started from.
+        if let base, catalog.definition(ref) != base { return .stale }
+        let expected = ref.scope == .personal ? catalog.personalRevision : catalog.sharedRevision
+        let op = newID()
+        let params = engine.write(["scope": .string(ref.scope.rawValue), "id": .string(ref.id),
+                                   "expected": .string(expected), "definition": definition], op: op)
+        switch await workspace.send("view.put", params, op: op, summary: summary, issue: nil) {
+        case .saved:
+            await load()
+            return .saved
+        case .failed(let message) where message == Words.stale:
+            await load()
+            return .stale
+        case .failed(let message):
+            return .failed(message)
+        case .uncertain:
+            return .failed(Words.lostReply)
+        }
+    }
+}

@@ -22,12 +22,40 @@ public final class WorkspaceModel {
     /// What Start work changes on one issue.
     public enum StartWork: Equatable { case moveAndAssign, move, assign, nothing }
 
+    /// One group of rows in the engine's order: a status, a priority or, ungrouped, all
+    /// of them. The count is the engine's total for the whole selection, or nil while pending.
     public struct Group: Identifiable {
-        public let status: IssueStatus?
-        public let count: Int
+        public enum Kind: Equatable { case status, priority, flat }
+        public let kind: Kind
+        /// The bucket's engine name: a status, a priority or "all".
+        public let bucket: String
+        public let count: Int?
         public let rows: [IssueRow]
-        public var id: String { status?.rawValue ?? "unknown" }
-        public var title: String { status.map { Words.status($0.rawValue) } ?? "Unknown status" }
+
+        init(status: IssueStatus?, count: Int?, rows: [IssueRow]) {
+            kind = .status
+            bucket = status?.rawValue ?? "unknown"
+            self.count = count
+            self.rows = rows
+        }
+
+        init(kind: Kind, bucket: String, count: Int?, rows: [IssueRow]) {
+            self.kind = kind
+            self.bucket = bucket
+            self.count = count
+            self.rows = rows
+        }
+
+        public var status: IssueStatus? { kind == .status ? IssueStatus(rawValue: bucket) : nil }
+        public var priority: Priority? { kind == .priority ? Priority(rawValue: bucket) : nil }
+        public var id: String { "\(kind)/\(bucket)" }
+        public var title: String {
+            switch kind {
+            case .status: status.map { Words.status($0.rawValue) } ?? "Unknown status"
+            case .priority: Words.priority(bucket)
+            case .flat: "Issues"
+            }
+        }
     }
 
     public struct Toast: Identifiable, Equatable {
@@ -36,6 +64,8 @@ public final class WorkspaceModel {
             case restoreComment(issue: String, comment: String, revision: String)
             case open(String)
             case check(String)
+            case restoreView(ViewRef, ViewDefinition)
+            case saveViewCopy(ViewDefinition)
         }
         public let id = newID()
         public let message: String
@@ -43,9 +73,10 @@ public final class WorkspaceModel {
 
         public var actionTitle: String? {
             switch action {
-            case .undo, .restoreComment: "Undo"
+            case .undo, .restoreComment, .restoreView: "Undo"
             case .open: "Open"
             case .check: "Check again"
+            case .saveViewCopy: "Save My Copy"
             case nil: nil
             }
         }
@@ -54,6 +85,8 @@ public final class WorkspaceModel {
     public let engine: Engine
     public let name: String
     public let prefix: String
+    /// Saved views and the one shown. Absent support leaves the three built-in lists.
+    public let views: ViewsModel
     public private(set) var segment: Segment = .all
     public private(set) var showDone = false
     public var selection: Set<String> = []
@@ -107,6 +140,8 @@ public final class WorkspaceModel {
         prefix = registration.prefix
         journal = Journal(directory: profile, workspace: registration.workspace)
         tabs = profile.appendingPathComponent("tabs-\(registration.workspace).json")
+        views = ViewsModel(file: profile.appendingPathComponent("view-\(registration.workspace).json"))
+        views.workspace = self
     }
 
     /// Open issue IDs and the active tab, so they reopen next time. IDs only: no text.
@@ -134,6 +169,7 @@ public final class WorkspaceModel {
     // MARK: Reading
 
     public var groups: [Group] {
+        if views.executesQuery, let definition = views.current { return groups(for: definition) }
         var result: [Group] = IssueStatus.listOrder.compactMap { status in
             let members = rows.filter { $0.state == status }
             let count = counts?.byStatus[status.rawValue] ?? members.count
@@ -142,6 +178,33 @@ public final class WorkspaceModel {
         let unknown = rows.filter { $0.state == nil }
         if !unknown.isEmpty { result.append(Group(status: nil, count: unknown.count, rows: unknown)) }
         return result
+    }
+
+    /// Rows stay in the order the engine returned; consecutive rows of one bucket share a
+    /// header, so a group split across pages never shows twice. Hidden buckets have none.
+    private func groups(for definition: ViewDefinition) -> [Group] {
+        let hidden = Set(definition.hidden)
+        switch definition.grouping {
+        case .none:
+            return rows.isEmpty ? [] : [Group(kind: .flat, bucket: "all", count: counts?.total, rows: rows)]
+        case .status, .priority:
+            let byPriority = definition.grouping == .priority
+            var result: [Group] = []
+            var bucket: String?
+            var members: [IssueRow] = []
+            func close() {
+                guard let bucket, !members.isEmpty, !hidden.contains(bucket) else { return }
+                let count = byPriority ? counts?.byPriority?[bucket] : counts?.byStatus[bucket]
+                result.append(Group(kind: byPriority ? .priority : .status, bucket: bucket, count: count, rows: members))
+            }
+            for row in rows {
+                let key = byPriority ? row.priority : row.status
+                if key != bucket { close(); bucket = key; members = [] }
+                members.append(row)
+            }
+            close()
+            return result
+        }
     }
 
     public var visibleRows: [IssueRow] { groups.flatMap(\.rows) }
@@ -168,6 +231,8 @@ public final class WorkspaceModel {
         let people: Paged<Person>? = try? await pages("people.list", [:])
         self.people = people?.items ?? []
         settings = try? await engine.call("workspace.settings")
+        await views.load()
+        views.restore()
         await reload()
         await restoreTabs()
         listen()
@@ -201,6 +266,7 @@ public final class WorkspaceModel {
             let changes = try await engine.run { try $0.changes(after: cursor, limit: 50, timeout: 2000) }
             guard !changes.items.isEmpty || changes.next != nil else { return }
             let touched = Set(changes.items.compactMap { $0["issue"]?.string })
+            await views.load()
             await reload()
             // With more changes than one page, any open document may be behind.
             // Any change can reshape an open issue's plan, such as a sub-issue added under one
@@ -213,6 +279,8 @@ public final class WorkspaceModel {
     }
 
     private func parameters() -> [String: Value] {
+        // A saved view or an edited one runs as a query; nothing else may accompany it.
+        if let query = views.query { return ["query": query, "limit": .integer(100)] }
         var params: [String: Value] = ["groupBy": .string("status"), "sortBy": .string("latestChange"),
                                        "showDone": .bool(showDone), "limit": .integer(100)]
         switch segment {
@@ -223,18 +291,37 @@ public final class WorkspaceModel {
         return params
     }
 
-    private var query: String { "\(segment.rawValue)/\(showDone)" }
+    /// The identity of what is shown. Replies for any other are dropped.
+    private var query: String { "\(segment.rawValue)/\(showDone)/\(views.identity)" }
 
     public func choose(_ segment: Segment) async {
-        guard segment != self.segment else { return }
-        self.segment = segment
+        await select(.builtin(segment))
+    }
+
+    /// Shows a built-in list or a saved view. Selection, cursors and counts start over.
+    public func select(_ ref: ViewRef) async {
+        guard ref != views.selected else { return }
+        if let segment = ref.segment { self.segment = segment }
+        views.select(ref)
+        next = nil
         await reload()
     }
 
+    /// The built-in lists keep their own switch. A saved or edited view shows Done and
+    /// Canceled through its formula instead.
     public func setShowDone(_ show: Bool) async {
+        if views.executesQuery {
+            await views.edit { $0.showClosed(show) }
+            return
+        }
         guard show != showDone else { return }
         showDone = show
         await reload()
+    }
+
+    /// Whether Done and Canceled show in the list now.
+    public var showsClosed: Bool {
+        views.executesQuery ? views.current?.hidesClosed == false : showDone
     }
 
     /// Applies a snapshot unless the query changed or a newer snapshot already landed.
@@ -256,9 +343,24 @@ public final class WorkspaceModel {
             next = page.next
             selection = selection.intersection(rows.map(\.issue))
             phase = .ready
+            if page.counts == nil, views.executesQuery { await countPending(ticket, sequence: page.viewSequence) }
         } catch {
             guard ticket == query else { return }
             if rows.isEmpty { phase = .failed(Words.failure(error)) } else { show(Words.failure(error)) }
+        }
+    }
+
+    /// Totals a text search couldn't finish in one page: the same query through
+    /// `issue.count` and its own continuation. Never summed from rows; pending until then.
+    private func countPending(_ ticket: String, sequence: String) async {
+        guard let query = views.query else { return }
+        var params: [String: Value] = ["query": query]
+        for _ in 0..<50 {
+            guard let page: CountPage = try? await engine.call("issue.count", params),
+                  ticket == self.query, sequence == viewSequence, page.viewSequence == sequence else { return }
+            if let counts = page.counts { self.counts = counts; return }
+            guard let next = page.next else { return }
+            params["cursor"] = .string(next)
         }
     }
 
@@ -564,6 +666,7 @@ public final class WorkspaceModel {
     }
 
     public func show(_ message: String) { toast = Toast(message: message, action: nil) }
+    func present(_ message: String, action: Toast.Action?) { toast = Toast(message: message, action: action) }
     func offer(_ message: String, undo: Toast.Action) { toast = Toast(message: message, action: undo) }
     public func dismissToast() { toast = nil }
 
