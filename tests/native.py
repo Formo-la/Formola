@@ -31,6 +31,12 @@ if mode == "trailing":
     print("trailing", flush=True)
     sys.exit(0)
 hello = json.loads(sys.stdin.readline())
+if mode == "legacy-views":
+    del caps["views"]
+    caps["operations"].remove("view.list")
+    caps["operations"].remove("view.put")
+if mode == "unknown-views":
+    caps["views"]["sha256"] = "0" * 64
 if mode == "limits":
     caps["limits"]["frameBytes"] += 1
 if mode == "missing":
@@ -44,6 +50,9 @@ if mode in ("write-blocked", "stalled", "cancel", "committed"):
     Path(os.environ["FORMOLA_HOME"], mode + ".ready").touch()
 if mode in ("write-blocked", "stalled"):
     time.sleep(30)
+elif mode in ("legacy-views", "unknown-views"):
+    assert request["method"] == "issue.list" and request["params"] == {}
+    body = {"result": {"items": [], "next": None, "counts": None, "viewSequence": "0"}}
 elif mode == "eof":
     sys.exit(0)
 elif mode in ("unknown-draft", "unknown-commit"):
@@ -167,7 +176,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert premature.returncode == 7 and json.loads(premature.stdout)["error"]["code"] == "incompatible"
 
     for name in ["session-only", "mismatched-commit", "unknown-draft", "unknown-commit", "unknown-v2",
-                 "limits", "missing", "trailing", "uncertain-copy", "write-blocked", "stalled", "eof",
+                 "legacy-views", "unknown-views", "limits", "missing", "trailing", "uncertain-copy", "write-blocked", "stalled", "eof",
                  "cancel", "committed", "cursor", "replay"]:
         peer = home / name
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\nhelper = {str(CLI)!r}\n" + PEER)

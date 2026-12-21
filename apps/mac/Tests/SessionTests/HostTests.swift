@@ -71,6 +71,50 @@ final class HostTests: XCTestCase {
         XCTAssertThrowsError(try registry.connect(workspace: sample.workspace))
     }
 
+    func testViewsAcrossHelperRestart() throws {
+        let f = try Fixture()
+        let ws = try f.installation.create(name: "Views")
+        let session = try f.installation.connect(workspace: ws.workspace)
+        defer { session.close() }
+        XCTAssertTrue(try XCTUnwrap(session.capabilities).supportsViews)
+        let issue = uuid(), key = uuid(), op = uuid()
+        _ = try f.create(session, issue)
+        let catalog = try session.request("view.list", [:], as: Value.self)
+        let saved = try session.request("view.put", [
+            "op": .string(op), "incarnation": .string(ws.incarnation),
+            "scope": .string("personal"), "id": .string(key),
+            "expected": try XCTUnwrap(catalog["personalRevision"]),
+            "definition": .object(["name": .string("Review"),
+                "query": try XCTUnwrap(catalog["builtin"]?["all"]?["query"]),
+                "presentation": .object(["density": .string("compact")])])
+        ], as: Receipt.self)
+        session.close()
+        let reopened = try f.installation.connect(workspace: ws.workspace, expectedIncarnation: ws.incarnation)
+        defer { reopened.close() }
+        XCTAssertEqual(try reopened.receipt(for: op, incarnation: ws.incarnation).revision, saved.revision)
+        let params: [String: Value] = ["query": .string("personal/" + key)]
+        let page = try reopened.request("issue.list", params, as: Value.self)
+        let count = try reopened.request("issue.count", params, as: Value.self)
+        XCTAssertEqual(count["counts"], page["counts"])
+        guard case let .array(items) = page["items"] else { return XCTFail("Missing page") }
+        XCTAssertEqual(items.count, 1)
+        XCTAssertEqual(items.first?["issue"], .string(issue))
+    }
+
+    func testViewNegotiationPreservesLegacyLists() throws {
+        let f = try Fixture()
+        for mode in ["legacy-views", "unknown-views"] {
+            let session = try f.peer(mode).connect(workspace: f.workspace)
+            defer { session.close() }
+            XCTAssertFalse(try XCTUnwrap(session.capabilities).supportsViews)
+            XCTAssertThrowsError(try session.request("issue.list", ["query": .string("mine")], as: Value.self)) {
+                guard case ProcessFailure.incompatible = $0 else { return XCTFail("Unnegotiated query") }
+            }
+            let page = try session.request("issue.list", [:], as: Value.self)
+            XCTAssertEqual(page["items"], .array([]))
+        }
+    }
+
     func testTransferAndRecovery() throws {
         let f = try Fixture()
         let registry = f.installation

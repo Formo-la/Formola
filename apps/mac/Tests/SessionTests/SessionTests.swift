@@ -21,6 +21,7 @@ final class SessionTests: XCTestCase {
         }
         let manifest = try JSONDecoder().decode([String: String].self, from: file("manifest"))
         XCTAssertEqual(manifest["schema.json"], Session.digest)
+        XCTAssertEqual(manifest["views.json"], Session.viewsDigest)
         let schema = try JSONDecoder().decode(Value.self, from: file("schema"))
         let codes = try XCTUnwrap(schema["$defs"]?["error"]?["properties"]?["code"]?["enum"])
         guard case let .array(values) = codes else { return XCTFail("Missing failure codes") }
