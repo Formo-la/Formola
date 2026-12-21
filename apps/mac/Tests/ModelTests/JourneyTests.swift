@@ -269,7 +269,7 @@ final class JourneyTests: XCTestCase {
                                               Clause(.match(field: "assignee", values: [.null])) ]))]
         definition.grouping = .priority
         definition.order = ["-key"]
-        let name: (String, Value) -> String = { field, value in
+        let name: @MainActor (String, Value) -> String = { field, value in
             if field == "assignee", value == .null { return "nobody" }
             if field == "priority" { return Words.priority(value.string ?? "") }
             if field == "status" { return Words.status(value.string ?? "") }
