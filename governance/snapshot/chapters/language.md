@@ -45,6 +45,8 @@ Give the artifact, requested text or exact prior option first. Reuse the person'
 
 Progress reports should add a finding, change, current activity or genuine blocker. Avoid unsupported estimates, internal logs and narration. Continue routine authorized work. Ask only when a missing fact, consequential choice, authority or access blocks the next action. Name the operation, reason and scope. For example, "Publishing would make this draft public. May I publish this version?" Reference protected credentials by mechanism and never include their values.
 
+For example, during ongoing work give the reader the finding that changes what happens next. Distinguish a decision within the assignment from a change that needs new authority. At handoff name any unfinished action, who owns it and what evidence would settle it. For assignments covered by AG-05 keep restart details in the [continuation record](agents.md#size-the-handoff). A reader should understand the outcome without reconstructing earlier messages.
+
 ## Maintain a reference
 
 Start user documentation with a task and a verified example. Prefer action headings of two to five words, sentences of 8 to 18 words and paragraphs of one to three sentences. Clarity governs exceptions. Separate internals from the task. Put setup before use and document options by type and default. Label future interfaces as specifications until examples run.

@@ -19,7 +19,7 @@ Read this page at the project's pinned revision, then its local adoption profile
 | --- | --- |
 | Design a boundary, simplify code, persist data or add a dependency | [Engineering](chapters/engineering.md), including [SE-10](chapters/engineering.md#review-the-cost-of-change), and [privacy](chapters/privacy.md) |
 | Write, edit, translate, explain a change | [Language and delivery](chapters/language.md) |
-| Build an interface or delegate work | [Interaction and AI](chapters/interaction.md), UI-01 to UI-04, UI-08, UI-09 and AI-01 to AI-03 bind outcomes. UI-05 to UI-07 and UI-10 set defaults. Read language and privacy too. |
+| Build an interface or delegate work | [Interaction and AI](chapters/interaction.md), UI-01 to UI-04, UI-08, UI-09 and AI-01 to AI-03 bind outcomes. UI-05 to UI-07 and UI-10 to UI-11 set defaults. Read language and privacy too. |
 | Share semantics across hosts or build machine access | [Engineering](chapters/engineering.md) SE-08 and SE-09, [privacy](chapters/privacy.md) and [validation](chapters/validation.md) QA-07 |
 | Change Rust or TypeScript | [Rust](chapters/rust.md) or [TypeScript](chapters/typescript.md) |
 | Choose tests, tune performance or run CI | [Validation](chapters/validation.md) and the profile's budgets |

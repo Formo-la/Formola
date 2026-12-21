@@ -1,6 +1,6 @@
 # Verify the Bible pin
 
-The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/564905ad50e8e2f30082acab28e4683526551183/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
+The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/1ae939b7c8e227abd908f7b9de898ae86df0c4f0/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.1.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
 
 Use [the offline entry point](snapshot/BIBLE.md) for routine work. The [snapshot](snapshot/README.md) is a read-only copy of upstream guidance. Its files have the same paths and bytes as the selected source. It is excluded from the product runtime.
 
@@ -29,3 +29,7 @@ On 19 December 2026 [the release](https://github.com/Formo-la/Bible/releases/tag
 [SE-10 and AG-05](snapshot/CHANGES.md) add review and continuity obligations. AG-03 preserves serial ownership. The [project tracker](../docs/qualification/resume.md) replaces mandatory issue creation for this work. Two independent replacements used a fresh checkout of `5d4fa9434248ad82ef7e1d8cd466a0cd69c22546`. One started at the tracker. The other used the root README with no hosted tracker. Both recovered the exact mandate, verified baseline, coordinator, exclusions and next steps. Both ran pin and contract checks. A disposable process was terminated after leaving an unreviewed candidate. A synthetic ledger recorded an accepted operation with a lost reply. Both readers preserved the candidate and found the existing receipt without retry. The offline reader lacked Cargo on its default path. The second ran the graph check with the pinned toolchain.
 
 Revert a pin only by restoring the entire previously reviewed adoption, including its executable policy. Preserve the tracker and recheck all open work under the restored rules.
+
+## Adopt Bible 5.1
+
+On 21 December 2026 [5.1.0](https://github.com/Formo-la/Bible/releases/tag/bible-v5.1.0) carries forward all 70 rules and adds [UI-11](snapshot/chapters/interaction.md#adapt-to-a-host). The [integration owner](../docs/qualification/resume.md) applies it to the current consolidation. Preserve the approved canvas and native behavior. Verify a changed shared default against its Mac mapping, including a stale output. Keep layout, window, keyboard, font fallback and accessibility with the host. Apply SE-08 and SE-10 to preset execution, page totals and nested plan reads. Keep the existing AG-05 tracker, interruption test route and QA-06 budgets. The original Genesis release and its evidence remain historical.
