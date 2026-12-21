@@ -137,6 +137,16 @@ public struct ViewDefinition: Equatable, Sendable {
     /// narrows the first; the built-in open filter is replaced by the status chosen.
     public mutating func add(_ clause: Clause) {
         var list = clauses
+        // Status and priority have a fixed set of values: a pick always means "show this".
+        // It joins the values the field already shows, or replaces the built-in open filter.
+        if !clause.negated, case let .match(field, values) = clause.body, Clause.universe[field] != nil,
+           let index = list.firstIndex(where: { $0.field == field && $0.shown != nil }) {
+            let picked = values.compactMap(\.string)
+            let next = list[index].isOpenOnly ? picked : (list[index].shown ?? []) + picked
+            if let merged = Clause.showing(field, next) { list[index] = merged } else { list.remove(at: index) }
+            clauses = list
+            return
+        }
         if !clause.negated, case let .match(field, values) = clause.body,
            let index = list.firstIndex(where: { !$0.negated && $0.field == field && $0.isMatch }) {
             if list[index].isOpenOnly {
@@ -187,6 +197,28 @@ public struct Clause: Equatable, Sendable {
     public static let fields = ["status", "priority", "assignee", "label", "cycle", "parent", "key"]
 
     var isMatch: Bool { if case .match = body { true } else { false } }
+
+    /// Fields with a fixed set of values, in the engine's order.
+    public static let universe: [String: [String]] = [
+        "status": IssueStatus.listOrder.map(\.rawValue), "priority": Priority.allCases.map(\.rawValue)]
+
+    /// For status or priority: the values this condition lets through, whichever way it is
+    /// written, so an editor can show them as plain choices.
+    public var shown: [String]? {
+        guard case let .match(field, values) = body, let all = Self.universe[field] else { return nil }
+        let names = Set(values.compactMap(\.string))
+        return negated ? all.filter { !names.contains($0) } : all.filter(names.contains)
+    }
+
+    /// The condition that lets exactly these values through, written as "is". Nil when that
+    /// is all of them or none, which needs no condition. The open statuses are written as
+    /// the built-in views write them, so they compare equal.
+    public static func showing(_ field: String, _ values: [String]) -> Clause? {
+        guard let all = universe[field] else { return nil }
+        let kept = all.filter(values.contains)
+        guard !kept.isEmpty, kept.count < all.count else { return nil }
+        return Clause(.match(field: field, values: kept.map(Value.string)))
+    }
 
     public var field: String? {
         switch body {
@@ -327,6 +359,14 @@ public final class ViewsModel {
     public private(set) var counts: [ViewRef: Int] = [:]
     /// Changes whenever the executed definition does, so stale replies are dropped.
     public private(set) var generation = 0
+    /// New views not saved yet: named in place, kept in the tabs until saved or discarded.
+    public private(set) var fresh: [ViewRef] = []
+    /// Views kept in the tabs after All, Mine and Urgent, and the ones opened lately.
+    /// Identities only, on this Mac.
+    public private(set) var pinned: [ViewRef] = []
+    public private(set) var recent: [ViewRef] = []
+    public static let pinLimit = 4
+    private var previous: ViewRef = .builtin(.all)
 
     public struct Conflict: Equatable, Sendable {
         public let ref: ViewRef
@@ -396,8 +436,23 @@ public final class ViewsModel {
     var identity: String { "\(selected.reference)#\(generation)" }
 
     public func name(_ ref: ViewRef) -> String {
-        ref.segment?.title ?? catalog?.definition(ref)?.name ?? ""
+        ref.segment?.title ?? drafts[ref]?.name ?? catalog?.definition(ref)?.name ?? ""
     }
+
+    public func isFresh(_ ref: ViewRef) -> Bool { fresh.contains(ref) }
+
+    /// The tabs in order: All, Mine, Urgent, pinned views, new ones, then the view shown.
+    /// ⌘1 to ⌘9 follow this order.
+    public var tabs: [ViewRef] {
+        var refs = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
+        refs += pinned.filter { catalog?.definition($0) != nil }
+        refs += fresh.filter { !refs.contains($0) }
+        if !refs.contains(selected) { refs.append(selected) }
+        return refs
+    }
+
+    /// Saved views opened lately, newest first, that still exist.
+    public var recentViews: [ViewRef] { recent.filter { catalog?.definition($0) != nil } }
 
     public var selectedName: String { drafts[selected]?.name ?? name(selected) }
 
@@ -410,12 +465,13 @@ public final class ViewsModel {
         guard let value: Value = try? await engine.call("view.list"), let fresh = ViewCatalog(value) else { return }
         catalog = fresh
         // Unsaved changes to a view deleted elsewhere are offered as a copy, never dropped.
-        for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected {
+        for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected
+            && !self.fresh.contains(ref) {
             if let lost = drafts.removeValue(forKey: ref) {
                 workspace?.present(Words.viewDeleted(lost.name, current: false), action: .saveViewCopy(lost))
             }
         }
-        if selected.scope != .builtin, fresh.definition(selected) == nil {
+        if selected.scope != .builtin, fresh.definition(selected) == nil, !self.fresh.contains(selected) {
             let lost = drafts.removeValue(forKey: selected)
             let name = lost?.name ?? "This view"
             selected = .builtin(.all)
@@ -455,22 +511,113 @@ public final class ViewsModel {
 
     func select(_ ref: ViewRef) {
         guard ref != selected else { return }
+        if !fresh.contains(ref) { previous = ref }
         selected = ref
         generation += 1
+        if ref.scope != .builtin, !fresh.contains(ref) {
+            recent.removeAll { $0 == ref }
+            recent.insert(ref, at: 0)
+            recent = Array(recent.prefix(6))
+        }
         remember()
     }
 
-    /// The last view shown, by identity only, so it opens again next time. No names or filters.
+    /// What this Mac remembers: the last view shown, pinned tabs and recent views, by
+    /// identity only. No names or filters.
+    private struct Memory: Codable {
+        var selected: ViewRef
+        var pinned: [ViewRef]
+        var recent: [ViewRef]
+    }
+
     private func remember() {
-        guard let data = try? JSONEncoder().encode(selected) else { return }
+        let shown = fresh.contains(selected) ? previous : selected
+        guard let data = try? JSONEncoder().encode(Memory(selected: shown, pinned: pinned, recent: recent)) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
     func restore() {
-        guard let data = try? Data(contentsOf: file), let ref = try? JSONDecoder().decode(ViewRef.self, from: data),
-              ref.scope == .builtin || catalog?.definition(ref) != nil else { return }
-        selected = ref
+        guard let data = try? Data(contentsOf: file) else { return }
+        let memory = (try? JSONDecoder().decode(Memory.self, from: data))
+            ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0, pinned: [], recent: []) }
+        guard let memory else { return }
+        pinned = memory.pinned
+        recent = memory.recent
+        guard memory.selected.scope == .builtin || catalog?.definition(memory.selected) != nil else { return }
+        selected = memory.selected
+        previous = memory.selected
         generation += 1
+    }
+
+    /// Keeps a saved view in the tabs, up to four.
+    public func pin(_ ref: ViewRef) {
+        guard ref.scope != .builtin, !pinned.contains(ref), catalog?.definition(ref) != nil else { return }
+        pinned = Array((pinned + [ref]).suffix(Self.pinLimit))
+        remember()
+    }
+
+    public func unpin(_ ref: ViewRef) {
+        pinned.removeAll { $0 == ref }
+        remember()
+    }
+
+    public func isPinned(_ ref: ViewRef) -> Bool { pinned.contains(ref) }
+
+    // MARK: New views
+
+    /// A new view, named in place in its own tab. It starts from nothing, every issue, or
+    /// from what is shown when an edited list becomes a view. Nothing is written until Save.
+    public func startNew(from start: ViewDefinition? = nil) async {
+        guard supported else { return }
+        var definition = start ?? ViewDefinition(.object(["name": .string(""), "query": .object([:])]))!
+        definition.name = ""
+        if start != nil { drafts[selected] = nil }
+        let ref = ViewRef(.personal, newID())
+        fresh.append(ref)
+        drafts[ref] = definition
+        await workspace?.select(ref)
+    }
+
+    /// The name typed into a new view's tab.
+    public func setName(_ name: String) {
+        guard fresh.contains(selected), var draft = drafts[selected] else { return }
+        draft.name = ViewDefinition.limited(name, 80)
+        drafts[selected] = draft
+    }
+
+    /// Writes a new view: yours on this Mac, or shared with the workspace.
+    @discardableResult
+    public func saveFresh(scope: ViewScope) async -> Saved {
+        guard fresh.contains(selected), var definition = drafts[selected] else { return .failed(Words.viewsUnsupported) }
+        let trimmed = definition.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        definition.name = trimmed.isEmpty ? Words.untitledView : trimmed
+        let draftRef = selected
+        let ref = scope == .personal ? draftRef : ViewRef(.shared, newID())
+        let result = await put(ref, definition.value, summary: "Save \(definition.name)")
+        if case .saved = result {
+            fresh.removeAll { $0 == draftRef }
+            drafts[draftRef] = nil
+            selected = ref
+            previous = ref
+            recent.removeAll { $0 == ref }
+            recent.insert(ref, at: 0)
+            generation += 1
+            remember()
+            workspace?.show(Words.viewSaved(definition.name))
+            await workspace?.reload()
+        } else {
+            report(result, definition.name)
+        }
+        return result
+    }
+
+    /// Drops a new view that was never saved and returns to the view before it.
+    public func discardFresh() async {
+        guard fresh.contains(selected) else { return }
+        let ref = selected
+        fresh.removeAll { $0 == ref }
+        drafts[ref] = nil
+        await workspace?.select(previous == ref ? .builtin(.all) : previous)
     }
 
     // MARK: Changing what is shown
@@ -487,6 +634,7 @@ public final class ViewsModel {
     }
 
     public func revert() async {
+        if fresh.contains(selected) { return await discardFresh() }
         guard drafts[selected] != nil else { return }
         drafts[selected] = nil
         generation += 1
@@ -787,6 +935,52 @@ extension WorkspaceModel {
         let unique = found.filter { seen.insert($0.title).inserted }
         // Grouped in the fixed field order, so headings never repeat.
         return Self.choiceGroups.flatMap { group in unique.filter { $0.group == group } }
+    }
+
+    /// A value a new issue takes from the view it is created in, shown before Enter and
+    /// removable. The engine still decides whether the issue matches.
+    public struct Prefill: Identifiable, Equatable, Sendable {
+        public let field: String
+        public let value: Value
+        public let label: String
+        public var id: String { field }
+    }
+
+    /// What a new issue needs to land in the view shown: the first value of each "is"
+    /// condition on status, priority, assignee, label and cycle. Where the default
+    /// already fits, or nothing can be picked (text, keys, "is not"), nothing is set.
+    public func prefill() -> [Prefill] {
+        guard views.executesQuery, let definition = views.current else { return [] }
+        var found: [Prefill] = []
+        func add(_ field: String, _ value: Value, _ label: String) {
+            if !found.contains(where: { $0.field == field }) { found.append(Prefill(field: field, value: value, label: label)) }
+        }
+        for clause in definition.clauses {
+            guard case let .match(field, values) = clause.body else { continue }
+            if let shown = clause.shown, let first = shown.first {
+                if field == "status", !shown.contains(IssueStatus.todo.rawValue) {
+                    add("status", .string(first), Words.status(first))
+                }
+                if field == "priority", !shown.contains(Priority.none.rawValue) {
+                    add("priority", .string(first), Words.priority(first))
+                }
+                continue
+            }
+            guard !clause.negated, let first = values.first(where: { $0 != .null }) else { continue }
+            switch (field, first) {
+            case ("assignee", .string("me")):
+                if let me { add("assignee", .string(me.person), "Me") }
+            case ("assignee", .string(let id)):
+                if let person = person(id) { add("assignee", .string(id), person.name) }
+            case ("label", .string(let label)):
+                add("labels", .array([.string(label)]), label)
+            case ("cycle", .integer(let number)):
+                if settings?.cycles.enabled == true { add("cycle", .integer(number), "Cycle \(number)") }
+            default:
+                continue
+            }
+        }
+        return found
     }
 
     /// Whether this workspace holds no active issues at all, so the empty-workspace screen

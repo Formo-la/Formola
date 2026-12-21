@@ -364,6 +364,71 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// dev.35: a new view starts from nothing and is named in place; a status pick always
+    /// means "show"; an issue created in a view takes the view's values; pins and recents.
+    func testNewViewsPicksPrefillAndPins() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        await views.startNew()
+        let everything = try XCTUnwrap(workspace.counts?.total)
+        let fresh = views.selected
+        XCTAssertTrue(views.isFresh(fresh))
+        XCTAssertEqual(views.current?.clauses, [], "A new view starts from nothing")
+        XCTAssertTrue(workspace.rows.contains { $0.state == .done }, "Nothing filtered means Done shows too")
+        XCTAssertTrue(views.tabs.contains(fresh))
+        views.setName("Doing")
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        XCTAssertLessThan(try XCTUnwrap(workspace.counts?.total), everything)
+        let saved = await views.saveFresh(scope: .personal)
+        XCTAssertEqual(saved, .saved)
+        XCTAssertFalse(views.isFresh(views.selected))
+        XCTAssertEqual(views.catalog?.personal[views.selected.id]?.name, "Doing")
+        let doing = views.selected
+
+        // Discarding a new view returns to the one before.
+        await views.startNew()
+        await views.discardFresh()
+        XCTAssertEqual(views.selected, doing)
+        XCTAssertTrue(views.fresh.isEmpty)
+
+        // On All, picking a status shows it; a second joins; "is not" written by the CLI
+        // reads and merges as the statuses it shows.
+        await workspace.select(.builtin(.all))
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        XCTAssertEqual(views.current?.clauses, [Clause(.match(field: "status", values: [.string("progress")]))])
+        let negated = Clause(.match(field: "status", values: [.string("progress")]), negated: true)
+        await views.edit { $0.clauses = [negated] }
+        XCTAssertEqual(Words.condition(negated, name: workspace.valueName).sentence, "status is not In progress")
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        XCTAssertEqual(views.current?.clauses ?? [], [], "Showing every status needs no condition")
+        await views.revert()
+
+        // A new issue takes the view's values and lands in it.
+        await views.edit { definition in
+            definition.add(Clause(.match(field: "priority", values: [.string("medium"), .string("high")])))
+            definition.add(Clause(.match(field: "assignee", values: [.string("me")])))
+            definition.add(Clause(.match(field: "status", values: [.string("review")])))
+        }
+        let prefill = workspace.prefill()
+        XCTAssertEqual(prefill.map(\.field), ["status", "priority", "assignee"])
+        XCTAssertEqual(prefill.map(\.label), ["In review", "High", "Me"])
+        let created = await workspace.create(title: "Lands in the view", with: prefill)
+        guard case let .visible(id) = created else { return XCTFail("\(created)") }
+        XCTAssertTrue(workspace.rows.contains { $0.issue == id })
+        await views.revert()
+
+        // Pinned and recent views, remembered on this Mac.
+        views.pin(doing)
+        XCTAssertTrue(views.tabs.contains(doing), "A pinned view stays in the tabs on All")
+        XCTAssertEqual(views.recentViews.first, doing)
+        await app.finish()
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace)
+        XCTAssertEqual(reopened.views.pinned, [doing])
+        XCTAssertEqual(reopened.views.tabs.prefix(4).last, doing)
+        await again.finish()
+    }
+
     func testFormulaReadsAsWords() async throws {
         var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
         definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),
