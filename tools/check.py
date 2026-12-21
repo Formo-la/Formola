@@ -199,10 +199,16 @@ def verify(args):
     schema = load(LOCAL / "schema.json")
     cases = load(LOCAL / "vectors.json")
     manifest = load(LOCAL / "manifest.json")
-    require(set(manifest) == {"schema.json", "vectors.json"}, "incomplete contract manifest")
+    require(set(manifest) == {"schema.json", "vectors.json", "views.json"}, "incomplete contract manifest")
     for path, digest in manifest.items():
         require(sha((LOCAL / path).read_bytes()) == digest, f"unreviewed change to {path}")
     protocol.verify(schema, manifest["schema.json"], protocol.TABLE.read_bytes())
+    from jsonschema import Draft202012Validator
+    views = load(LOCAL / "views.json")
+    Draft202012Validator.check_schema(views)
+    validate = Draft202012Validator(views).is_valid
+    require(validate({"query": {"where": {"not": {"cycle": [None]}}}}), "views query")
+    require(not validate({"query": {"where": {"any": []}}}), "views empty predicate")
     vectors(schema, cases)
     if args.graph:
         from audit import verify_downloads

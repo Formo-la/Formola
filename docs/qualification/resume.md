@@ -1,4 +1,12 @@
-# Tracker — sustainable growth review
+# Tracker — composable queries and saved views
+
+`feature/composable-views` from `b211b7f870b47fdb85bbba3d55a07710bd040cc3`. One integration owner for Genesis, contracts, core, store, browser, CLI, tests and handoff. Bible 5.0.0 at [the lock](../../governance/README.md), CORE-01–05, SE-08–10, AG-05, PRIV, RS, TS, QA-07 and Genesis API-04/06, ARC-06, DATA, SY and PERF govern. Deliver editable personal and shared queries offline across hosts. Keep Mac, deployment, releases, grants and the Bible outside this change.
+
+* Baseline verified with `python3 tools/check.py --graph --upstream /workspace/Bible`, locked native test compilation and `cd apps/web && npm run build`. Wasm 286,303 gzip bytes leaves 417 bytes. Preserve the gate. Public docs hosts refused direct access. Inspected GitHub Docs and Redmine source via GitHub.
+* Decision 48 and additive [parameter schema](../../contracts/local/v2/views.json) reviewed against existing reads. Regenerate with `python3 tools/protocol.py`. Pin and graph, `python3 tools/ci_test.py` and `cargo test --locked -p formola-protocol` passed. Methods await engine integration.
+* Recover with `git status -sb` and `git log -5`. Finish the query contract, Rust implementation, persistence, independent cross-host fixtures, cost comparison, interface instructions and publication. Keep the existing qualification limits below.
+
+## Previous checkpoint — sustainable growth review
 
 20 December 2026. Review branch `review/sustainable-growth` from main `136e1006a468ae48cac2ab630c6223f8e8afd0a1`, following intake at `472db8f`. Reconcile product commitments with adoption, optional managed revenue, collaboration, accessibility and growth. Implement reversible changes in dependency order. The owner retains final merge, publication, licensing, pricing, enrollment and other irreversible decisions. No live data, service activation or deployment. GitHub now reports a public repository. Keep the working branch local.
 

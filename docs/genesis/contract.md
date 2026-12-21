@@ -45,6 +45,8 @@ Every workspace mutation after setup requires `op` and `incarnation`. Callers pe
 
 ### Read a list
 
+[Decision 48](views.md) adds reusable queries, personal and shared views and presentation preferences to these reads.
+
 API-06. `issue.list` accepts these optional parameters. Combine constraints by intersection. Use the same predicate for summaries, totals and badges where authorized.
 
 | Parameters | Accepted values and defaults |
