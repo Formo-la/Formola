@@ -185,7 +185,7 @@ struct PropertiesView: View {
 
     private func set(status: IssueStatus) async {
         guard status.rawValue != detail.status else { return }
-        await workspace.setStatus(status, for: ids)
+        await workspace.mark(status, for: ids)
     }
 
     private func set(priority: Priority) async {

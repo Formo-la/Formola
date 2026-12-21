@@ -275,14 +275,7 @@ struct FirstRunView: View {
     }
 
     private func chooseCopy(archive: Bool) {
-        let panel = NSOpenPanel()
-        panel.title = archive ? "Import a Formola archive" : "Import a Formola export"
-        panel.message = "This creates a separate local workspace. The original file stays unchanged."
-        panel.prompt = "Import"
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.resolvesAliases = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = CopyPanel.choose(archive: archive) else { return }
         Task { await app.importCopy(from: url, archive: archive) }
     }
 
@@ -369,5 +362,27 @@ public final class Delegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidBecomeActive(_ notification: Notification) {
         app?.workspace?.signal()
+    }
+}
+
+/// Picks an export or archive to open as a new workspace. The file is only read.
+@MainActor
+enum CopyPanel {
+    static func choose(archive: Bool) -> URL? {
+        let panel = NSOpenPanel()
+        panel.title = archive ? "Open a copy of a Formola archive" : "Open a copy of a Formola export"
+        panel.message = "This creates a separate local workspace. The original file stays unchanged."
+        panel.prompt = "Open Copy"
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        guard panel.runModal() == .OK else { return nil }
+        return panel.url
+    }
+
+    /// From an open workspace: closes it (drafts kept) and opens the copy, or comes back.
+    static func open(_ app: AppModel, archive: Bool) {
+        guard let url = choose(archive: archive) else { return }
+        Task { await app.openCopy(from: url, archive: archive) }
     }
 }

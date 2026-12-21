@@ -237,7 +237,7 @@ public final class IssueDocument: Identifiable {
 
     public var progressText: String? {
         guard let plan = detail?.plan, plan.total > 0 else { return nil }
-        return "\(plan.done) of \(plan.total) planned done"
+        return "\(plan.done) of \(plan.total) done"
     }
 
     // MARK: Editing title and description
@@ -548,12 +548,12 @@ public final class IssueDocument: Identifiable {
         case (nil, nil): rank = 0
         }
         guard let rank else { return workspace.show("Formola can't place it there yet. Move another sub-issue first.") }
-        await place(item, parent: .string(id), rank: .string(String(rank)), summary: "Move \(item.key) in the plan")
+        await place(item, parent: .string(id), rank: .string(String(rank)), summary: "Move \(item.key) among the sub-issues")
     }
 
     /// Takes a sub-issue out of this plan. The issue itself stays.
     public func removeFromPlan(_ item: IssueRow) async {
-        await place(item, parent: .null, rank: .null, summary: "Remove \(item.key) from the plan")
+        await place(item, parent: .null, rank: .null, summary: "Remove \(item.key) as a sub-issue")
     }
 
     private func place(_ item: IssueRow, parent: Value, rank: Value, summary: String) async {

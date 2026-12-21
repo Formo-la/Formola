@@ -115,6 +115,20 @@ public final class AppModel {
         }
     }
 
+    /// Opens an export or archive as a new workspace from inside an open one. The open
+    /// workspace closes first, keeping its drafts. If the copy can't open, the previous
+    /// workspace comes back and says why.
+    public func openCopy(from source: URL, archive: Bool) async {
+        guard !busy else { return }
+        let previous = workspace.flatMap { current in registrations.first { $0.workspace == current.engine.workspace } }
+        await closeToFirstRun()
+        await importCopy(from: source, archive: archive)
+        guard workspace == nil, let previous else { return }
+        let reason = notice
+        await open(previous)
+        if let reason, let workspace { workspace.show(reason) }
+    }
+
     /// Selects and opens a workspace, closing the previous session first.
     public func open(_ registration: Registration) async {
         phase = .opening(registration.name)

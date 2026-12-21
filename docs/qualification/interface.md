@@ -149,6 +149,19 @@ The owner tested `0.1.0-dev.23` with a fresh data folder and reported five probl
 
 Model journey `testPlanTreeFollowsChangesAndPathIsKnown` covers the refresh, the tree data and the path.
 
+## Owner review of dev.25, 21 December 2026
+
+The owner tested `0.1.0-dev.25` in a new workspace and reported four problems. Decision 48. Branch `interface/usability-round-4`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · Enter created issues that didn't show, and each Enter made another | The in-place title field sat inside the list, and the list's keys (s, n, d, a, p, space, arrows, Return) ran before the field. A Mac test typing "First issue" got "Firtlue" and Return opened nothing. While the field has focus those keys are now the field's. Enter empties the field at once and restores the text only if the engine refuses, so a second Enter can't make a copy |
+| 2 · "Plan" should be "sub-issue" | SUB-ISSUES, "N of M done", Remove as Sub-issue (menu and VoiceOver), change summaries, history wording, Trash, Delete and Copy as Markdown. Engine names stay |
+| 3 · Haptics and one sound | Drag a sub-issue to reorder: the others make room, a haptic bump marks each new place, the engine places it on release and the release doesn't open it. One short sound when the engine confirms Done, silent when macOS interface sounds are off or Settings › Sound is off |
+| 4 · Switching workspaces was hidden | The workspace name in the list header is a menu with every workspace (open one checked), New Workspace and Open a Copy. ⌘K lists Switch to each other workspace, New workspace and both kinds of copy. The menu bar's Switch Workspace works with one workspace |
+
+Model journeys `testCreateInEmptyWorkspaceShowsAtOnce`, `testOpenCopyFromAnOpenWorkspace` and `testStatusReportsConfirmedChanges`. Mac tests `testEmptyWorkspaceCapturesInPlace` (types with real key codes, checks the exact title, the drawn row and that a second Enter makes nothing) and `testDragReordersSubIssues`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

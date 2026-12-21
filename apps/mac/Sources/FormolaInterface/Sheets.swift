@@ -135,7 +135,7 @@ struct ShareSheet: View {
                 copy(workspace.link(row), as: "Link copied")
             }
             .keyboardShortcut(.defaultAction)
-            option("Copy as Markdown", detail: "The title, status, description and plan as plain text.") {
+            option("Copy as Markdown", detail: "The title, status, description and sub-issues as plain text.") {
                 Task { await loadMarkdown() }
             }
             if let preview {
@@ -202,7 +202,7 @@ struct DeleteSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             SheetTitle(text: subIssues.isEmpty ? "Delete \(row.key)?"
                        : "Delete \(row.key) and \(subIssues.count) sub-issue\(subIssues.count == 1 ? "" : "s")\(preview.next == nil ? "" : " or more")?")
-            Note(text: "It goes to Trash with its plan and discussion. You can restore it from Trash for at least 30 days. Trash shows the date for each issue.")
+            Note(text: "It goes to Trash with its sub-issues and discussion. You can restore it from Trash for at least 30 days. Trash shows the date for each issue.")
             if !subIssues.isEmpty {
                 Note(text: subIssues.compactMap(\.key).joined(separator: ", "), color: Palette.ink3)
             }

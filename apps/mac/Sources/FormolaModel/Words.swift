@@ -100,7 +100,7 @@ public enum Words {
     private static func changedFields(_ changed: [String]) -> String? {
         let names: [String: String] = ["status": "the status", "priority": "the priority", "title": "the title",
                                        "body": "the description", "assignee": "the assignee", "due": "the due date",
-                                       "labels": "the labels", "cycle": "the cycle", "placement": "the plan"]
+                                       "labels": "the labels", "cycle": "the cycle", "placement": "the sub-issues"]
         let words = changed.compactMap { names[$0] }
         guard !words.isEmpty else { return nil }
         return words.count == 1 ? words[0] : words.dropLast().joined(separator: ", ") + " and " + words.last!

@@ -81,6 +81,7 @@ private struct Unavailable: View {
 struct AppearancePane: View {
     let app: AppModel
     @Environment(\.build) private var build
+    @AppStorage(Feedback.soundKey) private var doneSound = true
     private var appearance: AppearanceModel { app.appearance }
 
     var body: some View {
@@ -105,6 +106,13 @@ struct AppearancePane: View {
                 }
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
+            }
+            Section("Sound") {
+                Toggle("Play a sound when an issue is done", isOn: $doneSound)
+                Text(Feedback.systemInterfaceSounds
+                     ? "One short sound, only for Done. Nothing else in Formola makes a sound."
+                     : "Off while macOS interface sound effects are off, in Sound settings.")
+                    .foregroundStyle(Palette.ink3)
             }
             Section("This build") {
                 Text(build.label)
@@ -259,7 +267,7 @@ struct TrashWindow: View {
                 Text("Showing the most recent 1,000 deleted issues.").font(look.ui(11.5)).foregroundStyle(Palette.ink3)
                     .padding(.horizontal, 14)
             }
-            Text("Restoring brings back the issue with its plan and discussion. Issues in Trash can be removed for good after the date shown.")
+            Text("Restoring brings back the issue with its sub-issues and discussion. Issues in Trash can be removed for good after the date shown.")
                 .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(14)
         }
         .workspaceFrame(WindowSize.trash, minimumHeight: 360)

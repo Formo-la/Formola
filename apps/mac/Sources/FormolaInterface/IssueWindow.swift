@@ -164,6 +164,11 @@ struct DocumentView: View {
     /// so the Discussion and the reply stay near at any size.
     @State private var planExpanded = false
     private static let planPreview = 5
+    /// A sub-issue being dragged to a new place, and where it would land.
+    @State private var drag: PlanDrag?
+    @State private var rowFrames: [String: CGRect] = [:]
+    /// A drag ends with the mouse over the row; that release must not open it.
+    @State private var dragged = false
 
     var body: some View {
         ScrollView {
@@ -270,14 +275,21 @@ struct DocumentView: View {
         if !document.plan.isEmpty || workspace.canWrite {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("PLAN").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                    Text("SUB-ISSUES").font(look.ui(11, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
                     Spacer()
                     if let progress = document.progressText { Text(progress).font(look.ui(11.5)).foregroundStyle(Palette.ink3) }
                 }
                 .padding(.bottom, 4)
                 let items = Array(document.plan.enumerated())
-                ForEach(planCollapses && !planExpanded ? Array(items.prefix(Self.planPreview)) : items, id: \.element.id) { index, item in
+                let shown = planCollapses && !planExpanded ? Array(items.prefix(Self.planPreview)) : items
+                ForEach(shown, id: \.element.id) { index, item in
                     planRow(item, index: index)
+                        .background(GeometryReader { frame in
+                            Color.clear.preference(key: PlanFrames.self, value: [item.issue: frame.frame(in: .named("plan"))])
+                        })
+                        .offset(y: dragOffset(item.issue, index: index))
+                        .zIndex(drag?.issue == item.issue ? 1 : 0)
+                        .simultaneousGesture(reorder(item, index: index, count: shown.count), including: canReorder ? .all : .subviews)
                     if openItems.contains(item.issue) {
                         NestedPlan(parent: item.issue, depth: 1, document: document, open: $openItems, show: show)
                     }
@@ -310,12 +322,61 @@ struct DocumentView: View {
                     .frame(height: 28)
                 }
             }
+            .coordinateSpace(.named("plan"))
+            .onPreferenceChange(PlanFrames.self) { rowFrames = $0 }
+            .animation(look.animation(140), value: drag?.to)
         }
+    }
+
+    /// Drag to reorder works on the top level while no item is opened in place, so every
+    /// row it passes has one height (decision 48).
+    private var canReorder: Bool { workspace.canWrite && openItems.isEmpty && document.plan.count > 1 }
+
+    private func dragOffset(_ issue: String, index: Int) -> CGFloat {
+        guard let drag else { return 0 }
+        if drag.issue == issue { return drag.offset }
+        let step = (rowFrames[drag.issue]?.height ?? 30) + 2
+        if drag.from < drag.to, index > drag.from, index <= drag.to { return -step }
+        if drag.to < drag.from, index >= drag.to, index < drag.from { return step }
+        return 0
+    }
+
+    /// The row follows the pointer; the others make room as it passes their middle, with
+    /// a haptic bump each time the landing place changes. The engine places it on release.
+    private func reorder(_ item: IssueRow, index: Int, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named("plan"))
+            .onChanged { value in
+                if drag == nil {
+                    drag = PlanDrag(issue: item.issue, from: index, to: index, offset: 0)
+                    dragged = true
+                }
+                drag?.offset = value.translation.height
+                guard let frame = rowFrames[item.issue] else { return }
+                let middle = frame.midY + value.translation.height
+                let others = document.plan.prefix(count).filter { $0.issue != item.issue }
+                let target = others.filter { (rowFrames[$0.issue]?.midY ?? .infinity) < middle }.count
+                if target != drag?.to {
+                    drag?.to = target
+                    Feedback.snap()
+                }
+            }
+            .onEnded { _ in
+                guard let done = drag else { return }
+                drag = nil
+                if done.to != done.from {
+                    Task { await document.move(item, by: done.to - done.from) }
+                }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(300))
+                    dragged = false
+                }
+            }
     }
 
     private func planRow(_ item: IssueRow, index: Int) -> some View {
         PlanLine(item: item, depth: 0, child: document.childPlans[item.issue], open: openItems.contains(item.issue),
-                 toggle: { toggle(item.issue) }, show: { show(item.issue) })
+                 toggle: { toggle(item.issue) }, show: { if !dragged { show(item.issue) } },
+                 lifted: drag?.issue == item.issue)
         .contextMenu {
             Button("Open") { show(item.issue) }
             Button("Open in New Window") { openWindow(id: WindowID.single, value: item.issue) }
@@ -324,12 +385,12 @@ struct DocumentView: View {
             Button("Move Down") { Task { await document.move(item, by: 1) } }
                 .disabled(index == document.plan.count - 1 || !workspace.canWrite)
             Divider()
-            Button("Remove from Plan") { Task { await document.removeFromPlan(item) } }.disabled(!workspace.canWrite)
+            Button("Remove as Sub-issue") { Task { await document.removeFromPlan(item) } }.disabled(!workspace.canWrite)
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Move up") { Task { await document.move(item, by: -1) } }
         .accessibilityAction(named: "Move down") { Task { await document.move(item, by: 1) } }
-        .accessibilityAction(named: "Remove from plan") { Task { await document.removeFromPlan(item) } }
+        .accessibilityAction(named: "Remove as sub-issue") { Task { await document.removeFromPlan(item) } }
     }
 
     private func toggle(_ issue: String) {
@@ -430,7 +491,7 @@ struct FormulaLine: View {
             dot
             token(Words.status(detail.status).lowercased(), color: Palette.status(detail.state)) {
                 ForEach(IssueStatus.allCases, id: \.self) { status in
-                    Button(Words.status(status.rawValue)) { Task { await workspace.setStatus(status, for: [detail.issue]) } }
+                    Button(Words.status(status.rawValue)) { Task { await workspace.mark(status, for: [detail.issue]) } }
                 }
             }
             if detail.level != Priority.none {
@@ -690,6 +751,8 @@ struct PlanLine: View {
     let open: Bool
     let toggle: () -> Void
     let show: () -> Void
+    /// Being dragged to a new place: raised off the page.
+    var lifted = false
     @Environment(\.look) private var look
 
     var body: some View {
@@ -728,6 +791,27 @@ struct PlanLine: View {
             .accessibilityLabel("\(item.key), \(item.title), \(Words.status(item.status))" + (child.map { ", " + Words.childPlan($0) } ?? ""))
         }
         .padding(.leading, -22)
+        .background {
+            if lifted {
+                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.raised)
+                    .padding(.leading, -4).padding(.trailing, -8)
+                    .shadow(color: .black.opacity(0.5), radius: 10, y: 4)
+            }
+        }
+    }
+}
+
+struct PlanDrag: Equatable {
+    let issue: String
+    let from: Int
+    var to: Int
+    var offset: CGFloat
+}
+
+struct PlanFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
     }
 }
 
