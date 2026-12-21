@@ -350,7 +350,8 @@ struct Ordered {
     grouped: bool,
     mode: Order,
     counts: [usize; 6],
-    rows: Vec<Rc<Entry>>,
+    // A standalone count has no order to serve. A list can satisfy both.
+    rows: Option<Vec<Rc<Entry>>>,
 }
 
 struct Match<'a>(&'a Rc<Entry>, usize, Option<i64>);
@@ -460,10 +461,12 @@ impl Index {
         let keep = !count || !q.search.is_empty();
         let reuse = memo.1.as_ref().is_some_and(|v| {
             v.scope == scope
-                && v.mode == mode
                 && v.filter == q.filter
-                && v.order == q.order
-                && v.grouped == grouped
+                && (!keep
+                    || (v.rows.is_some()
+                        && v.mode == mode
+                        && v.order == q.order
+                        && v.grouped == grouped))
         });
         if !reuse {
             let mut counts = [0; 6];
@@ -490,13 +493,6 @@ impl Index {
                     }
                 }
             }
-            if !keep {
-                return Ok(View {
-                    counts,
-                    groups: vec![],
-                    ordered: None,
-                });
-            }
             matched.sort_unstable_by(|a, b| {
                 let group = if grouped {
                     a.0.status.cmp(&b.0.status)
@@ -519,14 +515,14 @@ impl Index {
                 grouped,
                 mode,
                 counts,
-                rows: matched.into_iter().map(|r| r.0.clone()).collect(),
+                rows: keep.then(|| matched.into_iter().map(|r| r.0.clone()).collect()),
             });
         }
         let v = memo.1.as_ref().ok_or("storage")?;
         Ok(View {
             counts: v.counts,
             groups: vec![],
-            ordered: Some(&v.rows),
+            ordered: v.rows.as_deref(),
         })
     }
 }

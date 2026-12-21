@@ -45,9 +45,9 @@ Every workspace mutation after setup requires `op` and `incarnation`. Callers pe
 
 ### Read a list
 
-[Decision 48](views.md) adds reusable queries, personal and shared views and presentation preferences to these reads.
+[Decision 49](views.md) adds the negotiated [views extension](../../contracts/local/v2/views.json). Use `view.list` to read built-in, personal and shared definitions, permissions and scope revisions. Use `view.put` with a complete definition or explicit null to create, replace or delete against the current scope revision. A definition can carry presentation preferences. Execute a named or inline `query` through `issue.list` or `issue.count` with only `limit` and `cursor` alongside. The active inline query `{}` includes closed issues. Use `"all"` for the open preset.
 
-API-06. `issue.list` accepts these optional parameters. Combine constraints by intersection. Use the same predicate for summaries, totals and badges where authorized.
+API-06. Without `query`, `issue.list` accepts these optional parameters. Combine constraints by intersection. Use the same predicate for summaries, totals and badges where authorized.
 
 | Parameters | Accepted values and defaults |
 | --- | --- |
@@ -57,7 +57,7 @@ API-06. `issue.list` accepts these optional parameters. Combine constraints by i
 | groupBy, sortBy | Group by `status` (default) or `none`. Sort within groups by `latestChange` descending (default) or `key` ascending by ASCII prefix then numeric value. Break ties by ascending issue UUID. |
 | limit, cursor | Integer 1 to 100, default 50. Omit cursor for first page. |
 
-Return `items`, `viewSequence`, `counts` and `next` (opaque cursor or null). Each item includes issue, key, revision, title, status, priority, assignee, due, cycle, labels, parent, life, conflict field names and authorized PR summary if present. A search that matched an alternative identifies its field. Group in the exact order in DATA-02 across page boundaries. The wire list stays flat. A page break inside a group creates no new group or count.
+Return `items`, `viewSequence`, `counts` and `next` (opaque cursor or null). Each item includes issue, key, revision, title, status, priority, assignee, due, cycle, labels, parent, life, conflict field names and authorized PR summary if present. A search that matched an alternative identifies its field. Apply the selected group order across page boundaries. Status groups follow DATA-02. The wire list stays flat. A page break inside a group creates no new group or count.
 
 Counts are exact for the full authorized filtered view at that sequence, independent of page size. Return `total`, `open` and `byStatus` with all six entries including zero, or `counts: null` until verified. Open sums the first four statuses. Never sum overlapping pages. For a filtered scan, a separate bounded `issue.count` accepts the same constraints and a continuation. Bind partial sums to the same immutable view in engine state or recompute. Do not accept client-supplied totals. Return null counts and `next` while incomplete. A changed sequence invalidates both count and item cursors.
 

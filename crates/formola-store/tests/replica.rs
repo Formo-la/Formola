@@ -300,6 +300,10 @@ fn owner_views_follow_events_and_checkpoints_personal_views_stay_local() {
         assert!(!String::from_utf8(row.data).unwrap().contains("Only here"))
     }
     owner.execute("issue.create",&json!({"incarnation":owner.incarnation(),"op":id(),"issue":id(),"fields":{"title":"Delegated","assignee":me}}),&||false).unwrap();
+    // A local revision between two public commands must leave neither
+    // an outbox entry nor a gap that blocks later shared updates.
+    let local = command(&mut owner, "personal", "Owner only");
+    owner.execute("view.put", &local, &|| false).unwrap();
     let shared = command(&mut owner, "shared", "Each reader");
     owner.execute("view.put", &shared, &|| false).unwrap();
     let events = owner.sync_outbox().unwrap();
@@ -326,6 +330,29 @@ fn owner_views_follow_events_and_checkpoints_personal_views_stay_local() {
         .unwrap();
     assert_eq!(fresh["shared"][&key], shared["definition"]);
     assert_eq!(fresh["personal"], json!({}));
+    for (version, name) in [(3, Some("Revised")), (4, None)] {
+        let mut edit = command(&mut owner, "shared", name.unwrap_or_default());
+        if name.is_none() {
+            edit["definition"] = Value::Null;
+        }
+        owner.execute("view.put", &edit, &|| false).unwrap();
+        let pending = owner.sync_outbox().unwrap();
+        assert_eq!(pending.len(), version as usize);
+        let event = pending.last().unwrap();
+        peer.sync_replay(
+            version,
+            b"next",
+            &[],
+            &[context(event)],
+            std::slice::from_ref(event),
+        )
+        .unwrap();
+        let current = catalog(&mut peer);
+        assert_eq!(current["shared"], catalog(&mut owner)["shared"]);
+        assert_eq!(current["shared"][&key], edit["definition"]);
+        assert_eq!(current["personal"][&key], private["definition"]);
+        assert_eq!(catalog(&mut owner)["personal"][&key], local["definition"]);
+    }
     peer.verify().unwrap();
     owner.verify().unwrap();
 }
