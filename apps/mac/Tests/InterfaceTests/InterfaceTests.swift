@@ -541,6 +541,24 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// Label colors from the workspace palette, in the list, the issue page and Settings.
+    func testLabelColors() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        await workspace.setTone("teal", for: "Sync")
+        await workspace.setTone("purple", for: "Relay")
+        XCTAssertEqual(workspace.tone(of: "Sync"), "teal")
+        await workspace.views.edit { $0.properties = ["key", "labels", "priority", "assignee"] }
+        let ui = ListUI()
+        try await show(RootView(app: app, ui: ui), WindowSize.list, "58-label-colors-list")
+        let target = try XCTUnwrap(workspace.rows.first { $0.labels.contains("Sync") })
+        let document = workspace.open(target.issue)
+        await document.load()
+        workspace.activeDocument = target.issue
+        try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "59-label-colors-issue")
+        await app.finish()
+    }
+
     /// dev.35: creating inside a filtered view shows what the issue takes from the view,
     /// and the issue lands in the view.
     func testCreateInsideAView() async throws {

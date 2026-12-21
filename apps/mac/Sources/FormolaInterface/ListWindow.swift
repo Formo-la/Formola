@@ -433,7 +433,7 @@ struct ListWindow: View {
                          working: workspace.working.contains(row.issue),
                          changeStatus: { changeStatus(row) },
                          properties: workspace.views.executesQuery ? workspace.views.current?.properties : nil,
-                         parentKey: row.parentKey)
+                         parentKey: row.parentKey, workspace: workspace)
                 .contentShape(Rectangle())
         }
         .buttonStyle(Bare())
@@ -706,6 +706,8 @@ struct IssueRowView: View {
     /// A view's chosen properties; nil is the standard row. Title and status always show.
     var properties: [String]? = nil
     var parentKey: String? = nil
+    /// For label colors from the workspace palette.
+    var workspace: WorkspaceModel? = nil
     @Environment(\.look) private var look
     @State private var hoveringMark = false
 
@@ -740,11 +742,7 @@ struct IssueRowView: View {
             if row.needsReview {
                 Text("Review conflict").font(look.ui(TypeSize.caption)).foregroundStyle(Palette.progress)
             }
-            if shows("labels"), let label = row.labels.first {
-                Text(row.labels.count > 1 ? "\(label) +\(row.labels.count - 1)" : label)
-                    .font(look.ui(TypeSize.caption)).foregroundStyle(Palette.ink3).lineLimit(1)
-                    .help(row.labels.joined(separator: ", "))
-            }
+            if shows("labels"), let workspace { LabelTag(labels: row.labels, workspace: workspace) }
             if shows("parent"), let parentKey {
                 Text("↑ \(parentKey)").font(look.mono(TypeSize.key)).foregroundStyle(Palette.ink3).fixedSize()
                     .help("Sub-issue of \(parentKey)")

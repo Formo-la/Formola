@@ -205,6 +205,12 @@ def verify(args):
     rejects(lambda: design.verify(changed_roles), "stale design mapping")
     changed_roles["colors"]["ink3"] = roles["colors"]["raised"]
     rejects(lambda: design.verify(changed_roles), "insufficient contrast")
+    renamed = deepcopy(roles)
+    renamed["labels"]["violet"] = renamed["labels"].pop("purple")
+    rejects(lambda: design.verify(renamed), "stale label tokens")
+    faint = deepcopy(roles)
+    faint["labels"]["yellow"]["light"] = "f0f0a0"
+    rejects(lambda: design.verify(faint), "insufficient contrast for label")
     for source in (design.SOURCE, design.OUTPUT, ROOT / "tools/design.py"):
         require(select([source.relative_to(ROOT).as_posix()]) == {"mac"}, "design mapping closure")
     schema = load(LOCAL / "schema.json")

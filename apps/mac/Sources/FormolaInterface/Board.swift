@@ -141,10 +141,7 @@ struct BoardView: View {
             Text(row.title).font(look.ui(TypeSize.item)).foregroundStyle(row.state?.isOpen == false ? Palette.ink3 : Palette.ink)
                 .lineLimit(2).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: Gap.inset) {
-                if properties?.contains("labels") ?? true, let label = row.labels.first {
-                    Text(row.labels.count > 1 ? "\(label) +\(row.labels.count - 1)" : label)
-                        .font(look.ui(TypeSize.caption)).foregroundStyle(Palette.ink3).lineLimit(1)
-                }
+                if properties?.contains("labels") ?? true { LabelTag(labels: row.labels, workspace: workspace) }
                 if properties?.contains("due") ?? true, let due = row.due, row.state?.isOpen == true, let hint = Words.dueHint(due) {
                     Text(hint).font(look.ui(TypeSize.caption)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                 }

@@ -26,6 +26,17 @@
     "priorityOn": {"dark": "d4d4d4", "light": "404040"},
     "priorityOff": {"dark": "3a3a3a", "light": "c4c4c4"}
   },
+  "labels": {
+    "neutral": {"dark": "909090", "light": "595959"},
+    "red": {"dark": "ff4d2e", "light": "b32615"},
+    "orange": {"dark": "f5a524", "light": "804800"},
+    "yellow": {"dark": "facc15", "light": "6b5300"},
+    "green": {"dark": "4ade80", "light": "146636"},
+    "teal": {"dark": "2dd4bf", "light": "0d6b61"},
+    "blue": {"dark": "60a5fa", "light": "175394"},
+    "purple": {"dark": "a5b4fc", "light": "494998"},
+    "pink": {"dark": "f472b6", "light": "9a2a68"}
+  },
   "faces": {
     "ui": "Inter",
     "mono": "Geist Mono",

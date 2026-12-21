@@ -164,6 +164,31 @@ struct WorkspacePane: View {
                                                    set: { on in Task { await workspace.setCycles(on) } }))
                         .disabled(workspace.settings?.owner != true)
                 }
+                Section("Labels") {
+                    if workspace.labels.isEmpty {
+                        Text("Labels you add to issues show here.").foregroundStyle(Palette.ink3)
+                    }
+                    ForEach(workspace.labels, id: \.self) { label in
+                        LabeledContent {
+                            Picker("", selection: Binding(get: { workspace.tone(of: label) },
+                                                          set: { tone in Task { await workspace.setTone(tone, for: label) } })) {
+                                ForEach(Words.tones, id: \.self) { tone in
+                                    Label { Text(Words.tone(tone)) } icon: { Image(nsImage: LabelSwatch.image(tone)) }.tag(tone)
+                                }
+                            }
+                            .labelsHidden().fixedSize()
+                        } label: {
+                            HStack(spacing: Gap.control) {
+                                LabelDot(tone: workspace.tone(of: label))
+                                Text(label)
+                            }
+                        }
+                        .disabled(workspace.settings?.owner != true)
+                    }
+                    if workspace.settings?.owner != true, !workspace.labels.isEmpty {
+                        Text(Words.labelColorOwnerOnly).foregroundStyle(Palette.ink3)
+                    }
+                }
                 Section("Your data") {
                     Button("Export a copy…") { export() }.buttonStyle(Secondary())
                     Text("The copy is plain text. Anyone with the file can read your issues.").foregroundStyle(Palette.ink2)

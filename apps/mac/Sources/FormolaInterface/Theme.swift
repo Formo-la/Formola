@@ -8,6 +8,9 @@ import SwiftUI
 enum Palette {
     static let edge = ink.opacity(0.07)
 
+    /// A label's color from its palette token; unknown tokens read as neutral.
+    static func label(_ tone: String) -> Color { labels[tone] ?? labels["neutral"] ?? ink3 }
+
     static func status(_ status: IssueStatus?) -> Color {
         switch status {
         case .progress: progress

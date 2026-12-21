@@ -82,6 +82,7 @@ struct PropertiesView: View {
                     VStack(alignment: .leading, spacing: Gap.inset) {
                         ForEach(detail.labels, id: \.self) { name in
                             HStack(spacing: Gap.inset) {
+                                LabelColorMenu(workspace: workspace, label: name, compact: true)
                                 Text("#\(name)").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2)
                                 Spacer()
                                 Button { Task { await workspace.toggleLabel(name, for: detail.row) } } label: {
