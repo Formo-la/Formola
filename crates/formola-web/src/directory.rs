@@ -1445,6 +1445,18 @@ mod tests {
         );
         compare(&mut d, "issue.history", json!({"issue":id(12)}), 0);
         assert_eq!(index::VISITS.get(), 1);
+        let page = compare(
+            &mut d,
+            "issue.list",
+            json!({"query":{"where":{"all":[
+            {"priority":["medium","high"]},{"status":["review"]},{"label":["red"]}]}}}),
+            0,
+        );
+        assert_eq!(
+            page["prefill"],
+            json!([{"field":"priority","value":"high"},
+            {"field":"status","value":"review"},{"field":"labels","value":["red"]}])
+        );
         assert_eq!(d.index.comment(&id(21)), Some(id(12).as_str()));
     }
 

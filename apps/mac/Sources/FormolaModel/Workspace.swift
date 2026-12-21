@@ -95,6 +95,8 @@ public final class WorkspaceModel {
 
     private var next: String?
     private var cursor: String?
+    private var suggestions: [ListPage.Suggestion] = []
+    var creationSuggestions: [ListPage.Suggestion] { applied?.query == query ? suggestions : [] }
     private var applied: (query: String, sequence: Int)?
     private var listening: Task<Void, Never>?
     private let journal: Journal
@@ -276,6 +278,7 @@ public final class WorkspaceModel {
             applied = (ticket, sequence)
             self.status = status
             cursor = status.changeCursor
+            suggestions = page.prefill ?? []
             rows = page.items
             viewSequence = page.viewSequence
             counts = page.counts

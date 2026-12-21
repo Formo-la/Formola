@@ -380,41 +380,26 @@ extension WorkspaceModel {
         public var id: String { field }
     }
 
-    /// What a new issue needs to land in the view shown: the first value of each "is"
-    /// condition on status, priority, assignee, label and cycle. Where the default
-    /// already fits, or nothing can be picked (text, keys, "is not"), nothing is set.
+    /// Label only fields that this build can present and remove safely.
+    /// Rust chooses the defaults from the exact selection behind the list.
     public func prefill() -> [Prefill] {
-        guard views.executesQuery, let definition = views.current else { return [] }
-        var found: [Prefill] = []
-        func add(_ field: String, _ value: Value, _ label: String) {
-            if !found.contains(where: { $0.field == field }) { found.append(Prefill(field: field, value: value, label: label)) }
-        }
-        for clause in definition.clauses {
-            guard case let .match(field, values) = clause.body else { continue }
-            if let shown = clause.shown, let first = shown.first {
-                if field == "status", !shown.contains(IssueStatus.todo.rawValue) {
-                    add("status", .string(first), Words.status(first))
-                }
-                if field == "priority", !shown.contains(Priority.none.rawValue) {
-                    add("priority", .string(first), Words.priority(first))
-                }
-                continue
-            }
-            guard !clause.negated, let first = values.first(where: { $0 != .null }) else { continue }
-            switch (field, first) {
-            case ("assignee", .string("me")):
-                if let me { add("assignee", .string(me.person), "Me") }
+        guard views.executesQuery else { return [] }
+        return creationSuggestions.compactMap { choice in
+            let label: String
+            switch (choice.field, choice.value) {
+            case ("status", .string(let raw)): label = Words.status(raw)
+            case ("priority", .string(let raw)): label = Words.priority(raw)
             case ("assignee", .string(let id)):
-                if let person = person(id) { add("assignee", .string(id), person.name) }
-            case ("label", .string(let label)):
-                add("labels", .array([.string(label)]), label)
-            case ("cycle", .integer(let number)):
-                if settings?.cycles.enabled == true { add("cycle", .integer(number), "Cycle \(number)") }
-            default:
-                continue
+                guard let person = person(id) else { return nil }
+                label = person.me ? "Me" : person.name
+            case ("labels", .array(let values)):
+                guard let first = values.first?.string, values.count == 1 else { return nil }
+                label = first
+            case ("cycle", .integer(let number)): label = "Cycle \(number)"
+            default: return nil
             }
+            return Prefill(field: choice.field, value: choice.value, label: label)
         }
-        return found
     }
 
     /// Whether this workspace holds no active issues at all, so the empty-workspace screen

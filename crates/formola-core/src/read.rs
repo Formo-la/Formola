@@ -36,15 +36,9 @@ fn hit(r: &Record, search: &str) -> Option<Option<&'static str>> {
 #[derive(Clone, PartialEq, Default)]
 pub(super) struct PlanIndex {
     detached: BTreeSet<String>,
-    children: BTreeMap<String, Children>,
-}
-
-#[derive(Clone, PartialEq, Default)]
-struct Children {
-    ids: Vec<String>,
-    // Only a sparse read can supply live descendants without their bodies.
-    extra: usize,
-    done: usize,
+    children: BTreeMap<String, Vec<String>>,
+    // Missing second-level payloads in a checked, read-only host projection.
+    supplemental: BTreeMap<String, (usize, usize)>,
 }
 
 fn position(v: &Value) -> usize {
@@ -146,7 +140,6 @@ impl State {
                         .children
                         .entry(parent.to_owned())
                         .or_default()
-                        .ids
                         .push(child.id.clone());
                 }
             }
@@ -162,7 +155,7 @@ impl State {
             .children
             .get(&r.id)
             .into_iter()
-            .flat_map(|plan| &plan.ids)
+            .flatten()
             .filter_map(|id| self.issues.get(id))
             .collect::<Vec<_>>();
         items.sort_by_key(|i| (rank(&i.value("placement")["rank"]).unwrap_or(0), &i.id));
@@ -200,15 +193,10 @@ impl State {
     // Progress needs neither sibling order nor a copy of the children.
     fn progress(&self, r: &Record) -> Value {
         let index = self.plan_index();
-        let (mut total, mut done) = (0, 0);
-        if let Some(plan) = index.children.get(&r.id) {
-            total = plan.ids.len() + plan.extra;
-            done = plan.done
-                + plan
-                    .ids
-                    .iter()
-                    .filter(|id| self.issues[*id].value("status") == "done")
-                    .count();
+        let (mut total, mut done) = index.supplemental.get(&r.id).copied().unwrap_or_default();
+        for id in index.children.get(&r.id).into_iter().flatten() {
+            total += 1;
+            done += usize::from(self.issues[id].value("status") == "done");
         }
         json!({"total":total,"done":done})
     }
@@ -281,7 +269,7 @@ impl State {
         method: &str,
         p: &Value,
         total: usize,
-        mut render: impl FnMut(usize) -> Value,
+        render: &dyn Fn(usize) -> Value,
     ) -> Result<Value> {
         let (start, limit) = self.pagination(method, p)?;
         if start > total {
@@ -312,17 +300,19 @@ impl State {
             closed(p, "query limit cursor")?;
             let (start, limit) = self.pagination(method, p)?;
             let query::Plan {
+                prefill,
                 filter,
                 mut order,
                 group,
                 trash,
                 search,
-            } = self.resolve_query(value)?;
+            } = self.resolve_query(value, method == "issue.list" && start == 0)?;
             let by_key = order == [(query::Sort::Key, false)];
             if by_key || order == [(query::Sort::Change, true)] {
                 order.clear()
             }
             let mut selection = Selection {
+                prefill,
                 statuses: STATUS.to_vec(),
                 filter,
                 order,
@@ -338,6 +328,11 @@ impl State {
                 label: None,
                 cycle: None,
             };
+            selection.prefill.retain(|item| {
+                (item["field"] != "cycle" || self.field("cycle", &item["value"], true).is_ok())
+                    && (item["field"] != "assignee"
+                        || self.bindings.values().any(|(id, _)| item["value"] == *id))
+            });
             selection.extract_facets();
             return Ok(selection);
         }
@@ -395,6 +390,7 @@ impl State {
             })
             .collect();
         Ok(Selection {
+            prefill: Vec::new(),
             filter: None,
             order: Vec::new(),
             statuses,
@@ -428,7 +424,7 @@ impl State {
         if let Some(key) = &scope
             && let Some((page, window)) = self.cached_page(&q, key)?
         {
-            return self.render(method, p, &q, page.into_iter(), &window);
+            return self.render(method, p, &q, &mut page.into_iter(), &window);
         }
         let Selection {
             trash,
@@ -559,7 +555,7 @@ impl State {
             method,
             p,
             &q,
-            candidates[start..end].iter().map(|x| x.0).enumerate(),
+            &mut candidates[start..end].iter().map(|x| x.0).enumerate(),
             &Window {
                 total,
                 end,
@@ -609,7 +605,7 @@ impl State {
         method: &str,
         p: &Value,
         q: &Selection,
-        records: impl Iterator<Item = (usize, &'a Record)>,
+        records: &mut dyn Iterator<Item = (usize, &'a Record)>,
         window: &Window,
     ) -> Result<Value> {
         let search = q.search.as_str();
@@ -643,20 +639,24 @@ impl State {
                 }
                 v
             };
-            if scan || external {
-                let mut page = self.page(method, &json!({"limit":q.limit}), items.len(), row)?;
+            let mut page = if scan || external {
+                let mut page = self.page(method, &json!({"limit":q.limit}), items.len(), &row)?;
                 let used = page["items"].as_array().ok_or(INVALID)?.len();
                 let offset = items.get(used).map_or(window.end, |item| q.start + item.1);
                 page["next"] =
                     json!((offset < window.total).then(|| self.token(method, p, offset)));
-                if scan {
-                    page["counts"] = Value::Null;
-                    return Ok(page);
-                }
                 page
             } else {
-                self.page(method, p, items.len(), row)?
+                self.page(method, p, items.len(), &row)?
+            };
+            if !q.prefill.is_empty() {
+                page["prefill"] = Value::Array(q.prefill.clone());
             }
+            if scan {
+                page["counts"] = Value::Null;
+                return Ok(page);
+            }
+            page
         };
         let counts = window.counts.unwrap_or(counts);
         v["counts"] = counts.project(q.group)?;
@@ -706,7 +706,7 @@ impl State {
             "plan.list" => {
                 closed(p, "issue key cursor limit")?;
                 let children = self.children(self.issue_ref(p)?);
-                let mut v = self.page(method, p, children.len(), |i| {
+                let mut v = self.page(method, p, children.len(), &|i| {
                     let r = children[i];
                     let mut row = self.summary(r, false);
                     row["rank"] = r.value("placement")["rank"].clone();
@@ -725,14 +725,15 @@ impl State {
             "people.list" => {
                 closed(p, "cursor limit")?;
                 let people = self.people.values().collect::<Vec<_>>();
-                self.page(method,p,people.len(),|i|{
+                self.page(method,p,people.len(),&|i|{
       let r=people[i];let mut v=json!({"person":r.id,"revision":r.revision,"name":r.value("name"),"avatar":r.value("avatar"),"active":self.bindings.values().any(|(id,_)|id==&r.id),"me":r.id==self.person});
       details(r,&mut v);v
     })?
             }
             "changes.list" => {
                 closed(p, "limit cursor")?;
-                let mut v = self.page(method, p, self.history.len(), |i| json!(self.history[i]))?;
+                let mut v =
+                    self.page(method, p, self.history.len(), &|i| json!(self.history[i]))?;
                 v["cursor"] = v["next"]
                     .as_str()
                     .map(|n| json!(n))
@@ -743,7 +744,7 @@ impl State {
                 closed(p, "issue key limit cursor")?;
                 let r = self.issue_ref(p)?;
                 let changes = self.recent_changes(&r.id).take(100).collect::<Vec<_>>();
-                self.page(method, p, changes.len(), |i| json!(changes[i]))?
+                self.page(method, p, changes.len(), &|i| json!(changes[i]))?
             }
             "comment.list" => self.discussion(p)?,
             "issue.deletePreview" => self.preview(p)?,
@@ -794,7 +795,7 @@ impl State {
     fn preview(&self, p: &Value) -> Result<Value> {
         closed(p, "issue key action limit cursor")?;
         let (rows, digest) = self.scope(self.issue_ref(p)?, text(p, "action")?)?;
-        let mut v=self.page("issue.deletePreview",p,rows.len(),|i|{
+        let mut v=self.page("issue.deletePreview",p,rows.len(),&|i|{
     let (kind,row)=rows[i];
     json!({"kind":kind,"target":row.id,"key":row.key,"revision":row.revision,"conflicts":conflicts(row)})
   })?;
@@ -815,7 +816,7 @@ impl State {
             .filter(|c| c.issue == r.id)
             .collect::<Vec<_>>();
         notes.sort_by_key(|n| (n.created_sequence, &n.id));
-        self.page("comment.list",p,notes.len(),|i|{
+        self.page("comment.list",p,notes.len(),&|i|{
    let n=notes[i];
    let mut v=json!({"comment":n.id,"issue":r.id,"author":n.author,"source":n.source,"replyTo":n.reply_to,"revision":n.revision,"life":displayed_life(n)});
    if n.live(){
@@ -860,7 +861,7 @@ impl State {
                 values.push((v, vec![op]));
             }
         }
-        let mut out = self.page(method, p, values.len(), |i| {
+        let mut out = self.page(method, p, values.len(), &|i| {
             let displayed = if k == "life" {
                 values[i].0 == displayed_life(r)
             } else {
@@ -984,6 +985,7 @@ impl CountMemo {
 
 /// Validated domain filters and continuation for indexed hosts.
 pub struct Selection {
+    prefill: Vec<Value>,
     pub(super) filter: Option<query::Filter>,
     pub(super) order: query::Order,
     pub(super) statuses: Vec<&'static str>,
@@ -1163,9 +1165,9 @@ impl Segment {
         }
         self.0.plan_index();
         let index = self.0.plans.get_mut().expect("initialized above");
-        let plan = index.children.entry(parent.into()).or_default();
-        plan.extra += 1;
-        plan.done += usize::from(status == "done");
+        let (total, done) = index.supplemental.entry(parent.into()).or_default();
+        *total += 1;
+        *done += usize::from(status == "done");
     }
     pub fn matches(
         &self,
@@ -1235,7 +1237,7 @@ impl Segment {
             .iter()
             .map(|(i, id)| self.0.issues.get(id).map(|r| (*i, r)).ok_or(INVALID))
             .collect::<Result<Vec<_>>>()?;
-        let result = self.0.render(method, p, &q, records.into_iter(), w)?;
+        let result = self.0.render(method, p, &q, &mut records.into_iter(), w)?;
         check_size(result)
     }
     pub fn query(&self, c: &Context, method: &str, p: &Value, history_len: usize) -> Result<Value> {
@@ -1246,7 +1248,7 @@ impl Segment {
             }
             closed(p, "cursor limit")?;
             let (start, _) = self.page(method, p)?;
-            let mut v = self.0.page(method, p, history_len, |i| {
+            let mut v = self.0.page(method, p, history_len, &|i| {
                 self.0
                     .history
                     .get(i - start)

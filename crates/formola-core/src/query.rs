@@ -87,6 +87,7 @@ pub enum Grouping {
 }
 
 pub(super) struct Plan {
+    pub(super) prefill: Vec<Value>,
     pub(super) filter: Option<Filter>,
     pub(super) order: Order,
     pub(super) group: Grouping,
@@ -221,7 +222,64 @@ impl Budget<'_> {
     }
 }
 
-pub(super) fn compile(v: &Value, person: &str) -> Result<Plan> {
+// Suggest only explicit choices from the outer conjunction. Never guess
+// a branch of an OR, invert a range or silently change a creation default
+// that already satisfies a finite set. These are removable, not a write.
+fn creation(filter: &Filter, hidden: &Value, group: &str) -> Vec<Value> {
+    let terms = match filter {
+        Filter::All(terms) => terms.as_slice(),
+        term => std::slice::from_ref(term),
+    };
+    let mut fields = Vec::<Value>::new();
+    for term in terms {
+        let (term, negate) = match term {
+            Filter::Not(inner) => (&**inner, true),
+            _ => (term, false),
+        };
+        let Filter::Values(field, values) = term else {
+            continue;
+        };
+        let (key, value) = match field {
+            Field::Status | Field::Priority => {
+                let (key, order, fallback) = if *field == Field::Status {
+                    ("status", statuses(), "todo")
+                } else {
+                    ("priority", priorities(), "none")
+                };
+                let allowed = |s: &str| {
+                    values.iter().any(|v| v == s) != negate
+                        && (group != key
+                            || !hidden.as_array().is_some_and(|a| a.iter().any(|v| v == s)))
+                };
+                if allowed(fallback) {
+                    continue;
+                }
+                let Some(choice) = order.iter().find(|s| allowed(s)) else {
+                    continue;
+                };
+                (key, json!(choice))
+            }
+            _ if negate => continue,
+            _ => {
+                let Some(v) = values.iter().find(|v| !v.is_null()) else {
+                    continue;
+                };
+                match field {
+                    Field::Assignee => ("assignee", v.clone()),
+                    Field::Cycle => ("cycle", v.clone()),
+                    Field::Label => ("labels", Value::Array(vec![v.clone()])),
+                    _ => continue,
+                }
+            }
+        };
+        if !fields.iter().any(|f| f["field"] == key) {
+            fields.push(json!({"field":key,"value":value}));
+        }
+    }
+    fields
+}
+
+pub(super) fn compile(v: &Value, person: &str, suggest: bool) -> Result<Plan> {
     closed(v, "where order groupBy hide text view")?;
     let trash = read::option(v, "view", "active", &["active", "trash"])? == "trash";
     let group = read::option(v, "groupBy", "status", &["none", "status", "priority"])?;
@@ -235,6 +293,14 @@ pub(super) fn compile(v: &Value, person: &str) -> Result<Plan> {
         .get("where")
         .map(|w| budget.expression(w, 0))
         .transpose()?;
+    let prefill = if suggest
+        && !trash
+        && let Some(expr) = &filter
+    {
+        creation(expr, &v["hide"], group)
+    } else {
+        Vec::new()
+    };
     if let Some(hidden) = v.get("hide") {
         check(group != "none")?;
         let values = hidden.as_array().ok_or(INVALID)?;
@@ -270,6 +336,7 @@ pub(super) fn compile(v: &Value, person: &str) -> Result<Plan> {
         order.insert(0, (Sort::Priority, false))
     }
     Ok(Plan {
+        prefill,
         filter,
         order,
         group: match group {

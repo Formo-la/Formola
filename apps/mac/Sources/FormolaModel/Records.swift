@@ -75,6 +75,11 @@ public struct Counts: Decodable, Sendable, Equatable {
 }
 
 public struct ListPage: Decodable, Sendable {
+    struct Suggestion: Decodable, Sendable {
+        let field: String
+        let value: Value
+    }
+    let prefill: [Suggestion]?
     public let items: [IssueRow]
     public let counts: Counts?
     public let next: String?

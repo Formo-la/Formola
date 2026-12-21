@@ -357,3 +357,50 @@ fn catalog_capacity_and_untrusted_storage_have_explicit_boundaries() {
         local["personal"]
     );
 }
+
+#[test]
+fn removable_creation_choices_follow_the_resolved_view() {
+    let d = tempfile::tempdir().unwrap();
+    let mut db = Workspace::create(&d.path().join("hints"), "Views").unwrap();
+    let query = json!({"where":{"all":[
+        {"not":{"status":["todo","review"]}},
+        {"priority":["medium","high"]}, {"assignee":["me"]},
+        {"label":["red","blue"]}, {"cycle":[2]},
+        {"any":[{"key":["Q-1"]},{"status":["backlog"]}]}
+    ]},"groupBy":"priority","hide":["high"]});
+    let key = id();
+    let req = put(
+        &mut db,
+        "personal",
+        &key,
+        json!({"name":"Review","query":query}),
+    );
+    save(&mut db, &req);
+    let expected = json!([
+        {"field":"status","value":"progress"},
+        {"field":"priority","value":"medium"},
+        {"field":"assignee","value":db.person()},
+        {"field":"labels","value":["red"]}]);
+    for q in [query, json!(format!("personal/{key}"))] {
+        let params = json!({"query":q});
+        let page = read(&mut db, "issue.list", params.clone());
+        assert_eq!(page["prefill"], expected);
+        assert_eq!(page["counts"]["total"], 0);
+        assert!(
+            read(&mut db, "issue.count", params)
+                .get("prefill")
+                .is_none()
+        );
+    }
+    for q in [
+        json!("mine"),
+        json!({"where":{"any":[{"priority":["urgent"]},{"cycle":[1]}]}}),
+        json!({"where":{"all":[{"status":["todo","progress"]},{"priority":["high","none"]},{"not":{"label":["red"]}}]}}),
+    ] {
+        assert!(
+            read(&mut db, "issue.list", json!({"query":q}))
+                .get("prefill")
+                .is_none()
+        );
+    }
+}
