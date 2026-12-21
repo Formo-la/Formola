@@ -227,6 +227,16 @@ Resumed after the consolidation (PR 22 and 23) under Bible 5.1.0 and UI-11. Bran
 
 Model journey `testLabelColorsFollowThePalette` (set, read, clear, restart). Mac test `testLabelColors` with pictures 58 and 59. Physical VoiceOver review of the color menus is still owed.
 
+## Recurring cycles and the Quick capture shortcut, 21 December 2026
+
+Owner direction: extend the authoritative layer where an approved feature needs it. Branch `interface/cycles-and-shortcuts`.
+
+- **Engine.** `workspace.settings` returns `cycleWindows`, additive under the extensible response rule: six `{cycle, start, end}` windows from the cycle holding the day before the trusted time (UTC), computed by the existing `cycle_bounds`. The parameter schema and digests are unchanged, so older helpers simply omit it. The first version pushed the browser Wasm 456 bytes over its PERF-01 limit (287,176 gzip against 286,720; the consolidation had left 336). Plain day arithmetic and reusing `cycle_bounds` cut the cost by about a third; the browser build now omits this projection until a renderer there needs it, so its module stays where it was. Freeing Wasm room is systems' PERF-01 work. Domain tests cover a window inside cycle 1, a time before the anchor, cycles off and the settings reply.
+- **Cycles in the window.** Turning cycles on now sends a start (today unless chosen); the engine always required one, and the old toggle sent none. Settings sets the first start and the length (1 to 4 weeks) and shows the current cycle. Cycle appears in More, the context menu and ⌘K only while cycles are on, with now and next marked; the issue header and Properties show "Cycle 14 · Dec 9 – 22" and change it; the list footer shows the current cycle. The engine refuses new dates while any issue is in a cycle, and the app says so.
+- **Quick capture shortcut.** Settings records a new shortcut: click, press keys with Command, Option or Control; Escape cancels, Delete or Reset restores Option-Space. It lives in a new closed `shortcuts.json` device record, so a build that doesn't know it still reads General. A change releases the old hot key and registers the new one; a shortcut another app holds is refused by name.
+
+Engine `cargo test -p formola-core` and Clippy. Model journey `testRecurringCycles`; preference test `testShortcutsRecordStandsApart`; Mac tests `testCyclesInTheWindow` and `testQuickCaptureShortcut` with pictures 60 to 63. Physical keyboard and VoiceOver review of the recorder is still owed.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -276,7 +286,6 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
 | Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
 | Duplicate | No operation defines what a copy carries | Disabled in More |
-| Move to cycle, cycle line in the header | Cycle numbers and dates are not exposed to clients | Disabled in More with the reason |
 | Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
 | Signed helper | Release builds need the distribution team constant (W11) | A release build says it can't verify its helper and opens no data. Debug builds accept `FORMOLA_DEVELOPMENT_HELPER` only |
 

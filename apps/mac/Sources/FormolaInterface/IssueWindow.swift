@@ -507,6 +507,13 @@ struct FormulaLine: View {
                 }
                 Button("Unassigned") { Task { await workspace.assign(nil, for: [detail.issue]) } }
             }
+            if let cycle = detail.cycle, workspace.settings?.cycles.enabled == true {
+                dot
+                token(workspace.window(cycle).map(Words.cycle) ?? "Cycle \(cycle)", color: Palette.ink2,
+                      label: "Cycle \(cycle)") {
+                    CycleItems(workspace: workspace, ids: [detail.issue], current: cycle)
+                }
+            }
             if let due = detail.due {
                 dot
                 token(Words.shortDate(due), color: Words.dueHint(due) == "Late" ? Palette.signal : Palette.ink2) {

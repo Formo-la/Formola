@@ -21,6 +21,7 @@ public final class AppModel {
     public private(set) var notice: String?
     public let appearance: AppearanceModel
     public let general: DevicePreference<GeneralPreferences>
+    public let shortcuts: DevicePreference<ShortcutPreferences>
 
     private let installation: UncheckedBox<Installation>?
     private let profile: URL
@@ -34,6 +35,7 @@ public final class AppModel {
         refusal = nil
         appearance = AppearanceModel(directory: profile)
         general = DevicePreference(general: profile)
+        shortcuts = DevicePreference(shortcuts: profile)
     }
 
     /// The helper couldn't be verified. Formola opens no workspace and says why.
@@ -43,6 +45,7 @@ public final class AppModel {
         refusal = Words.failure(error)
         appearance = AppearanceModel(directory: profile)
         general = DevicePreference(general: profile)
+        shortcuts = DevicePreference(shortcuts: profile)
     }
 
     /// Runs a blocking registry command off the main thread.
@@ -56,6 +59,7 @@ public final class AppModel {
     public func start() async {
         appearance.load()
         general.load()
+        shortcuts.load()
         if let refusal { return phase = .failed(refusal) }
         do {
             let page = try await registry { try $0.list(limit: 100) }
@@ -271,4 +275,10 @@ extension DevicePreference where Settings == GeneralPreferences {
     convenience init(general directory: URL) { self.init(.general(in: directory), defaults: GeneralPreferences(), label: "General") }
     /// Off until the person turns it on.
     public var quickCapture: Bool { values.quickCapture == true }
+}
+
+extension DevicePreference where Settings == ShortcutPreferences {
+    convenience init(shortcuts directory: URL) {
+        self.init(.shortcuts(in: directory), defaults: ShortcutPreferences(), label: "Shortcuts")
+    }
 }

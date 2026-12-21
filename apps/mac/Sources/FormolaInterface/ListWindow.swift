@@ -495,6 +495,9 @@ struct ListWindow: View {
                 .buttonStyle(.plain).foregroundStyle(Palette.progress)
             }
             Spacer()
+            if let cycle = workspace.currentCycle {
+                Text(Words.cycle(cycle)).help("The current cycle").lineLimit(1)
+            }
             if build.isDevelopment {
                 Text("Development build").foregroundStyle(Palette.progress)
                     .help(build.label + ". Unsigned and not notarized. Not a release.")

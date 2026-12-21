@@ -20,7 +20,7 @@ Authorized scope and stop conditions from the assignment and owner steering, 21 
 
 ## Creative interface continuation
 
-Resumed by the creative owner on 21 December 2026 from main `afa9dee` under Bible 5.1.0 and [issue #3](https://github.com/Formo-la/Formola/issues/3). Each feature is one `interface/<topic>` branch, merged after the Mac interface, Systems and development build workflows pass. Engine gaps stay in the [boundary register](interface.md#missing-systems-support) for the systems owner. First: [label colors](interface.md#label-colors-21-december-2026) on the existing palette contract.
+Resumed by the creative owner on 21 December 2026 from main `afa9dee` under Bible 5.1.0 and [issue #3](https://github.com/Formo-la/Formola/issues/3). Each feature is one `interface/<topic>` branch, merged after the Mac interface, Systems and development build workflows pass. Engine gaps stay in the [boundary register](interface.md#missing-systems-support) for the systems owner. First: [label colors](interface.md#label-colors-21-december-2026) on the existing palette contract. Then [recurring cycles and the Quick capture shortcut](interface.md#recurring-cycles-and-the-quick-capture-shortcut-21-december-2026): an additive `cycleWindows` engine projection and a separate device shortcut record.
 
 ## Previous checkpoint — composable queries and saved views
 

@@ -35,6 +35,21 @@ public enum Words {
     }
     public static let labelColorOwnerOnly = "Only the workspace owner can change label colors."
 
+    public static let needsReview = "This issue needs review before it can change."
+    public static let cycleDatesFixed = "Cycle dates can't change while issues are in cycles. Move them out first."
+
+    /// "Cycle 14 · Dec 9 – 22", or across months "Dec 23 – Jan 5".
+    public static func cycle(_ window: CycleWindow) -> String {
+        "Cycle \(window.cycle) · " + dateRange(window.start, window.end)
+    }
+
+    public static func dateRange(_ start: String, _ end: String) -> String {
+        let first = shortDate(start)
+        let last = shortDate(end)
+        if start.prefix(7) == end.prefix(7), let day = Int(end.suffix(2)) { return "\(first) – \(day)" }
+        return "\(first) – \(last)"
+    }
+
     public static let savedHere = "Saved on this Mac"
     public static let saving = "Saving"
     public static let unsaved = "Unsaved changes"
@@ -62,7 +77,7 @@ public enum Words {
             case "timeout", "cancelled":
                 return failure.outcome == "unknown" ? lostReply : "That took too long. Nothing changed. Try again."
             case "absent": return gone
-            case "conflict": return "This issue needs review before it can change."
+            case "conflict": return needsReview
             case "limit": return "That's more than Formola can do at once."
             case "storage": return "Storage is full. Copy your draft before closing."
             case "key_exhausted": return "No issue keys are available. Your draft is open."

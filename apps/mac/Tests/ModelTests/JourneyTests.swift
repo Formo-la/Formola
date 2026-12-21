@@ -445,6 +445,31 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    /// Recurring cycles: on with a start, the engine's windows, moving an issue in and out,
+    /// and dates that can't move while an issue is in a cycle.
+    func testRecurringCycles() async throws {
+        let (app, workspace) = try await sample()
+        XCTAssertTrue(workspace.cycleChoices.isEmpty, "Off: nothing to offer")
+        await workspace.setCycles(true)
+        XCTAssertEqual(workspace.settings?.cycles.enabled, true)
+        XCTAssertEqual(workspace.settings?.cycles.anchor, Words.iso(Date()), "On without a start begins today")
+        let current = try XCTUnwrap(workspace.currentCycle)
+        XCTAssertEqual(current.cycle, 1)
+        XCTAssertGreaterThanOrEqual(workspace.cycleChoices.count, 5)
+        let row = try XCTUnwrap(workspace.rows.first)
+        await workspace.setCycle(current.cycle, for: [row.issue])
+        XCTAssertEqual(workspace.rows.first { $0.issue == row.issue }?.cycle, 1)
+        await workspace.setCycles(true, length: 7)
+        XCTAssertEqual(workspace.toast?.message, Words.cycleDatesFixed)
+        XCTAssertEqual(workspace.settings?.cycles.length, 14)
+        await workspace.setCycle(nil, for: [row.issue])
+        XCTAssertNil(workspace.rows.first { $0.issue == row.issue }?.cycle)
+        await workspace.setCycles(true, length: 7)
+        XCTAssertEqual(workspace.settings?.cycles.length, 7)
+        XCTAssertEqual(Words.dateRange("2026-12-09", "2026-12-22").hasSuffix("22"), true)
+        await app.finish()
+    }
+
     func testFormulaReadsAsWords() async throws {
         var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
         definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),

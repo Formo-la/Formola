@@ -234,4 +234,14 @@ public struct WorkspaceSettings: Decodable, Sendable, Equatable {
     public let revision: String
     /// Label name to color token. A label without one is neutral.
     public let palette: [String: String]?
+    /// Numbered cycles near now, from the engine. Absent from older helpers.
+    public let cycleWindows: [CycleWindow]?
+}
+
+/// One cycle's number and civil dates, as the engine computes them.
+public struct CycleWindow: Decodable, Sendable, Equatable, Identifiable {
+    public let cycle: Int
+    public let start: String
+    public let end: String
+    public var id: Int { cycle }
 }
