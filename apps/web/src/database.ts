@@ -1161,6 +1161,7 @@ export function execute<A>(job: Job<A>) {
             const fill = () => {
               const first = missing[0];
               if (first === undefined) {
+                if (pending) return;
                 for (const item of found) if (item) push(item.row, item.logical);
                 return group();
               }
@@ -1193,13 +1194,19 @@ export function execute<A>(job: Job<A>) {
               pending++;
               get.onsuccess = d.guard(() => {
                 if (get.result !== undefined) found[slot] = { row: get.result, logical: false };
-                else if (h.packed && kind === "issue") missing.push({ id, slot });
-                else if (index.required(kind, id)) throw failure("storage");
-                if (--pending === 0) completeGroup();
+                else if (h.packed && kind === "issue") {
+                  // A key observed in this snapshot cannot disappear.
+                  if (overrides) throw failure("storage");
+                  missing.push({ id, slot });
+                } else if (index.required(kind, id)) throw failure("storage");
+                if (--pending === 0 && (!overrides || !missing.length)) completeGroup();
               });
             }
-            if (pending) return;
+            // A complete overlay already identifies every base read. Queue
+            // the first page with the point requests in this transaction.
+            // Dense overlays discover missing keys in the callbacks instead.
             if (missing.length) return completeGroup();
+            if (pending) return;
             if (index.needs_assignments()) return assignments();
             if (!follow) return finish();
             follow = false;

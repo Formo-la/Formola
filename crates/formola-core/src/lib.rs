@@ -536,12 +536,21 @@ impl State {
 
 /// A lower-case, hyphenated RFC 9562 version 4 UUID.
 pub fn valid_id(value: &str) -> bool {
-    value.len() == 36
-        && uuid::Uuid::parse_str(value).is_ok_and(|u| {
-            u.get_version_num() == 4
-                && u.get_variant() == uuid::Variant::RFC4122
-                && u.hyphenated().to_string() == value
-        })
+    id_order(value).is_some()
+}
+
+/// For a canonical ID, unsigned numeric and lexical order are identical.
+/// Indexes may compare this value without walking the same string for every
+/// tree insertion. Never normalize a noncanonical input into a valid ID.
+pub fn id_order(value: &str) -> Option<u128> {
+    if value.len() != 36 {
+        return None;
+    }
+    let id = uuid::Uuid::parse_str(value).ok()?;
+    (id.get_version_num() == 4
+        && id.get_variant() == uuid::Variant::RFC4122
+        && id.hyphenated().encode_lower(&mut [0; 36]) == value)
+        .then(|| id.as_u128())
 }
 
 fn derive_id(seed: &str, label: &str) -> String {

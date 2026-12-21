@@ -385,21 +385,32 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             const proto = IDBObjectStore.prototype;
             const get = proto.get;
             let points = 0;
+            let pointDone = false;
+            let overlap = false;
             proto.get = function (key) {
-              if (this.name === "records" && Array.isArray(key) && key[1] === "issue") points++;
-              return get.call(this, key);
+              const request = get.call(this, key);
+              if (this.name === "records" && Array.isArray(key) && key[1] === "issue") {
+                points++;
+                request.addEventListener("success", () => {
+                  pointDone = true;
+                });
+              }
+              if (this.name === "records" && key instanceof IDBKeyRange && key.lower[1] === "base")
+                overlap ||= points > 0 && !pointDone;
+              return request;
             };
             try {
               const params = { query: { groupBy: "priority", order: ["-key"] }, limit: 50 };
               const packet = JSON.stringify({ v: 2, id: "packed", method: "issue.list", params });
               const response = await window.client.request(ws, new TextEncoder().encode(packet));
-              return { points, response };
+              return { points, overlap, response };
             } finally {
               proto.get = get;
             }
           }, workspace),
         );
         expect(probe.points).toBe(1);
+        expect(probe.overlap).toBe(true);
         const packed = unwrap(probe.response).result;
         expect(packed.items).toHaveLength(50);
         expect(Array.isArray(packed.items) && packed.items[0]).toMatchObject({
@@ -1476,6 +1487,17 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           ok: false,
           error: { code: "incompatible" },
         });
+        const evicted = yield* Effect.promise(() =>
+          page.evaluate(async () => {
+            const name = (await caches.keys()).find((k) => k.startsWith("formola:assets:"));
+            if (!name || !(await caches.delete(name))) throw Error("Missing active cache");
+            const other = await caches.open("unrelated");
+            await other.put("/NOTICE.txt", new Response("unrelated"));
+            const response = await fetch("/NOTICE.txt");
+            return { status: response.status, recreated: await caches.has(name) };
+          }),
+        );
+        expect(evicted).toEqual({ status: 503, recreated: false });
       }),
     120_000,
   );

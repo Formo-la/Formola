@@ -1033,6 +1033,27 @@ mod tests {
             .unwrap_or_else(|e| panic!("{} {e}", String::from_utf8_lossy(request)))
     }
     #[test]
+    fn posting_ids_preserve_canonical_uuid_order_and_reject_aliases() {
+        let ids = [
+            "00000000-0000-4000-8000-00000000000f",
+            "00000000-0000-4000-8000-000000000010",
+            "00000000-0000-4000-bfff-ffffffffffff",
+            "00000000-0000-4001-8000-000000000000",
+            "80000000-0000-4000-8000-000000000000",
+            "ffffffff-ffff-4fff-bfff-ffffffffffff",
+        ];
+        let keys = ids.map(|id| formola_core::id_order(id).unwrap());
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
+        for bad in [
+            ids[0].to_uppercase(),
+            ids[0].replace('-', ""),
+            ids[0].replace("4000", "1000"),
+            ids[0].replace("8000", "c000"),
+        ] {
+            assert_eq!(formola_core::id_order(&bad), None);
+        }
+    }
+    #[test]
     fn warm_pages_counts_and_dirty_buckets_have_structural_bounds() {
         let state = Engine::create(&id(1), "Fixture", &id(2), &id(3), &id(4)).unwrap();
         let local = state.batch(true).unwrap();

@@ -28,6 +28,7 @@ enum Column {
 
 pub(super) struct Entry {
     pub id: String,
+    id_order: u128,
     number: Option<(String, u64)>,
     sequence: u64,
     pub status: usize,
@@ -38,6 +39,7 @@ impl Entry {
     fn new(id: &str, item: &Item) -> Result<Rc<Self>> {
         Ok(Rc::new(Self {
             id: id.into(),
+            id_order: formola_core::id_order(id).ok_or("storage")?,
             number: item.number().map(|(prefix, n)| (prefix.to_owned(), n)),
             sequence: item.sequence,
             status: Selection::position(&item.status).map_err(|_| "storage")?,
@@ -60,7 +62,7 @@ impl Order {
             Self::Recent => b.sequence.cmp(&a.sequence),
             Self::Key => a.number.cmp(&b.number),
         }
-        .then_with(|| a.id.cmp(&b.id))
+        .then_with(|| a.id_order.cmp(&b.id_order))
     }
 }
 
@@ -502,7 +504,7 @@ impl Index {
                 group.then_with(|| {
                     if !count && !q.order.is_empty() {
                         q.compare(&a.rank(), &b.rank())
-                            .then_with(|| a.0.id.cmp(&b.0.id))
+                            .then_with(|| a.0.id_order.cmp(&b.0.id_order))
                     } else {
                         mode.compare(a.0, b.0)
                     }
