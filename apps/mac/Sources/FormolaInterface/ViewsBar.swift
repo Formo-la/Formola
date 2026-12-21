@@ -85,7 +85,7 @@ struct ViewSegments: View {
             .focused($naming)
             .onSubmit { naming = false; ui.adding = true }
             .padding(.horizontal, 8)
-            .frame(maxWidth: 170)
+            .frame(minWidth: 112, maxWidth: 170)
             .frame(height: 28)
             .background {
                 RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Palette.raised)
