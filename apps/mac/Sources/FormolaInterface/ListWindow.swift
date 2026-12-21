@@ -463,7 +463,9 @@ struct ListWindow: View {
                 Text("Development build").foregroundStyle(Palette.progress)
                     .help(build.label + ". Unsigned and not notarized. Not a release.")
             }
-            if workspace.views.executesQuery {
+            if workspace.hasNoIssues {
+                EmptyView()
+            } else if workspace.views.executesQuery {
                 if let total = workspace.counts?.total { Text(Words.issueCount(total)) }
             } else if let open = workspace.openCount {
                 Text("\(open) open")

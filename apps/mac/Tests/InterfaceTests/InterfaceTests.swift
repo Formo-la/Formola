@@ -510,9 +510,10 @@ final class InterfaceTests: XCTestCase {
         let clicked = await wait(2) { !ui.commands }
         XCTAssertTrue(clicked, "A click outside closes ⌘K")
 
+        await settle(0.5)
         click(window, x: 175, y: 99)
-        await settle(0.4)
-        XCTAssertEqual(workspace.views.selected, .builtin(.mine))
+        let mine = await wait(3) { workspace.views.selected == .builtin(.mine) }
+        XCTAssertTrue(mine, "Clicking Mine after ⌘K closed shows Mine")
         await press(window, "n", code: 45)
         let capturing = await wait(2) { ui.capturing }
         XCTAssertTrue(capturing, "N after clicking a tab starts a new issue")
