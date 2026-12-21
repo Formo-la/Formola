@@ -186,7 +186,7 @@ struct ViewActions: View {
 
 /// The view as a line you can read and change. Each condition is a token: click or
 /// Return opens it, Delete removes it, + adds one. Revert and Save show only when edited.
-struct FormulaLine: View {
+struct ViewFormula: View {
     let workspace: WorkspaceModel
     let ui: ListUI
     @Environment(\.look) private var look
@@ -537,7 +537,7 @@ struct ClauseEditor: View {
         negation(clause)
         ScrollView {
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(options(field, values), id: \.self) { value in
+                ForEach(Array(options(field, values).enumerated()), id: \.offset) { _, value in
                     Toggle(workspace.valueName(field, value), isOn: Binding(
                         get: { values.contains(value) },
                         set: { on in toggle(field: field, value: value, on: on) }))

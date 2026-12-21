@@ -46,6 +46,13 @@ extension Words {
         public let field: String
         public let comparison: String
         public let values: String
+
+        public init(field: String, comparison: String, values: String) {
+            self.field = field
+            self.comparison = comparison
+            self.values = values
+        }
+
         public var sentence: String { [field, comparison, values].filter { !$0.isEmpty }.joined(separator: " ") }
     }
 

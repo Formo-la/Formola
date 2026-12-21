@@ -28,7 +28,7 @@ struct ListWindow: View {
             titleRow
             header
             ViewSegments(workspace: workspace, ui: ui)
-            if FormulaLine.shows(workspace, ui) { FormulaLine(workspace: workspace, ui: ui) }
+            if ViewFormula.shows(workspace, ui) { ViewFormula(workspace: workspace, ui: ui) }
             if ui.capturing && !captureInPlace { capture }
             list
                 .overlayPreferenceValue(StatusAnchors.self) { anchors in

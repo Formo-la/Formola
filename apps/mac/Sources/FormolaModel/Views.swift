@@ -449,7 +449,7 @@ public final class ViewsModel {
 
     // MARK: Saving
 
-    public enum Saved: Equatable { case saved, stale, failed(String) }
+    public enum Saved: Equatable, Sendable { case saved, stale, failed(String) }
 
     /// Writes the changes over the view shown. A stale revision keeps the changes and
     /// asks which to keep; it never retries against the new revision on its own.
