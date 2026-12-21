@@ -39,6 +39,16 @@ public struct GeneralPreferences: Codable, Equatable, Sendable {
     public init() {}
 }
 
+/// Keyboard shortcuts chosen on this device. Kept apart from General, so a build that
+/// doesn't know them still reads General. nil means the default.
+public struct ShortcutPreferences: Codable, Equatable, Sendable {
+    public enum Modifier: String, Codable, Sendable, CaseIterable { case control, option, shift, command }
+    /// Quick capture's key as a macOS virtual key code, and the modifiers held with it.
+    public var quickCaptureKey: Int?
+    public var quickCaptureModifiers: [Modifier]?
+    public init() {}
+}
+
 public enum PreferenceFailure: Error {
     case unavailable, stale, resetRequired, incompatible, uncertain
 }
@@ -78,6 +88,9 @@ public struct DevicePreferences<Settings: Codable & Sendable>: Sendable {
     }
     public static func general(in directory: URL) -> Self where Settings == GeneralPreferences {
         Self(directory, "general.json", GeneralPreferences())
+    }
+    public static func shortcuts(in directory: URL) -> Self where Settings == ShortcutPreferences {
+        Self(directory, "shortcuts.json", ShortcutPreferences())
     }
 
     public func load() throws -> Snapshot {

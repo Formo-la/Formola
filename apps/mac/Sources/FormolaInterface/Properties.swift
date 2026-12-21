@@ -112,9 +112,17 @@ struct PropertiesView: View {
                     }
                 }
                 field("Cycle") {
-                    Text(workspace.settings?.cycles.enabled == true
-                         ? "Moving between cycles isn't available in this build yet." : "Cycles are off.")
-                        .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
+                    if workspace.settings?.cycles.enabled == true {
+                        choice(workspace.window(detail.cycle).map(Words.cycle) ?? detail.cycle.map { "Cycle \($0)" } ?? "No cycle",
+                               label: "Cycle") {
+                            Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                        } items: {
+                            CycleItems(workspace: workspace, ids: [detail.issue], current: detail.cycle)
+                        }
+                    } else {
+                        Text("Cycles are off. Turn them on in Settings.")
+                            .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
+                    }
                 }
                 field("Parent") {
                     if let parent = detail.parent {

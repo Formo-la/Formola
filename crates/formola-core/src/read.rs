@@ -707,6 +707,9 @@ impl State {
                     v[k] = self.settings.value(k).clone();
                 }
                 details(&self.settings, &mut v);
+                // Additive: the numbered windows clients offer and label, from the trusted clock.
+                v["cycleWindows"] =
+                    json!(values::cycle_windows(self.settings.value("cycles"), c.now)?);
                 v
             }
             "operation.get" => {

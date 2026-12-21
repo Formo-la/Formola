@@ -647,12 +647,13 @@ public final class WorkspaceModel {
     // MARK: Workspace settings
 
     /// Name and cycles are workspace records; the engine checks the revision.
-    public func updateSettings(_ patch: [String: Value], describe: String) async {
+    public func updateSettings(_ patch: [String: Value], describe: String, conflict: String? = nil) async {
         guard let settings else { return }
         let op = newID()
         let params = engine.write(["expected": .string(settings.revision), "patch": .object(patch)], op: op)
         switch await send("workspace.update", params, op: op, summary: describe, issue: nil) {
         case .saved: show(describe)
+        case .failed(let message) where message == Words.needsReview && conflict != nil: show(conflict ?? message)
         case .failed(let message): show(message)
         case .uncertain: break
         }
@@ -681,11 +682,41 @@ public final class WorkspaceModel {
                              describe: Words.labelColored(label, tone))
     }
 
-    public func setCycles(_ enabled: Bool) async {
+    /// Turns cycles on or off, or changes when the first starts and how long each runs.
+    /// Turning on without a start begins today. The engine refuses new dates while any
+    /// issue is in a cycle, so their dates never move under them.
+    public func setCycles(_ enabled: Bool, anchor: String? = nil, length: Int? = nil) async {
         guard let cycles = settings?.cycles else { return }
-        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(cycles.length)),
-                                                 "anchor": cycles.anchor.map(Value.string) ?? .null])],
-                             describe: enabled ? "Cycles turned on" : "Cycles turned off")
+        let start = anchor ?? cycles.anchor ?? (enabled ? Words.iso(Date()) : nil)
+        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(length ?? cycles.length)),
+                                                 "anchor": start.map(Value.string) ?? .null])],
+                             describe: !enabled ? "Cycles turned off" : cycles.enabled ? "Cycles changed" : "Cycles turned on",
+                             conflict: Words.cycleDatesFixed)
+    }
+
+    /// The engine's cycles from the current one on, by this Mac's date. Earlier ones are
+    /// over and not offered.
+    public var cycleChoices: [CycleWindow] {
+        guard settings?.cycles.enabled == true else { return [] }
+        let today = Words.iso(Date())
+        return (settings?.cycleWindows ?? []).filter { $0.end >= today }
+    }
+
+    /// The cycle today falls in, if cycles are on and one has started.
+    public var currentCycle: CycleWindow? {
+        let today = Words.iso(Date())
+        return cycleChoices.first { $0.start <= today && today <= $0.end }
+    }
+
+    public func window(_ cycle: Int?) -> CycleWindow? {
+        cycle.flatMap { number in settings?.cycleWindows?.first { $0.cycle == number } }
+    }
+
+    /// Moves issues into a cycle, or out of any. The engine checks the number.
+    public func setCycle(_ cycle: Int?, for ids: [String]) async {
+        await update(ids, ["cycle": cycle.map { .integer(Int64($0)) } ?? .null]) { row in
+            cycle.map { "\(row.key) moved to cycle \($0)" } ?? "\(row.key) is in no cycle"
+        }
     }
 
     // MARK: Creating and deleting

@@ -62,6 +62,29 @@ final class PreferenceTests: XCTestCase {
         XCTAssertNotEqual(reset.generation, same.generation)
     }
 
+    /// The Quick capture shortcut is its own record: sparse, closed, and invisible to
+    /// General, so a build that doesn't know it still reads General.
+    func testShortcutsRecordStandsApart() throws {
+        let dir = try temporary()
+        let shortcuts = DevicePreferences.shortcuts(in: dir)
+        XCTAssertEqual(try shortcuts.load().values, ShortcutPreferences())
+        var values = ShortcutPreferences()
+        values.quickCaptureKey = 40
+        values.quickCaptureModifiers = [.control, .option]
+        let saved = try shortcuts.save(values, replacing: shortcuts.load())
+        XCTAssertEqual(try DevicePreferences.shortcuts(in: dir).load().values, values)
+        let json = try JSONDecoder().decode(Value.self, from: Data(contentsOf: dir.appendingPathComponent("shortcuts.json")))
+        XCTAssertEqual(json["values"], .object(["v": .integer(1), "quickCaptureKey": .integer(40),
+                                                "quickCaptureModifiers": .array([.string("control"), .string("option")])]))
+        XCTAssertEqual(try DevicePreferences.general(in: dir).load().state, .current, "General is untouched")
+        let reset = try shortcuts.reset(replacing: saved)
+        XCTAssertEqual(reset.values, ShortcutPreferences())
+        // An unknown modifier is malformed, never silently dropped.
+        try Data(#"{"generation":"00000000-0000-4000-8000-000000000001","values":{"v":1,"quickCaptureModifiers":["hyper"]}}"#.utf8)
+            .write(to: dir.appendingPathComponent("shortcuts.json"))
+        XCTAssertEqual(try shortcuts.load().state, .malformed)
+    }
+
     func testMalformedAndFutureFallbackPreserveBytes() throws {
         let dir = try temporary()
         let prefs = DevicePreferences.appearance(in: dir)

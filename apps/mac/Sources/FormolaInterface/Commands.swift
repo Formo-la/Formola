@@ -149,6 +149,11 @@ struct CommandField: View {
                 Action(id: "assign", title: "Assign…", key: nil) { ui.menu = .assign },
                 Action(id: "due", title: "Due…", key: nil) { ui.menu = .due },
             ]
+            if workspace.settings?.cycles.enabled == true {
+                list.append(Action(id: "cycle", title: "Move to cycle…", key: nil) { ui.menu = .cycle })
+            }
+            list += [
+            ]
         }
         if let row = workspace.single {
             list += [

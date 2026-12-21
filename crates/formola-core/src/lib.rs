@@ -218,7 +218,7 @@ pub use undo::{UndoDependencies, UndoTarget};
 mod replication;
 mod values;
 use values::*;
-pub use values::{cycle_bounds, key_number};
+pub use values::{cycle_bounds, cycle_windows, key_number};
 
 /// Supported local domain operations. Hosts negotiate their own setup and job methods.
 pub const METHODS: &[&str] = &[

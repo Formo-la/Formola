@@ -84,6 +84,28 @@ pub fn cycle_bounds(anchor: &str, length: u16, number: u32) -> Result<(Date, Dat
     check(end.year() <= 9999)?;
     Ok((start, end))
 }
+/// Cycle windows near a trusted time, for clients to offer and label. The first holds
+/// the day before `now` in UTC, so a host west of UTC still finds its local today; five
+/// more follow. A client marks the current one by its own civil date. Empty when off.
+pub fn cycle_windows(cycles: &Value, now_secs: u64) -> Result<Vec<Value>> {
+    if cycles["enabled"] != true {
+        return Ok(Vec::new());
+    }
+    let anchor = text(cycles, "anchor")?;
+    let length = u16::try_from(cycles["length"].as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
+    let days = i32::try_from(now_secs / 86_400).map_err(|_| INVALID)?;
+    let probe = Date::from_julian_day(2_440_588 + days - 1).map_err(|_| INVALID)?;
+    let elapsed = (probe - date(anchor)?).whole_days();
+    let first = if elapsed < 0 {
+        1
+    } else {
+        u32::try_from(elapsed / i64::from(length) + 1).map_err(|_| INVALID)?
+    };
+    Ok((first..first.saturating_add(6))
+        .map_while(|n| cycle_bounds(anchor, length, n).ok().map(|(start, end)| (n, start, end)))
+        .map(|(n, start, end)| json!({"cycle": n, "start": start.to_string(), "end": end.to_string()}))
+        .collect())
+}
 /// DATA-06 allocation for a verified writer. No global counter is required.
 pub fn key_number(high: u64, writer: u64, ordinal: u64) -> Result<u64> {
     let t = u128::from(writer) + u128::from(ordinal / 100);

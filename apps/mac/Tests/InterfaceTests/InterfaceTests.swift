@@ -541,6 +541,49 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// Recurring cycles in the window: the Cycle menu, the issue header, the footer.
+    func testCyclesInTheWindow() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        await workspace.setCycles(true)
+        let current = try XCTUnwrap(workspace.currentCycle)
+        let row = try XCTUnwrap(workspace.rows.first)
+        await workspace.setCycle(current.cycle, for: [row.issue])
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "60-cycles-list")
+        workspace.selection = [row.issue]
+        ui.menu = .cycle
+        await settle(0.4)
+        try snapshot(window, "61-cycle-menu")
+        ui.menu = nil
+        let document = workspace.open(row.issue)
+        await document.load()
+        workspace.activeDocument = row.issue
+        XCTAssertEqual(document.detail?.cycle, current.cycle)
+        try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "62-cycle-issue")
+        await app.finish()
+    }
+
+    /// A chosen Quick capture shortcut is stored on this Mac and registered in place of
+    /// Option-Space; reset brings Option-Space back.
+    func testQuickCaptureShortcut() async throws {
+        let app = try await sample()
+        app.general.update { $0.quickCapture = true }
+        app.shortcuts.update { $0.quickCaptureKey = 40; $0.quickCaptureModifiers = [.control, .option] }
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.shortcut, Shortcut(keyCode: 40, modifiers: [.option, .control]))
+        XCTAssertEqual(QuickCapture.shared.state, .on, "⌃⌥K registered")
+        XCTAssertTrue(QuickCapture.shared.shortcut.title.hasPrefix("⌃⌥ "))
+        try await show(SettingsView(app: app), CGSize(width: 560, height: 640), "63-shortcut-settings")
+        app.shortcuts.update { $0.quickCaptureKey = nil; $0.quickCaptureModifiers = nil }
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.shortcut, .standard)
+        app.general.update { $0.quickCapture = false }
+        QuickCapture.shared.update(app)
+        XCTAssertEqual(QuickCapture.shared.state, .off)
+        await app.finish()
+    }
+
     /// Label colors from the workspace palette, in the list, the issue page and Settings.
     func testLabelColors() async throws {
         let app = try await sample()

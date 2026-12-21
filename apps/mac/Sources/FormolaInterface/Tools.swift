@@ -3,7 +3,7 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
-enum ToolMenu: Equatable { case status, priority, more, assign, due, label }
+enum ToolMenu: Equatable { case status, priority, more, assign, due, label, cycle }
 
 enum ToolSheet: Identifiable {
     case startWork(IssueRow)
@@ -185,15 +185,30 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
                 Task { await workspace.toggleLabel(label, for: row) }
             }
         } + [Choice(title: "New label…", icon: .symbol("plus")) { ui.sheet = .newLabel(row) }]
+    case .cycle:
+        let shared = Set(rows.map(\.cycle)).count == 1 ? rows.first?.cycle : nil
+        return workspace.cycleChoices.map { window in
+            Choice(title: CycleWords.title(window, workspace), icon: .symbol("arrow.triangle.2.circlepath"),
+                   current: shared == window.cycle) {
+                Task { await workspace.setCycle(window.cycle, for: ids) }
+            }
+        } + [Choice(title: "No cycle", icon: .symbol("minus.circle"), current: !rows.isEmpty && shared == nil
+                    && rows.allSatisfy { $0.cycle == nil }) {
+            Task { await workspace.setCycle(nil, for: ids) }
+        }]
     case .more:
         let single = workspace.single
         let cycles = workspace.settings?.cycles.enabled == true
-        return [
+        var list = [
             Choice(title: "Label", icon: .symbol("tag"), enabled: single != nil, note: single == nil ? Words.selectOne : nil,
                    submenu: true) { ui.menu = .label },
             Choice(title: "Due", icon: .symbol("calendar"), hint: "D", submenu: true) { ui.menu = .due },
-            Choice(title: "Cycle", icon: .symbol("arrow.triangle.2.circlepath"), enabled: false,
-                   note: cycles ? "Moving between cycles isn't available in this build yet." : "Cycles are off. Turn them on in Settings."),
+        ]
+        // Cycle shows only when cycles are on.
+        if cycles {
+            list.append(Choice(title: "Cycle", icon: .symbol("arrow.triangle.2.circlepath"), submenu: true) { ui.menu = .cycle })
+        }
+        return list + [
             Choice(title: "Agent", icon: .agent, hint: "⌘R", enabled: false,
                    note: "This build can't send an agent."),
             Choice(title: "Duplicate", icon: .symbol("plus.square.on.square"), enabled: false,
@@ -225,6 +240,7 @@ extension ToolMenu {
         case .assign: "Assign"
         case .due: "Due"
         case .label: "Label"
+        case .cycle: "Cycle"
         }
     }
 }
@@ -367,6 +383,9 @@ struct RowMenu: View {
             Button("Unassigned") { Task { await workspace.assign(nil, for: targets) } }
         }
         Button("Due…") { ui.sheet = .pickDue(targets) }
+        if workspace.settings?.cycles.enabled == true {
+            Menu("Cycle") { CycleItems(workspace: workspace, ids: targets, current: row.cycle) }
+        }
         if workspace.views.supported { FilterMenu(workspace: workspace, row: row) }
         Divider()
         Button("Copy key") {
@@ -447,5 +466,36 @@ struct FilterMenu: View {
 
     private func add(_ clause: Clause) {
         Task { await workspace.views.edit { $0.clauses.append(clause) } }
+    }
+}
+
+/// How a cycle reads in a menu: "Current · Cycle 14 · Dec 9 – 22".
+@MainActor
+enum CycleWords {
+    static func title(_ window: CycleWindow, _ workspace: WorkspaceModel) -> String {
+        let choices = workspace.cycleChoices
+        let current = workspace.currentCycle
+        if window == current { return "Current · " + Words.cycle(window) }
+        if let current, window.cycle == current.cycle + 1 { return "Next · " + Words.cycle(window) }
+        if current == nil, window == choices.first { return "Next · " + Words.cycle(window) }
+        return Words.cycle(window)
+    }
+}
+
+/// The cycles to move issues into, as native menu items, then No Cycle.
+struct CycleItems: View {
+    let workspace: WorkspaceModel
+    let ids: [String]
+    let current: Int?
+
+    var body: some View {
+        ForEach(workspace.cycleChoices) { window in
+            Toggle(CycleWords.title(window, workspace), isOn: Binding(
+                get: { current == window.cycle },
+                set: { _ in Task { await workspace.setCycle(window.cycle, for: ids) } }))
+        }
+        Divider()
+        Toggle("No Cycle", isOn: Binding(get: { current == nil },
+                                          set: { _ in Task { await workspace.setCycle(nil, for: ids) } }))
     }
 }

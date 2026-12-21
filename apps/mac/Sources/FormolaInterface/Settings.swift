@@ -122,15 +122,17 @@ struct AppearancePane: View {
                 }
             }
             Section("Quick capture") {
-                Toggle("Open capture with Option-Space from any app", isOn: Binding(
+                Toggle("Open capture from any app", isOn: Binding(
                     get: { app.general.quickCapture },
                     set: { on in
                         app.general.update { $0.quickCapture = on }
                         QuickCapture.shared.update(app)
                     }))
+                LabeledContent("Shortcut") { ShortcutRecorder(app: app) }
+                if let problem = app.shortcuts.problem { Text(problem).foregroundStyle(Palette.progress) }
                 switch QuickCapture.shared.state {
                 case .taken:
-                    Text("Option-Space is used by another app, so Quick capture is off. That app's shortcut was left as it is.")
+                    Text("\(QuickCapture.shared.shortcut.title) is used by another app, so Quick capture is off. That app's shortcut was left as it is. Choose another above.")
                         .foregroundStyle(Palette.progress)
                 case .on:
                     Text("Works while Formola is open, even with no windows. New issues go to the open workspace.")
@@ -163,6 +165,25 @@ struct WorkspacePane: View {
                     Toggle("Cycles", isOn: Binding(get: { workspace.settings?.cycles.enabled == true },
                                                    set: { on in Task { await workspace.setCycles(on) } }))
                         .disabled(workspace.settings?.owner != true)
+                    if let cycles = workspace.settings?.cycles, cycles.enabled {
+                        DatePicker("First cycle starts", selection: Binding(
+                            get: { cycles.anchor.flatMap(Words.civil) ?? Date() },
+                            set: { date in Task { await workspace.setCycles(true, anchor: Words.iso(date)) } }),
+                                   displayedComponents: .date)
+                            .disabled(workspace.settings?.owner != true)
+                        Picker("Each cycle", selection: Binding(
+                            get: { cycles.length },
+                            set: { length in Task { await workspace.setCycles(true, length: length) } })) {
+                            ForEach([7, 14, 21, 28], id: \.self) { days in Text("\(days / 7) week\(days == 7 ? "" : "s")").tag(days) }
+                            if ![7, 14, 21, 28].contains(cycles.length) { Text("\(cycles.length) days").tag(cycles.length) }
+                        }
+                        .disabled(workspace.settings?.owner != true)
+                        if let current = workspace.currentCycle {
+                            Text("Now: " + Words.cycle(current)).foregroundStyle(Palette.ink3)
+                        }
+                    } else {
+                        Text("Plan in recurring cycles. The list shows the current one.").foregroundStyle(Palette.ink3)
+                    }
                 }
                 Section("Labels") {
                     if workspace.labels.isEmpty {
