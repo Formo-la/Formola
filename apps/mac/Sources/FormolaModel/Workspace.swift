@@ -315,7 +315,10 @@ public final class WorkspaceModel {
 
     // MARK: Changing issues
 
-    public func setStatus(_ status: IssueStatus, for ids: [String]) async {
+    /// Returns how many of the changes the engine confirmed, so the interface can
+    /// acknowledge a confirmed Done and never one that wasn't saved.
+    @discardableResult
+    public func setStatus(_ status: IssueStatus, for ids: [String]) async -> Int {
         await update(ids, ["status": .string(status.rawValue)]) { "\($0.key) moved to \(Words.status(status.rawValue))" }
     }
 
@@ -371,8 +374,9 @@ public final class WorkspaceModel {
     }
 
     /// Sends one update per issue. Each needs its own revision check.
-    func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async {
-        guard canWrite else { return show(Words.readOnly) }
+    @discardableResult
+    func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async -> Int {
+        guard canWrite else { show(Words.readOnly); return 0 }
         var known: [String: IssueRow] = [:]
         for row in documents.compactMap(\.detail?.row) + rows { known[row.issue] = row }
         // An issue outside the loaded list, such as a Done sub-issue, is read first so its
@@ -381,7 +385,7 @@ public final class WorkspaceModel {
             if let detail: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) { known[id] = detail.row }
         }
         let targets = ids.compactMap { known[$0] }
-        guard !targets.isEmpty else { return show(Words.gone) }
+        guard !targets.isEmpty else { show(Words.gone); return 0 }
         var saved: [UndoIntent] = []
         var messages: [String] = []
         var problems: [String] = []
@@ -405,6 +409,7 @@ public final class WorkspaceModel {
         }
         report(saved: saved, messages: messages, problems: problems, total: targets.count)
         await reload()
+        return saved.count
     }
 
     public func undo(_ intents: [UndoIntent]) async {

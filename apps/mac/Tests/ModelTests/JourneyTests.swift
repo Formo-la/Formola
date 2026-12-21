@@ -233,6 +233,38 @@ final class JourneyTests: XCTestCase {
         await next.finish()
     }
 
+    /// dev.25: a copy opens from inside an open workspace; a bad file brings the old one back.
+    func testOpenCopyFromAnOpenWorkspace() async throws {
+        let registry = Installation(executable: helper, home: root.appendingPathComponent("data"))
+        let source = try registry.create(name: "Source")
+        let file = root.appendingPathComponent("saved.formola")
+        try registry.saveCopy(.portable, workspace: source.workspace, to: file)
+        let (app, sample) = try await sample()
+        let core = sample.engine.workspace
+        let bad = root.appendingPathComponent("invalid.archive")
+        try Data("invalid".utf8).write(to: bad)
+        await app.openCopy(from: bad, archive: true)
+        let back = try XCTUnwrap(app.workspace)
+        XCTAssertEqual(back.engine.workspace, core, "The open workspace comes back")
+        XCTAssertNotNil(back.toast, "and says why the copy didn't open")
+        XCTAssertEqual(app.phase, .open)
+        await app.openCopy(from: file, archive: false)
+        let copy = try XCTUnwrap(app.workspace)
+        XCTAssertNotEqual(copy.engine.workspace, core)
+        XCTAssertNotEqual(copy.engine.workspace, source.workspace)
+        XCTAssertEqual(copy.name, "Source")
+        XCTAssertTrue(app.registrations.contains { $0.workspace == core }, "The sample is still in the list")
+        await app.finish()
+    }
+
+    func testStatusReportsConfirmedChanges() async throws {
+        let (app, workspace) = try await sample()
+        let row = try XCTUnwrap(workspace.rows.first)
+        let saved = await workspace.setStatus(.done, for: [row.issue])
+        XCTAssertEqual(saved, 1)
+        await app.finish()
+    }
+
     func testAppearancePersistsAndResets() async throws {
         let app = await launch()
         XCTAssertNil(app.appearance.problem)

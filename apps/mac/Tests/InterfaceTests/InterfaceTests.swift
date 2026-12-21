@@ -438,6 +438,55 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// dev.25: a sub-issue dragged past its neighbour lands there through the engine,
+    /// and the release doesn't open it.
+    func testDragReordersSubIssues() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let target = try XCTUnwrap(workspace.rows.first { $0.key == "COR-128" })
+        let document = workspace.open(target.issue)
+        await document.load()
+        workspace.activeDocument = target.issue
+        let before = document.plan.map(\.key)
+        XCTAssertEqual(before.count, 3)
+        let window = try await show(IssueWindow(app: app, ui: ListUI()), CGSize(width: 720, height: 640), "37-before-drag")
+        await drag(window, from: CGPoint(x: 300, y: 269), to: CGPoint(x: 300, y: 312))
+        let moved = await wait(3) { document.plan.map(\.key) == [before[0], before[2], before[1]] }
+        XCTAssertTrue(moved, "Dragging the second sub-issue below the third moves it: \(document.plan.map(\.key))")
+        XCTAssertEqual(workspace.activeDocument, target.issue, "Letting go doesn't open the dragged sub-issue")
+        try snapshot(window, "38-after-drag")
+        await app.finish()
+    }
+
+    /// Presses at one point, moves in small steps and lets go at another. Like click(),
+    /// the later events are queued first so a control that tracks the mouse finds them.
+    private func drag(_ window: NSWindow, from start: CGPoint, to end: CGPoint) async {
+        guard let view = window.contentView else { return }
+        func event(_ type: NSEvent.EventType, _ at: CGPoint) -> NSEvent? {
+            let point = view.convert(NSPoint(x: at.x, y: view.isFlipped ? at.y : view.bounds.height - at.y), to: nil)
+            return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                      pressure: type == .leftMouseUp ? 0 : 1)
+        }
+        let steps = 14
+        var later: [NSEvent] = []
+        for step in 1...steps {
+            let f = CGFloat(step) / CGFloat(steps)
+            if let moved = event(.leftMouseDragged, CGPoint(x: start.x + (end.x - start.x) * f, y: start.y + (end.y - start.y) * f)) {
+                later.append(moved)
+            }
+        }
+        if let up = event(.leftMouseUp, end) { later.append(up) }
+        guard let down = event(.leftMouseDown, start) else { return }
+        for queued in later { NSApp.postEvent(queued, atStart: false) }
+        NSApp.sendEvent(down)
+        while let queued = NSApp.nextEvent(matching: [.leftMouseDragged, .leftMouseUp], until: Date(), inMode: .default, dequeue: true) {
+            NSApp.sendEvent(queued)
+            await settle(0.03)
+        }
+        await settle(0.6)
+    }
+
     /// In an empty workspace New issue opens the title field where the button was.
     func testEmptyWorkspaceCapturesInPlace() async throws {
         let app = AppModel(installation: Installation(executable: helper, home: root.appendingPathComponent("data")),
@@ -456,6 +505,7 @@ final class InterfaceTests: XCTestCase {
         await press(window, "\r", code: 36)
         let shown = await wait(3) { workspace.rows.count == 1 }
         XCTAssertTrue(shown, "Enter shows the new issue at once")
+        XCTAssertEqual(workspace.rows.first?.title, "First issue", "Every key typed reaches the field")
         let drawn = await wait(2) { ((try? self.selectedRowMiddle(window)) ?? nil) != nil }
         XCTAssertTrue(drawn, "The new issue is drawn, selected, in place of the empty state")
         try snapshot(window, "36b-first-issue")
@@ -470,14 +520,24 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
-    /// Types into whatever has focus in the window, one key at a time.
+    /// Types into whatever has focus in the window, one key at a time, with the key codes
+    /// of a US keyboard so the list's own key handling sees what a person's keys send.
     private func type(_ window: NSWindow, _ text: String) async {
+        let codes: [Character: UInt16] = ["a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
+                                          "b": 11, "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32,
+                                          "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, " ": 49]
         for character in text {
             let key = String(character)
-            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                               windowNumber: window.windowNumber, context: nil, characters: key,
-                                               charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0) else { continue }
-            window.sendEvent(event)
+            let lower = Character(key.lowercased())
+            let shift: NSEvent.ModifierFlags = character.isUppercase ? [.shift] : []
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: shift,
+                                                   timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, characters: key,
+                                                   charactersIgnoringModifiers: String(lower), isARepeat: false,
+                                                   keyCode: codes[lower] ?? 0) else { continue }
+                NSApp.sendEvent(event)
+            }
         }
         await settle(0.2)
     }

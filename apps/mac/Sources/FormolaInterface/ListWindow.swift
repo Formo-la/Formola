@@ -93,12 +93,11 @@ struct ListWindow: View {
         HStack(spacing: 10) {
             FMark(size: 26)
             VStack(alignment: .leading, spacing: 1) {
-                Text(workspace.name).font(look.ui(15, .semibold)).foregroundStyle(Palette.ink)
+                WorkspaceMenu(app: app, workspace: workspace)
                 if let settings = workspace.settings, settings.sample {
                     Text("Sample workspace").font(look.ui(12)).foregroundStyle(Palette.ink3)
                 }
             }
-            .accessibilityElement(children: .combine)
             Spacer()
             Button { ui.commands = true } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(Palette.ink2)
@@ -187,21 +186,24 @@ struct ListWindow: View {
         ui.capturing = false
     }
 
+    /// Enter empties the field at once, so a second Enter can't make a second copy. The
+    /// text comes back if the engine didn't save it.
     private func create() {
         let title = draft
+        let blank = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if !blank { draft = "" }
+        captureNote = nil
         Task {
             switch await workspace.create(title: title) {
             case .visible(let id):
-                draft = ""
-                captureNote = nil
                 focus = id
                 anchor = id
                 // The field moves from the empty state to the top; keep typing in it.
                 Task { captureFocused = true }
             case .outside:
-                draft = ""
-                captureNote = nil
+                break
             case .failed(let message):
+                if draft.isEmpty { draft = title }
                 captureNote = message
                 captureFocused = true
             }
@@ -247,14 +249,28 @@ struct ListWindow: View {
                 .focusable()
                 .focused($listFocused)
                 .focusEffectDisabled()
-                .onKeyPress(.downArrow) { ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled }
-                .onKeyPress(.upArrow) { ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled }
-                .onKeyPress(.space) { if ui.menu == nil { keyboardFocus = true; toggleFocused() }; return .handled }
-                .onKeyPress(.return) { ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled }
+                // The title field can sit inside the list (an empty workspace). While it has
+                // focus every key is the field's: letters, space, arrows and Return (dev.25).
+                .onKeyPress(.downArrow) {
+                    guard !captureFocused else { return .ignored }
+                    ui.menu != nil ? menuKey(.move(1)) : move(1, proxy); return .handled
+                }
+                .onKeyPress(.upArrow) {
+                    guard !captureFocused else { return .ignored }
+                    ui.menu != nil ? menuKey(.move(-1)) : move(-1, proxy); return .handled
+                }
+                .onKeyPress(.space) {
+                    guard !captureFocused else { return .ignored }
+                    if ui.menu == nil { keyboardFocus = true; toggleFocused() }; return .handled
+                }
+                .onKeyPress(.return) {
+                    guard !captureFocused else { return .ignored }
+                    ui.menu != nil ? menuKey(.choose) : openFocused(); return .handled
+                }
                 .onKeyPress(.escape) { return escape() }
-                .onKeyPress(characters: .letters, phases: .down) { press in letter(press) }
+                .onKeyPress(characters: .letters, phases: .down) { press in captureFocused ? .ignored : letter(press) }
                 .onKeyPress(characters: .decimalDigits, phases: .down) { press in
-                    guard ui.menu != nil, let number = Int(press.characters) else { return .ignored }
+                    guard !captureFocused, ui.menu != nil, let number = Int(press.characters) else { return .ignored }
                     menuKey(.digit(number))
                     return .handled
                 }
@@ -638,5 +654,52 @@ struct StatusAnchors: PreferenceKey {
     static var defaultValue: [String: Anchor<CGRect>] { [:] }
     static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
         value.merge(nextValue()) { $1 }
+    }
+}
+
+/// The workspace name is a menu: every workspace, the open one checked, then New
+/// Workspace and Open a Copy. It shows with one workspace too (decision 48).
+struct WorkspaceMenu: View {
+    let app: AppModel
+    let workspace: WorkspaceModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        Menu {
+            WorkspaceChoices(app: app)
+        } label: {
+            HStack(spacing: 5) {
+                Text(workspace.name).font(look.ui(15, .semibold)).foregroundStyle(Palette.ink).lineLimit(1)
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold)).foregroundStyle(Palette.ink3)
+            }
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(app.busy)
+        .help("Switch workspace")
+        .accessibilityLabel("Workspace, \(workspace.name)")
+        .accessibilityHint("Switch to another workspace, make a new one or open a copy")
+    }
+}
+
+/// The same choices in the header menu and in the menu bar's Switch Workspace.
+struct WorkspaceChoices: View {
+    let app: AppModel
+
+    var body: some View {
+        ForEach(app.registrations, id: \.workspace) { registration in
+            Toggle(registration.name, isOn: Binding(
+                get: { app.workspace?.engine.workspace == registration.workspace },
+                set: { on in if on { Task { await app.open(registration) } } }))
+        }
+        Divider()
+        Button("New Workspace…") { Task { await app.closeToFirstRun() } }
+        Menu("Open a Copy") {
+            Button("Formola Export…") { CopyPanel.open(app, archive: false) }
+            Button("Formola Archive…") { CopyPanel.open(app, archive: true) }
+        }
     }
 }
