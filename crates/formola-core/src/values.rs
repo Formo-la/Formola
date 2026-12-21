@@ -87,24 +87,34 @@ pub fn cycle_bounds(anchor: &str, length: u16, number: u32) -> Result<(Date, Dat
 /// Cycle windows near a trusted time, for clients to offer and label. The first holds
 /// the day before `now` in UTC, so a host west of UTC still finds its local today; five
 /// more follow. A client marks the current one by its own civil date. Empty when off.
-pub fn cycle_windows(cycles: &Value, now_secs: u64) -> Result<Vec<Value>> {
-    if cycles["enabled"] != true {
-        return Ok(Vec::new());
-    }
-    let anchor = text(cycles, "anchor")?;
-    let length = u16::try_from(cycles["length"].as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
-    let days = i32::try_from(now_secs / 86_400).map_err(|_| INVALID)?;
-    let probe = Date::from_julian_day(2_440_588 + days - 1).map_err(|_| INVALID)?;
-    let elapsed = (probe - date(anchor)?).whole_days();
-    let first = if elapsed < 0 {
-        1
-    } else {
-        u32::try_from(elapsed / i64::from(length) + 1).map_err(|_| INVALID)?
+/// Plain day arithmetic keeps the browser module inside its PERF-01 budget.
+pub fn cycle_windows(cycles: &Value, now_secs: u64) -> Vec<Value> {
+    let mut windows = Vec::new();
+    let (Some(anchor), Some(length)) = (cycles["anchor"].as_str(), cycles["length"].as_u64())
+    else {
+        return windows;
     };
-    Ok((first..first.saturating_add(6))
-        .map_while(|n| cycle_bounds(anchor, length, n).ok().map(|(start, end)| (n, start, end)))
-        .map(|(n, start, end)| json!({"cycle": n, "start": start.to_string(), "end": end.to_string()}))
-        .collect())
+    let Ok(start) = date(anchor) else {
+        return windows;
+    };
+    if cycles["enabled"] != true || !(1..=365).contains(&length) {
+        return windows;
+    }
+    let elapsed = i64::from(2_440_588 + (now_secs / 86_400) as i32 - 1 - start.to_julian_day());
+    let mut number = (elapsed.max(0) / length as i64 + 1) as u32;
+    while windows.len() < 6 {
+        // The same bounds every cycle write is checked against.
+        let Ok((from, to)) = cycle_bounds(anchor, length as u16, number) else {
+            break;
+        };
+        let mut window = serde_json::Map::new();
+        window.insert("cycle".into(), number.into());
+        window.insert("start".into(), from.to_string().into());
+        window.insert("end".into(), to.to_string().into());
+        windows.push(Value::Object(window));
+        number += 1;
+    }
+    windows
 }
 /// DATA-06 allocation for a verified writer. No global counter is required.
 pub fn key_number(high: u64, writer: u64, ordinal: u64) -> Result<u64> {

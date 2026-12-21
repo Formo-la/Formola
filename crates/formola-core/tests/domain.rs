@@ -221,21 +221,20 @@ fn validation_atomicity_and_calendar() {
     assert!(cycle_bounds("9999-12-31", 2, 1).is_err());
     // Windows start at the cycle holding the day before the trusted time, in UTC.
     let on = json!({"enabled":true,"anchor":"2028-02-18","length":14});
-    let windows = cycle_windows(&on, 1_835_481_600).unwrap(); // 2028-03-01, day 13 of cycle 1
+    let windows = cycle_windows(&on, 1_835_481_600); // 2028-03-01, day 13 of cycle 1
     assert_eq!(windows.len(), 6);
     assert_eq!(
         windows[0],
         json!({"cycle":1,"start":"2028-02-18","end":"2028-03-02"})
     );
     assert_eq!(windows[1]["start"], "2028-03-03");
-    let early = cycle_windows(&on, 1_830_000_000).unwrap(); // before the anchor
+    let early = cycle_windows(&on, 1_830_000_000); // before the anchor
     assert_eq!(early[0]["cycle"], 1);
     assert!(
         cycle_windows(
             &json!({"enabled":false,"anchor":null,"length":14}),
             1_835_481_600
         )
-        .unwrap()
         .is_empty()
     );
     assert_eq!(

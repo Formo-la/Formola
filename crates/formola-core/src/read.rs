@@ -708,8 +708,13 @@ impl State {
                 }
                 details(&self.settings, &mut v);
                 // Additive: the numbered windows clients offer and label, from the trusted clock.
-                v["cycleWindows"] =
-                    json!(values::cycle_windows(self.settings.value("cycles"), c.now)?);
+                // The browser build omits it until a renderer there needs it: its Wasm sits at the
+                // PERF-01 limit, and clients already treat an absent projection as unknown.
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    v["cycleWindows"] =
+                        Value::Array(values::cycle_windows(self.settings.value("cycles"), c.now));
+                }
                 v
             }
             "operation.get" => {
