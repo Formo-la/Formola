@@ -378,6 +378,34 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             },
           }),
         ).result;
+        // One sparse edit in 130 packed records. The first page must return
+        // that current row first and avoid 49 negative point reads.
+        const probe = yield* Effect.promise(() =>
+          page.evaluate(async (ws) => {
+            const proto = IDBObjectStore.prototype;
+            const get = proto.get;
+            let points = 0;
+            proto.get = function (key) {
+              if (this.name === "records" && Array.isArray(key) && key[1] === "issue") points++;
+              return get.call(this, key);
+            };
+            try {
+              const params = { query: { groupBy: "priority", order: ["-key"] }, limit: 50 };
+              const packet = JSON.stringify({ v: 2, id: "packed", method: "issue.list", params });
+              const response = await window.client.request(ws, new TextEncoder().encode(packet));
+              return { points, response };
+            } finally {
+              proto.get = get;
+            }
+          }, workspace),
+        );
+        expect(probe.points).toBe(1);
+        const packed = unwrap(probe.response).result;
+        expect(packed.items).toHaveLength(50);
+        expect(Array.isArray(packed.items) && packed.items[0]).toMatchObject({
+          issue,
+          priority: "urgent",
+        });
         const count = {
           v: 2,
           id: "text",

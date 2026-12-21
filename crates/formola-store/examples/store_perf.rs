@@ -137,10 +137,13 @@ fn main() -> Result<()> {
     ];
     for (key, method, p) in cases {
         let mut samples = Vec::new();
+        let mut first = 0;
         for i in 0..210 {
             let start = Instant::now();
             let result = w.query(method, &p, &|| false)?;
-            if i >= 10 {
+            if i == 0 {
+                first = start.elapsed().as_micros();
+            } else if i >= 10 {
                 samples.push(start.elapsed().as_micros())
             }
             if key == "compound"
@@ -154,6 +157,7 @@ fn main() -> Result<()> {
             }
         }
         reads[key] = summary(samples);
+        reads[key]["first_us"] = json!(first);
     }
     // The status-grouped order puts every seeded hit after the open issues.
     // Include all empty continuations when measuring the first distant hit.

@@ -494,6 +494,7 @@ const client = (): DeviceClient => {
               workspace,
               token: mutation ? crypto.randomUUID() : undefined,
               browse: can_browse(envelope.method),
+              issuePage: envelope.method === "issue.list" || envelope.method === "issue.count",
               packet: bytes,
               until: start + ms,
               cache,
