@@ -491,6 +491,41 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// dev.33: ⌘K closes with Escape and with a click outside it; N starts a new issue
+    /// after a click on a tab; the picker and the condition editor read like the app.
+    func testCommandsCloseAndNWorks() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "50-list")
+        ui.commands = true
+        await settle(0.5)
+        try snapshot(window, "51-commands")
+        await press(window, "\u{1b}", code: 53)
+        let escaped = await wait(2) { !ui.commands }
+        XCTAssertTrue(escaped, "Escape closes ⌘K")
+        ui.commands = true
+        await settle(0.5)
+        click(window, x: 190, y: 620)
+        let clicked = await wait(2) { !ui.commands }
+        XCTAssertTrue(clicked, "A click outside closes ⌘K")
+
+        await settle(0.5)
+        click(window, x: 175, y: 99)
+        let mine = await wait(3) { workspace.views.selected == .builtin(.mine) }
+        XCTAssertTrue(mine, "Clicking Mine after ⌘K closed shows Mine")
+        await press(window, "n", code: 45)
+        let capturing = await wait(2) { ui.capturing }
+        XCTAssertTrue(capturing, "N after clicking a tab starts a new issue")
+        await press(window, "\u{1b}", code: 53)
+
+        try await show(ChoicePicker(workspace: workspace) { _ in }, CGSize(width: 270, height: 340), "52-filter-picker")
+        await workspace.views.edit { $0.add(Clause(.match(field: "label", values: [.string("Sync")]))) }
+        try await show(ClauseEditor(workspace: workspace, index: 0) {}, CGSize(width: 260, height: 300), "53-condition-editor")
+        try snapshot(window, "54-filter-line")
+        await app.finish()
+    }
+
     /// dev.25: a sub-issue dragged past its neighbour lands there through the engine,
     /// and the release doesn't open it.
     func testDragReordersSubIssues() async throws {
@@ -550,6 +585,12 @@ final class InterfaceTests: XCTestCase {
         XCTAssertTrue(workspace.rows.isEmpty)
         let ui = ListUI()
         let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "35-empty-workspace")
+        // dev.33: filtering an empty workspace still shows only the empty-workspace screen.
+        await workspace.views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        await settle(0.4)
+        XCTAssertTrue(workspace.hasNoIssues)
+        try snapshot(window, "35b-empty-with-filter")
+        await workspace.views.revert()
         ui.capturing = true
         await settle(0.4)
         try snapshot(window, "36-capture-in-place")

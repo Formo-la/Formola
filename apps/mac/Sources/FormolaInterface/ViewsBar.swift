@@ -186,10 +186,10 @@ struct ViewActions: View {
     }
 }
 
-// MARK: Formula line
+// MARK: Filter line
 
-/// The view as a line you can read and change. Each condition is a token: click or
-/// Return opens it, Delete removes it, + adds one. Revert and Save show only when edited.
+/// What the list shows, read as a sentence: conditions joined by "and", each a chip you
+/// can open, + to add one. Unsaved changes get their own row with Revert and Save.
 struct ViewFormula: View {
     let workspace: WorkspaceModel
     let ui: ListUI
@@ -200,8 +200,10 @@ struct ViewFormula: View {
 
     private var views: ViewsModel { workspace.views }
 
+    /// Filters need issues to filter: an empty workspace shows only its own screen.
     static func shows(_ workspace: WorkspaceModel, _ ui: ListUI) -> Bool {
-        workspace.views.supported && (workspace.views.selected.scope != .builtin || workspace.views.isEdited || ui.adding)
+        workspace.views.supported && !workspace.hasNoIssues
+            && (workspace.views.selected.scope != .builtin || workspace.views.isEdited || ui.adding)
     }
 
     private enum Token: Identifiable {
@@ -217,6 +219,13 @@ struct ViewFormula: View {
             case .arrangement: "arrangement"
             }
         }
+        /// Conditions combine with "and"; layout notes don't.
+        var condition: Bool {
+            switch self {
+            case .clause, .text: true
+            case .hidden, .arrangement: false
+            }
+        }
     }
 
     private var tokens: [Token] {
@@ -226,40 +235,33 @@ struct ViewFormula: View {
         if !definition.hidden.isEmpty { list.append(.hidden(definition.hidden)) }
         var arrangement: [String] = []
         switch definition.grouping {
-        case .status: if definition.query["groupBy"] != nil { arrangement.append("by status") }
-        case .priority: arrangement.append("by priority")
-        case .none: arrangement.append("not grouped")
+        case .status: if definition.query["groupBy"] != nil { arrangement.append("Grouped by status") }
+        case .priority: arrangement.append("Grouped by priority")
+        case .none: arrangement.append("Not grouped")
         }
-        if definition.order != ViewDefinition.defaultOrder { arrangement.append(Words.order(definition.order)) }
+        if definition.order != ViewDefinition.defaultOrder {
+            arrangement.append((arrangement.isEmpty ? "Sorted by " : "sorted by ") + Words.order(definition.order))
+        }
         if !arrangement.isEmpty { list.append(.arrangement(arrangement.joined(separator: ", "))) }
         return list
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Flow(spacing: 5) {
                 ForEach(Array(tokens.enumerated()), id: \.element.id) { index, token in
+                    if index > 0, token.condition, tokens[index - 1].condition {
+                        Text("and").font(look.ui(11.5)).foregroundStyle(Palette.ink3).frame(height: 24)
+                            .accessibilityHidden(true)
+                    }
                     tokenView(token, index: index)
                 }
                 AddCondition(workspace: workspace, ui: ui, highlighted: focused && highlighted == tokens.count)
-                if views.isEdited {
-                    Button("Revert") { Task { await views.revert() } }
-                        .buttonStyle(.plain).font(look.ui(12)).foregroundStyle(Palette.ink2)
-                        .frame(height: 22)
-                    Button(saveTitle) { save() }
-                        .buttonStyle(.plain).font(look.ui(12, .medium)).foregroundStyle(Palette.ink)
-                        .padding(.horizontal, 8).frame(height: 22)
-                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.raised))
-                        .disabled(!views.canSave)
-                        .help(views.saveRefusal ?? "Save the changes to this view")
-                }
             }
-            if views.isEdited, let reason = views.saveRefusal {
-                Text(reason).font(look.ui(11)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-            }
+            if views.isEdited { unsaved }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .focusable()
         .focused($focused)
@@ -270,11 +272,35 @@ struct ViewFormula: View {
         .onKeyPress(.delete) { remove(highlighted); return .handled }
         .onKeyPress(.escape) { focused = false; ui.adding = false; return .handled }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Formula")
+        .accessibilityLabel("Filters")
+    }
+
+    /// Says in words that the view has changes, with both ways out side by side.
+    private var unsaved: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true)
+            Text(views.saveRefusal ?? "Changes to \(views.selectedName) aren't saved")
+                .font(look.ui(11.5)).foregroundStyle(Palette.ink2).lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button("Revert") { Task { await views.revert() } }
+                .buttonStyle(Small())
+                .help("Back to the saved \(views.name(views.selected))")
+            if views.canSave {
+                Button(saveTitle) { save() }
+                    .buttonStyle(Small(primary: true))
+                    .help(saveTitle == "Save" ? "Save the changes to this view" : "Keep this as a view of yours")
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 5)
+        .frame(minHeight: 32)
+        .slab(Palette.panel, radius: 9)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Unsaved changes")
     }
 
     private var saveTitle: String {
-        views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save View"
+        views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save View…"
     }
 
     private func save() {
@@ -291,25 +317,24 @@ struct ViewFormula: View {
         let ring = focused && highlighted == index
         switch token {
         case let .clause(position, clause):
-            let words = clause.isOpenOnly ? Words.Condition(field: "status", comparison: "is", values: "open")
-                : Words.condition(clause, name: workspace.valueName)
-            TokenChip(words: words, grouped: isGroup(clause), struck: unresolved(clause), ring: ring) {
+            TokenChip(words: Words.condition(clause, name: workspace.valueName), grouped: isGroup(clause),
+                      struck: unresolved(clause), ring: ring) {
                 editing = position
             }
             .popover(isPresented: Binding(get: { editing == position }, set: { if !$0 { editing = nil } }), arrowEdge: .bottom) {
                 ClauseEditor(workspace: workspace, index: position) { editing = nil }
             }
-            .contextMenu { Button("Remove") { remove(index) } }
+            .contextMenu { Button("Remove Condition") { remove(index) } }
         case .text(let text):
-            TokenChip(words: Words.Condition(field: "text", comparison: "has", values: "“\(text)”"), ring: ring) {
+            TokenChip(words: Words.Condition(field: "title or description", comparison: "has", values: "“\(text)”"),
+                      removable: true, ring: ring) {
                 Task { await views.edit { $0.text = "" } }
             }
-            .help("Click to remove")
         case .hidden(let buckets):
-            TokenChip(words: Words.Condition(field: "hiding", comparison: "", values: buckets.map(Words.bucket).joined(separator: ", ")),
-                      ring: ring) { ui.display = true }
+            TokenChip(words: Words.Condition(field: "", comparison: "", values: "Hiding " + buckets.map(Words.bucket).joined(separator: ", ")),
+                      quiet: true, ring: ring) { ui.display = true }
         case .arrangement(let words):
-            TokenChip(words: Words.Condition(field: "", comparison: "", values: words), ring: ring) { ui.display = true }
+            TokenChip(words: Words.Condition(field: "", comparison: "", values: words), quiet: true, ring: ring) { ui.display = true }
         }
     }
 
@@ -350,50 +375,84 @@ struct ViewFormula: View {
     }
 }
 
-/// field · comparison · value, in the formula's mono voice.
+/// A small button for the filter rows: plain, or the one filled choice.
+struct Small: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.look) private var look
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(look.ui(12, primary ? .medium : .regular))
+            .foregroundStyle(primary ? Palette.floor : Palette.ink)
+            .padding(.horizontal, 9)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(primary ? Palette.ink : Palette.raised))
+            .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .contentShape(Rectangle())
+    }
+}
+
+/// One condition as a short phrase: "Status is not Done or Canceled".
 struct TokenChip: View {
     let words: Words.Condition
     var grouped = false
     var struck = false
+    var quiet = false
+    var removable = false
     var ring = false
     let action: () -> Void
     @Environment(\.look) private var look
 
+    private var phrase: [(String, Color)] {
+        var parts: [(String, Color)] = []
+        if !words.field.isEmpty { parts.append((words.field.prefix(1).uppercased() + words.field.dropFirst(), Palette.ink2)) }
+        if !words.comparison.isEmpty { parts.append((words.comparison, Palette.ink3)) }
+        parts.append((parts.isEmpty ? words.values.prefix(1).uppercased() + words.values.dropFirst() : words.values,
+                      quiet ? Palette.ink2 : Palette.ink))
+        return parts
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 4) {
-                if !words.field.isEmpty { Text(words.field).foregroundStyle(Palette.ink3) }
-                if !words.comparison.isEmpty { Text(words.comparison).foregroundStyle(Palette.ink3.opacity(0.75)) }
-                Text(words.values).foregroundStyle(Palette.ink).strikethrough(struck, color: Palette.ink3)
+                ForEach(Array(phrase.enumerated()), id: \.offset) { index, part in
+                    Text(part.0).foregroundStyle(part.1)
+                        .strikethrough(struck && index == phrase.count - 1, color: Palette.ink3)
+                }
+                if removable { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.ink3) }
             }
-            .font(look.mono(10.5))
+            .font(look.ui(12))
             .lineLimit(1)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
             .background {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(grouped ? Color.clear : Palette.raised)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(grouped || quiet ? Color.clear : Palette.raised)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(ring ? Color(nsColor: .keyboardFocusIndicatorColor) : Palette.line3,
                                           style: StrokeStyle(lineWidth: ring ? 2 : 1, dash: grouped && !ring ? [3, 2] : []))
+                            .opacity(quiet && !ring ? 0.6 : 1)
                     }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(struck ? "This person isn't in the workspace now, so this matches nothing until you change it." : words.sentence)
+        .help(struck ? "This person isn't in the workspace now, so this matches nothing until you change it."
+              : removable ? "Remove this search" : words.sentence)
         .accessibilityLabel("Filter, \(words.sentence)" + (struck ? ", matches nothing" : ""))
     }
 }
 
-/// + : type a field or a value, ↑ ↓ to choose, Return to add. What was typed can also
-/// be a label, a key, a cycle or text to search for.
+/// + : a picker grouped by field, values drawn with the list's own marks. Type to narrow
+/// it, or to filter by a new label, a key, a cycle or text.
 struct AddCondition: View {
     let workspace: WorkspaceModel
     let ui: ListUI
     var highlighted = false
-    /// Adds into an either-or group instead of the formula.
+    /// Adds into an either-or group instead of the filters.
     var into: ((Clause) -> Void)?
     @Environment(\.look) private var look
     @State private var showing = false
@@ -401,17 +460,17 @@ struct AddCondition: View {
     var body: some View {
         Button { present(true) } label: {
             Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink2)
-                .frame(width: 22, height: 22)
+                .frame(width: 24, height: 24)
                 .background {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(highlighted ? Color(nsColor: .keyboardFocusIndicatorColor) : Palette.line3,
                                       lineWidth: highlighted ? 2 : 1)
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(into == nil ? "Add a condition" : "Another condition")
-        .accessibilityLabel(into == nil ? "Add a condition" : "Another condition")
+        .help(into == nil ? "Add a filter" : "Another condition")
+        .accessibilityLabel(into == nil ? "Add a filter" : "Another condition")
         .popover(isPresented: Binding(get: { into == nil ? ui.adding || showing : showing }, set: { present($0) }),
                  arrowEdge: .bottom) {
             ChoicePicker(workspace: workspace) { choice in
@@ -419,7 +478,7 @@ struct AddCondition: View {
                 if let into, let clause = choice.clause { return into(clause) }
                 Task {
                     await workspace.views.edit { definition in
-                        if let clause = choice.clause { definition.clauses.append(clause) }
+                        if let clause = choice.clause { definition.add(clause) }
                         if let text = choice.text { definition.text = text }
                     }
                 }
@@ -433,7 +492,36 @@ struct AddCondition: View {
     }
 }
 
-/// A searchable list of filter choices, keyboard first.
+/// The mark the list uses for a value: status, priority, person; a quiet symbol otherwise.
+struct ValueMark: View {
+    let workspace: WorkspaceModel
+    let field: String?
+    let value: Value?
+
+    var body: some View {
+        Group {
+            switch (field, value) {
+            case ("status", .string(let raw)?): StatusMark(status: IssueStatus(rawValue: raw))
+            case ("priority", .string(let raw)?): PriorityMark(priority: Priority(rawValue: raw), showNone: true)
+            case ("assignee", .string("me")?): Avatar(person: workspace.me, size: 16)
+            case ("assignee", .string(let id)?): Avatar(person: workspace.person(id), size: 16)
+            case ("assignee", _): Avatar(person: nil, size: 16)
+            case ("label", _): Circle().fill(Palette.ink3).frame(width: 7, height: 7)
+            case ("cycle", _): symbol("arrow.triangle.2.circlepath")
+            case ("parent", _): symbol("arrow.turn.down.right")
+            case ("key", _): symbol("number")
+            default: symbol("text.magnifyingglass")
+            }
+        }
+        .frame(width: 16, height: 16)
+    }
+
+    private func symbol(_ name: String) -> some View {
+        Image(systemName: name).font(.system(size: 11)).foregroundStyle(Palette.ink3)
+    }
+}
+
+/// A searchable list of filter choices under a heading per field, keyboard first.
 struct ChoicePicker: View {
     let workspace: WorkspaceModel
     let choose: (WorkspaceModel.FilterChoice) -> Void
@@ -442,32 +530,47 @@ struct ChoicePicker: View {
     @State private var highlighted = 0
     @FocusState private var focused: Bool
 
-    private var choices: [WorkspaceModel.FilterChoice] { Array(workspace.filterChoices(typed).prefix(40)) }
+    private var choices: [WorkspaceModel.FilterChoice] { Array(workspace.filterChoices(typed).prefix(60)) }
 
     var body: some View {
+        let choices = self.choices
         VStack(alignment: .leading, spacing: 0) {
-            TextField("", text: $typed, prompt: Text("Filter by…").foregroundStyle(Palette.ink3))
-                .textFieldStyle(.plain).font(look.ui(13))
-                .focused($focused)
-                .padding(.horizontal, 10).frame(height: 34)
-                .onSubmit { if choices.indices.contains(highlighted) { choose(choices[highlighted]) } }
-                .onKeyPress(.downArrow) { highlighted = min(choices.count - 1, highlighted + 1); return .handled }
-                .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
-                .onChange(of: typed) { highlighted = 0 }
-                .accessibilityLabel("Filter by")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Palette.ink3)
+                TextField("", text: $typed, prompt: Text("Filter by status, person, label…").foregroundStyle(Palette.ink3))
+                    .textFieldStyle(.plain).font(look.ui(13))
+                    .focused($focused)
+                    .onSubmit { if choices.indices.contains(highlighted) { choose(choices[highlighted]) } }
+                    .onKeyPress(.downArrow) { highlighted = min(choices.count - 1, highlighted + 1); return .handled }
+                    .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
+                    .onChange(of: typed) { highlighted = 0 }
+                    .accessibilityLabel("Filter by")
+            }
+            .padding(.horizontal, 12).frame(height: 38)
             Palette.line2.frame(height: 1)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(Array(choices.enumerated()), id: \.element.id) { index, choice in
+                            if index == 0 || choices[index - 1].group != choice.group {
+                                Text(choice.group).font(look.ui(11, .medium)).foregroundStyle(Palette.ink3)
+                                    .padding(.horizontal, 8).padding(.top, index == 0 ? 2 : 8).padding(.bottom, 2)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             Button { choose(choice) } label: {
-                                Text(choice.title).font(look.ui(12.5)).foregroundStyle(Palette.ink).lineLimit(1)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 8).frame(height: 26)
-                                    .background { if index == highlighted { Color.clear.slab(Palette.raised, radius: 6) } }
-                                    .contentShape(Rectangle())
+                                HStack(spacing: 9) {
+                                    ValueMark(workspace: workspace, field: choice.field ?? (choice.text == nil ? nil : "text"),
+                                              value: choice.value)
+                                    Text(choice.label).font(look.ui(13)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    Spacer(minLength: 4)
+                                }
+                                .padding(.horizontal, 8).frame(height: 28)
+                                .background(RoundedRectangle(cornerRadius: 7).fill(index == highlighted ? Palette.raised : .clear))
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(Bare())
+                            .onHover { if $0 { highlighted = index } }
+                            .accessibilityLabel(choice.title)
                             .id(index)
                         }
                     }
@@ -475,16 +578,16 @@ struct ChoicePicker: View {
                 }
                 .onChange(of: highlighted) { _, index in proxy.scrollTo(index) }
             }
-            .frame(height: 240)
+            .frame(height: 300)
         }
-        .frame(width: 260)
+        .frame(width: 270)
         .background(Palette.panel)
         .onAppear { focused = true }
     }
 }
 
-/// One condition's values with is or is not. A value change applies at once; the list
-/// follows. An either-or group lists its parts, each removable, and can take another.
+/// One condition: is or is not, and its values as the app's own rows with their marks.
+/// Changes apply at once. An either-or group lists its parts and can take another.
 struct ClauseEditor: View {
     let workspace: WorkspaceModel
     let index: Int
@@ -498,69 +601,104 @@ struct ClauseEditor: View {
         return clauses.indices.contains(index) ? clauses[index] : nil
     }
 
+    /// The built-in open filter is shown as the app names it: is not Done or Canceled.
+    private var shown: Clause? {
+        guard let clause else { return nil }
+        if clause.isOpenOnly, !clause.negated {
+            return Clause(.match(field: "status", values: [.string("done"), .string("canceled")]), negated: true)
+        }
+        return clause
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let clause {
-                switch clause.body {
-                case let .match(field, values): matchEditor(clause, field: field, values: values)
+        VStack(alignment: .leading, spacing: 6) {
+            if let shown {
+                switch shown.body {
+                case let .match(field, values): matchEditor(shown, field: field, values: values)
                 case .from, .upTo:
-                    Text(Words.condition(clause, name: workspace.valueName).sentence).font(look.ui(13))
-                    negation(clause)
-                case .either(let children): groupEditor(clause, children)
+                    header(Words.field("cycle"), shown)
+                    Text(Words.condition(shown, name: workspace.valueName).sentence)
+                        .font(look.ui(13)).foregroundStyle(Palette.ink).padding(.horizontal, 8)
+                case .either(let children): groupEditor(shown, children)
                 case .other:
-                    Text(Words.condition(clause, name: workspace.valueName).sentence)
-                        .font(look.mono(11)).foregroundStyle(Palette.ink2).fixedSize(horizontal: false, vertical: true)
-                    Text("Made outside this window. It shows whole and can be removed.")
-                        .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                    Text(Words.condition(shown, name: workspace.valueName).sentence)
+                        .font(look.ui(12.5)).foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 8)
+                    Text("Made with the command line. It shows whole and can be removed here.")
+                        .font(look.ui(11.5)).foregroundStyle(Palette.ink3).padding(.horizontal, 8)
                 }
-                HStack {
-                    Button("Remove") { change { $0.remove(at: index) }; done() }
-                        .buttonStyle(.plain).font(look.ui(12)).foregroundStyle(Palette.signal)
-                    Spacer()
-                    Button("Done", action: done).buttonStyle(Secondary()).keyboardShortcut(.defaultAction)
+                Palette.line2.frame(height: 1).padding(.vertical, 2)
+                Button { removeCondition() } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "trash").font(.system(size: 11)).foregroundStyle(Palette.ink3).frame(width: 16)
+                        Text("Remove Condition").font(look.ui(13)).foregroundStyle(Palette.ink)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 8).frame(height: 28).contentShape(Rectangle())
                 }
+                .buttonStyle(Bare())
             }
         }
-        .padding(12)
-        .frame(width: 270)
+        .padding(6)
+        .frame(width: 260)
         .background(Palette.panel)
     }
 
-    private func negation(_ clause: Clause) -> some View {
-        Picker("", selection: Binding(get: { clause.negated }, set: { negated in
-            change { $0[index].negated = negated }
-        })) {
-            Text("is").tag(false)
-            Text("is not").tag(true)
+    /// The field's name and is or is not, as two plain choices.
+    private func header(_ title: String, _ clause: Clause) -> some View {
+        HStack(spacing: 6) {
+            Text(title.prefix(1).uppercased() + title.dropFirst()).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+            Spacer()
+            HStack(spacing: 2) {
+                ForEach([false, true], id: \.self) { negated in
+                    Button { write(negated: negated) } label: {
+                        Text(negated ? "is not" : "is").font(look.ui(12, clause.negated == negated ? .medium : .regular))
+                            .foregroundStyle(clause.negated == negated ? Palette.ink : Palette.ink3)
+                            .padding(.horizontal, 8).frame(height: 22)
+                            .background { if clause.negated == negated { Color.clear.slab(Palette.raised, radius: 6) } }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(clause.negated == negated ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line2))
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .accessibilityLabel("Match")
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
     }
 
     @ViewBuilder private func matchEditor(_ clause: Clause, field: String, values: [Value]) -> some View {
-        Text(Words.field(field).capitalized).font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
-        negation(clause)
+        header(Words.field(field), clause)
         ScrollView {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
                 ForEach(Array(options(field, values).enumerated()), id: \.offset) { _, value in
-                    Toggle(workspace.valueName(field, value), isOn: Binding(
-                        get: { values.contains(value) },
-                        set: { on in toggle(field: field, value: value, on: on) }))
-                        .toggleStyle(.checkbox)
-                        .font(look.ui(12.5))
+                    let chosen = values.contains(value)
+                    Button { toggle(value, on: !chosen) } label: {
+                        HStack(spacing: 9) {
+                            ValueMark(workspace: workspace, field: field, value: value)
+                            Text(workspace.valueName(field, value).capitalizedFirst).font(look.ui(13)).foregroundStyle(Palette.ink)
+                            Spacer(minLength: 8)
+                            if chosen { Image(systemName: "checkmark").font(.system(size: 11)).foregroundStyle(Palette.ink2) }
+                        }
+                        .padding(.horizontal, 8).frame(height: 28)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(Bare())
+                    .accessibilityLabel(workspace.valueName(field, value))
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxHeight: 220)
+        .frame(maxHeight: 240)
         if ["label", "key"].contains(field) {
             TextField("", text: $typed, prompt: Text(field == "label" ? "Another label" : "Another key").foregroundStyle(Palette.ink3))
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain).font(look.ui(13))
+                .padding(.horizontal, 8).frame(height: 28)
                 .onSubmit {
                     let value = typed.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !value.isEmpty else { return }
-                    toggle(field: field, value: .string(String(value.prefix(field == "label" ? 40 : 36))), on: true)
+                    toggle(.string(ViewDefinition.limited(value, field == "label" ? 40 : 36)), on: true)
                     typed = ""
                 }
         }
@@ -582,39 +720,57 @@ struct ClauseEditor: View {
         return all
     }
 
-    private func toggle(field: String, value: Value, on: Bool) {
-        // Unticking the last value removes the condition; close first so this editor never
-        // shows the next one in its place.
-        if !on, case let .match(_, values)? = clause?.body, values == [value] { done() }
-        change { clauses in
-            guard case var .match(_, values) = clauses[index].body else { return }
-            if on, !values.contains(value) { values.append(value) }
-            if !on { values.removeAll { $0 == value } }
-            if values.isEmpty { clauses.remove(at: index) } else { clauses[index].body = .match(field: field, values: values) }
-        }
+    /// Writes the condition as shown; unticking the last value removes it.
+    private func toggle(_ value: Value, on: Bool) {
+        guard let shown, case let .match(field, values) = shown.body else { return }
+        var next = values
+        if on, !next.contains(value) { next.append(value) }
+        if !on { next.removeAll { $0 == value } }
+        if next.isEmpty { return removeCondition() }
+        replace(Clause(.match(field: field, values: next), negated: shown.negated))
+    }
+
+    private func write(negated: Bool) {
+        guard var shown, shown.negated != negated else { return }
+        shown.negated = negated
+        replace(shown)
+    }
+
+    private func replace(_ clause: Clause) {
+        change { $0[index] = clause }
+    }
+
+    private func removeCondition() {
+        done()
+        change { $0.remove(at: index) }
     }
 
     @ViewBuilder private func groupEditor(_ clause: Clause, _ children: [Clause]) -> some View {
-        Text(clause.negated ? "None of these match" : "Either of these match")
-            .font(look.ui(13, .semibold)).foregroundStyle(Palette.ink)
-        Picker("", selection: Binding(get: { clause.negated }, set: { negated in change { $0[index].negated = negated } })) {
-            Text("match").tag(false)
-            Text("exclude").tag(true)
+        HStack {
+            Text(clause.negated ? "None of these" : "Any of these").font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
+            Spacer()
         }
-        .pickerStyle(.segmented).labelsHidden()
+        .padding(.horizontal, 8).padding(.top, 4)
         ForEach(Array(children.enumerated()), id: \.offset) { position, child in
-            HStack {
-                Text(Words.condition(child, name: workspace.valueName).sentence).font(look.mono(11)).lineLimit(2)
+            HStack(spacing: 9) {
+                ValueMark(workspace: workspace, field: child.field, value: {
+                    if case let .match(_, values) = child.body { return values.first }
+                    return nil
+                }())
+                Text(Words.condition(child, name: workspace.valueName).sentence.capitalizedFirst)
+                    .font(look.ui(12.5)).foregroundStyle(Palette.ink).lineLimit(2)
                 Spacer()
                 Button { removeChild(position) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
                     .buttonStyle(.plain).foregroundStyle(Palette.ink3)
                     .accessibilityLabel("Remove \(Words.condition(child, name: workspace.valueName).sentence)")
             }
+            .padding(.horizontal, 8).frame(minHeight: 28)
         }
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             AddCondition(workspace: workspace, ui: ListUI(), into: { addChild($0) })
-            Text("Another condition").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            Text("Or another condition").font(look.ui(12)).foregroundStyle(Palette.ink3)
         }
+        .padding(.horizontal, 8)
     }
 
     private func addChild(_ child: Clause) {
@@ -649,6 +805,10 @@ struct ClauseEditor: View {
             }
         }
     }
+}
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 // MARK: Display

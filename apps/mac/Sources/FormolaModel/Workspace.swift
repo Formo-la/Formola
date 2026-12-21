@@ -108,6 +108,8 @@ public final class WorkspaceModel {
     public private(set) var working: Set<String> = []
     public private(set) var documents: [IssueDocument] = []
     public private(set) var viewSequence = "0"
+    /// No active issues anywhere in the workspace, whatever is filtered. Nil until known.
+    public private(set) var isEmpty: Bool?
     public var activeDocument: String? {
         didSet {
             guard activeDocument != oldValue else { return }
@@ -347,11 +349,26 @@ public final class WorkspaceModel {
             counts = page.counts
             next = page.next
             selection = selection.intersection(rows.map(\.issue))
+            await learnIfEmpty(listed: page.items.isEmpty)
             phase = .ready
             if page.counts == nil, views.executesQuery { await countPending(ticket, sequence: page.viewSequence) }
         } catch {
             guard ticket == query else { return }
             if rows.isEmpty { phase = .failed(Words.failure(error)) } else { show(Words.failure(error)) }
+        }
+    }
+
+    /// An empty list may only be filtered. One engine count of all active issues tells an
+    /// empty workspace apart, so it gets its own screen instead of "nothing matches".
+    private func learnIfEmpty(listed empty: Bool) async {
+        guard empty else { return isEmpty = false }
+        guard views.supported else { return isEmpty = !views.executesQuery && segment == .all && !showDone ? true : nil }
+        var params: [String: Value] = ["query": .object([:])]
+        for _ in 0..<20 {
+            guard let page: CountPage = try? await engine.call("issue.count", params) else { return isEmpty = nil }
+            if let counts = page.counts { return isEmpty = counts.total == 0 }
+            guard let next = page.next else { return isEmpty = nil }
+            params["cursor"] = .string(next)
         }
     }
 

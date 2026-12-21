@@ -191,6 +191,20 @@ A save reads a fresh catalog first and writes only if the view itself is unchang
 
 **Independent review.** A separate reviewer read the change against the handoff and probed the helper. It found ten defects, all fixed with tests: the formula test didn't compile; a status bucket stayed hidden after switching to priority, which the engine refuses; rename and delete could write a stale definition because personal writes leave no change-feed item (the catalog is now read on every catch-up and both carry a base); a restored built-in view didn't set its segment; drafts of views deleted elsewhere were dropped and a failed Keep Mine lost them; Show Done in the menu bar and ⌘K ignored saved views; the CLI's `not status done, canceled` wasn't recognised as hiding closed work; a lost reply's Check again was overwritten; the condition editor could jump to the next condition; and names were limited by characters, not code points. Model journey `testViewEdgesFromReview` covers them.
 
+## Owner review of dev.33, 21 December 2026
+
+The owner tested `0.1.0-dev.33` in a new, empty workspace and reported five problems. Branch `interface/views-round-2`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · Filter by was one long unstyled list | Choices sit under a heading per field (Status, Priority, Assignee, Label, Cycle, Parent, then Key and Text for what was typed), each value with the list's own mark, in the app's menu style. Chips use the interface face, not mono |
+| 2 · The filter line didn't say what to do | Conditions read as a sentence joined by "and". The built-in filter reads "Status is not Done or Canceled", never "open". A second value of a field joins the first ("Todo or In progress") instead of a second condition that narrows it. Unsaved changes get a labelled row: "Changes to All aren't saved", Revert, Save View…. The condition editor uses Formola rows and marks with "Remove Condition"; no stock controls and no second "Done". "Formula" is gone from the screen |
+| 3 · Views were offered in a workspace with no issues | One engine count tells an empty workspace apart. With no issues the window shows only "No issues yet" and New issue, whatever is filtered; the tabs, ⌄, Filter and view commands appear once there is an issue |
+| 4 · ⌘K couldn't be closed | Escape closes it wherever focus is in the panel or the list, a click outside closes it, and ⌘K or the search icon toggles it. The field takes focus after the panel appears |
+| 5 · N did nothing; ⌘K showed N | N starts a new issue anywhere in the window but a text field or ⌘K, including after clicking a tab or a chip. ⌘K no longer shows single-letter keys, which work only in the list |
+
+Model journey `testFiltersReadPlainlyAndEmptyIsEmpty`. Mac tests `testCommandsCloseAndNWorks` and the empty-workspace part of `testEmptyWorkspaceCapturesInPlace`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

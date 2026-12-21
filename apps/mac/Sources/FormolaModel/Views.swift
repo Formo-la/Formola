@@ -132,6 +132,33 @@ public struct ViewDefinition: Equatable, Sendable {
         clauses = list
     }
 
+    /// Adds a condition. A value for a field that already has an "is" condition joins it as
+    /// another choice ("status is Todo or In progress") instead of a second condition that
+    /// narrows the first; the built-in open filter is replaced by the status chosen.
+    public mutating func add(_ clause: Clause) {
+        var list = clauses
+        if !clause.negated, case let .match(field, values) = clause.body,
+           let index = list.firstIndex(where: { !$0.negated && $0.field == field && $0.isMatch }) {
+            if list[index].isOpenOnly {
+                list[index] = clause
+            } else if case let .match(_, existing) = list[index].body {
+                list[index].body = .match(field: field, values: existing + values.filter { !existing.contains($0) })
+            }
+        } else {
+            list.append(clause)
+        }
+        clauses = list
+    }
+
+    /// Only this value for the field: any "is" condition on the field is replaced.
+    public mutating func only(_ field: String, _ value: Value) {
+        let replaced = { (clause: Clause) in !clause.negated && clause.field == field && clause.isMatch }
+        let position = clauses.firstIndex(where: replaced)
+        var list = clauses.filter { !replaced($0) }
+        list.insert(Clause(.match(field: field, values: [value])), at: min(position ?? list.count, list.count))
+        clauses = list
+    }
+
     private func strings(_ value: Value?) -> [String] {
         guard case .array(let items)? = value else { return [] }
         return items.compactMap(\.string)
@@ -158,6 +185,8 @@ public struct Clause: Equatable, Sendable {
     }
 
     public static let fields = ["status", "priority", "assignee", "label", "cycle", "parent", "key"]
+
+    var isMatch: Bool { if case .match = body { true } else { false } }
 
     public var field: String? {
         switch body {
@@ -692,55 +721,76 @@ extension WorkspaceModel {
         }
     }
 
-    /// One thing to filter by, found by typing in the formula line's add field.
+    /// One thing to filter by: a field's value, or what was typed. `group` is the heading
+    /// it sits under and `label` the value alone, so the picker reads like the app's menus.
     public struct FilterChoice: Identifiable, Equatable, Sendable {
-        public let title: String
+        public let group: String
+        public let label: String
         public let clause: Clause?
         public let text: String?
+        /// The field and value, for drawing the same mark the list uses.
+        public var field: String? { clause?.field }
+        public var value: Value? {
+            if case let .match(_, values)? = clause?.body { return values.first }
+            return nil
+        }
+        public var title: String { "\(group): \(label)" }
         public var id: String { title }
     }
 
-    /// Every field's values that exist here, then what was typed read as a label, a key, a
-    /// cycle or text. The engine checks each condition when the list runs.
+    public static let choiceGroups = ["Status", "Priority", "Assignee", "Label", "Cycle", "Parent", "Key", "Text"]
+
+    /// Every field's values that exist here, grouped by field, then what was typed read as
+    /// a label, a key, a cycle or text. The engine checks each condition when the list runs.
     public func filterChoices(_ typed: String) -> [FilterChoice] {
-        func match(_ field: String, _ values: Value..., title: String) -> FilterChoice {
-            FilterChoice(title: title, clause: Clause(.match(field: field, values: values)), text: nil)
+        func match(_ group: String, _ field: String, _ value: Value, _ label: String) -> FilterChoice {
+            FilterChoice(group: group, label: label, clause: Clause(.match(field: field, values: [value])), text: nil)
         }
         var choices: [FilterChoice] = []
         for status in IssueStatus.listOrder {
-            choices.append(match("status", .string(status.rawValue), title: "Status is \(Words.status(status.rawValue))"))
+            choices.append(match("Status", "status", .string(status.rawValue), Words.status(status.rawValue)))
         }
         for priority in Priority.allCases {
-            choices.append(match("priority", .string(priority.rawValue), title: "Priority is \(Words.priority(priority.rawValue))"))
+            choices.append(match("Priority", "priority", .string(priority.rawValue), Words.priority(priority.rawValue)))
         }
-        choices.append(match("assignee", .string("me"), title: "Assignee is me"))
-        choices.append(match("assignee", .null, title: "Assignee is nobody"))
+        choices.append(match("Assignee", "assignee", .string("me"), "Me"))
         for person in people where !person.me && person.active {
-            choices.append(match("assignee", .string(person.person), title: "Assignee is \(person.name)"))
+            choices.append(match("Assignee", "assignee", .string(person.person), person.name))
         }
-        for label in labels { choices.append(match("label", .string(label), title: "Label is \(label)")) }
+        choices.append(match("Assignee", "assignee", .null, "Nobody"))
+        for label in labels { choices.append(match("Label", "label", .string(label), label)) }
         for cycle in Set(rows.compactMap(\.cycle)).sorted() {
-            choices.append(match("cycle", .integer(Int64(cycle)), title: "Cycle is \(cycle)"))
+            choices.append(match("Cycle", "cycle", .integer(Int64(cycle)), "Cycle \(cycle)"))
         }
-        choices.append(match("cycle", .null, title: "Cycle is none"))
-        choices.append(match("parent", .null, title: "Parent is none (top-level issues)"))
+        choices.append(match("Cycle", "cycle", .null, "No cycle"))
+        choices.append(match("Parent", "parent", .null, "Top-level issues only"))
         let needle = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return choices }
-        var found = choices.filter { $0.title.localizedCaseInsensitiveContains(needle) }
-        for row in rows where row.key.localizedCaseInsensitiveContains(needle) {
-            found.append(match("key", .string(row.key), title: "Key is \(row.key)"))
-            found.append(match("parent", .string(row.issue), title: "Parent is \(row.key)"))
+        var found = choices.filter {
+            $0.label.localizedCaseInsensitiveContains(needle) || $0.group.localizedCaseInsensitiveContains(needle)
         }
-        if !labels.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }), needle.count <= 40 {
-            found.append(match("label", .string(needle), title: "Label is \(needle)"))
+        for row in rows where row.key.localizedCaseInsensitiveContains(needle) {
+            found.append(match("Key", "key", .string(row.key), row.key))
+            found.append(match("Parent", "parent", .string(row.issue), "Sub-issues of \(row.key)"))
+        }
+        if !labels.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }) {
+            found.append(match("Label", "label", .string(ViewDefinition.limited(needle, 40)), "“\(ViewDefinition.limited(needle, 40))”"))
         }
         if let number = Int64(needle), number > 0 {
-            found.append(match("cycle", .integer(number), title: "Cycle is \(number)"))
-            found.append(FilterChoice(title: "Cycle from \(number)", clause: Clause(.from(number)), text: nil))
-            found.append(FilterChoice(title: "Cycle up to \(number)", clause: Clause(.upTo(number)), text: nil))
+            found.append(match("Cycle", "cycle", .integer(number), "Cycle \(number)"))
+            found.append(FilterChoice(group: "Cycle", label: "Cycle \(number) and later", clause: Clause(.from(number)), text: nil))
+            found.append(FilterChoice(group: "Cycle", label: "Up to cycle \(number)", clause: Clause(.upTo(number)), text: nil))
         }
-        found.append(FilterChoice(title: "Text has “\(needle)”", clause: nil, text: String(needle.prefix(240))))
+        found.append(FilterChoice(group: "Text", label: "Title or description has “\(needle)”", clause: nil,
+                                  text: ViewDefinition.limited(needle, 240)))
         var seen = Set<String>()
-        return found.filter { seen.insert($0.title).inserted }
+        let unique = found.filter { seen.insert($0.title).inserted }
+        // Grouped in the fixed field order, so headings never repeat.
+        return Self.choiceGroups.flatMap { group in unique.filter { $0.group == group } }
     }
+
+    /// Whether this workspace holds no active issues at all, so the empty-workspace screen
+    /// shows instead of filters. Nil until known.
+    public var hasNoIssues: Bool { isEmpty == true }
 }
+
