@@ -320,6 +320,8 @@ try {
                 if (
                   result.items.length !== 50 ||
                   result.counts.open !== (size * 3) / 4 ||
+                  Object.values(result.counts.byPriority).reduce((a, b) => a + b, 0) !==
+                    result.counts.total ||
                   result.items[0].issue !== item.issue
                 )
                   throw Error("compound projection");

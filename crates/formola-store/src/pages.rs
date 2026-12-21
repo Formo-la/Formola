@@ -2,7 +2,7 @@ const TOMBSTONES: &str = "SELECT * FROM records INDEXED BY tombstones WHERE kind
 // Revision-scoped reads. No SQL predicate decides a command. All canonical
 // values and all continuations come from the same reducer as other hosts.
 use super::*;
-use formola_core::query::{self, Field, Filter, Sort};
+use formola_core::query::{self, Field, Filter, Grouping, Sort, Totals};
 use formola_core::{Segment, Selection, StorageRow, Window};
 use rusqlite::{OptionalExtension, params_from_iter, types::Value as Param};
 use std::collections::BTreeSet;
@@ -313,15 +313,15 @@ fn parameter(v: &Value) -> Param {
 fn sort_sql(q: &Selection, prefix: usize) -> String {
     const PREFIX: &str = "substr(human_key,1,instr(human_key,'-')-1)";
     const NUMBER: &str = "cast(substr(human_key,instr(human_key,'-')+1) as integer)";
-    if q.order.is_empty() {
-        return if q.by_key {
+    if q.order().is_empty() {
+        return if q.by_key() {
             format!("{PREFIX},{NUMBER},id")
         } else {
             "seq DESC,id".into()
         };
     }
     let mut order = String::new();
-    for (field, reverse) in &q.order[prefix..] {
+    for (field, reverse) in &q.order()[prefix..] {
         let dir = if *reverse { " DESC," } else { "," };
         match field {
             Sort::Cycle => order.push_str("cycle"),
@@ -352,16 +352,16 @@ fn sort_sql(q: &Selection, prefix: usize) -> String {
 }
 
 fn filters(q: &Selection, stream: bool) -> (String, Vec<Param>) {
-    let mut predicate = if q.trash { "deleted=1" } else { "live=1" }.to_string();
+    let mut predicate = if q.trash() { "deleted=1" } else { "live=1" }.to_string();
     let mut args = vec![];
-    if !q.priority.is_empty() {
+    if !q.priority().is_empty() {
         predicate.push_str(" AND priority IS ?");
-        args.push(Param::Text(q.priority.clone()));
+        args.push(Param::Text(q.priority().to_owned()));
     }
     for (key, v) in [
-        ("assignee", q.filter_assignee.then_some(&q.assignee)),
-        ("cycle", q.cycle.as_ref()),
-        ("label", q.label.as_ref()),
+        ("assignee", q.assignee()),
+        ("cycle", q.cycle()),
+        ("label", q.label()),
     ] {
         let Some(v) = v else { continue };
         if key == "label" {
@@ -375,7 +375,7 @@ fn filters(q: &Selection, stream: bool) -> (String, Vec<Param>) {
         }
         args.push(parameter(v));
     }
-    if let Some(expr) = &q.filter {
+    if let Some(expr) = q.filter() {
         predicate.push_str(" AND ");
         predicate.push_str(&condition(expr, &mut args));
     }
@@ -386,7 +386,7 @@ fn filters(q: &Selection, stream: bool) -> (String, Vec<Param>) {
 // At most six statuses times five priorities, independent of workspace size.
 #[derive(Default)]
 struct Distribution {
-    counts: [usize; 6],
+    counts: Totals,
     groups: Vec<Bucket>,
     prefix: usize,
 }
@@ -419,20 +419,20 @@ fn counts(
     let mut result = Distribution::default();
     if list {
         result.prefix = q
-            .order
+            .order()
             .iter()
             .take_while(|(s, _)| matches!(s, Sort::Status | Sort::Priority))
             .count();
     }
-    let axes = &q.order[..result.prefix];
+    let axes = &q.order()[..result.prefix];
     let priorities = axes.iter().any(|(s, _)| *s == Sort::Priority);
-    let statuses = q.group || axes.iter().any(|(s, _)| *s == Sort::Status);
-    let sql = if args.is_empty() && !q.trash && !priorities {
+    let statuses = q.grouping() == Grouping::Status || axes.iter().any(|(s, _)| *s == Sort::Status);
+    let sql = if args.is_empty() && !q.trash() && !priorities {
         "SELECT status,n FROM totals".to_owned()
     } else {
         // The status index would revisit the primary tree once per match
         // to test residual facets or read priority. Walk the projection once.
-        let index = if q.label.is_some() || q.filter.is_some() || priorities {
+        let index = if q.label().is_some() || q.filter().is_some() || priorities {
             "INDEXED BY sqlite_autoindex_issues_1"
         } else {
             ""
@@ -447,14 +447,10 @@ fn counts(
     while let Some(row) = rows.next()? {
         let key: String = row.get(0)?;
         let pos = Selection::position(&key).map_err(|_| Error::storage())?;
-        if !q.statuses.contains(&key.as_str()) {
+        if !q.statuses().contains(&key.as_str()) {
             continue;
         }
         let n: usize = row.get(1)?;
-        result.counts[pos] += n;
-        if !list || n == 0 {
-            continue;
-        }
         let status = statuses.then(|| query::statuses()[pos]);
         let priority = if priorities {
             let name: String = row.get(2)?;
@@ -466,6 +462,10 @@ fn counts(
         } else {
             None
         };
+        result.counts.add(pos, priority.map(query::priority), n)?;
+        if !list || n == 0 {
+            continue;
+        }
         if let Some(g) = result
             .groups
             .iter_mut()
@@ -482,7 +482,7 @@ fn counts(
     }
     result.groups.sort_unstable_by(|a, b| {
         let (a, b) = (a.rank(), b.rank());
-        let status = if q.group {
+        let status = if q.grouping() == Grouping::Status {
             a.status.cmp(&b.status)
         } else {
             std::cmp::Ordering::Equal
@@ -542,8 +542,8 @@ fn candidates(
             bind.push(Param::Text(key.into()));
             "status=?".to_owned()
         } else {
-            bind.extend(q.statuses.iter().map(|s| Param::Text((*s).into())));
-            format!("status IN ({})", vec!["?"; q.statuses.len()].join(","))
+            bind.extend(q.statuses().iter().map(|s| Param::Text((*s).into())));
+            format!("status IN ({})", vec!["?"; q.statuses().len()].join(","))
         };
         if let Some(level) = priority {
             bind.push(Param::Text(level.into()));
@@ -572,7 +572,7 @@ fn candidates(
                 w.ids.push((offset, row.get(0)?))
             }
             offset += 1;
-            if q.order.is_empty() && !q.by_key && start + offset == w.end {
+            if q.order().is_empty() && !q.by_key() && start + offset == w.end {
                 *seek = Some(Seek {
                     token: String::new(),
                     group: group.map(str::to_owned),
@@ -600,7 +600,7 @@ fn list(
     hint: &Hint,
 ) -> Result<Value> {
     let q = h.selection(c, method, p)?;
-    let stream = method == "issue.count" && !q.search.is_empty();
+    let stream = method == "issue.count" && q.has_text();
     let (predicate, args) = filters(&q, stream);
     if stream {
         let end = q.count_end()?;
@@ -608,20 +608,22 @@ fn list(
         let (mut last, mut matches, mut scanned) = hint
             .count
             .resume(p)
-            .map_or((String::new(), [0; 6], 0), |(id, sums)| (id, sums, q.start));
+            .map_or((String::new(), Totals::default(), 0), |(id, sums)| {
+                (id, sums, q.start())
+            });
         let mut args = args;
         args.push(Param::Text(last.clone()));
         // Force the UUID seek. With the live index SQLite sorted the entire
         // view again for each page, even when asked for the final tail.
         let mut stmt = db.prepare_cached(&format!(
-            "SELECT id,terms,status FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE {predicate} AND id>? ORDER BY id"
+            "SELECT id,terms,status,priority FROM issues INDEXED BY sqlite_autoindex_issues_1 WHERE {predicate} AND id>? ORDER BY id"
         ))?;
         let mut rows = stmt.query(params_from_iter(&args))?;
         let mask = q.mask();
         while let Some(row) = rows.next()? {
             check_cancel(cancel)?;
             let status: String = row.get(2)?;
-            if !q.statuses.contains(&status.as_str()) {
+            if !q.statuses().contains(&status.as_str()) {
                 continue;
             }
             if scanned == end {
@@ -633,11 +635,16 @@ fn list(
             if row.get::<_, i64>(1)? & mask == mask {
                 let issue = lookup(db, "issue", &last)?.ok_or_else(Error::storage)?;
                 if q.text_match(&issue)? {
-                    matches[Selection::position(&status)?] += 1;
+                    let level = if q.grouping() == Grouping::Priority {
+                        Some(query::priority(&row.get::<_, String>(3)?))
+                    } else {
+                        None
+                    };
+                    matches.add(Selection::position(&status)?, level, 1)?;
                 }
             }
         }
-        if q.start > scanned {
+        if q.start() > scanned {
             return Err(Error::new("cursor_reset"));
         }
         let w = Window {
@@ -667,21 +674,21 @@ fn list(
         &fresh
     };
     let counts = distribution.counts;
-    let total = counts.iter().sum();
+    let total = counts.total();
     let mut w = Window {
         total,
         end: 0,
-        counts: q.search.is_empty().then_some(counts),
+        counts: (!q.has_text()).then_some(counts),
         ids: vec![],
     };
     if method == "issue.count" {
         w.end = total;
         return Ok(h.list(c, method, p, &w)?);
     }
-    let (start, n) = if q.search.is_empty() {
-        (q.start, q.limit)
+    let (start, n) = if !q.has_text() {
+        (q.start(), q.limit())
     } else if q.bounded(method, total) {
-        (q.start, 100)
+        (q.start(), 100)
     } else {
         (0, 100)
     };
@@ -689,10 +696,9 @@ fn list(
         return Err(Error::new("cursor_reset"));
     }
     w.end = total.min(start.saturating_add(n));
-    let mut position = hint
-        .seek
-        .take()
-        .filter(|h| q.order.is_empty() && !q.by_key && h.end == start && p["cursor"] == h.token);
+    let mut position = hint.seek.take().filter(|h| {
+        q.order().is_empty() && !q.by_key() && h.end == start && p["cursor"] == h.token
+    });
     candidates(
         db,
         &q,

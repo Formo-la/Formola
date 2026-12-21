@@ -1,5 +1,6 @@
 //! Query semantics and scope-bound pagination.
 use super::*;
+use crate::query::{Grouping, Totals};
 fn number_key(r: &Record) -> Option<(&str, u64)> {
     r.key
         .split_once('-')
@@ -328,7 +329,11 @@ impl State {
             ],
         )?;
         let by_key = option(p, "sortBy", "latestChange", &["key", "latestChange"])? == "key";
-        let group = option(p, "groupBy", "status", &["status", "none"])? == "status";
+        let group = if option(p, "groupBy", "status", &["status", "none"])? == "status" {
+            Grouping::Status
+        } else {
+            Grouping::None
+        };
         let done = p
             .get("showDone")
             .map(|v| v.as_bool().ok_or(INVALID))
@@ -407,7 +412,7 @@ impl State {
         } = q;
         let priority = q.priority.as_str();
         let assignee = &q.assignee;
-        let mut counts = [0usize; 6];
+        let mut counts = Totals::default();
         let mut candidates = vec![];
         let scanning = method == "issue.count" && !q.search.is_empty();
         let mut scanned = 0;
@@ -471,12 +476,12 @@ impl State {
                     last.clone_from(&r.id);
                 }
                 if hit(r, &q.search).is_some() {
-                    counts[pos] += 1;
+                    counts.record(&q, r, pos)?;
                 }
                 continue;
             }
-            counts[pos] += 1;
-            candidates.push((r, if group { pos } else { 0 }));
+            counts.record(&q, r, pos)?;
+            candidates.push((r, if group == Grouping::Status { pos } else { 0 }));
         }
         if scanning && q.start > scanned {
             return Err(RESET);
@@ -584,13 +589,15 @@ impl State {
         let search = q.search.as_str();
         let scan = q.bounded(method, window.total);
         let external = window.counts.is_some();
-        let mut counts = [0usize; 6];
+        let mut counts = Totals::default();
         let mut items = Vec::new();
         for (index, r) in records {
             let pos = position(r.value("status"));
             check(pos < 6)?;
             let Some(alt) = hit(r, search) else { continue };
-            counts[pos] += 1;
+            if !external && !scan {
+                counts.record(q, r, pos)?;
+            }
             items.push((r, index, alt));
         }
         let mut v = if method == "issue.count" {
@@ -626,8 +633,7 @@ impl State {
             }
         };
         let counts = window.counts.unwrap_or(counts);
-        let by_status = STATUS.into_iter().zip(counts).collect::<BTreeMap<_, _>>();
-        v["counts"] = json!({"total":counts.iter().sum::<usize>(),"open":counts[..4].iter().sum::<usize>(),"byStatus":by_status});
+        v["counts"] = counts.project(q.group)?;
         Ok(v)
     }
     /// Read only after verifying the selected workspace and active principal.
@@ -851,7 +857,7 @@ struct Ordered {
     head: u64,
     scope: Value,
     ids: Vec<Candidate>,
-    counts: [usize; 6],
+    counts: Totals,
 }
 #[derive(Default)]
 pub(super) struct ListMemo(
@@ -917,7 +923,7 @@ impl PartialEq for ListMemo {
 struct Prefix {
     token: String,
     id: String,
-    sums: [usize; 6],
+    sums: Totals,
 }
 #[derive(Default)]
 pub struct CountMemo(std::sync::Mutex<Option<Prefix>>);
@@ -933,12 +939,12 @@ impl PartialEq for CountMemo {
 }
 impl CountMemo {
     /// Only after selection validates this token against the current view.
-    pub fn resume(&self, p: &Value) -> Option<(String, [usize; 6])> {
+    pub fn resume(&self, p: &Value) -> Option<(String, Totals)> {
         let guard = self.0.lock().ok()?;
         let prefix = guard.as_ref()?;
         (p["cursor"] == prefix.token).then(|| (prefix.id.clone(), prefix.sums))
     }
-    pub fn remember(&self, token: &str, id: String, sums: [usize; 6]) {
+    pub fn remember(&self, token: &str, id: String, sums: Totals) {
         if let Ok(mut guard) = self.0.lock() {
             *guard = Some(Prefix {
                 token: token.into(),
@@ -951,22 +957,72 @@ impl CountMemo {
 
 /// Validated domain filters and continuation for indexed hosts.
 pub struct Selection {
-    pub filter: Option<query::Filter>,
-    pub order: query::Order,
-    pub statuses: Vec<&'static str>,
-    pub trash: bool,
-    pub group: bool,
-    pub by_key: bool,
-    pub priority: String,
-    pub assignee: Value,
-    pub filter_assignee: bool,
-    pub cycle: Option<Value>,
-    pub label: Option<Value>,
-    pub search: String,
-    pub start: usize,
-    pub limit: usize,
+    pub(super) filter: Option<query::Filter>,
+    pub(super) order: query::Order,
+    pub(super) statuses: Vec<&'static str>,
+    pub(super) trash: bool,
+    pub(super) group: Grouping,
+    pub(super) by_key: bool,
+    pub(super) priority: String,
+    pub(super) assignee: Value,
+    pub(super) filter_assignee: bool,
+    pub(super) cycle: Option<Value>,
+    pub(super) label: Option<Value>,
+    pub(super) search: String,
+    pub(super) start: usize,
+    pub(super) limit: usize,
 }
+impl Totals {
+    fn record(&mut self, q: &Selection, r: &Record, status: usize) -> Result<()> {
+        let level = (q.group == Grouping::Priority)
+            .then(|| query::priority(r.value("priority").as_str().unwrap_or_default()));
+        self.add(status, level, 1)
+    }
+}
+
 impl Selection {
+    /// Residual predicate after extracting the indexed equalities.
+    pub fn filter(&self) -> Option<&query::Filter> {
+        self.filter.as_ref()
+    }
+    /// The remaining comparison terms in precedence order, with descending flags.
+    pub fn order(&self) -> &[(query::Sort, bool)] {
+        &self.order
+    }
+    pub fn grouping(&self) -> Grouping {
+        self.group
+    }
+    pub fn statuses(&self) -> &[&'static str] {
+        &self.statuses
+    }
+    pub fn trash(&self) -> bool {
+        self.trash
+    }
+    pub fn by_key(&self) -> bool {
+        self.by_key
+    }
+    pub fn priority(&self) -> &str {
+        &self.priority
+    }
+    /// Absent and explicitly unassigned are distinct.
+    pub fn assignee(&self) -> Option<&Value> {
+        self.filter_assignee.then_some(&self.assignee)
+    }
+    pub fn cycle(&self) -> Option<&Value> {
+        self.cycle.as_ref()
+    }
+    pub fn label(&self) -> Option<&Value> {
+        self.label.as_ref()
+    }
+    pub fn has_text(&self) -> bool {
+        !self.search.is_empty()
+    }
+    pub fn start(&self) -> usize {
+        self.start
+    }
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
     fn range(&self, method: &str, total: usize) -> Result<std::ops::Range<usize>> {
         if method == "issue.count" {
             return Ok(0..0);
@@ -1046,7 +1102,7 @@ pub(super) fn terms(r: &Record) -> i64 {
 pub struct Window {
     pub total: usize,
     pub end: usize,
-    pub counts: Option<[usize; 6]>,
+    pub counts: Option<Totals>,
     pub ids: Vec<(usize, String)>,
 }
 

@@ -23,6 +23,17 @@ fn main() -> Result<(), Error> {
     let read = Query::issue(id);
     let before = state.read(&Context::local("", 0), &read)?;
     assert_eq!(before.key(), "COR-1");
+    // Each pull performs one authorized read. The iterator keeps the
+    // definition and its continuation together, including on empty pages.
+    let ctx = Context::local("", 0);
+    let view = serde_json::json!({"groupBy":"priority","where":{"not":{"status":["done"]}}});
+    let mut pages = formola_core::query::list_pages(view, 1, |method, params| {
+        state.query(&ctx, method, params)
+    });
+    let page = pages.next().expect("first page")?;
+    assert_eq!(page["counts"]["byPriority"]["none"], 1);
+    assert!(pages.next().is_none());
+    drop(pages);
     let finish = Command::set_status(
         &key,
         &OperationId::parse(&fixture(8))?,

@@ -3,6 +3,51 @@
 use super::*;
 use std::cmp::Ordering;
 
+/// Traverse one inline query or saved reference without mixing its cursor
+/// with another list or a count. Pass a trusted host's ordinary query call.
+/// Each step validates the request at that host and reads at most one page.
+/// A stale cursor or other error is returned once, never retried silently.
+pub fn list_pages<E>(
+    query: Value,
+    limit: usize,
+    read: impl FnMut(&str, &Value) -> std::result::Result<Value, E>,
+) -> impl Iterator<Item = std::result::Result<Value, E>> {
+    pages("issue.list", query, json!({"limit":limit}), read)
+}
+
+/// Follow the independent count traversal. Intermediate pages have null
+/// counts. The final one contains the full totals, never a delta.
+pub fn count_pages<E>(
+    query: Value,
+    read: impl FnMut(&str, &Value) -> std::result::Result<Value, E>,
+) -> impl Iterator<Item = std::result::Result<Value, E>> {
+    pages("issue.count", query, json!({}), read)
+}
+
+fn pages<E>(
+    method: &'static str,
+    query: Value,
+    mut params: Value,
+    mut read: impl FnMut(&str, &Value) -> std::result::Result<Value, E>,
+) -> impl Iterator<Item = std::result::Result<Value, E>> {
+    params["query"] = query;
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let result = read(method, &params);
+        if let Ok(page) = &result
+            && let Some(cursor) = page["next"].as_str()
+        {
+            params["cursor"] = Value::from(cursor);
+        } else {
+            done = true;
+        }
+        Some(result)
+    })
+}
+
 #[derive(Debug, PartialEq, Clone)]
 pub enum Filter {
     All(Vec<Self>),
@@ -32,12 +77,19 @@ pub enum Sort {
     Key,
     Change,
 }
-pub type Order = Vec<(Sort, bool)>;
+pub(super) type Order = Vec<(Sort, bool)>;
 
-pub struct Plan {
-    pub filter: Option<Filter>,
-    pub order: Order,
-    pub(super) group: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Grouping {
+    Status,
+    Priority,
+    None,
+}
+
+pub(super) struct Plan {
+    pub(super) filter: Option<Filter>,
+    pub(super) order: Order,
+    pub(super) group: Grouping,
     pub(super) trash: bool,
     pub(super) search: String,
 }
@@ -220,7 +272,11 @@ pub(super) fn compile(v: &Value, person: &str) -> Result<Plan> {
     Ok(Plan {
         filter,
         order,
-        group: group == "status",
+        group: match group {
+            "status" => Grouping::Status,
+            "priority" => Grouping::Priority,
+            _ => Grouping::None,
+        },
         trash,
         search,
     })
@@ -303,5 +359,43 @@ impl Selection {
             return;
         }
         self.filter = Some(expr);
+    }
+}
+
+/// Bounded candidate totals for trusted indexed hosts. Priorities are
+/// required only when the selected dimension is priority.
+#[derive(Clone, Copy, Default)]
+pub struct Totals {
+    status: [usize; STATUS.len()],
+    priority: [usize; PRIORITY.len()],
+}
+impl Totals {
+    pub fn total(&self) -> usize {
+        self.status.iter().sum()
+    }
+    pub fn add(&mut self, status: usize, priority: Option<usize>, n: usize) -> Result<()> {
+        let slot = self.status.get_mut(status).ok_or(INVALID)?;
+        let next = slot.checked_add(n).ok_or(LIMIT)?;
+        if let Some(p) = priority {
+            let sum = self.priority.get_mut(p).ok_or(INVALID)?;
+            *sum = sum.checked_add(n).ok_or(LIMIT)?;
+        }
+        *slot = next;
+        Ok(())
+    }
+    pub(super) fn project(&self, group: Grouping) -> Result<Value> {
+        let mut result = json!({"total":self.total(),"open":self.status[..4].iter().sum::<usize>(),
+            "byStatus":STATUS.into_iter().zip(self.status).collect::<BTreeMap<_, _>>()});
+        if group == Grouping::Priority {
+            check(self.total() == self.priority.iter().sum::<usize>())?;
+            result["byPriority"] = Value::Object(
+                PRIORITY
+                    .iter()
+                    .zip(self.priority)
+                    .map(|(key, n)| ((*key).into(), Value::from(n)))
+                    .collect(),
+            );
+        }
+        Ok(result)
     }
 }

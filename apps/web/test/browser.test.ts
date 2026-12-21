@@ -225,12 +225,12 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
         const run = { query: `personal/${id}`, limit: 2 };
         const first = unwrap(yield* call("issue.list", run)).result;
         expect(first).toMatchObject({
-          counts: { total: 3 },
+          counts: { total: 3, byPriority: { urgent: 1, high: 2, medium: 0, low: 0, none: 0 } },
           items: [{ key: "VIE-3" }, { key: "VIE-4" }],
         });
         expect(
           unwrap(yield* call("issue.list", { ...run, cursor: first.next })).result,
-        ).toMatchObject({ items: [{ key: "VIE-2" }], next: null });
+        ).toMatchObject({ items: [{ key: "VIE-2" }], counts: first.counts, next: null });
         expect(unwrap(yield* call("issue.count", { query: `shared/${id}` })).result.counts).toEqual(
           first.counts,
         );

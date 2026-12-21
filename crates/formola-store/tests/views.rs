@@ -147,19 +147,31 @@ fn hand_computed_order_visibility_nullable_filters_and_bound_cursors() {
     );
     save(&mut db, &put);
     let reference = format!("personal/{key}");
-    let mut page = json!({"query":reference,"limit":2});
+    let totals =
+        formola_core::query::count_pages(json!(reference), |m, p| db.query(m, p, &|| false))
+            .last()
+            .unwrap()
+            .unwrap()["counts"]
+            .clone();
+    assert_eq!(
+        totals["byPriority"],
+        json!({"urgent":4,"high":2,"medium":0,"low":0,"none":0})
+    );
     let mut keys = vec![];
-    loop {
-        let v = read(&mut db, "issue.list", page.clone());
+    let mut cursor = Value::Null;
+    for page in
+        formola_core::query::list_pages(json!(reference), 2, |m, p| db.query(m, p, &|| false))
+    {
+        let v = page.unwrap();
+        assert_eq!(v["counts"], totals);
         assert_eq!(v["counts"]["total"], 6);
         assert_eq!(v["counts"]["open"], 5);
         for row in v["items"].as_array().unwrap() {
             keys.push(row["key"].as_str().unwrap().to_owned());
         }
-        if v["next"].is_null() {
-            break;
+        if !v["next"].is_null() {
+            cursor = v["next"].clone();
         }
-        page["cursor"] = v["next"].clone();
     }
     assert_eq!(
         keys,
@@ -168,13 +180,19 @@ fn hand_computed_order_visibility_nullable_filters_and_bound_cursors() {
     assert_eq!(
         db.query(
             "issue.list",
-            &json!({"query":query,"cursor":page["cursor"]}),
+            &json!({"query":query,"cursor":cursor}),
             &|| false
         )
         .unwrap_err()
         .code(),
         "cursor_reset"
     );
+    let page = json!({"query":reference,"limit":2,"cursor":cursor});
+    let mut invalid =
+        formola_core::query::list_pages(json!(reference), 101, |m, p| db.query(m, p, &|| false));
+    assert_eq!(invalid.next().unwrap().unwrap_err().code(), "invalid");
+    assert!(invalid.next().is_none());
+    drop(invalid);
     let mut edit = put;
     edit["op"] = json!(id());
     edit["expected"] = views(&mut db)["personalRevision"].clone();
@@ -216,6 +234,10 @@ fn invalid_or_over_budget_views_leave_no_receipt() {
         json!({"hide":["urgent"]}),
         json!({"where":{"body":["example"]}}),
         json!({"order":["userInput"]}),
+        json!({"groupBy":"cycle"}),
+        json!({"groupBy":"label"}),
+        json!({"groupBy":"assignee"}),
+        json!({"order":["-due"]}),
     ] {
         let req = put(
             &mut db,

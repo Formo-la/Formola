@@ -1,7 +1,10 @@
 //! Transaction-local read sets for IndexedDB. The directory is derived solely
 //! from checked engine rows. It supplies keys, never field values or decisions.
 use super::*;
-use formola_core::{Selection, Window};
+use formola_core::{
+    Selection, Window,
+    query::{Grouping, Totals},
+};
 use std::cell::RefCell;
 mod index;
 use index::{Entry, Index, Intersection, Order};
@@ -618,7 +621,12 @@ impl Directory {
                 .map_err(|_| "storage")?;
             let item = Self::check_issue(&self.items, &row.id, sequence)?;
             if matches {
-                sums[Selection::position(&item.status).map_err(code)?] += 1;
+                sums.add(
+                    Selection::position(&item.status).map_err(code)?,
+                    Some(formola_core::query::priority(&item.priority)),
+                    1,
+                )
+                .map_err(code)?;
             }
         }
         Ok(())
@@ -844,8 +852,8 @@ impl Directory {
         let view = self
             .index
             .select(&mut self.combined, &q, &self.items, m == "issue.count")?;
-        let total = view.counts.iter().sum();
-        let search = !q.search.is_empty();
+        let total = view.counts.total();
+        let search = q.has_text();
         let count = m == "issue.count";
         let mut w = Window {
             total,
@@ -858,14 +866,14 @@ impl Directory {
         }
 
         let small = search && !count && !q.bounded(m, total);
-        let start = if small { 0 } else { q.start };
+        let start = if small { 0 } else { q.start() };
         if start > total {
             return Err("cursor_reset".into());
         }
         w.end = total.min(if count {
             q.count_end().map_err(code)?
         } else {
-            start.saturating_add(if search { 100 } else { q.limit })
+            start.saturating_add(if search { 100 } else { q.limit() })
         });
         let memo = if count {
             &self.count_seek
@@ -896,7 +904,7 @@ impl Directory {
         };
         let order = if count {
             Order::Id
-        } else if q.by_key {
+        } else if q.by_key() {
             Order::Key
         } else {
             Order::Recent
@@ -909,7 +917,12 @@ impl Directory {
         // For counts only the final key is needed, even on a cold replay.
         let mut rows = Vec::with_capacity(if count { 1 } else { take });
         for row in view
-            .scan(order, q.group && !count, resume.map(|h| h.0), offset)
+            .scan(
+                order,
+                q.grouping() == Grouping::Status && !count,
+                resume.map(|h| h.0),
+                offset,
+            )
             .take(take)
         {
             if row.terms & mask == mask {
@@ -948,7 +961,7 @@ struct Seek {
     token: String,
     begin: usize,
     rows: Vec<Rc<Entry>>,
-    sums: Option<[usize; 6]>,
+    sums: Option<Totals>,
 }
 
 #[derive(Default)]
@@ -1079,6 +1092,7 @@ mod tests {
             json!({"priority":"urgent"}),
             json!({"label":"red"}),
             json!({"status":"done"}),
+            json!({"query":{"groupBy":"priority"}}),
             json!({"query":"all"}),
             json!({"query":"mine"}),
             json!({"query":"urgent"}),
@@ -1161,7 +1175,9 @@ mod tests {
                     "op":id(i+2000),"issue":issue,"incarnation":inc,
                     "fields":{"title":if i%31==0 {"Sparse hit Café"} else {"Other"},
                     "labels":[label],"priority":if i%2==1{"urgent"}else{"low"},
-                    "status":status,"assignee":assignee,"cycle":if i%5==0 {Some(1)}else{None}}
+                    "status":status,"assignee":assignee,"cycle":if i%5==0 {Some(1 + i%2)}else{None},
+                    "parent":if i%11==1 { Some(id(1000)) } else { None },
+                    "rank":if i%11==1 { Some(i.to_string()) } else { None }}
                 }),
             );
             state.execute(&msg, &id(i + 3000), 10).unwrap();
@@ -1236,7 +1252,13 @@ mod tests {
                         );
                     }
                     if method == "issue.count" && pass == 1 && step == 1 {
-                        assert!(index::VISITS.get() <= 16, "count subtotal was lost");
+                        if p["query"].get("text").is_some() && p["query"].get("where").is_none() {
+                            // All 320 issues are candidates. The first window
+                            // consumed 256. Visit exactly the remaining tail.
+                            assert_eq!(index::VISITS.get(), 320 - 256, "{p}");
+                        } else {
+                            assert!(index::VISITS.get() <= 16, "count subtotal was lost for {p}");
+                        }
                     }
                     let frame = state.execute(&msg, "", 0).unwrap();
                     assert_eq!(
