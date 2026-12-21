@@ -6,6 +6,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / "contracts/design/roles.json"
 OUTPUT = ROOT / "apps/mac/Sources/FormolaInterface/Design.swift"
+CONTRACT = ROOT / "contracts/local/v2/schema.json"
+
+
+def palette_tokens():
+    """The label colors the engine accepts, so a role can't name one it rejects."""
+    patch = json.loads(CONTRACT.read_text())["$defs"]["params.workspace.update"]["properties"]["patch"]
+    return patch["properties"]["palette"]["additionalProperties"]["enum"]
 
 
 def luminance(rgb):
@@ -25,7 +32,24 @@ def generate(data):
                 not re.fullmatch("[0-9a-f]{6}", rgb) for rgb in pair.values()):
             raise ValueError("invalid sRGB role")
         lines.append(f'    static let {key} = Color(dark: 0x{pair["dark"]}, light: 0x{pair["light"]})')
+    labels = data["labels"]
+    if list(labels) != palette_tokens():
+        raise ValueError("stale label tokens: match the engine's palette, in its order")
+    lines.append("")
+    lines.append("    /// Label colors by the engine's palette token.")
+    lines.append("    static let labels: [String: Color] = [")
+    for key, pair in labels.items():
+        if set(pair) != {"dark", "light"} or any(not re.fullmatch("[0-9a-f]{6}", rgb) for rgb in pair.values()):
+            raise ValueError("invalid sRGB role")
+        lines.append(f'        "{key}": Color(dark: 0x{pair["dark"]}, light: 0x{pair["light"]}),')
+    lines.append("    ]")
     lines.append("}")
+    for scheme in ("dark", "light"):
+        for fill in ("floor", "panel", "raised"):
+            for key, pair in labels.items():
+                a, b = sorted(luminance(rgb) for rgb in (pair[scheme], colors[fill][scheme]))
+                if (b + 0.05) / (a + 0.05) < 3:
+                    raise ValueError(f"insufficient contrast for label {key} on {fill} in {scheme}")
     for scheme in ("dark", "light"):
         for fill in ("floor", "panel", "raised"):
             for key in ("ink", "ink2", "ink3", "signal", "backlog", "progress", "review", "todo", "done"):

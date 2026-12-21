@@ -181,7 +181,7 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
     case .label:
         guard let row = workspace.single else { return [] }
         return workspace.labels.map { label in
-            Choice(title: label, icon: .symbol(row.labels.contains(label) ? "checkmark" : "tag"), current: row.labels.contains(label)) {
+            Choice(title: label, icon: .label(workspace.tone(of: label)), current: row.labels.contains(label)) {
                 Task { await workspace.toggleLabel(label, for: row) }
             }
         } + [Choice(title: "New label…", icon: .symbol("plus")) { ui.sheet = .newLabel(row) }]
@@ -230,7 +230,7 @@ extension ToolMenu {
 }
 
 struct Choice: Identifiable {
-    enum Icon { case status(IssueStatus), priority(Priority), person(Person), agent, symbol(String) }
+    enum Icon { case status(IssueStatus), priority(Priority), person(Person), agent, label(String), symbol(String) }
     let id = UUID()
     var title: String
     var icon: Icon
@@ -307,6 +307,7 @@ struct ChoiceMenu: View {
         case .priority(let priority): PriorityMark(priority: priority, showNone: true)
         case .person(let person): Avatar(person: person, size: 16)
         case .agent: AgentIcon(size: 14)
+        case .label(let tone): LabelDot(tone: tone)
         case .symbol(let name): Image(systemName: name).font(.system(size: 12)).foregroundStyle(Palette.ink2)
         }
     }

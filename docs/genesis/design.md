@@ -241,6 +241,8 @@ Under UI-10, Settings > General > Appearance holds local choices. The initial ex
 
 [Roles v1](../../contracts/design/roles.json) binds the implemented subset of UX-02 and the approved Mac refinements. The design owner reviews changes with the affected renderer owner. Pairs are opaque sRGB in dark and light appearances. Gaps, type sizes and row heights are logical units (points on macOS). Motion durations are milliseconds. `python3 tools/design.py` regenerates the [Mac binding](../../apps/mac/Sources/FormolaInterface/Design.swift). `python3 tools/check.py` checks drift, defaults and reference contrast. Keep tokens out of the domain, workspace store and wire. Use native controls, fonts, scaling, focus and interaction. A new renderer maps the roles it actually needs and tests its native substitutions.
 
+Label colors are the `labels` family, one pair per palette token the engine accepts in `workspace.update`. The generator rejects a token the contract doesn't name and any color under 3:1 on floor, panel or raised. A label keeps its name beside its dot and never stands in for status.
+
 System appearance and motion, the standard face and standard density apply by default. Explicit local preferences override defaults. A view can override row density while active. Mac maps compact to 28 points and standard to 32. Other hints retain their stored spelling and use standard where unsupported. Accessibility and native target sizes take precedence. Reduce Motion skips transitions. Keep dynamic colors in AppKit and resolve text faces consistently for native editors and SwiftUI. A changed reference needs mapping, fixture and visual review together.
 
 | Role family | Reference binding in UX-02 | Platform transformation |

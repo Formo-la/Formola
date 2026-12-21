@@ -152,8 +152,10 @@ public final class WorkspaceModel {
 
     public func person(_ id: String?) -> Person? { id.flatMap { id in people.first { $0.person == id } } }
 
+    /// Labels on the issues shown, and the ones the workspace palette names.
     public var labels: [String] {
-        Array(Set(rows.flatMap(\.labels))).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        Array(Set(rows.flatMap(\.labels)).union(settings?.palette?.keys ?? [:].keys))
+            .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     /// Starts the projection. The change cursor is taken before the first read so no
@@ -661,6 +663,22 @@ public final class WorkspaceModel {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != settings?.name else { return }
         await updateSettings(["name": .string(trimmed)], describe: "Workspace renamed to \(trimmed)")
+    }
+
+    /// A label's color token from the workspace palette; neutral when it has none.
+    public func tone(of label: String) -> String { settings?.palette?[label] ?? "neutral" }
+
+    /// Colors a label for everyone in the workspace. The engine keeps the whole palette as
+    /// one setting, so the change is sent with the rest of it; neutral removes the entry.
+    /// Only the owner device may change workspace settings.
+    public func setTone(_ tone: String, for label: String) async {
+        guard let settings else { return }
+        guard settings.owner else { return show(Words.labelColorOwnerOnly) }
+        var palette = settings.palette ?? [:]
+        palette[label] = tone == "neutral" ? nil : tone
+        guard palette != (settings.palette ?? [:]) else { return }
+        await updateSettings(["palette": .object(palette.mapValues(Value.string))],
+                             describe: Words.labelColored(label, tone))
     }
 
     public func setCycles(_ enabled: Bool) async {

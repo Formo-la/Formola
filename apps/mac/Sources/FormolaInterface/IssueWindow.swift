@@ -515,7 +515,13 @@ struct FormulaLine: View {
             }
             ForEach(detail.labels, id: \.self) { label in
                 dot
-                Text("#\(label)").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2)
+                HStack(spacing: Gap.tight) {
+                    LabelDot(tone: workspace.tone(of: label), size: 6)
+                    Text("#\(label)").font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2)
+                }
+                .contextMenu { LabelColorMenu(workspace: workspace, label: label) }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Label \(label)")
             }
             if detail.level == Priority.none {
                 dot

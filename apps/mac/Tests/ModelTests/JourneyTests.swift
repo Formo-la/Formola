@@ -427,6 +427,24 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    /// Label colors live in the workspace palette: set, read back, cleared, kept.
+    func testLabelColorsFollowThePalette() async throws {
+        let (app, workspace) = try await sample()
+        XCTAssertEqual(workspace.tone(of: "Sync"), "neutral")
+        XCTAssertEqual(workspace.settings?.owner, true)
+        await workspace.setTone("blue", for: "Sync")
+        XCTAssertEqual(workspace.tone(of: "Sync"), "blue")
+        await workspace.setTone("pink", for: "Unused")
+        XCTAssertTrue(workspace.labels.contains("Unused"), "A colored label is offered even before it is used")
+        await workspace.setTone("neutral", for: "Unused")
+        XCTAssertNil(workspace.settings?.palette?["Unused"])
+        await app.finish()
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace)
+        XCTAssertEqual(reopened.tone(of: "Sync"), "blue", "The palette is the engine's, kept across restart")
+        await again.finish()
+    }
+
     func testFormulaReadsAsWords() async throws {
         var definition = try XCTUnwrap(ViewDefinition(.object(["name": .string("X"), "query": .object([:])])))
         definition.clauses = [label("Sync"), Clause(.match(field: "status", values: [.string("done")]), negated: true),

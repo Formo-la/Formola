@@ -27,6 +27,14 @@ public enum Words {
         }
     }
 
+    /// The label colors the engine offers, in its order.
+    public static let tones = ["neutral", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]
+    public static func tone(_ token: String) -> String { token == "neutral" ? "No color" : token.capitalized }
+    public static func labelColored(_ label: String, _ token: String) -> String {
+        token == "neutral" ? "\(label) has no color" : "\(label) is \(token)"
+    }
+    public static let labelColorOwnerOnly = "Only the workspace owner can change label colors."
+
     public static let savedHere = "Saved on this Mac"
     public static let saving = "Saving"
     public static let unsaved = "Unsaved changes"

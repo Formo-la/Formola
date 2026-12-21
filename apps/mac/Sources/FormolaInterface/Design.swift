@@ -20,6 +20,19 @@ extension Palette {
     static let agent = Color(dark: 0xa5b4fc, light: 0x494998)
     static let priorityOn = Color(dark: 0xd4d4d4, light: 0x404040)
     static let priorityOff = Color(dark: 0x3a3a3a, light: 0xc4c4c4)
+
+    /// Label colors by the engine's palette token.
+    static let labels: [String: Color] = [
+        "neutral": Color(dark: 0x909090, light: 0x595959),
+        "red": Color(dark: 0xff4d2e, light: 0xb32615),
+        "orange": Color(dark: 0xf5a524, light: 0x804800),
+        "yellow": Color(dark: 0xfacc15, light: 0x6b5300),
+        "green": Color(dark: 0x4ade80, light: 0x146636),
+        "teal": Color(dark: 0x2dd4bf, light: 0x0d6b61),
+        "blue": Color(dark: 0x60a5fa, light: 0x175394),
+        "purple": Color(dark: 0xa5b4fc, light: 0x494998),
+        "pink": Color(dark: 0xf472b6, light: 0x9a2a68),
+    ]
 }
 
 enum Faces {

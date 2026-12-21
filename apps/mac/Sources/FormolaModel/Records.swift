@@ -232,4 +232,6 @@ public struct WorkspaceSettings: Decodable, Sendable, Equatable {
     public let owner: Bool
     public let sample: Bool
     public let revision: String
+    /// Label name to color token. A label without one is neutral.
+    public let palette: [String: String]?
 }

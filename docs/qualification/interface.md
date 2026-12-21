@@ -217,6 +217,16 @@ The owner tested `0.1.0-dev.35` and reported three problems. Decision 50. Branch
 
 Model journey `testNewViewsPicksPrefillAndPins`. Mac test `testCreateInsideAView` and the new-view picture in `testSavedViews`.
 
+## Label colors, 21 December 2026
+
+Resumed after the consolidation (PR 22 and 23) under Bible 5.1.0 and UI-11. Branch `interface/label-colors`. The engine already keeps a palette of label colors in `workspace.settings` and accepts it in `workspace.update` from the owner device; the app never read it, so every label was grey.
+
+- Shared roles gain the `labels` family in `contracts/design/roles.json`: the nine palette tokens, derived from existing roles where they match (red is signal, orange progress, blue review, purple agent). `tools/design.py` reads the engine's palette enum from the v2 schema and rejects a role set that differs, and any label color under 3:1 on floor, panel or raised in either appearance. `tools/check.py` proves both with a renamed token and a faint yellow.
+- The model reads the palette and changes one label by sending the whole map, as the engine stores it; neutral removes the entry. Only the owner device may, and the interface says so elsewhere.
+- Labels show their color in rows and board cards (when the view shows labels), the filter picker, the Label menu and the issue header. The Properties drawer and Settings › Labels change it.
+
+Model journey `testLabelColorsFollowThePalette` (set, read, clear, restart). Mac test `testLabelColors` with pictures 58 and 59. Physical VoiceOver review of the color menus is still owed.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

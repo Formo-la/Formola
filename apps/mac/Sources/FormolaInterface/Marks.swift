@@ -1,3 +1,4 @@
+import AppKit
 import FormolaModel
 import SwiftUI
 
@@ -207,5 +208,81 @@ struct KeyCap: View {
             .background(RoundedRectangle(cornerRadius: 5).fill(Palette.raised))
             .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Palette.edge, lineWidth: 1))
             .accessibilityHidden(true)
+    }
+}
+
+/// A label's color, as a dot. A label is never a status signal: its name always shows too.
+struct LabelDot: View {
+    let tone: String
+    var size: CGFloat = 7
+
+    var body: some View {
+        Circle().fill(Palette.label(tone)).frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+
+/// The first label with its color, and how many more there are.
+struct LabelTag: View {
+    let labels: [String]
+    let workspace: WorkspaceModel
+    @Environment(\.look) private var look
+
+    var body: some View {
+        if let first = labels.first {
+            HStack(spacing: Gap.tight) {
+                LabelDot(tone: workspace.tone(of: first), size: 6)
+                Text(labels.count > 1 ? "\(first) +\(labels.count - 1)" : first)
+                    .font(look.ui(TypeSize.caption)).foregroundStyle(Palette.ink3).lineLimit(1)
+            }
+            .help(labels.joined(separator: ", "))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(labels.count == 1 ? "Label \(first)" : "Labels \(labels.joined(separator: ", "))")
+        }
+    }
+}
+
+/// The engine's label colors as a menu. Changing one changes it for everyone in the
+/// workspace; only the owner device may, and otherwise the menu says so.
+struct LabelColorMenu: View {
+    let workspace: WorkspaceModel
+    let label: String
+    /// Draws as the label's dot, for a row of labels; otherwise as menu items.
+    var compact = false
+
+    var body: some View {
+        if compact {
+            Menu { items } label: { LabelDot(tone: workspace.tone(of: label), size: 9).frame(width: 16, height: 16) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help("Color of \(label)")
+                .accessibilityLabel("Color of \(label), \(Words.tone(workspace.tone(of: label)))")
+        } else {
+            Menu("Color") { items }
+        }
+    }
+
+    @ViewBuilder private var items: some View {
+        let owner = workspace.settings?.owner == true
+        ForEach(Words.tones, id: \.self) { tone in
+            Button { Task { await workspace.setTone(tone, for: label) } } label: {
+                Label { Text(Words.tone(tone)) } icon: { Image(nsImage: LabelSwatch.image(tone)) }
+            }
+            .disabled(!owner)
+        }
+        if !owner { Text(Words.labelColorOwnerOnly) }
+    }
+}
+
+/// Menus draw images, not views: a dot rendered once per color for menu items.
+@MainActor
+enum LabelSwatch {
+    private static var cache: [String: NSImage] = [:]
+
+    static func image(_ tone: String) -> NSImage {
+        if let cached = cache[tone] { return cached }
+        let renderer = ImageRenderer(content: LabelDot(tone: tone, size: 10).padding(1))
+        renderer.scale = NSScreen.main?.backingScaleFactor ?? 2
+        let image = renderer.nsImage ?? NSImage()
+        cache[tone] = image
+        return image
     }
 }
