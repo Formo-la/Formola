@@ -6,6 +6,18 @@ import Darwin
 import Glibc
 #endif
 
+// Match the native helper's physical spelling for existing local data.
+// A caller selecting a new destination must resolve only its parent.
+package func resolvedLocalPath(_ path: String) -> String? {
+    guard path.hasPrefix("/"), !path.utf8.contains(0), let resolved = realpath(path, nil) else { return nil }
+    defer { free(resolved) }
+    return String(validatingCString: resolved)
+}
+
+func isCanonicalLocalPath(_ path: String) -> Bool {
+    resolvedLocalPath(path)?.utf8.elementsEqual(path.utf8) == true
+}
+
 public struct Registration: Decodable, Sendable {
     public let workspace: String
     public let name: String
@@ -207,10 +219,7 @@ public struct Installation {
         let leaf = file[file.index(after: split)...]
         let parent = split == file.startIndex ? "/" : String(file[..<split])
         guard !leaf.isEmpty, leaf != ".", leaf != "..", !parent.hasSuffix("//"),
-              let resolved = realpath(parent, nil) else { throw ProcessFailure.invalid }
-        defer { free(resolved) }
-        guard String(cString: resolved).utf8.elementsEqual(parent.utf8)
-        else { throw ProcessFailure.invalid }
+              isCanonicalLocalPath(parent) else { throw ProcessFailure.invalid }
         var status = stat()
         if lstat(file, &status) == 0 {
             guard (status.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw ProcessFailure.invalid }

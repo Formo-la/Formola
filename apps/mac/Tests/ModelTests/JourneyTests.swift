@@ -15,9 +15,7 @@ final class JourneyTests: XCTestCase {
             throw XCTSkip("Set TEST_HELPER to a built formola CLI")
         }
         helper = URL(fileURLWithPath: path)
-        // Under home: macOS temporary paths sit behind /private, which the helper and the
-        // preference store resolve differently.
-        root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".formola-tests/\(newID())")
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(newID(), isDirectory: true)
         for folder in ["data", "profile"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(folder), withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])

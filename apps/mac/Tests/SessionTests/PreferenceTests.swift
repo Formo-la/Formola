@@ -12,6 +12,29 @@ final class PreferenceTests: XCTestCase {
         return directory
     }
 
+    func testPhysicalProfileAndFoundationSpellingShareOneRecord() throws {
+        let dir = try temporary()
+        let resolved = try XCTUnwrap(realpath(dir.path, nil))
+        defer { free(resolved) }
+        let physical = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
+        let prefs = DevicePreferences.appearance(in: physical)
+        var settings = Appearance()
+        settings.density = .compact
+        let saved = try prefs.save(settings, replacing: prefs.load())
+        let original = try DevicePreferences.appearance(in: dir).load()
+        XCTAssertEqual(saved.generation, original.generation)
+        XCTAssertEqual(original.values, settings)
+
+        let alias = physical.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
+        XCTAssertThrowsError(try DevicePreferences.appearance(in: alias).load())
+        let child = physical.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        XCTAssertThrowsError(try DevicePreferences.appearance(in: alias.appendingPathComponent("child")).load())
+        XCTAssertEqual(try prefs.load().generation, saved.generation)
+    }
+
     func testSparseLocalValuesAndStaleWriters() throws {
         let dir = try temporary()
         let writer = DevicePreferences.appearance(in: dir)

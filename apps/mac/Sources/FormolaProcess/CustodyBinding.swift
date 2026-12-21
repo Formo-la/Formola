@@ -23,11 +23,7 @@ struct CustodyBinding: Equatable {
     }
 
     private static func material(home: URL, suffix: [String]) throws -> Data {
-        guard home.isFileURL, home.path.hasPrefix("/"), !home.path.utf8.contains(0),
-              let resolved = realpath(home.path, nil) else { throw CustodyFailure.continuity }
-        defer { free(resolved) }
-        guard String(cString: resolved).utf8.elementsEqual(home.path.utf8)
-        else { throw CustodyFailure.continuity }
+        guard home.isFileURL, isCanonicalLocalPath(home.path) else { throw CustodyFailure.continuity }
         guard let info = try? FileManager.default.attributesOfItem(atPath: home.path),
               info[.type] as? FileAttributeType == .typeDirectory,
               let uid = info[.ownerAccountID] as? NSNumber, uid.uint32Value == getuid(),

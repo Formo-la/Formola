@@ -19,10 +19,7 @@ struct KitCopy {
         guard selectedFile.isFileURL, selectedFile.host?.isEmpty != false,
               selectedFile.query == nil, selectedFile.fragment == nil,
               !selectedFile.hasDirectoryPath, !path.utf8.contains(0),
-              path.hasPrefix("/"), let resolved = realpath(parent.path, nil)
-        else { throw CustodyFailure.continuity }
-        defer { free(resolved) }
-        guard String(cString: resolved).utf8.elementsEqual(parent.path.utf8),
+              path.hasPrefix("/"), isCanonicalLocalPath(parent.path),
               path != home, !path.hasPrefix(home + "/"),
               !["", ".", ".."].contains(selectedFile.lastPathComponent)
         else { throw CustodyFailure.continuity }
