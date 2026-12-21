@@ -1,6 +1,6 @@
 # Composable queries and views
 
-Decision 48 extends [API-06](contract.md) and [local v2](../../contracts/local/v2/README.md). Keep the resting list, current open default, native keyboard, resizing, system type, focus and accessibility. Offer saving and advanced options on demand. Distinguish saving on this device from sharing with the whole workspace before a write. Make sharing a deliberate copy with a fresh ID. Preserve unsaved changes on stale responses.
+Decision 49 extends [API-06](contract.md) and [local v2](../../contracts/local/v2/README.md). Keep the resting list, current open default, native keyboard, resizing, system type, focus and accessibility. Offer saving and advanced options on demand. Distinguish saving on this device from sharing with the whole workspace before a write. Make sharing a deliberate copy with a fresh ID. Preserve unsaved changes on stale responses.
 
 ## Evidence and cost
 

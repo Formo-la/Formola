@@ -74,12 +74,19 @@ struct FormolaCommands: Commands {
             Divider()
             Menu("Switch Workspace") {
                 ForEach(app.registrations, id: \.workspace) { registration in
-                    Button(registration.name) { Task { await app.open(registration) } }
+                    Toggle(registration.name, isOn: Binding(
+                        get: { app.workspace?.engine.workspace == registration.workspace },
+                        set: { on in if on { openWindow(id: WindowID.list); Task { await app.open(registration) } } }))
                 }
             }
-            .disabled(app.busy || app.registrations.count < 2)
+            .disabled(app.busy || app.registrations.isEmpty)
             Button("New Workspace…") { openWindow(id: WindowID.list); Task { await app.closeToFirstRun() } }
                 .disabled(app.busy)
+            Menu("Open a Copy") {
+                Button("Formola Export…") { openWindow(id: WindowID.list); CopyPanel.open(app, archive: false) }
+                Button("Formola Archive…") { openWindow(id: WindowID.list); CopyPanel.open(app, archive: true) }
+            }
+            .disabled(app.busy)
         }
     }
 }
@@ -114,6 +121,17 @@ struct CommandField: View {
                 Task { await workspace.setShowDone(!workspace.showDone) }
             },
             Action(id: "trash", title: "Trash", key: nil) { openWindow(id: WindowID.trash) },
+        ]
+        // Workspaces are things to do here too, so switching never needs the menu bar.
+        for registration in app.registrations where registration.workspace != workspace.engine.workspace {
+            list.append(Action(id: "switch/" + registration.workspace, title: "Switch to \(registration.name)", key: nil) {
+                Task { await app.open(registration) }
+            })
+        }
+        list += [
+            Action(id: "newWorkspace", title: "New workspace…", key: nil) { Task { await app.closeToFirstRun() } },
+            Action(id: "copyExport", title: "Open a copy of an export…", key: nil) { CopyPanel.open(app, archive: false) },
+            Action(id: "copyArchive", title: "Open a copy of an archive…", key: nil) { CopyPanel.open(app, archive: true) },
         ]
         if !workspace.selection.isEmpty {
             list += [

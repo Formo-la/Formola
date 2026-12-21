@@ -142,7 +142,7 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
         return IssueStatus.allCases.enumerated().map { index, status in
             Choice(title: Words.status(status.rawValue), icon: .status(status), hint: "\(index + 1)",
                    current: rows.count == 1 && rows[0].state == status) {
-                Task { await workspace.setStatus(status, for: ids) }
+                Task { await workspace.mark(status, for: ids) }
             }
         }
     case .priority:
@@ -346,7 +346,7 @@ struct RowMenu: View {
         Divider()
         Menu("Status") {
             ForEach(IssueStatus.allCases, id: \.self) { status in
-                Button(Words.status(status.rawValue)) { Task { await workspace.setStatus(status, for: targets) } }
+                Button(Words.status(status.rawValue)) { Task { await workspace.mark(status, for: targets) } }
             }
         }
         Menu("Priority") {
