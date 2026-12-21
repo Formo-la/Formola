@@ -27,7 +27,8 @@ struct ListWindow: View {
         VStack(spacing: 0) {
             titleRow
             header
-            segments
+            ViewSegments(workspace: workspace, ui: ui)
+            if FormulaLine.shows(workspace, ui) { FormulaLine(workspace: workspace, ui: ui) }
             if ui.capturing && !captureInPlace { capture }
             list
                 .overlayPreferenceValue(StatusAnchors.self) { anchors in
@@ -57,6 +58,18 @@ struct ListWindow: View {
         }
         .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
             ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
+        }
+        .sheet(item: Binding(get: { ui.viewSheet }, set: { ui.viewSheet = $0 })) { sheet in
+            ViewSheetView(sheet: sheet, workspace: workspace, ui: ui)
+        }
+        .onChange(of: workspace.views.conflict) { _, conflict in if conflict != nil { ui.viewSheet = .conflict } }
+        // After a view or filter settles, VoiceOver hears the count once, not per keystroke.
+        .task(id: workspace.views.generation) {
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled, workspace.views.executesQuery, let total = workspace.counts?.total else { return }
+            NSAccessibility.post(element: NSApp.mainWindow as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: Words.issueCount(total),
+                                            .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
         .onAppear { listFocused = true }
         .onChange(of: ui.capturing) { _, capturing in
@@ -112,31 +125,6 @@ struct ListWindow: View {
         .padding(.bottom, 12)
     }
 
-    private var segments: some View {
-        HStack(spacing: 0) {
-            ForEach(WorkspaceModel.Segment.allCases, id: \.self) { segment in
-                let selected = workspace.segment == segment
-                Button { Task { await workspace.choose(segment) } } label: {
-                    Text(segment.title).font(look.ui(12.5, selected ? .medium : .regular))
-                        .foregroundStyle(selected ? Palette.ink : Palette.ink3)
-                        .frame(maxWidth: .infinity, minHeight: 26)
-                        .background {
-                            if selected { Color.clear.slab(Palette.raised, radius: 7) }
-                        }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }
-        .padding(2)
-        .slab(Palette.panel, radius: 9)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 8)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Show")
-    }
-
     // MARK: Capture
 
     private var capture: some View {
@@ -171,7 +159,21 @@ struct ListWindow: View {
 
     /// With no issues yet, the title field opens where New issue was, not at the top.
     private var captureInPlace: Bool {
-        workspace.phase == .ready && workspace.rows.isEmpty && workspace.segment == .all
+        workspace.phase == .ready && workspace.rows.isEmpty && workspace.segment == .all && !workspace.views.executesQuery
+    }
+
+    /// Says which view is empty and what it hides, with the two ways out.
+    @ViewBuilder private var viewEmpty: some View {
+        Text("Nothing matches \(workspace.views.selectedName)").font(look.ui(13, .medium)).foregroundStyle(Palette.ink)
+        if workspace.views.current?.hidesClosed == true {
+            Text("Done and Canceled are hidden in this view.").foregroundStyle(Palette.ink3)
+            HStack(spacing: 8) {
+                Button("Show Done") { Task { await workspace.setShowDone(true) } }.buttonStyle(Secondary())
+                Button("Edit the Formula") { ui.adding = true }.buttonStyle(Secondary())
+            }
+        } else {
+            Button("Edit the Formula") { ui.adding = true }.buttonStyle(Secondary())
+        }
     }
 
     private func startCapture() {
@@ -212,11 +214,39 @@ struct ListWindow: View {
 
     // MARK: List
 
+    /// A board shows when the view asks for one and the window is wide enough for it.
+    private var boardLayout: Bool { workspace.views.executesQuery && workspace.views.current?.layout == "board" }
+
+    /// A view's density wins over the app's while it shows.
+    private var listLook: Look {
+        var adjusted = look
+        if workspace.views.executesQuery, let density = workspace.views.current?.density { adjusted.compact = density == "compact" }
+        return adjusted
+    }
+
     private var list: some View {
         GeometryReader { visible in
+            if boardLayout, visible.size.width >= BoardView.minimumWidth, workspace.views.current?.grouping != ViewDefinition.Grouping.none {
+                BoardView(workspace: workspace, ui: ui, open: open)
+            } else {
+                rows(visible)
+            }
+        }
+        .environment(\.look, listLook)
+    }
+
+    private func rows(_ visible: GeometryProxy) -> some View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(spacing: 0) {
+                        if boardLayout {
+                            Text(workspace.views.current?.grouping == ViewDefinition.Grouping.none
+                                 ? "A board needs a grouping. Showing the list."
+                                 : "Board needs a window at least 600 pt wide. Showing the list until it's wider.")
+                                .font(look.ui(11.5)).foregroundStyle(Palette.ink3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 18).padding(.bottom, 4)
+                        }
                         // One ForEach, one identity per row: a row that changes group moves instead
                         // of leaving a stale copy behind in its old group.
                         LazyVStack(alignment: .leading, spacing: 1, pinnedViews: []) {
@@ -276,7 +306,6 @@ struct ListWindow: View {
                 }
                 .accessibilityLabel("Issues")
             }
-        }
     }
 
     private enum Line: Identifiable {
@@ -290,20 +319,50 @@ struct ListWindow: View {
         }
     }
 
-    private var lines: [Line] { workspace.groups.flatMap { [Line.header($0)] + $0.rows.map(Line.row) } }
+    /// An ungrouped view is a flat list with no headers.
+    private var lines: [Line] {
+        workspace.groups.flatMap { group in
+            group.kind == .flat ? group.rows.map(Line.row) : [Line.header(group)] + group.rows.map(Line.row)
+        }
+    }
 
     private func groupHeader(_ group: WorkspaceModel.Group) -> some View {
         HStack(spacing: 7) {
-            StatusMark(status: group.status, size: 12).help(group.title)
+            if let priority = group.priority { PriorityMark(priority: priority, showNone: true).help(group.title) }
+            else { StatusMark(status: group.status, size: 12).help(group.title) }
             Text(group.title).font(look.ui(12, .medium)).foregroundStyle(Palette.ink2)
-            Text("\(group.count)").font(look.ui(12)).foregroundStyle(Palette.ink3)
+            // The engine's total for the whole selection; nothing while it is pending.
+            if let count = group.count { Text("\(count)").font(look.ui(12)).foregroundStyle(Palette.ink3) }
         }
         .padding(.horizontal, 10)
         .padding(.top, 10)
         .frame(height: 30, alignment: .bottom)
+        .contentShape(Rectangle())
+        .contextMenu {
+            if workspace.views.supported {
+                Button("Only \(group.title)") { filter(group, only: true) }
+                Button("Hide \(group.title)") { filter(group, only: false) }
+                Divider()
+                Button("Display…") { ui.display = true }
+            }
+        }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(group.title), \(group.count)")
+        .accessibilityLabel(group.count.map { "\(group.title), \($0)" } ?? group.title)
         .accessibilityAddTraits(.isHeader)
+    }
+
+    /// Filtering starts from what you see: Only adds a condition, Hide hides the bucket.
+    private func filter(_ group: WorkspaceModel.Group, only: Bool) {
+        let field = group.kind == .priority ? "priority" : "status"
+        Task {
+            await workspace.views.edit { definition in
+                if only {
+                    definition.clauses.append(Clause(.match(field: field, values: [.string(group.bucket)])))
+                } else if !definition.hidden.contains(group.bucket) {
+                    definition.hidden.append(group.bucket)
+                }
+            }
+        }
     }
 
     /// Each row is a button: a click acts on mouse-up with no double-click wait, and a
@@ -314,7 +373,9 @@ struct ListWindow: View {
                          selected: workspace.selection.contains(row.issue),
                          ring: keyboardFocus && focus == row.issue && listFocused,
                          working: workspace.working.contains(row.issue),
-                         changeStatus: { changeStatus(row) })
+                         changeStatus: { changeStatus(row) },
+                         properties: workspace.views.executesQuery ? workspace.views.current?.properties : nil,
+                         parentKey: row.parent.flatMap { parent in workspace.rows.first { $0.issue == parent }?.key })
                 .contentShape(Rectangle())
         }
         .buttonStyle(Bare())
@@ -326,7 +387,9 @@ struct ListWindow: View {
     @ViewBuilder private var emptyState: some View {
         if workspace.phase == .ready, workspace.rows.isEmpty {
             VStack(spacing: 12) {
-                if workspace.segment == .all {
+                if workspace.views.executesQuery {
+                    viewEmpty
+                } else if workspace.segment == .all {
                     Text(Words.emptyWorkspace).multilineTextAlignment(.center)
                     if ui.capturing {
                         capture.padding(.horizontal, -12)
@@ -374,7 +437,11 @@ struct ListWindow: View {
                 Text("Development build").foregroundStyle(Palette.progress)
                     .help(build.label + ". Unsigned and not notarized. Not a release.")
             }
-            if let open = workspace.openCount { Text("\(open) open") }
+            if workspace.views.executesQuery {
+                if let total = workspace.counts?.total { Text(Words.issueCount(total)) }
+            } else if let open = workspace.openCount {
+                Text("\(open) open")
+            }
         }
         .font(look.ui(11.5))
         .foregroundStyle(Palette.ink3)
@@ -571,8 +638,15 @@ struct IssueRowView: View {
     let ring: Bool
     let working: Bool
     var changeStatus: () -> Void = {}
+    /// A view's chosen properties; nil is the standard row. Title and status always show.
+    var properties: [String]? = nil
+    var parentKey: String? = nil
     @Environment(\.look) private var look
     @State private var hoveringMark = false
+
+    private func shows(_ property: String) -> Bool {
+        properties.map { $0.contains(property) } ?? ["priority", "assignee", "due"].contains(property)
+    }
     /// A write that takes longer than 300 ms shows a spinner; ordinary local saves never do.
     @State private var slow = false
 
@@ -591,6 +665,7 @@ struct IssueRowView: View {
             .help("\(Words.status(row.status)). Change status  S")
             .anchorPreference(key: StatusAnchors.self, value: .bounds) { [row.issue: $0] }
             .padding(.horizontal, -5)
+            if shows("key") { Text(row.key).font(look.mono(11)).foregroundStyle(Palette.ink3).fixedSize() }
             Text(row.title)
                 .font(look.ui(13))
                 .foregroundStyle(row.state == .done || row.state == .canceled ? Palette.ink3 : Palette.ink)
@@ -600,13 +675,27 @@ struct IssueRowView: View {
             if row.needsReview {
                 Text("Review conflict").font(look.ui(11)).foregroundStyle(Palette.progress)
             }
-            if let due = row.due, row.state?.isOpen == true, let hint = Words.dueHint(due) {
+            if shows("labels"), let label = row.labels.first {
+                Text(row.labels.count > 1 ? "\(label) +\(row.labels.count - 1)" : label)
+                    .font(look.ui(11)).foregroundStyle(Palette.ink3).lineLimit(1)
+                    .help(row.labels.joined(separator: ", "))
+            }
+            if shows("parent"), let parentKey {
+                Text("↑ \(parentKey)").font(look.mono(10.5)).foregroundStyle(Palette.ink3).fixedSize()
+                    .help("Sub-issue of \(parentKey)")
+            }
+            if shows("cycle"), let cycle = row.cycle {
+                Text("C\(cycle)").font(look.mono(10.5)).foregroundStyle(Palette.ink3).fixedSize().help("Cycle \(cycle)")
+            }
+            if shows("due"), let due = row.due, row.state?.isOpen == true, let hint = Words.dueHint(due) {
                 Text(hint).font(look.ui(11)).foregroundStyle(hint == "Late" ? Palette.signal : Palette.ink3)
                     .help(Words.shortDate(due))
             }
-            if let level = row.level, level != Priority.none { PriorityMark(priority: level).help(Words.priority(row.priority)) }
+            if shows("priority"), let level = row.level, level != Priority.none {
+                PriorityMark(priority: level).help(Words.priority(row.priority))
+            }
             if working, slow { ProgressView().controlSize(.mini) }
-            Avatar(person: person)
+            if shows("assignee") { Avatar(person: person) }
         }
         .padding(.horizontal, 10)
         .frame(minHeight: look.rowHeight)

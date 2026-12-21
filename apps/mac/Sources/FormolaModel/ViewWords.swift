@@ -51,7 +51,7 @@ extension Words {
 
     /// Values read through `name`, which knows people and issue keys; a value it can't
     /// find stays visible as unknown rather than being guessed or dropped.
-    public static func condition(_ clause: Clause, name: (String, Value) -> String) -> Condition {
+    @MainActor public static func condition(_ clause: Clause, name: @MainActor (String, Value) -> String) -> Condition {
         let comparison = clause.negated ? "is not" : "is"
         switch clause.body {
         case let .match(field, values):
@@ -70,7 +70,7 @@ extension Words {
     }
 
     /// A rule deeper than the formula line edits, read whole: "any of (…)".
-    static func rule(_ node: Value, name: (String, Value) -> String) -> String {
+    @MainActor static func rule(_ node: Value, name: @MainActor (String, Value) -> String) -> String {
         guard case .object(let fields) = node, let (key, value) = fields.first else { return "a rule" }
         switch key {
         case "all", "any":
@@ -147,7 +147,7 @@ extension Words {
     }
 
     /// The whole view in one sentence, for the save sheet and VoiceOver.
-    public static func formula(_ definition: ViewDefinition, name: (String, Value) -> String) -> String {
+    @MainActor public static func formula(_ definition: ViewDefinition, name: @MainActor (String, Value) -> String) -> String {
         var parts = definition.clauses.map { condition($0, name: name).sentence }
         if !definition.text.isEmpty { parts.append("text has “\(definition.text)”") }
         if !definition.hidden.isEmpty { parts.append("hiding " + list(definition.hidden.map(bucket))) }

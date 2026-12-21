@@ -366,6 +366,7 @@ struct RowMenu: View {
             Button("Unassigned") { Task { await workspace.assign(nil, for: targets) } }
         }
         Button("Due…") { ui.sheet = .pickDue(targets) }
+        if workspace.views.supported { FilterMenu(workspace: workspace, row: row) }
         Divider()
         Button("Copy key") {
             NSPasteboard.general.clearContents()
@@ -415,8 +416,35 @@ struct ToastView: View {
             Task { await workspace.documents.first { $0.id == issue }?.restore(comment: comment, revision: revision) }
         case .open(let issue): open(issue)
         case .check(let op): Task { await workspace.check(op) }
+        case let .restoreView(ref, definition): Task { await workspace.views.restoreDeleted(ref, definition) }
+        case .saveViewCopy(let definition): Task { await workspace.views.keepCopy(definition) }
         case nil: break
         }
         workspace.dismissToast()
+    }
+}
+
+/// Filter from what you see: this issue's status, priority, person and labels.
+struct FilterMenu: View {
+    let workspace: WorkspaceModel
+    let row: IssueRow
+
+    var body: some View {
+        Menu("Filter") {
+            choice("status", .string(row.status))
+            choice("priority", .string(row.priority))
+            choice("assignee", row.assignee.map(Value.string) ?? .null)
+            ForEach(row.labels, id: \.self) { label in choice("label", .string(label)) }
+        }
+    }
+
+    @ViewBuilder private func choice(_ field: String, _ value: Value) -> some View {
+        let words = "\(Words.field(field)) \(workspace.valueName(field, value))"
+        Button("Only \(words)") { add(Clause(.match(field: field, values: [value]))) }
+        Button("Hide \(words)") { add(Clause(.match(field: field, values: [value]), negated: true)) }
+    }
+
+    private func add(_ clause: Clause) {
+        Task { await workspace.views.edit { $0.clauses.append(clause) } }
     }
 }

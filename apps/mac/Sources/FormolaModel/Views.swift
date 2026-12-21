@@ -341,7 +341,7 @@ public final class ViewsModel {
     public var current: ViewDefinition? { drafts[selected] ?? saved(selected) }
 
     /// Presets without changes keep the original requests and Show Done.
-    var executesQuery: Bool { supported && (selected.scope != .builtin || drafts[selected] != nil) }
+    public var executesQuery: Bool { supported && (selected.scope != .builtin || drafts[selected] != nil) }
 
     var query: Value? {
         guard executesQuery else { return nil }
@@ -556,7 +556,7 @@ public final class ViewsModel {
         return result
     }
 
-    func restoreDeleted(_ ref: ViewRef, _ definition: ViewDefinition) async {
+    public func restoreDeleted(_ ref: ViewRef, _ definition: ViewDefinition) async {
         let result = await put(ref, definition.value, summary: "Restore \(definition.name)")
         switch result {
         case .saved:
@@ -571,7 +571,7 @@ public final class ViewsModel {
     }
 
     /// Keeps a draft whose view was deleted elsewhere as a new view of yours.
-    func keepCopy(_ definition: ViewDefinition) async {
+    public func keepCopy(_ definition: ViewDefinition) async {
         drafts[.builtin(.all)] = nil
         let ref = ViewRef(.personal, newID())
         switch await put(ref, definition.value, summary: "Save \(definition.name)") {
@@ -640,5 +640,80 @@ public final class ViewsModel {
         case .uncertain:
             return .failed(Words.lostReply)
         }
+    }
+}
+
+// MARK: Words for values and the choices to filter by
+
+extension WorkspaceModel {
+    /// A condition value as words. A person or issue that can't be found stays visible as
+    /// unknown; the engine still matches by identity.
+    public func valueName(_ field: String, _ value: Value) -> String {
+        switch (field, value) {
+        case ("status", .string(let raw)): return Words.status(raw)
+        case ("priority", .string(let raw)): return Words.priority(raw)
+        case ("assignee", .string("me")): return "me"
+        case ("assignee", .null): return "nobody"
+        case ("assignee", .string(let id)): return person(id)?.name ?? "someone not in this workspace"
+        case ("parent", .null): return "none"
+        case ("parent", .string(let id)): return rows.first { $0.issue == id }?.key ?? "an issue not shown"
+        case ("cycle", .null): return "none"
+        case ("cycle", .integer(let number)): return "\(number)"
+        case (_, .string(let text)): return text
+        case (_, .integer(let number)): return "\(number)"
+        default: return "a value"
+        }
+    }
+
+    /// One thing to filter by, found by typing in the formula line's add field.
+    public struct FilterChoice: Identifiable, Equatable, Sendable {
+        public let title: String
+        public let clause: Clause?
+        public let text: String?
+        public var id: String { title }
+    }
+
+    /// Every field's values that exist here, then what was typed read as a label, a key, a
+    /// cycle or text. The engine checks each condition when the list runs.
+    public func filterChoices(_ typed: String) -> [FilterChoice] {
+        func match(_ field: String, _ values: Value..., title: String) -> FilterChoice {
+            FilterChoice(title: title, clause: Clause(.match(field: field, values: values)), text: nil)
+        }
+        var choices: [FilterChoice] = []
+        for status in IssueStatus.listOrder {
+            choices.append(match("status", .string(status.rawValue), title: "Status is \(Words.status(status.rawValue))"))
+        }
+        for priority in Priority.allCases {
+            choices.append(match("priority", .string(priority.rawValue), title: "Priority is \(Words.priority(priority.rawValue))"))
+        }
+        choices.append(match("assignee", .string("me"), title: "Assignee is me"))
+        choices.append(match("assignee", .null, title: "Assignee is nobody"))
+        for person in people where !person.me && person.active {
+            choices.append(match("assignee", .string(person.person), title: "Assignee is \(person.name)"))
+        }
+        for label in labels { choices.append(match("label", .string(label), title: "Label is \(label)")) }
+        for cycle in Set(rows.compactMap(\.cycle)).sorted() {
+            choices.append(match("cycle", .integer(Int64(cycle)), title: "Cycle is \(cycle)"))
+        }
+        choices.append(match("cycle", .null, title: "Cycle is none"))
+        choices.append(match("parent", .null, title: "Parent is none (top-level issues)"))
+        let needle = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return choices }
+        var found = choices.filter { $0.title.localizedCaseInsensitiveContains(needle) }
+        for row in rows where row.key.localizedCaseInsensitiveContains(needle) {
+            found.append(match("key", .string(row.key), title: "Key is \(row.key)"))
+            found.append(match("parent", .string(row.issue), title: "Parent is \(row.key)"))
+        }
+        if !labels.contains(where: { $0.caseInsensitiveCompare(needle) == .orderedSame }), needle.count <= 40 {
+            found.append(match("label", .string(needle), title: "Label is \(needle)"))
+        }
+        if let number = Int64(needle), number > 0 {
+            found.append(match("cycle", .integer(number), title: "Cycle is \(number)"))
+            found.append(FilterChoice(title: "Cycle from \(number)", clause: Clause(.from(number)), text: nil))
+            found.append(FilterChoice(title: "Cycle up to \(number)", clause: Clause(.upTo(number)), text: nil))
+        }
+        found.append(FilterChoice(title: "Text has “\(needle)”", clause: nil, text: String(needle.prefix(240))))
+        var seen = Set<String>()
+        return found.filter { seen.insert($0.title).inserted }
     }
 }

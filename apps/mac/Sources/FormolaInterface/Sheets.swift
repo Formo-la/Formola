@@ -31,7 +31,7 @@ struct ToolSheetView: View {
     private func dismiss() { ui.sheet = nil }
 }
 
-private struct SheetTitle: View {
+struct SheetTitle: View {
     @Environment(\.look) private var look
     let text: String
     var body: some View {
@@ -39,7 +39,7 @@ private struct SheetTitle: View {
     }
 }
 
-private struct Note: View {
+struct Note: View {
     @Environment(\.look) private var look
     let text: String
     var color = Palette.ink2

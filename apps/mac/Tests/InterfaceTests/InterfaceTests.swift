@@ -438,6 +438,59 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
+    /// Decision 49: filter from what you see, save as a view, switch back and forth, the
+    /// formula line, Display, the board and the empty state, all on the real helper.
+    func testSavedViews() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        XCTAssertTrue(views.supported)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "40-views-at-rest")
+
+        await views.edit { $0.clauses.append(Clause(.match(field: "label", values: [.string("Sync")]))) }
+        await views.edit { $0.grouping = .priority }
+        await settle(0.4)
+        XCTAssertTrue(views.isEdited)
+        XCTAssertEqual(workspace.groups.first?.kind, .priority)
+        try snapshot(window, "41-view-edited")
+
+        let saved = await views.saveNew(name: "Sync bugs", scope: .personal)
+        XCTAssertEqual(saved, .saved)
+        let ref = views.selected
+        await settle(0.4)
+        try snapshot(window, "42-saved-view")
+
+        // The segment: All, then the saved view's slot, by click.
+        click(window, x: 60, y: 91)
+        let onAll = await wait(2) { views.selected == .builtin(.all) }
+        XCTAssertTrue(onAll, "Clicking All shows All")
+        let slot = views.selected == ref
+        XCTAssertFalse(slot)
+        await workspace.select(ref)
+        XCTAssertEqual(workspace.views.current?.name, "Sync bugs")
+
+        await views.edit { $0.layout = "board"; $0.properties = ["key", "priority", "assignee", "labels"] }
+        await settle(0.4)
+        try snapshot(window, "43-board-narrow")
+        window.setContentSize(NSSize(width: 1000, height: 680))
+        await settle(0.8)
+        try snapshot(window, "44-board")
+        window.setContentSize(NSSize(width: 380, height: 680))
+        await views.revert()
+
+        await views.edit { $0.clauses.append(Clause(.match(field: "label", values: [.string("Nowhere")]))) }
+        await settle(0.4)
+        XCTAssertTrue(workspace.rows.isEmpty)
+        try snapshot(window, "45-view-empty")
+        await views.revert()
+
+        try await show(SaveViewSheet(workspace: workspace, done: {}).padding(20).frame(width: 360).background(Palette.panel),
+                       CGSize(width: 360, height: 300), "46-save-view")
+        try await show(DisplayPanel(workspace: workspace), CGSize(width: 340, height: 600), "47-display")
+        await app.finish()
+    }
+
     /// dev.25: a sub-issue dragged past its neighbour lands there through the engine,
     /// and the release doesn't open it.
     func testDragReordersSubIssues() async throws {
