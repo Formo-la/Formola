@@ -6,6 +6,7 @@ extension Words {
     public static let viewsUnsupported = "This version of the helper can't save views."
     public static let viewsReadOnly = "This workspace is read-only on this Mac. You can change what you see, not save it."
     public static let viewNameNeeded = "Enter a name for the view."
+    public static let untitledView = "Untitled view"
     public static let noViewsYet = "Views you save show here. Change a filter or grouping, then choose Save View."
     public static let viewsMeaning = "Only you, on this Mac."
 
@@ -62,8 +63,16 @@ extension Words {
     /// Values read through `name`, which knows people and issue keys; a value it can't
     /// find stays visible as unknown rather than being guessed or dropped.
     @MainActor public static func condition(_ clause: Clause, name: @MainActor (String, Value) -> String) -> Condition {
-        // The built-in open filter reads in the statuses the app already names.
-        if clause.isOpenOnly { return Condition(field: "status", comparison: "is not", values: "Done or Canceled") }
+        // Status and priority read by whichever list is shorter: "is not Done or Canceled"
+        // and "is In progress" both say which issues show.
+        if let shown = clause.shown, let field = clause.field, let all = Clause.universe[field] {
+            let hidden = all.filter { !shown.contains($0) }
+            let word: (String) -> String = { field == "status" ? Words.status($0) : Words.priority($0) }
+            if !hidden.isEmpty, hidden.count < shown.count {
+                return Condition(field: field, comparison: "is not", values: list(hidden.map(word)))
+            }
+            return Condition(field: field, comparison: "is", values: list(shown.map(word)))
+        }
         let comparison = clause.negated ? "is not" : "is"
         switch clause.body {
         case let .match(field, values):

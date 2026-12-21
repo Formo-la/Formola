@@ -205,6 +205,18 @@ The owner tested `0.1.0-dev.33` in a new, empty workspace and reported five prob
 
 Model journey `testFiltersReadPlainlyAndEmptyIsEmpty`. Mac tests `testCommandsCloseAndNWorks` and the empty-workspace part of `testEmptyWorkspaceCapturesInPlace`.
 
+## Owner review of dev.35, 21 December 2026
+
+The owner tested `0.1.0-dev.35` and reported three problems. Decision 50. Branch `interface/views-round-3`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · A new view started as All, its status filter worked backwards, and naming came last | New View opens an empty view in its own tab with the name field in place; nothing is filtered, so Done shows too. Save View in the same row writes it as yours or shared. An edited list becomes a new view the same way; the second sheet is gone. Status and priority are ticked as what shows, everywhere: the editor has no "is not", and a status picked from + joins the one status condition |
+| 2 · Every issue created in a filtered view disappeared | The create row takes the view's status, priority, assignee, label and cycle, shown as removable chips ("Gets High × Me ×"), and the issue lands in the view. The toast with Open remains for conditions that can't be met by a value (text, keys, "is not") |
+| 3 · A saved view left the tabs when you switched away | Pin to Tabs keeps up to four views next to All, Mine and Urgent. Recent leads the ⌄ menu and ⌘K. ⌘1 to ⌘9 select the tabs in order, from the Workspace menu |
+
+Model journey `testNewViewsPicksPrefillAndPins`. Mac test `testCreateInsideAView` and the new-view picture in `testSavedViews`.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

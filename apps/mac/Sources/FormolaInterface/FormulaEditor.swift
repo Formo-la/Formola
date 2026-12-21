@@ -14,6 +14,7 @@ struct ViewFormula: View {
     @FocusState private var focused: Bool
     @State private var highlighted = 0
     @State private var editing: Int?
+    @State private var scope: ViewScope = .personal
 
     private var views: ViewsModel { workspace.views }
 
@@ -93,20 +94,34 @@ struct ViewFormula: View {
     }
 
     /// Says in words that the view has changes, with both ways out side by side.
-    private var unsaved: some View {
+    /// Says in words that the view has changes, with the ways out side by side. A new view
+    /// chooses who sees it and saves; an edited list becomes a new view, named in its tab.
+    @ViewBuilder private var unsaved: some View {
+        let isNew = views.isFresh(views.selected)
         HStack(spacing: Gap.control) {
             Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(views.saveRefusal ?? "Changes to \(views.selectedName) aren't saved")
+            Text(views.saveRefusal ?? (isNew ? "New view, not saved yet" : "Changes to \(views.selectedName) aren't saved"))
                 .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink2).lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            Button("Revert") { Task { await views.revert() } }
+            if isNew, views.canSave {
+                Menu {
+                    Button { scope = .personal } label: { Text("Only Me, on This Mac") }
+                    Button { scope = .shared } label: { Text("Everyone in \(workspace.name)") }.disabled(!views.canShare)
+                    if !views.canShare { Text(Words.viewsShareRefused(workspace.name)) }
+                } label: {
+                    Text(scope == .shared ? "Everyone" : "Only me").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2)
+                }
+                .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                .help("Who sees this view")
+            }
+            Button(isNew ? "Discard" : "Revert") { Task { await views.revert() } }
                 .buttonStyle(Small())
-                .help("Back to the saved \(views.name(views.selected))")
+                .help(isNew ? "Drop this new view" : "Back to the saved \(views.name(views.selected))")
             if views.canSave {
                 Button(saveTitle) { save() }
                     .buttonStyle(Small(primary: true))
-                    .help(saveTitle == "Save" ? "Save the changes to this view" : "Keep this as a view of yours")
+                    .help(saveTitle == "Save" ? "Save the changes to this view" : "Name it in its tab, then save")
             }
         }
         .padding(.leading, 10).padding(.trailing, 5)
@@ -117,16 +132,17 @@ struct ViewFormula: View {
     }
 
     private var saveTitle: String {
-        views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save View…"
+        if views.isFresh(views.selected) { return "Save View" }
+        return views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save as View"
     }
 
     private func save() {
-        if views.selected.scope != .builtin, views.canWrite(views.selected) {
-            Task {
-                if await views.save() == .stale { ui.viewSheet = .conflict }
-            }
+        if views.isFresh(views.selected) {
+            Task { await views.saveFresh(scope: scope) }
+        } else if views.selected.scope != .builtin, views.canWrite(views.selected) {
+            Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
         } else {
-            ui.viewSheet = .save
+            Task { await views.startNew(from: views.current) }
         }
     }
 
@@ -418,19 +434,13 @@ struct ClauseEditor: View {
         return clauses.indices.contains(index) ? clauses[index] : nil
     }
 
-    /// The built-in open filter is shown as the app names it: is not Done or Canceled.
-    private var shown: Clause? {
-        guard let clause else { return nil }
-        if clause.isOpenOnly, !clause.negated {
-            return Clause(.match(field: "status", values: [.string("done"), .string("canceled")]), negated: true)
-        }
-        return clause
-    }
+    private var shown: Clause? { clause }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.inset) {
             if let shown {
                 switch shown.body {
+                case let .match(field, _) where shown.shown != nil: setEditor(field, shown.shown ?? [])
                 case let .match(field, values): matchEditor(shown, field: field, values: values)
                 case .from, .upTo:
                     header(Words.field("cycle"), shown)
@@ -483,6 +493,39 @@ struct ClauseEditor: View {
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line2))
         }
         .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+    }
+
+    /// Status and priority: tick what shows. A tick always means "show these issues";
+    /// there is no "is not" to read backwards (dev.35).
+    @ViewBuilder private func setEditor(_ field: String, _ showing: [String]) -> some View {
+        HStack {
+            Text(Words.field(field).capitalizedFirst).font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+            Spacer()
+            Text("Shows").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+        }
+        .padding(.horizontal, 8).padding(.top, 4).padding(.bottom, 2)
+        ForEach(Clause.universe[field] ?? [], id: \.self) { raw in
+            let on = showing.contains(raw)
+            Button { show(field, raw, !on, showing) } label: {
+                HStack(spacing: Gap.row) {
+                    ValueMark(workspace: workspace, field: field, value: .string(raw))
+                    Text(field == "status" ? Words.status(raw) : Words.priority(raw)).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                    Spacer(minLength: 8)
+                    if on { Image(systemName: "checkmark").font(.system(size: 11)).foregroundStyle(Palette.ink2) }
+                }
+                .padding(.horizontal, 8).frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(Bare())
+            .accessibilityLabel(field == "status" ? Words.status(raw) : Words.priority(raw))
+            .accessibilityAddTraits(on ? .isSelected : [])
+        }
+    }
+
+    /// Every value or none needs no condition, so it goes and the editor closes.
+    private func show(_ field: String, _ raw: String, _ on: Bool, _ showing: [String]) {
+        let next = on ? showing + [raw] : showing.filter { $0 != raw }
+        if let condition = Clause.showing(field, next) { replace(condition) } else { removeCondition() }
     }
 
     @ViewBuilder private func matchEditor(_ clause: Clause, field: String, values: [Value]) -> some View {
@@ -626,6 +669,7 @@ struct ClauseEditor: View {
 
 extension String {
     var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 // MARK: Layout

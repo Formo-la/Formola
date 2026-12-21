@@ -86,6 +86,14 @@ public final class ViewsModel {
     public private(set) var counts: [ViewRef: Int] = [:]
     /// Changes whenever the executed definition does, so stale replies are dropped.
     public private(set) var generation = 0
+    /// New views not saved yet: named in place, kept in the tabs until saved or discarded.
+    public private(set) var fresh: [ViewRef] = []
+    /// Views kept in the tabs after All, Mine and Urgent, and the ones opened lately.
+    /// Identities only, on this Mac.
+    public private(set) var pinned: [ViewRef] = []
+    public private(set) var recent: [ViewRef] = []
+    public static let pinLimit = 4
+    private var previous: ViewRef = .builtin(.all)
 
     public struct Conflict: Equatable, Sendable {
         public let ref: ViewRef
@@ -162,8 +170,23 @@ public final class ViewsModel {
     var identity: String { "\(selected.reference)#\(generation)" }
 
     public func name(_ ref: ViewRef) -> String {
-        ref.segment?.title ?? catalog?.definition(ref)?.name ?? ""
+        ref.segment?.title ?? drafts[ref]?.name ?? catalog?.definition(ref)?.name ?? ""
     }
+
+    public func isFresh(_ ref: ViewRef) -> Bool { fresh.contains(ref) }
+
+    /// The tabs in order: All, Mine, Urgent, pinned views, new ones, then the view shown.
+    /// ⌘1 to ⌘9 follow this order.
+    public var tabs: [ViewRef] {
+        var refs = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
+        refs += pinned.filter { catalog?.definition($0) != nil }
+        refs += fresh.filter { !refs.contains($0) }
+        if !refs.contains(selected) { refs.append(selected) }
+        return refs
+    }
+
+    /// Saved views opened lately, newest first, that still exist.
+    public var recentViews: [ViewRef] { recent.filter { catalog?.definition($0) != nil } }
 
     public var selectedName: String { drafts[selected]?.name ?? name(selected) }
 
@@ -179,12 +202,13 @@ public final class ViewsModel {
         let before = current?.query
         catalog = fresh
         // Unsaved changes to a view deleted elsewhere are offered as a copy, never dropped.
-        for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected {
+        for ref in drafts.keys where ref.scope != .builtin && fresh.definition(ref) == nil && ref != selected
+            && !self.fresh.contains(ref) {
             if let lost = drafts.removeValue(forKey: ref) {
                 workspace?.present(Words.viewDeleted(lost.name, current: false), action: .saveViewCopy(lost))
             }
         }
-        if selected.scope != .builtin, fresh.definition(selected) == nil {
+        if selected.scope != .builtin, fresh.definition(selected) == nil, !self.fresh.contains(selected) {
             let lost = drafts.removeValue(forKey: selected)
             let name = lost?.name ?? "This view"
             select(.builtin(.all))
@@ -222,22 +246,113 @@ public final class ViewsModel {
 
     func select(_ ref: ViewRef) {
         guard ref != selected else { return }
+        if !fresh.contains(ref) { previous = ref }
         selected = ref
         generation += 1
+        if ref.scope != .builtin, !fresh.contains(ref) {
+            recent.removeAll { $0 == ref }
+            recent.insert(ref, at: 0)
+            recent = Array(recent.prefix(6))
+        }
         remember()
     }
 
-    /// The last view shown, by identity only, so it opens again next time. No names or filters.
+    /// What this Mac remembers: the last view shown, pinned tabs and recent views, by
+    /// identity only. No names or filters.
+    private struct Memory: Codable {
+        var selected: ViewRef
+        var pinned: [ViewRef]
+        var recent: [ViewRef]
+    }
+
     private func remember() {
-        guard let data = try? JSONEncoder().encode(selected) else { return }
+        let shown = fresh.contains(selected) ? previous : selected
+        guard let data = try? JSONEncoder().encode(Memory(selected: shown, pinned: pinned, recent: recent)) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
     func restore() {
-        guard let data = try? Data(contentsOf: file), let ref = try? JSONDecoder().decode(ViewRef.self, from: data),
-              ref.segment != nil || catalog?.definition(ref) != nil else { return }
-        selected = ref
+        guard let data = try? Data(contentsOf: file) else { return }
+        let memory = (try? JSONDecoder().decode(Memory.self, from: data))
+            ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0, pinned: [], recent: []) }
+        guard let memory else { return }
+        pinned = memory.pinned
+        recent = memory.recent
+        guard memory.selected.segment != nil || catalog?.definition(memory.selected) != nil else { return }
+        selected = memory.selected
+        previous = memory.selected
         generation += 1
+    }
+
+    /// Keeps a saved view in the tabs, up to four.
+    public func pin(_ ref: ViewRef) {
+        guard ref.scope != .builtin, !pinned.contains(ref), catalog?.definition(ref) != nil else { return }
+        pinned = Array((pinned + [ref]).suffix(Self.pinLimit))
+        remember()
+    }
+
+    public func unpin(_ ref: ViewRef) {
+        pinned.removeAll { $0 == ref }
+        remember()
+    }
+
+    public func isPinned(_ ref: ViewRef) -> Bool { pinned.contains(ref) }
+
+    // MARK: New views
+
+    /// A new view, named in place in its own tab. It starts from nothing, every issue, or
+    /// from what is shown when an edited list becomes a view. Nothing is written until Save.
+    public func startNew(from start: ViewDefinition? = nil) async {
+        guard supported else { return }
+        var definition = start ?? ViewDefinition(.object(["name": .string(""), "query": .object([:])]))!
+        definition.name = ""
+        if start != nil { drafts[selected] = nil }
+        let ref = ViewRef(.personal, newID())
+        fresh.append(ref)
+        drafts[ref] = definition
+        await workspace?.select(ref)
+    }
+
+    /// The name typed into a new view's tab.
+    public func setName(_ name: String) {
+        guard fresh.contains(selected), var draft = drafts[selected] else { return }
+        draft.name = ViewDefinition.limited(name, 80)
+        drafts[selected] = draft
+    }
+
+    /// Writes a new view: yours on this Mac, or shared with the workspace.
+    @discardableResult
+    public func saveFresh(scope: ViewScope) async -> Saved {
+        guard fresh.contains(selected), var definition = drafts[selected] else { return .failed(Words.viewsUnsupported) }
+        let trimmed = definition.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        definition.name = trimmed.isEmpty ? Words.untitledView : trimmed
+        let draftRef = selected
+        let ref = scope == .personal ? draftRef : ViewRef(.shared, newID())
+        let result = await put(ref, definition.value, summary: "Save \(definition.name)")
+        if case .saved = result {
+            fresh.removeAll { $0 == draftRef }
+            drafts[draftRef] = nil
+            selected = ref
+            previous = ref
+            recent.removeAll { $0 == ref }
+            recent.insert(ref, at: 0)
+            generation += 1
+            remember()
+            workspace?.show(Words.viewSaved(definition.name))
+            await workspace?.reload()
+        } else {
+            report(result, definition.name)
+        }
+        return result
+    }
+
+    /// Drops a new view that was never saved and returns to the view before it.
+    public func discardFresh() async {
+        guard fresh.contains(selected) else { return }
+        let ref = selected
+        fresh.removeAll { $0 == ref }
+        drafts[ref] = nil
+        await workspace?.select(previous == ref ? .builtin(.all) : previous)
     }
 
     // MARK: Changing what is shown
@@ -254,6 +369,7 @@ public final class ViewsModel {
     }
 
     public func revert() async {
+        if fresh.contains(selected) { return await discardFresh() }
         guard drafts[selected] != nil else { return }
         drafts[selected] = nil
         generation += 1

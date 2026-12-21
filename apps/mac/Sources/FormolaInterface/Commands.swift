@@ -61,9 +61,16 @@ struct FormolaCommands: Commands {
             .disabled(target == nil || workspace?.canWrite != true)
         }
         CommandMenu("Workspace") {
-            Button("Show All") { Task { await workspace?.choose(.all) } }.disabled(workspace == nil)
-            Button("Show Mine") { Task { await workspace?.choose(.mine) } }.disabled(workspace == nil)
-            Button("Show Urgent") { Task { await workspace?.choose(.urgent) } }.disabled(workspace == nil)
+            // The tabs in order, ⌘1 to ⌘9: All, Mine, Urgent, then pinned and open views.
+            let tabs = Array((workspace?.views.tabs ?? WorkspaceModel.Segment.allCases.map(ViewRef.builtin)).prefix(9))
+            ForEach(Array(tabs.enumerated()), id: \.element) { index, ref in
+                Button("Show \(workspace?.views.name(ref).nilIfEmpty ?? Words.untitledView)") {
+                    openWindow(id: WindowID.list)
+                    Task { await workspace?.select(ref) }
+                }
+                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                .disabled(workspace == nil)
+            }
             Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
                 guard let workspace else { return }
                 Task { await workspace.setShowDone(!workspace.showsClosed) }
@@ -160,12 +167,15 @@ struct CommandField: View {
         let views = workspace.views
         guard views.supported, !workspace.hasNoIssues else { return [] }
         var list: [Action] = []
-        for scope in [ViewScope.personal, .shared] {
-            for entry in views.catalog?.sorted(scope) ?? [] where entry.ref != views.selected {
-                list.append(Action(id: "view/" + entry.ref.reference, title: "View: \(entry.definition.name)", key: nil) {
-                    Task { await workspace.select(entry.ref) }
-                })
-            }
+        // Recent views first, then the rest by name.
+        var listed = Set<ViewRef>()
+        let named = [ViewScope.personal, .shared].flatMap { views.catalog?.sorted($0).map(\.ref) ?? [] }
+        for ref in views.recentViews + named where ref != views.selected && listed.insert(ref).inserted {
+            let index = views.tabs.firstIndex(of: ref)
+            list.append(Action(id: "view/" + ref.reference, title: "View: \(views.name(ref))",
+                               key: index.flatMap { $0 < 9 ? "⌘\($0 + 1)" : nil }) {
+                Task { await workspace.select(ref) }
+            })
         }
         list += [
             Action(id: "filter", title: "Filter…", key: nil) { ui.adding = true },
@@ -173,23 +183,31 @@ struct CommandField: View {
             Action(id: "groupPriority", title: "Group by priority", key: nil) { Task { await views.edit { $0.grouping = .priority } } },
             Action(id: "groupNone", title: "No grouping", key: nil) { Task { await views.edit { $0.grouping = .none } } },
             Action(id: "display", title: "Display…", key: nil) { ui.display = true },
-            Action(id: "newView", title: "New view…", key: nil) {
-                Task { await workspace.select(.builtin(.all)); ui.adding = true }
-            },
+            Action(id: "newView", title: "New view", key: nil) { Task { await views.startNew() } },
         ]
         if views.isEdited {
             list.append(Action(id: "saveView", title: "Save view", key: nil) {
-                if views.selected.scope != .builtin, views.canWrite(views.selected) {
+                if views.isFresh(views.selected) {
+                    Task { await views.saveFresh(scope: .personal) }
+                } else if views.selected.scope != .builtin, views.canWrite(views.selected) {
                     Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
                 } else {
-                    ui.viewSheet = .save
+                    Task { await views.startNew(from: views.current) }
                 }
             })
-            list.append(Action(id: "saveNewView", title: "Save as new view…", key: nil) { ui.viewSheet = .save })
+            if !views.isFresh(views.selected) {
+                list.append(Action(id: "saveNewView", title: "Save as new view", key: nil) {
+                    Task { await views.startNew(from: views.current) }
+                })
+            }
             list.append(Action(id: "revertView", title: "Revert view", key: nil) { Task { await views.revert() } })
         }
         let selected = views.selected
-        if selected.scope != .builtin {
+        if selected.scope != .builtin, !views.isFresh(selected) {
+            list.append(Action(id: "pinView", title: views.isPinned(selected) ? "Unpin view from tabs" : "Pin view to tabs",
+                               key: nil) {
+                if views.isPinned(selected) { views.unpin(selected) } else { views.pin(selected) }
+            })
             if views.canWrite(selected) {
                 list.append(Action(id: "renameView", title: "Rename view…", key: nil) { ui.viewSheet = .rename(selected) })
                 list.append(Action(id: "deleteView", title: "Delete view…", key: nil) { ui.viewSheet = .delete(selected) })

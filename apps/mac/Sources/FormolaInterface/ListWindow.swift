@@ -20,6 +20,8 @@ struct ListWindow: View {
     @State private var anchor: String?
     @State private var draft = ""
     @State private var captureNote: String?
+    /// Values from the view the person took off the new issue before creating it.
+    @State private var dropped: Set<String> = []
     @FocusState private var listFocused: Bool
     @FocusState private var captureFocused: Bool
 
@@ -65,7 +67,7 @@ struct ListWindow: View {
         }
         // N starts a new issue from anywhere in the window but a text field or ⌘K.
         .onKeyPress(characters: .letters, phases: .down) { press in
-            guard !ui.commands, !captureFocused, press.modifiers.isDisjoint(with: [.command, .control, .option]),
+            guard !ui.commands, !captureFocused, !ui.naming, press.modifiers.isDisjoint(with: [.command, .control, .option]),
                   press.characters.lowercased() == "n" else { return .ignored }
             startCapture()
             return .handled
@@ -144,7 +146,7 @@ struct ListWindow: View {
     private var capture: some View {
         VStack(alignment: .leading, spacing: Gap.tight) {
             HStack(spacing: Gap.control) {
-                StatusMark(status: .todo)
+                StatusMark(status: prefill.first { $0.field == "status" }?.value.string.flatMap(IssueStatus.init) ?? .todo)
                 TextField("", text: $draft, prompt: Text("Issue title").foregroundStyle(Palette.ink3))
                     .textFieldStyle(.plain)
                     .font(look.ui(TypeSize.control))
@@ -162,6 +164,30 @@ struct ListWindow: View {
             .slab(Palette.raised, radius: 8)
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .strokeBorder(captureFocused ? Palette.ink3 : Color.clear, lineWidth: 1))
+            if !prefill.isEmpty {
+                // What the issue takes from the view, so it lands here. Each can be taken off.
+                Flow(spacing: 5) {
+                    Text("Gets").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).frame(height: 22)
+                    ForEach(prefill) { value in
+                        Button { dropped.insert(value.field) } label: {
+                            HStack(spacing: 5) {
+                                ValueMark(workspace: workspace, field: value.field == "labels" ? "label" : value.field,
+                                          value: value.field == "labels" ? nil : value.value)
+                                    .scaleEffect(0.85)
+                                Text(value.label).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink)
+                                Image(systemName: "xmark").font(.system(size: 7.5, weight: .bold)).foregroundStyle(Palette.ink3)
+                            }
+                            .padding(.horizontal, 6).frame(height: 22)
+                            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Palette.panel))
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Create without \(value.label)")
+                        .accessibilityLabel("\(Words.field(value.field == "labels" ? "label" : value.field)) \(value.label), remove")
+                    }
+                }
+                .padding(.leading, 10)
+            }
             Text(captureNote ?? "Enter to create · Escape to close")
                 .font(look.ui(TypeSize.metadata)).foregroundStyle(captureNote == nil ? Palette.ink3 : Palette.signal)
                 .padding(.leading, 10)
@@ -169,6 +195,12 @@ struct ListWindow: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .transition(.opacity)
+        .onChange(of: workspace.views.selected) { dropped = [] }
+    }
+
+    /// The view's values a new issue takes, less any the person took off.
+    private var prefill: [WorkspaceModel.Prefill] {
+        workspace.prefill().filter { !dropped.contains($0.field) }
     }
 
     /// With no issues yet, the title field opens where New issue was, not at the top.
@@ -207,6 +239,7 @@ struct ListWindow: View {
     private func endCapture() {
         draft = ""
         captureNote = nil
+        dropped = []
         ui.capturing = false
     }
 
@@ -218,7 +251,7 @@ struct ListWindow: View {
         if !blank { draft = "" }
         captureNote = nil
         Task {
-            switch await workspace.create(title: title) {
+            switch await workspace.create(title: title, with: prefill) {
             case .visible(let id):
                 focus = id
                 anchor = id
