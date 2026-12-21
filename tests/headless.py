@@ -35,8 +35,10 @@ def run(*args, body=None, code=0):
     assert not result.stderr and len(result.stdout.splitlines()) == 1
     value = json.loads(result.stdout)
     assert value["v"] == 2 and ("error" in value) == bool(code)
-    if body and "id" in body:
+    if body and "id" in body and args[:2] != ("view","put"):
         assert value["id"] == body["id"]
+    elif args[:2] == ("view","put"):
+        assert value["id"] != body["id"]
     return value["error" if code else "result"]
 
 
@@ -252,6 +254,27 @@ def test(home):
         page = run("issue","list",*opts)
         assert page["counts"]["total"] == CASES["expect"]["V5"][name], (opts,page["counts"])
     assert run("issue","get","COR-128")["status"] == "progress"
+    for query, name in [("all","open"), ("mine","mine"), ("urgent","urgent")]:
+        assert run("view","count",body={"query":query})["counts"]["total"] == CASES["expect"]["V5"][name]
+    catalog = run("view","list")
+    capabilities = run("capabilities")
+    schema = (ROOT/"contracts/local/v2/views.json").read_bytes()
+    assert hashlib.sha256(schema).hexdigest() == capabilities["views"]["sha256"]
+    assert run("schema","views") == json.loads(schema)
+    key = uid()
+    params = dict(id=key, op=uid(), incarnation=capabilities["incarnation"], scope="personal",
+                  definition=catalog["builtin"]["urgent"], expected=catalog["personalRevision"])
+    # The view UUID and the transport correlation ID are separate.
+    saved = request("view.put", **params)
+    assert run("view","put",body=params) == saved
+    query = "personal/" + key
+    rows = run("view","run",body={"query":query})
+    assert rows["counts"] == request("issue.list",query="urgent")["counts"]
+    with pipe() as reader:
+        hello = dict(workspace=full["workspace"], maxMinor=0, require=["view.list","view.put"])
+        assert exchange(reader,"hello",**hello)["result"]["views"] == capabilities["views"]
+        assert exchange(reader,"issue.list",query=query)["result"] == rows
+        assert exchange(reader,"issue.list",query=query,priority="high")["error"]["code"]=="invalid"
     for raw in [b"{}\n", b'{"v":2,"v":2}\n', b'{"v":2}', b'x'*262144+b'\n', b'{"x":"\\uD800"}\n',
                 encode(packet("cancel",requestId="a")), encode(packet("issue.list")), encode(packet("hello", **{**hello,"require":["unsupported"]}))]:
         resp = subprocess.run([BIN,"serve","--stdio"],input=raw,capture_output=True,timeout=10)

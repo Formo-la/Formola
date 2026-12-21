@@ -95,3 +95,24 @@ Use `linear` instead of `github` for the second shape. A digest binds the provid
 Only titles, plain source URLs and normalized descriptions survive alongside the mapped status. Use standard ASCII GitHub or Linear issue URLs without parameters. Descriptions may be null. The URL prefix counts toward the engine's 8,192-byte body limit. Oversized text stops the operation. No issue truncation, authorship, labels, original keys as local identifiers, time history, permissions, attachments, comments or provider credentials are imported. Treat copied links and text as untrusted. Inspect content for secrets. A source URL can itself reveal a private project name.
 
 Both runs use a temporary private SQLite workspace. Use a protected local temporary volume and archive destination. An abrupt process or machine failure can leave temporary files. The archive contains plaintext. The destination must be a new absolute path. If export completion is unknown, inspect the destination before retrying. Neither run opens the active registry. Verify with [the real CLI test](../../tests/headless.py).
+
+## Saved views
+
+Use `formola capabilities --workspace "$W" --json` to verify `views.sha256` against the digest of [the published schema bytes](../../contracts/local/v2/views.json). Use `formola schema views --json` for the parsed schema. Require `view.list` and `view.put`. Existing `formola issue list` flags and the base schema stay unchanged.
+
+`formola view list --workspace "$W" --json` reads the catalogs and revisions. The other three subcommands take one v2 params object on stdin and emit one ordinary correlated reply. Run these examples in a disposable local workspace. Each new write needs a fresh lowercase UUIDv4 operation ID. Keep the entire command body for retry.
+
+```sh
+printf '%s\n' '{"query":"mine","limit":25}' | formola view run --workspace "$W" --json
+printf '%s\n' '{"query":{"where":{"any":[{"priority":["urgent","high"]},{"assignee":["me"]}]},"hide":["done","canceled"]}}' | formola view count --workspace "$W" --json
+```
+
+For `formola view put --workspace "$W" --json` replace the three placeholders with the current incarnation, current personal revision and fresh operation ID. Use a new view UUID on creation. The definition is the complete editable value.
+
+```json
+{"scope":"personal","id":"07000000-0000-4000-8000-000000000001","incarnation":"INCARNATION","expected":"PERSONAL_REVISION","op":"OP","definition":{"name":"Triage","query":{"where":{"all":[{"priority":["urgent","high"]},{"not":{"status":["done","canceled"]}}]},"groupBy":"priority","order":["status","-latestChange"]},"presentation":{"layout":"list","properties":["priority","assignee"],"density":"compact"}}}
+```
+
+Pass `{"query":"personal/07000000-0000-4000-8000-000000000001"}` to run or count. To rename, replace the definition using the receipt revision and a new operation. To delete, send `"definition":null`. To share, check `canShare`, preview all fields and submit a new ID with `"scope":"shared"` and `sharedRevision`. Shared definitions and earlier versions can reach every enrolled member. Deletion cannot recall prior copies. See [semantics](../../docs/genesis/views.md) for limits and transfer behavior.
+
+Trusted automation can also use `formola request --json` or local stdio. The four mappings are `view.list`, `view.put`, `issue.list` and `issue.count`, respectively for list, put, run and count. An issue-scoped [machine grant](../../contracts/machine/v1/README.md) cannot access these operations. Never pass workspace authority to a supervised tool.

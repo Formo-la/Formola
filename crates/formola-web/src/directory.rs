@@ -475,6 +475,8 @@ impl Directory {
             "hello"
             | "workspace.status"
             | "workspace.settings"
+            | "view.list"
+            | "view.put"
             | "operation.get"
             | "people.list"
             | "person.alternatives"
@@ -839,7 +841,9 @@ impl Directory {
 
     fn window(&mut self, q: Selection, m: &str, p: &Value, plan: &mut Plan) -> Result<Window> {
         // The core has already checked authorization, filters and cursor.
-        let view = self.index.select(&mut self.combined, &q, p)?;
+        let view = self
+            .index
+            .select(&mut self.combined, &q, &self.items, m == "issue.count")?;
         let total = view.counts.iter().sum();
         let search = !q.search.is_empty();
         let count = m == "issue.count";
@@ -878,7 +882,13 @@ impl Directory {
             });
         // Counts resume a verified subtotal or replay the entire prefix.
         // A cold list can skip its offset, since it has no such subtotal.
-        let offset = if count || resume.is_some() { 0 } else { start };
+        let offset = if view.ordered.is_some() && resume.is_some() {
+            start
+        } else if count || resume.is_some() {
+            0
+        } else {
+            start
+        };
         let take = if count && resume.is_none() {
             w.end
         } else {
@@ -1048,6 +1058,9 @@ mod tests {
             json!({"priority":"urgent"}),
             json!({"label":"red"}),
             json!({"status":"done"}),
+            json!({"query":"all"}),
+            json!({"query":"mine"}),
+            json!({"query":"urgent"}),
         ] {
             assert_eq!(measure(&mut d, "issue.count", params), (0, 0));
         }
@@ -1069,6 +1082,9 @@ mod tests {
             assert_eq!(loaded, 50);
             assert!(visited <= 55, "too many visited {visited}");
         }
+        let compound = json!({"query":{"where":{"not":{"priority":["urgent"]}},"groupBy":"priority","order":["cycle","-key"]}});
+        assert_eq!(measure(&mut d, "issue.list", compound.clone()).1, 50);
+        assert_eq!(measure(&mut d, "issue.list", compound), (0, 50));
         let (visited, loaded) = measure(&mut d, "issue.list", json!({"text":"rare"}));
         assert_eq!(loaded, 0);
         assert!(visited <= 100);
@@ -1179,7 +1195,10 @@ mod tests {
                 ),
                 ("issue.count", json!({"view":"trash"})),
                 ("issue.count", json!({"label":"absent"})),
-            ] {
+            ].into_iter().chain(
+                serde_json::from_str::<Vec<Value>>(include_str!("../../../contracts/local/v2/view-pages.json")).unwrap()
+                .into_iter().flat_map(|v|[("issue.list",v.clone()),("issue.count",v)])
+            ){
                 for step in 0..100 {
                     let msg = packet(method, &p);
                     index::VISITS.set(0);

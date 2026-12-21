@@ -166,6 +166,110 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
     90000,
   );
   it.effect(
+    "saved views survive restart and offline edits and stay out of private exports",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin, context } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Views" }))),
+        );
+        const call = (method: string, params: object = {}) =>
+          send(page, workspace, { v: 2, id: "request", method, params });
+        for (const priority of ["low", "high", "urgent", "high"]) {
+          const create = createPayload(incarnation);
+          unwrap(
+            yield* call("issue.create", {
+              ...create.params,
+              fields: { title: "Example", priority },
+            }),
+          );
+        }
+        const before = unwrap(yield* call("view.list")).result;
+        const id = crypto.randomUUID();
+        const query = {
+          where: { not: { priority: ["low"] } },
+          groupBy: "priority",
+          order: ["-key"],
+        };
+        const definition = {
+          name: "LocalOnly",
+          query,
+          presentation: { density: "compact", layout: "board", properties: ["key", "priority"] },
+        };
+        const put = {
+          incarnation,
+          id,
+          scope: "personal",
+          definition,
+          op: crypto.randomUUID(),
+          expected: before.personalRevision,
+        };
+        const saved = unwrap(yield* call("view.put", put));
+        expect(saved.result.durability).toBe("local");
+        const shared = {
+          ...put,
+          definition: { name: "Team", query },
+          scope: "shared",
+          op: crypto.randomUUID(),
+          expected: before.sharedRevision,
+        };
+        unwrap(yield* call("view.put", shared));
+        yield* visit(page, origin);
+        yield* Effect.promise(() => context.setOffline(true));
+        expect(unwrap(yield* call("view.put", put))).toEqual(saved);
+        expect(unwrap(yield* call("view.list")).result).toMatchObject({
+          personal: { [id]: definition },
+          shared: { [id]: shared.definition },
+        });
+        const run = { query: `personal/${id}`, limit: 2 };
+        const first = unwrap(yield* call("issue.list", run)).result;
+        expect(first).toMatchObject({
+          counts: { total: 3 },
+          items: [{ key: "VIE-3" }, { key: "VIE-4" }],
+        });
+        expect(
+          unwrap(yield* call("issue.list", { ...run, cursor: first.next })).result,
+        ).toMatchObject({ items: [{ key: "VIE-2" }], next: null });
+        expect(unwrap(yield* call("issue.count", { query: `shared/${id}` })).result.counts).toEqual(
+          first.counts,
+        );
+        const edit = {
+          ...put,
+          op: crypto.randomUUID(),
+          expected: saved.result.revision,
+          definition: { ...definition, name: "PrivateEdit" },
+        };
+        const receipt = unwrap(yield* call("view.put", edit)).result;
+        expect(yield* call("issue.list", { ...run, cursor: first.next })).toMatchObject({
+          ok: false,
+          error: { code: "cursor_reset" },
+        });
+        const backup = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate((ws) => window.client.exportWorkspace(ws), workspace),
+          ),
+        );
+        const portable = new TextDecoder().decode(backup);
+        expect(portable).toContain("Team");
+        expect(portable).not.toContain("LocalOnly");
+        expect(portable).not.toContain("PrivateEdit");
+        unwrap(
+          yield* call("view.put", {
+            ...put,
+            op: crypto.randomUUID(),
+            expected: receipt.revision,
+            definition: null,
+          }),
+        );
+        expect(yield* call("issue.count", run)).toMatchObject({
+          ok: false,
+          error: { code: "absent" },
+        });
+      }),
+    90000,
+  );
+  it.effect(
     "calendar changes use the first surviving witness even in Trash",
     () =>
       Effect.gen(function* () {
@@ -889,6 +993,9 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
           workspace,
           incarnation,
           major: 2,
+          views: {
+            sha256: yield* Effect.promise(() => page.evaluate(() => window.adapter.viewsDigest)),
+          },
           schema: {
             sha256: yield* Effect.promise(() => page.evaluate(() => window.adapter.schemaDigest)),
           },

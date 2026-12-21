@@ -1019,6 +1019,14 @@ fn sqlite_matches_domain_across_windows_and_external_writes() {
         compare(&mut w, "issue.list", p.clone());
         compare(&mut w, "issue.count", p);
     }
+    for params in serde_json::from_str::<Vec<Value>>(include_str!(
+        "../../../contracts/local/v2/view-pages.json"
+    ))
+    .unwrap()
+    {
+        compare(&mut w, "issue.list", params.clone());
+        compare(&mut w, "issue.count", params);
+    }
     compare(&mut w, "issue.get", json!({"key":"COR-8"}));
     compare(&mut w, "issue.history", json!({"issue":ids[0]}));
     compare(&mut w, "changes.list", json!({"limit":8}));

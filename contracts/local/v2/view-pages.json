@@ -1,0 +1,13 @@
+[
+  {"query":"all","limit":19},
+  {"query":"mine","limit":13},
+  {"query":"urgent","limit":17},
+  {"query":{"where":{"all":[{"any":[{"assignee":["me"]},{"priority":["urgent","high"]}]},{"not":{"status":["canceled","done"]}}]},"groupBy":"priority","order":["status","-key"]},"limit":7},
+  {"query":{"where":{"not":{"any":[{"cycleMin":1},{"label":["red","north"]}]}},"groupBy":"none","order":["priority","-status","key"]},"limit":11},
+  {"query":{"where":{"any":[{"cycleMax":1},{"parent":[null]}]},"groupBy":"priority","hide":["urgent","high"],"order":["-cycle","-latestChange"]},"limit":9},
+  {"query":{"where":{"all":[{"cycle":[null,1]},{"not":{"assignee":["me"]}}]},"hide":["review"],"order":["key"]},"limit":9},
+  {"query":{"where":{"any":[{"key":["COR-1","COR-11"]},{"label":["north","blue"]}]},"order":["-key"]},"limit":14},
+  {"query":{"text":"s","where":{"not":{"priority":["medium"]}},"groupBy":"priority","order":["cycle","key"]},"limit":8},
+  {"query":{"text":"never fits","where":{"any":[{"assignee":[null]},{"assignee":["me"]}]}},"limit":10},
+  {"query":{"view":"trash","where":{"status":["todo","done"]}}}
+]

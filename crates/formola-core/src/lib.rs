@@ -44,6 +44,7 @@ state_fields! {
  workspace:String, name:String, person:String, device:String, incarnation:String,
  prefix:String, issued:u64, head:u64, sample:bool,
  settings:Record,
+ #[serde(default,skip_serializing_if="Option::is_none")] personal:Option<Value>,
  #[serde(default)] imported_policies:Vec<Value>,
  // device -> (person,writer serial), owner is the designated device.
  bindings:BTreeMap<String,(String,u64)>, owner:String,
@@ -208,8 +209,10 @@ mod edit;
 mod flat;
 use flat::Flat;
 mod maintenance;
+pub mod query;
 mod read;
 mod undo;
+mod views;
 pub use read::{CountMemo, Segment, Selection, Window};
 pub use undo::{UndoDependencies, UndoTarget};
 mod replication;
@@ -219,6 +222,8 @@ pub use values::{cycle_bounds, key_number};
 
 /// Supported local domain operations. Hosts negotiate their own setup and job methods.
 pub const METHODS: &[&str] = &[
+    "view.list",
+    "view.put",
     "issue.get",
     "issue.list",
     "issue.count",
@@ -251,7 +256,8 @@ pub const METHODS: &[&str] = &[
 pub fn is_write(method: &str) -> bool {
     matches!(
         method,
-        "issue.create"
+        "view.put"
+            | "issue.create"
             | "issue.update"
             | "issue.resolve"
             | "issue.delete"
@@ -444,6 +450,7 @@ impl State {
             head: 0,
             sample: false,
             settings,
+            personal: None,
             imported_policies: Vec::new(),
             bindings: BTreeMap::from([(device.into(), (person.into(), 0))]),
             owner: device.into(),

@@ -63,6 +63,11 @@ fn query_cost() {
         ("count", "issue.count", json!({})),
         ("priority", "issue.list", json!({"priority":"urgent"})),
         (
+            "compound",
+            "issue.list",
+            json!({"query":{"where":{"all":[{"any":[{"status":["todo","review"]},{"priority":["high","urgent"]}]},{"not":{"label":["label-04"]}}]},"groupBy":"priority","order":["status","-key"]}}),
+        ),
+        (
             "combo",
             "issue.list",
             json!({"assignee":null,"label":"red","priority":"urgent"}),

@@ -85,6 +85,7 @@ impl State {
             check(self.ordinals.is_empty())?;
         }
         self.authorize(&Context::local("", 0))?;
+        self.check_personal()?;
         self.validate_record(&self.settings, "workspace", audited)?;
         check(self.retired.values().all(|r| r.valid_at(self.head)))?;
         let mut keys = BTreeSet::new();
@@ -241,7 +242,7 @@ impl State {
             let fields = match kind {
                 "workspace" => {
                     check(h.issue.is_none())?;
-                    "name cycles palette membersMayPublish publishing checkpoint"
+                    "name cycles palette membersMayPublish publishing views checkpoint"
                 }
                 "person" => {
                     check(self.people.contains_key(target) && h.issue.is_none())?;

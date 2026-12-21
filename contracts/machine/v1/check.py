@@ -20,6 +20,11 @@ def main():
         for request in group:
             if validator.is_valid(request) != (expected == "valid"):
                 raise ValueError("wrong disposition for " + request["method"])
+    # A single selected issue cannot grant workspace enumeration or saved searches.
+    for method, params in (("view.list", {}), ("issue.list", {"query": "mine"}),
+                           ("view.put", {}), ("access.read", {"query": "urgent"})):
+        if validator.is_valid({"v": 1, "id": "scope", "method": method, "params": params}):
+            raise ValueError("query outside delegated authority")
     response_schema = read(here / "response.json")
     Validator.check_schema(response_schema)
     response = Validator(response_schema)

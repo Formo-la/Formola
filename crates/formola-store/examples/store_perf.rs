@@ -118,6 +118,11 @@ fn main() -> Result<()> {
     let select = json!({"issue":reference(1,0)});
     let cases = [
         ("get", "issue.get", select.clone()),
+        (
+            "compound",
+            "issue.list",
+            json!({"query":{"where":{"all":[{"any":[{"status":["todo","review"]},{"priority":["high","urgent"]}]},{"not":{"label":["label-04"]}}]},"groupBy":"priority","order":["status","-key"]}}),
+        ),
         ("history", "issue.history", select),
         (
             "filter",
@@ -137,6 +142,12 @@ fn main() -> Result<()> {
             let result = w.query(method, &p, &|| false)?;
             if i >= 10 {
                 samples.push(start.elapsed().as_micros())
+            }
+            if key == "compound"
+                && (result["counts"]["total"] != count * 3 / 4
+                    || result["items"].as_array().is_none_or(|v| v.len() != 50))
+            {
+                return Err("unexpected compound page".into());
             }
             if key == "search" && result["items"].as_array().is_none_or(|v| v.len() != 1) {
                 return Err("unexpected match count".into());

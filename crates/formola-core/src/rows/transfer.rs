@@ -317,34 +317,54 @@ impl ArchiveReader {
         }
         self.chain.track(bytes)?;
         let Some(h) = &self.header else {
-            let h: Header = decode(value)?;
-            if h.format != "formola" || h.schema != 2 {
+            closed(&value, "format schema workspace historyStart head")?;
+            if text(&value, "format")? != "formola" || value["schema"].as_u64().ok_or(INVALID)? != 2
+            {
                 return Err(Error("incompatible"));
             }
-            check(valid_id(&h.workspace) && !self.binding.contains(&h.workspace))?;
-            check(number(&h.history_start)? <= number(&h.head)?)?;
-            self.header = Some(h);
+            let workspace = id(&value, "workspace")?.to_owned();
+            let head = number(text(&value, "head")?)?;
+            let history_start = text(&value, "historyStart")?.to_owned();
+            check(!self.binding.contains(&workspace) && number(&history_start)? <= head)?;
+            self.header = Some(Header {
+                workspace,
+                head,
+                history_start,
+            });
             return Ok(Part::Boundary);
         };
-        let Entry { kind, id, value } = decode(value)?;
+        // read_line already checked the canonical object, including duplicate
+        // keys. Consume the payload directly and parse the header sequence once.
+        closed(&value, "kind id value")?;
+        let kind = text(&value, "kind")?.to_owned();
+        let id = text(&value, "id")?.to_owned();
+        let mut value = value;
+        let mut value = value.get_mut("value").ok_or(INVALID)?.take();
         if let Some(mut fresh) = self.fresh.take() {
             check(kind == "workspace" && id == h.workspace)?;
-            let source: Portable = decode(value)?;
-            let head = number(&h.head)?;
-            check(
-                valid_prefix(&source.prefix)
-                    && source.settings.id == h.workspace
-                    && source.settings.sequence <= head
-                    && source.settings.value("name") == source.name.as_str(),
+            closed(
+                &value,
+                "prefix issued name settings sample importedPolicies",
             )?;
-            title(&source.name, 240)?;
-            self.prefix = source.prefix;
-            self.issued = number(&source.issued)?;
-            fresh.name = source.name;
-            fresh.imported_policies = source.imported_policies;
-            fresh.settings = source.settings;
-            fresh.sample = source.sample;
-            fresh.head = head;
+            let settings: Record = decode(value["settings"].take())?;
+            let prefix = text(&value, "prefix")?;
+            let name = text(&value, "name")?;
+            check(
+                valid_prefix(prefix)
+                    && settings.id == h.workspace
+                    && settings.sequence <= h.head
+                    && settings.value("name") == name,
+            )?;
+            title(name, 240)?;
+            self.prefix = prefix.into();
+            self.issued = number(text(&value, "issued")?)?;
+            fresh.name = name.into();
+            if let Some(items) = value.get_mut("importedPolicies") {
+                fresh.imported_policies = std::mem::take(items.as_array_mut().ok_or(INVALID)?);
+            }
+            fresh.settings = settings;
+            fresh.sample = value["sample"].as_bool().ok_or(INVALID)?;
+            fresh.head = h.head;
             let ready = fresh.finish_import(&self.suffix, &self.prefix)?;
             self.recovery = Some(Recovery {
                 prefix: ready.prefix.clone(),
@@ -376,7 +396,7 @@ impl ArchiveReader {
                 check(
                     r.id == id
                         && valid_id(&r.revision)
-                        && r.sequence <= number(&h.head)?
+                        && r.sequence <= h.head
                         && r.group.as_deref().is_none_or(valid_id),
                 )?;
                 recovery.rebind(&mut r, &kind)?;

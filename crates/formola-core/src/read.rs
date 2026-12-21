@@ -281,6 +281,39 @@ impl State {
         Ok(page)
     }
     fn selection(&self, method: &str, p: &Value) -> Result<Selection> {
+        if let Some(value) = p.get("query") {
+            closed(p, "query limit cursor")?;
+            let (start, limit) = self.pagination(method, p)?;
+            let query::Plan {
+                filter,
+                mut order,
+                group,
+                trash,
+                search,
+            } = self.resolve_query(value)?;
+            let by_key = order == [(query::Sort::Key, false)];
+            if by_key || order == [(query::Sort::Change, true)] {
+                order.clear()
+            }
+            let mut selection = Selection {
+                statuses: STATUS.to_vec(),
+                filter,
+                order,
+                group,
+                trash,
+                search,
+                start,
+                limit,
+                by_key,
+                priority: String::new(),
+                assignee: Value::Null,
+                filter_assignee: false,
+                label: None,
+                cycle: None,
+            };
+            selection.extract_facets();
+            return Ok(selection);
+        }
         closed(
             p,
             "status showDone priority assignee cycle label text view groupBy sortBy limit cursor",
@@ -318,13 +351,7 @@ impl State {
         if p.get("label").is_some() {
             title(text(p, "label")?, 40)?;
         }
-        let search = if p.get("text").is_some() {
-            let s = text(p, "text")?;
-            check(s.chars().count() <= 240)?;
-            s.to_lowercase()
-        } else {
-            String::new()
-        };
+        let search = search(p)?;
         let (start, limit) = self.pagination(method, p)?;
         let statuses = STATUS
             .into_iter()
@@ -337,12 +364,17 @@ impl State {
             })
             .collect();
         Ok(Selection {
+            filter: None,
+            order: Vec::new(),
             statuses,
             trash,
             group,
             by_key,
             priority: priority.into(),
             assignee,
+            filter_assignee: p.get("assignee").is_some(),
+            label: p.get("label").cloned(),
+            cycle: p.get("cycle").cloned(),
             search,
             start,
             limit,
@@ -399,12 +431,30 @@ impl State {
                 continue;
             }
             if !priority.is_empty() && r.value("priority") != priority
-                || p.get("assignee").is_some() && r.value("assignee") != assignee
-                || p.get("cycle").is_some() && r.value("cycle") != &p["cycle"]
-                || p.get("label").is_some()
-                    && r.value("labels")
+                || q.filter_assignee && r.value("assignee") != assignee
+                || q.cycle.as_ref().is_some_and(|v| r.value("cycle") != v)
+                || q.label.as_ref().is_some_and(|label| {
+                    r.value("labels")
                         .as_array()
-                        .is_none_or(|a| !a.contains(&p["label"]))
+                        .is_none_or(|a| !a.contains(label))
+                })
+            {
+                continue;
+            }
+            if let Some(f) = &q.filter
+                && !f.matches(&query::Facets {
+                    key: &r.key,
+                    status: STATUS[pos],
+                    priority: r.value("priority").as_str().ok_or(INVALID)?,
+                    cycle: r.value("cycle").as_i64(),
+                    assignee: r.value("assignee").as_str(),
+                    parent: r.value("placement")["parent"].as_str(),
+                    label: &|s| {
+                        r.value("labels")
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == s))
+                    },
+                })
             {
                 continue;
             }
@@ -436,7 +486,9 @@ impl State {
         let order = |(a, g): &(&Record, usize), (b, h): &(&Record, usize)| {
             g.cmp(h)
                 .then_with(|| {
-                    if by_key {
+                    if !q.order.is_empty() {
+                        q.compare(&rank_for_sort(a), &rank_for_sort(b))
+                    } else if by_key {
                         number_key(a).cmp(&number_key(b))
                     } else {
                         b.sequence.cmp(&a.sequence)
@@ -591,6 +643,7 @@ impl State {
                 closed(p, "")?;
                 json!({"workspace":self.workspace,"head":self.head.to_string(),"incarnation":self.incarnation,"changeCursor":self.cursor(),"mode":if c.read_only{"readOnly"}else{"writable"},"sync":if self.shared{"unknown"}else{"off"},"pending":if self.shared{None}else{Some("0")}})
             }
+            "view.list" => self.catalog_list(c, p)?,
             "workspace.settings" => {
                 closed(p, "")?;
                 let mut v = json!({"workspace":self.workspace,"prefix":self.prefix,"sample":self.sample,"revision":self.settings.revision,"owner":self.owner==self.device});
@@ -672,7 +725,30 @@ impl State {
         Ok(v)
     }
 }
-fn option<'a>(p: &'a Value, k: &str, default: &'a str, valid: &[&str]) -> Result<&'a str> {
+pub(super) fn search(p: &Value) -> Result<String> {
+    Ok(if p.get("text").is_some() {
+        let s = text(p, "text")?;
+        check(s.chars().count() <= 240)?;
+        s.to_lowercase()
+    } else {
+        String::new()
+    })
+}
+fn rank_for_sort(r: &Record) -> query::Rank<'_> {
+    query::Rank {
+        status: position(r.value("status")),
+        priority: query::priority(r.value("priority").as_str().unwrap_or_default()),
+        cycle: r.value("cycle").as_i64(),
+        sequence: r.sequence,
+        key: number_key(r),
+    }
+}
+pub(super) fn option<'a>(
+    p: &'a Value,
+    k: &str,
+    default: &'a str,
+    valid: &[&str],
+) -> Result<&'a str> {
     if p.get(k).is_none() {
         return Ok(default);
     }
@@ -875,12 +951,17 @@ impl CountMemo {
 
 /// Validated domain filters and continuation for indexed hosts.
 pub struct Selection {
+    pub filter: Option<query::Filter>,
+    pub order: query::Order,
     pub statuses: Vec<&'static str>,
     pub trash: bool,
     pub group: bool,
     pub by_key: bool,
     pub priority: String,
     pub assignee: Value,
+    pub filter_assignee: bool,
+    pub cycle: Option<Value>,
+    pub label: Option<Value>,
     pub search: String,
     pub start: usize,
     pub limit: usize,
@@ -1021,6 +1102,11 @@ impl Segment {
     }
     pub fn page(&self, method: &str, p: &Value) -> Result<(usize, usize)> {
         self.0.pagination(method, p)
+    }
+    /// Identity of a validated list across pages and page sizes. Use the
+    /// same invalidation boundary as the corresponding continuation.
+    pub fn list_scope(&self, p: &Value) -> String {
+        self.0.token("issue.list", p, 0)
     }
     pub fn selection(&self, c: &Context, method: &str, p: &Value) -> Result<Selection> {
         self.0.authorize(c)?;

@@ -268,3 +268,64 @@ fn status_keeps_manual_choice_when_concurrent_tag_was_from_github() {
     assert_eq!(item["github"], observation);
     w.verify().unwrap();
 }
+
+#[test]
+fn owner_views_follow_events_and_checkpoints_personal_views_stay_local() {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = pair();
+    let mut owner = Workspace::join(&d.path().join("owner"), a, b"seed").unwrap();
+    let mut peer = Workspace::join(&d.path().join("peer"), b, b"seed").unwrap();
+    let key = id();
+    let me = peer.person().to_owned();
+    let catalog = |w: &mut Workspace| w.query("view.list", &json!({}), &|| false).unwrap();
+    let command = |w: &mut Workspace, scope: &str, name: &str| {
+        let revision = &catalog(w)[format!("{scope}Revision")];
+        json!({"incarnation":w.incarnation(),"id":key,"expected":revision,"scope":scope,"op":id(),
+        "definition":{"name":name,"query":{"where":{"assignee":["me"]}}}})
+    };
+    assert_eq!(catalog(&mut peer)["canShare"], false);
+    let forbidden = command(&mut peer, "shared", "Foreign");
+    assert_eq!(
+        peer.execute("view.put", &forbidden, &|| false)
+            .unwrap_err()
+            .code(),
+        "denied"
+    );
+    let private = command(&mut peer, "personal", "Only here");
+    peer.execute("view.put", &private, &|| false).unwrap();
+    assert_eq!(peer.sync_pending().unwrap(), 0);
+    let state = peer.state().unwrap();
+    assert!(!state.checkpoint().to_string().contains("Only here"));
+    for row in state.into_accepted_rows().unwrap() {
+        assert!(!String::from_utf8(row.data).unwrap().contains("Only here"))
+    }
+    owner.execute("issue.create",&json!({"incarnation":owner.incarnation(),"op":id(),"issue":id(),"fields":{"title":"Delegated","assignee":me}}),&||false).unwrap();
+    let shared = command(&mut owner, "shared", "Each reader");
+    owner.execute("view.put", &shared, &|| false).unwrap();
+    let events = owner.sync_outbox().unwrap();
+    assert_eq!(events.len(), 2);
+    let contexts = events.iter().map(context).collect::<Vec<_>>();
+    peer.sync_replay(1, b"received", &[], &contexts, &events)
+        .unwrap();
+    peer.sync_replay(2, b"retry", &[], &contexts, &events)
+        .unwrap();
+    assert_eq!(catalog(&mut peer)["shared"], catalog(&mut owner)["shared"]);
+    assert_eq!(catalog(&mut peer)["personal"][&key], private["definition"]);
+    let params = json!({"query":format!("shared/{key}")});
+    assert_eq!(
+        owner.query("issue.count", &params, &|| false).unwrap()["counts"]["total"],
+        0
+    );
+    assert_eq!(
+        peer.query("issue.count", &params, &|| false).unwrap()["counts"]["total"],
+        1
+    );
+    let joined = State::join(&owner.state().unwrap().checkpoint(), peer.device(), &id()).unwrap();
+    let fresh = joined
+        .query(&Context::local("", 0), "view.list", &json!({}))
+        .unwrap();
+    assert_eq!(fresh["shared"][&key], shared["definition"]);
+    assert_eq!(fresh["personal"], json!({}));
+    peer.verify().unwrap();
+    owner.verify().unwrap();
+}

@@ -200,6 +200,7 @@ impl State {
                     return Err(CONFLICT);
                 }
             }
+            "views" => views::catalog(v)?,
             "palette" => {
                 let entries = v.as_object().ok_or(INVALID)?;
                 check(entries.len() <= 256)?;

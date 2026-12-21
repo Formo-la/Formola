@@ -85,7 +85,7 @@ def build(product):
                 raise SystemExit("Wrong embedded schema")
     files = {program: data}
     if product == "cli":
-        for name in ["schema.json","manifest.json","vectors.json","views.json"]:
+        for name in ["schema.json","manifest.json","vectors.json","views.json","view-pages.json"]:
             files["contracts/"+name] = (ROOT/"contracts/local/v2"/name).read_bytes()
         files["README.md"] = (ROOT/"apps/cli/README.md").read_bytes()
     else:
