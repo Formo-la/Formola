@@ -485,8 +485,12 @@ final class InterfaceTests: XCTestCase {
         try snapshot(window, "45-view-empty")
         await views.revert()
 
-        try await show(SaveViewSheet(workspace: workspace, done: {}).padding(20).frame(width: 360).background(Palette.panel),
-                       CGSize(width: 360, height: 300), "46-save-view")
+        // dev.35: a new view starts from nothing, named in its own tab.
+        await views.startNew()
+        await settle(0.5)
+        XCTAssertTrue(views.isFresh(views.selected))
+        try snapshot(window, "46-new-view")
+        await views.discardFresh()
         try await show(DisplayPanel(workspace: workspace), CGSize(width: 340, height: 600), "47-display")
         await app.finish()
     }
@@ -523,6 +527,31 @@ final class InterfaceTests: XCTestCase {
         await workspace.views.edit { $0.add(Clause(.match(field: "label", values: [.string("Sync")]))) }
         try await show(ClauseEditor(workspace: workspace, index: 0) {}, CGSize(width: 260, height: 300), "53-condition-editor")
         try snapshot(window, "54-filter-line")
+        await app.finish()
+    }
+
+    /// dev.35: creating inside a filtered view shows what the issue takes from the view,
+    /// and the issue lands in the view.
+    func testCreateInsideAView() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "55-view-before-create")
+        await views.edit { definition in
+            definition.add(Clause(.match(field: "priority", values: [.string("high")])))
+            definition.add(Clause(.match(field: "assignee", values: [.string("me")])))
+        }
+        let before = workspace.rows.count
+        ui.capturing = true
+        await settle(0.5)
+        try snapshot(window, "56-create-in-view")
+        await type(window, "Lands here")
+        await press(window, "\r", code: 36)
+        let landed = await wait(3) { workspace.rows.count == before + 1 }
+        XCTAssertTrue(landed, "The new issue takes the view's values and shows in it")
+        XCTAssertEqual(workspace.rows.first { $0.title == "Lands here" }?.priority, "high")
+        try snapshot(window, "57-created-in-view")
         await app.finish()
     }
 

@@ -39,6 +39,8 @@ final class ListUI {
     var viewSheet: ViewSheet?
     var display = false
     var adding = false
+    /// A new view's name is being typed; window-wide keys stand back.
+    var naming = false
     /// Keys for an open menu arrive through the list, which keeps focus.
     var menuCommand: MenuCommand?
 }

@@ -733,13 +733,15 @@ public final class WorkspaceModel {
 
     public enum Created: Equatable { case visible(String), outside(String), failed(String) }
 
-    public func create(title: String) async -> Created {
+    public func create(title: String, with prefill: [Prefill] = []) async -> Created {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .failed(Words.blankTitle) }
         guard canWrite else { return .failed(Words.readOnly) }
         let issue = newID()
         let op = newID()
-        let params = engine.write(["issue": .string(issue), "fields": .object(["title": .string(trimmed)])], op: op)
+        var fields: [String: Value] = ["title": .string(trimmed)]
+        for value in prefill { fields[value.field] = value.value }
+        let params = engine.write(["issue": .string(issue), "fields": .object(fields)], op: op)
         switch await send("issue.create", params, op: op, summary: "Create “\(trimmed)”", issue: nil) {
         case .saved(let receipt):
             await reload()
