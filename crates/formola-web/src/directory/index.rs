@@ -355,7 +355,10 @@ impl Scope {
 }
 
 #[derive(Default)]
-pub(super) struct Intersection(Option<(Scope, [Option<Members>; 6])>, Option<Ordered>);
+pub(super) struct Intersection {
+    postings: Option<(Scope, [Option<Members>; 6])>,
+    ordered: Option<Ordered>,
+}
 
 // Only references to existing posting entries survive a compound sort.
 // Any directory change drops the single memo with the regular intersection.
@@ -389,6 +392,90 @@ pub(super) struct View<'a> {
 }
 
 impl Index {
+    fn postings<'a>(
+        &'a self,
+        memo: &'a mut Option<(Scope, [Option<Members>; 6])>,
+        scope: &Scope,
+        from_postings: bool,
+    ) -> Result<View<'a>> {
+        let reuse_postings = memo.as_ref().is_some_and(|(saved, _)| saved == scope);
+        let mut counts = Totals::default();
+        let mut groups = Vec::with_capacity(scope.status.len());
+        let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
+        let mut combined = false;
+        let mut rest = Vec::new();
+        'status: for status in &scope.status {
+            #[cfg(test)]
+            PARTITIONS.set(PARTITIONS.get() + 1);
+            let pos = Selection::position(status).map_err(code)?;
+            let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
+            let Some(all) = get(Facet::All) else { continue };
+            if from_postings {
+                for (level, name) in query::priorities().iter().enumerate() {
+                    if let Some(set) = get(Facet::Priority((*name).into())) {
+                        counts.add(pos, Some(level), set.len()).map_err(code)?;
+                    }
+                }
+                continue;
+            }
+            let mut first = all;
+            rest.clear();
+            for filter in &scope.filters {
+                let Some(rows) = get(filter.clone()) else {
+                    continue 'status;
+                };
+                // Within a single life/status partition, an equal-sized
+                // posting covers that entire partition.
+                if rows.len() == all.len() {
+                    continue;
+                }
+                if rows.len() < first.len() {
+                    if first.len() != all.len() {
+                        rest.push(first);
+                    }
+                    first = rows;
+                } else {
+                    rest.push(rows);
+                }
+            }
+            if rest.is_empty() {
+                counts.add(pos, None, first.len()).map_err(code)?;
+                groups.push((pos, first));
+            } else {
+                combined = true;
+                if !reuse_postings {
+                    // Exact AND needs only the narrowest posting. Cache one
+                    // such intersection for repeated pages in this generation.
+                    for row in first.scan(Order::Id, None) {
+                        if rest.iter().all(|s| s.contains(row)) {
+                            match &mut next[pos] {
+                                Some(set) => set.insert(row)?,
+                                slot @ None => *slot = Some(Members::One(row.clone())),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if combined {
+            if !reuse_postings {
+                *memo = Some((scope.clone(), next));
+            }
+            for (pos, rows) in memo.as_ref().ok_or("storage")?.1.iter().enumerate() {
+                if let Some(rows) = rows {
+                    counts.add(pos, None, rows.len()).map_err(code)?;
+                    groups.push((pos, rows));
+                }
+            }
+            groups.sort_unstable_by_key(|g| g.0);
+        }
+        Ok(View {
+            counts,
+            groups,
+            ordered: None,
+        })
+    }
+
     pub fn select<'a>(
         &'a self,
         memo: &'a mut Intersection,
@@ -418,7 +505,7 @@ impl Index {
         let grouped = q.grouping() == Grouping::Status && !count;
         let keep = !count || q.has_text();
         let reuse = !direct
-            && memo.1.as_ref().is_some_and(|v| {
+            && memo.ordered.as_ref().is_some_and(|v| {
                 v.scope == scope
                     && v.filter.as_ref() == q.filter()
                     && (!keep
@@ -430,87 +517,13 @@ impl Index {
         // An ordered hit already includes exact totals and the intersection.
         // Do not rebuild even the posting keys and group vector for that page.
         if !reuse {
-            let reuse_postings = memo.0.as_ref().is_some_and(|(saved, _)| saved == &scope);
-            let mut counts = Totals::default();
-            let mut groups = Vec::with_capacity(q.statuses().len());
-            let mut next: [Option<Members>; 6] = std::array::from_fn(|_| None);
-            let mut combined = false;
-            let mut rest = Vec::new();
-            'status: for status in &scope.status {
-                #[cfg(test)]
-                PARTITIONS.set(PARTITIONS.get() + 1);
-                let pos = Selection::position(status).map_err(code)?;
-                let get = |f| self.columns.get(&Column::Filter(scope.trash, pos, f));
-                let Some(all) = get(Facet::All) else { continue };
-                if from_postings {
-                    for (level, name) in query::priorities().iter().enumerate() {
-                        if let Some(set) = get(Facet::Priority((*name).into())) {
-                            counts.add(pos, Some(level), set.len()).map_err(code)?;
-                        }
-                    }
-                    continue;
-                }
-                let mut first = all;
-                rest.clear();
-                for filter in &scope.filters {
-                    let Some(rows) = get(filter.clone()) else {
-                        continue 'status;
-                    };
-                    // Within a single life/status partition, an equal-sized
-                    // posting covers that entire partition.
-                    if rows.len() == all.len() {
-                        continue;
-                    }
-                    if rows.len() < first.len() {
-                        if first.len() != all.len() {
-                            rest.push(first);
-                        }
-                        first = rows;
-                    } else {
-                        rest.push(rows);
-                    }
-                }
-                if rest.is_empty() {
-                    counts.add(pos, None, first.len()).map_err(code)?;
-                    groups.push((pos, first));
-                } else {
-                    combined = true;
-                    if !reuse_postings {
-                        // Exact AND needs only the narrowest posting. Cache one
-                        // such intersection for repeated pages in this generation.
-                        for row in first.scan(Order::Id, None) {
-                            if rest.iter().all(|s| s.contains(row)) {
-                                match &mut next[pos] {
-                                    Some(set) => set.insert(row)?,
-                                    slot @ None => *slot = Some(Members::One(row.clone())),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            if combined {
-                if !reuse_postings {
-                    memo.0 = Some((scope.clone(), next));
-                }
-                for (pos, rows) in memo.0.as_ref().ok_or("storage")?.1.iter().enumerate() {
-                    if let Some(rows) = rows {
-                        counts.add(pos, None, rows.len()).map_err(code)?;
-                        groups.push((pos, rows));
-                    }
-                }
-                groups.sort_unstable_by_key(|g| g.0);
-            }
+            let postings = self.postings(&mut memo.postings, &scope, from_postings)?;
             if direct {
-                return Ok(View {
-                    counts,
-                    groups,
-                    ordered: None,
-                });
+                return Ok(postings);
             }
             let mut counts = Totals::default();
             let mut matched = Vec::new();
-            for (_, members) in groups {
+            for (_, members) in postings.groups {
                 for row in members.scan(Order::Id, None) {
                     if let Some(f) = q.filter() {
                         let item = items.get(&row.id).ok_or("storage")?;
@@ -549,7 +562,7 @@ impl Index {
                     }
                 })
             });
-            memo.1 = Some(Ordered {
+            memo.ordered = Some(Ordered {
                 filter: q.filter().cloned(),
                 order: q.order().to_vec(),
                 scope,
@@ -559,7 +572,7 @@ impl Index {
                 rows: keep.then_some(matched),
             });
         }
-        let v = memo.1.as_ref().ok_or("storage")?;
+        let v = memo.ordered.as_ref().ok_or("storage")?;
         Ok(View {
             counts: v.counts,
             groups: vec![],
