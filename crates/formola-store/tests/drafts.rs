@@ -236,6 +236,55 @@ fn different_durable_intent_cannot_acknowledge_or_rebase_a_stale_draft() {
     assert_eq!(db.edit_draft(&read).unwrap(), view);
 }
 
+/// The answer to a save got lost. A receipt says that it happened. Without one
+/// it never did here, and it never will.
+#[test]
+fn a_lost_save_is_settled_for_good() {
+    for happened in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Workspace::create(&dir.path().join("local.db"), "First").unwrap();
+        let (read, mut input) = setup(&mut db);
+        input["composing"] = json!(false);
+        let view = db.edit_draft(&input).unwrap();
+        let submit =
+            json!({"action":"submit","op":id(),"field":"title","trigger":"close","now":"41"});
+        let sent = db
+            .edit_draft(&with(&read, &view["generation"], submit))
+            .unwrap();
+        let pending = &sent["draft"]["pending"];
+        if happened {
+            db.execute("issue.update", pending, &|| false).unwrap();
+        }
+        let settle = |op: &Value| {
+            with(
+                &read,
+                &sent["generation"],
+                json!({"action":"settle","op":op}),
+            )
+        };
+        assert_eq!(
+            db.edit_draft(&settle(&json!(id()))).unwrap_err().code(),
+            "stale"
+        );
+        let view = db.edit_draft(&settle(&pending["op"])).unwrap();
+        assert_eq!(view["draft"]["title"], input["text"]);
+        assert_eq!(view["draft"]["pending"], Value::Null);
+        assert_eq!(view["draft"]["settled"], happened);
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let again = db.commit_pending(
+            &formola_core::IssueId::parse(&text(&read["issue"])).unwrap(),
+            &text(&sent["generation"]),
+            &formola_core::OperationId::parse(&text(&pending["op"])).unwrap(),
+            &|| false,
+        );
+        assert_eq!(again.unwrap_err().code(), "stale");
+        let now = db
+            .query("issue.get", &json!({"issue":read["issue"]}), &|| false)
+            .unwrap();
+        assert_eq!(now["title"] == input["text"], happened);
+    }
+}
+
 /// Someone else works on the same issue. Their other changes are in nobody's
 /// way, and where they wrote the same text, both stay until somebody chooses.
 #[test]

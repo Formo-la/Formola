@@ -38,6 +38,14 @@ const view = Schema.Struct({
       unsaved: Schema.Array(field),
       stale: Schema.Array(field),
       composing: Schema.Array(field),
+      // Replies nobody sent yet and comments their author is changing.
+      notes: Schema.Array(
+        Schema.Struct({
+          comment: uuid,
+          text: Schema.String,
+          over: Schema.optionalKey(Schema.String),
+        }),
+      ),
       pending: Schema.NullOr(
         Schema.Struct({
           issue: uuid,

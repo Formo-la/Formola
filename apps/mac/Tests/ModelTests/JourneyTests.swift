@@ -1163,12 +1163,20 @@ final class JourneyTests: XCTestCase {
         }
         let mine = try XCTUnwrap(comments().first(where: document.mine))
         let theirs = try XCTUnwrap(comments().first { !document.mine($0) })
-        let refused = await document.edit(theirs, body: "Not mine to change")
-        XCTAssertFalse(refused)
-        XCTAssertEqual(workspace.toast?.message, "You don't have permission to do that here.")
+        document.change(theirs)
+        XCTAssertNil(document.edits[theirs.comment], "Only its author can change a comment")
+        // The engine says so too, whatever a window offers.
+        let op = newID()
+        let refused = await workspace.send("comment.update", workspace.engine.write([
+            "issue": .string(document.id), "expected": .string(theirs.revision), "comment": .string(theirs.comment),
+            "issueRevision": .string(try XCTUnwrap(document.detail).revision), "body": .string("Not mine to change")], op: op),
+            op: op, summary: "Edit a comment", issue: document.id)
+        guard case .failed("You don't have permission to do that here.") = refused else { return XCTFail("\(refused)") }
 
-        let edited = await document.edit(mine, body: "Checked: the recovered title is right.")
-        XCTAssertTrue(edited)
+        document.change(mine)
+        document.type("Checked: the recovered title is right.", in: mine)
+        await document.save(mine)
+        XCTAssertNil(document.edits[mine.comment], "It is saved, so nobody is changing it any more")
         let updated = try XCTUnwrap(comments().first { $0.comment == mine.comment })
         XCTAssertEqual(updated.body, "Checked: the recovered title is right.")
 

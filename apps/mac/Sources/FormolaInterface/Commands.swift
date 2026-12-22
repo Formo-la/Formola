@@ -20,7 +20,7 @@ struct FormolaCommands: Commands {
     /// of the window that shows them.
     private var targets: (rows: [IssueRow], ui: ListUI) {
         guard let workspace else { return ([], ui) }
-        if let issueTarget, let row = workspace.documents.first(where: { $0.id == issueTarget.issue })?.detail?.row {
+        if let issueTarget, let row = workspace.opened(issueTarget.issue)?.detail?.row {
             return ([row], issueTarget.ui)
         }
         return (workspace.selectedRows, ui)

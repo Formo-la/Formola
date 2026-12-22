@@ -327,6 +327,7 @@ Assigned 19 December 2026: automated development builds from `main`, downloadabl
 
 - `tools/mac-development.sh` builds **Formola Development.app** with `-DFORMOLA_DEVELOPMENT` and the release helper, records the helper's SHA-256 in Info.plist, ad-hoc signs it and zips it. `.github/workflows/development.yml` runs it on pull requests as a check and on `main` to publish a 90-day artifact named `Formola-Development-<version>-macos-arm64`, version `0.1.0-dev.<run>`.
 - The development channel keeps data in `Application Support/Formola Development`, shows "Development build" in the list and its version and commit in Settings, and refuses a helper whose digest differs. CI opens the sample through the packaged helper and checks that a swapped helper is refused.
+- Since 22 December 2026 the download also holds `formola-self-host`, so sync can be tried without a toolchain. `FORMOLA_DEVELOPMENT_HOME` gives a second copy of the app a folder of its own, and it then stands for another Mac. DEVELOPMENT.txt has the three steps. CI starts that server, makes a code with it and opens such a copy.
 - It is not a release: no tag, no GitHub release, no signing identity, no notarization, no Sparkle or update channel. The production channel is unchanged and still needs the W11 team constant, signed helper, custody review, accessibility evidence and release qualification. Production builds cannot compile the development or debug helper paths.
 
 ## Gate R for the Mac

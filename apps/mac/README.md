@@ -16,11 +16,13 @@ Decision 42 retains the compact starting sizes and lets the system resize the li
 
 ## Download a development build
 
-Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains `Formola-Development-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zip with `shasum -a 256 -c SHA256SUMS`, unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
+Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains the app in `Formola-Development-<version>-macos-arm64.zip`, a server to try sync with in `formola-self-host-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zips with `shasum -a 256 -c SHA256SUMS`, unzip the first and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
 
 The build is ad-hoc signed and not notarized, so macOS blocks the first launch. Open it once, then choose **Open Anyway** in System Settings, Privacy & Security. Alternatively, `xattr -dr com.apple.quarantine "/Applications/Formola Development.app"` removes the download mark. Do this only for a build you downloaded from this repository, after checking its `SHA256SUMS`.
 
 A development build is not a release. It carries a "Development build" mark, keeps its workspaces in `~/Library/Application Support/Formola Development` and checks its bundled helper against the digest recorded when it was built. It has none of the production signing, custody, accessibility or release qualification. The version reads `0.1.0-dev.<run>`, with the commit in Settings.
+
+To try sync on one Mac, follow the three steps in `DEVELOPMENT.txt`. They start the server on this Mac and open a second copy of the app, whose own folder comes from `FORMOLA_DEVELOPMENT_HOME`. That copy acts as another Mac. Use test workspaces only.
 
 ## Open a local session
 

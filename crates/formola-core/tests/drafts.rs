@@ -1,5 +1,9 @@
 #![forbid(unsafe_code)]
-use formola_core::draft::{Evidence, MAX_CHECKPOINT, needs_issue, transition};
+use formola_core::StorageRow;
+use formola_core::draft::{
+    Evidence, MAX_CHECKPOINT, attached, finished, needs_issue, remains, settled_draft, stranded,
+    transition,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -387,6 +391,196 @@ fn a_draft_says_what_it_replaces_only_where_it_matters() {
         assert_eq!(view["draft"][none], json!([]));
     }
     assert_eq!(view["draft"]["settled"], true);
+}
+
+/// Text typed over competing versions in an earlier build, which noted only
+/// that there are some.
+fn earlier() -> Vec<u8> {
+    let row = json!({"v":1,"owner":owner(),"issue":id(5),"generation":id(7),"base":id(6),
+        "confirmed":["Initial","Body"],"disputed":[false,true],
+        "queued":[null,{"text":"Mine","composing":false,"editedAt":"12","session":null}],
+        "sent":null,"group":null});
+    let text = row.to_string();
+    [&Sha256::digest(&text)[..], text.as_bytes()].concat()
+}
+
+#[test]
+fn a_draft_of_an_earlier_build_stays_readable_whatever_is_written_to_it() {
+    let two = versions(issue(), 'a');
+    let mut settled = later(8, "Initial", "The other version");
+    settled["observed"] = json!({"title":"0","body":"0"});
+    let title = replacing("Initial", typed("title", 7, "My title"));
+    for (now, first) in [
+        (&two, save("body", 7)),
+        (&two, title),
+        (&settled, save("body", 7)),
+    ] {
+        let (view, kept) = on(now, first, Some(&earlier()), 9).unwrap();
+        assert_eq!(view["draft"]["stale"], json!(["body"]));
+        let (view, _) = on(now, read(), kept.as_deref(), 10).unwrap();
+        assert_eq!(view["draft"]["body"], "Mine");
+        // It goes on like any other: typing, a choice, and letting go of it.
+        let on_it = on(now, typed("body", 9, "Mine too"), kept.as_deref(), 10).unwrap();
+        assert_eq!(on_it.0["draft"]["body"], "Mine too");
+        assert_eq!(on_it.0["draft"]["stale"], json!(["body"]));
+        let drop = json!({"action":"escape","field":"body","generation":id(9)});
+        let (view, _) = on(now, drop, kept.as_deref(), 10).unwrap();
+        assert_eq!(view["draft"]["body"], now["body"]);
+    }
+    // Only a file can say so little. Whoever types names the versions they saw.
+    let mut vague = input();
+    vague["observed"] = json!(true);
+    assert_eq!(on(&two, vague, None, 7).unwrap_err().code(), "invalid");
+}
+
+fn note(comment: u32, generation: Value, text: &str) -> Value {
+    json!({"action":"input","field":"comment","comment":id(comment),"text":text,"generation":generation})
+}
+fn change(comment: u32, generation: u32, over: &str, text: &str) -> Value {
+    replacing(over, note(comment, json!(id(generation)), text))
+}
+
+#[test]
+fn text_for_the_discussion_is_kept_until_it_is_sent_or_dropped() {
+    // A reply has the identity of its comment from the first letter on.
+    let (view, data) = call(note(30, Value::Null, "H"), None, 7).unwrap();
+    assert_eq!(
+        view["draft"]["notes"],
+        json!([{"comment":id(30),"text":"H"}])
+    );
+    assert_eq!(view["draft"]["unsaved"], json!([]));
+    assert_eq!(view["draft"]["settled"], false);
+    let (_, data) = call(note(30, json!(id(7)), "Hello"), data.as_deref(), 8).unwrap();
+    // The change of a comment remembers what its writer saw there.
+    let (view, data) = call(change(20, 8, "Before", "After"), data.as_deref(), 9).unwrap();
+    let both = json!([{"comment":id(20),"text":"After","over":"Before"},
+                      {"comment":id(30),"text":"Hello"}]);
+    assert_eq!(view["draft"]["notes"], both);
+    // The issue goes on by itself, and is saved without them.
+    let theirs = later(10, "Theirs", "Body");
+    let title = replacing("Theirs", typed("title", 9, "Mine"));
+    let (_, data) = on(&theirs, title, data.as_deref(), 10).unwrap();
+    let (view, data) = on(&theirs, save("title", 10), data.as_deref(), 11).unwrap();
+    assert_eq!(view["draft"]["pending"]["patch"], json!({"title":"Mine"}));
+    assert_eq!(view["draft"]["notes"], both);
+    let no = json!({"action":"escape","field":"title","generation":id(11)});
+    let (_, data) = on(&theirs, no, data.as_deref(), 12).unwrap();
+    // Nothing with text in it makes room for others.
+    let entry = data.as_deref().unwrap();
+    assert_eq!(finished(entry, &owner(), &id(5)).unwrap(), None);
+    assert!(!settled_draft(entry, &id(1), &id(2), &id(5)).unwrap());
+    // One is sent, the other put back the way it was. Neither is left.
+    let (_, data) = call(input(), None, 7).unwrap();
+    let (_, data) = call(note(30, json!(id(7)), "Hi"), data.as_deref(), 8).unwrap();
+    let (_, data) = call(change(20, 8, "Before", "After"), data.as_deref(), 9).unwrap();
+    let sent = json!({"action":"escape","field":"comment","comment":id(30),"generation":id(9)});
+    let (_, data) = call(sent, data.as_deref(), 10).unwrap();
+    let (view, data) = call(change(20, 10, "Before", "Before"), data.as_deref(), 11).unwrap();
+    assert_eq!(view["draft"]["notes"], json!([]));
+    let row: Value = serde_json::from_slice(&data.as_deref().unwrap()[32..]).unwrap();
+    assert!(row.get("notes").is_none());
+    // An empty reply is none.
+    let (view, _) = call(note(31, json!(id(11)), ""), data.as_deref(), 12).unwrap();
+    assert_eq!(view["draft"]["notes"], json!([]));
+    let (view, _) = call(change(20, 11, "Before", ""), data.as_deref(), 12).unwrap();
+    assert_eq!(view["draft"]["notes"][0]["text"], "");
+}
+
+#[test]
+fn text_for_the_discussion_takes_no_other_form() {
+    let mut elsewhere = note(30, Value::Null, "Hello");
+    elsewhere["comment"] = json!("30");
+    let mut spare = note(30, Value::Null, "Hello");
+    spare["composing"] = json!(false);
+    let mut unseen = note(30, Value::Null, "Hello");
+    unseen["over"] = json!("Never\u{7}stored");
+    for command in [elsewhere, spare, unseen] {
+        assert_eq!(call(command, None, 7).unwrap_err().code(), "invalid");
+    }
+    let long = note(30, Value::Null, &"x".repeat(256 * 1024 + 1));
+    assert_eq!(call(long, None, 7).unwrap_err().code(), "limit");
+    // Its first letter needs the issue, and the text of a comment never does.
+    assert!(needs_issue(&note(30, Value::Null, "H")));
+    assert!(!needs_issue(&note(30, json!(id(7)), "Hello")));
+    assert!(!needs_issue(&change(20, 7, "Before", "After")));
+    assert!(needs_issue(&input()));
+    assert!(!needs_issue(&typed("body", 7, "More")));
+    assert!(needs_issue(&replacing("Body", typed("body", 7, "More"))));
+    let gone = on(&Value::Null, note(30, Value::Null, "H"), None, 7);
+    assert_eq!(gone.unwrap_err().code(), "absent");
+}
+
+fn marker() -> StorageRow {
+    let left = json!({"key":"CORE-5","life":[id(6)],"cut":3});
+    StorageRow {
+        kind: "retired".into(),
+        id: id(5),
+        data: left.to_string().into_bytes(),
+    }
+}
+
+#[test]
+fn what_was_typed_when_an_issue_went_for_good_is_kept_too() {
+    let gone = remains(&marker()).unwrap();
+    // The first letters arrive after it went.
+    let mut first = input();
+    first["text"] = json!("Mine");
+    let (view, data) = on(&gone, first, None, 7).unwrap();
+    assert_eq!(view["draft"]["stale"], json!(["body"]));
+    let (_, data) = on(&gone, note(30, json!(id(7)), "Reply"), data.as_deref(), 8).unwrap();
+    let left = |data: &Option<Vec<u8>>| stranded(data.as_deref().unwrap(), &owner(), &marker());
+    let row =
+        |title: &str, body: &str| json!({"issue":id(5),"key":"CORE-5","title":title,"body":body});
+    let mut reply = row("CORE-5", "Reply");
+    reply["comment"] = json!(id(30));
+    assert_eq!(left(&data).unwrap(), [row("CORE-5", "Mine"), reply]);
+    // Whoever saw its title says so.
+    let title = replacing("CORE-5", typed("title", 8, "Initial"));
+    let (_, data) = on(&gone, title, data.as_deref(), 9).unwrap();
+    assert_eq!(left(&data).unwrap()[0], row("Initial", "Mine"));
+    // A reply alone isn't a text of the issue.
+    let (_, only) = on(&gone, note(30, Value::Null, "Reply"), None, 7).unwrap();
+    assert_eq!(left(&only).unwrap().len(), 1);
+    assert_eq!(left(&only).unwrap()[0]["comment"], id(30));
+    // Nobody saves anything there.
+    let no = on(&gone, save("body", 9), data.as_deref(), 10);
+    assert_eq!(no.unwrap_err().code(), "absent");
+}
+
+#[test]
+fn waiting_text_goes_along_to_the_next_copy_of_its_writer() {
+    let next = json!({"workspace":id(51),"incarnation":id(52),"device":id(53),"person":id(4)});
+    let entry = |data: &[u8]| attached(data, &id(1), &id(2), &id(5)).unwrap().unwrap();
+    let theirs = later(8, "Initial", "Theirs");
+    let (_, data) = on(&theirs, input(), None, 7).unwrap();
+    let (_, data) = on(&theirs, note(30, json!(id(7)), "Reply"), data.as_deref(), 8).unwrap();
+    let moved = entry(data.as_deref().unwrap())
+        .carry(&next, &id(60))
+        .unwrap();
+    let read = json!({"v":1,"issue":id(5),"incarnation":id(52),"action":"read"});
+    let there = |issue: &Value| {
+        let evidence = Evidence {
+            owner: &next,
+            issue,
+            receipt: None,
+        };
+        transition(&read, Some(&moved), &id(9), evidence).unwrap().0
+    };
+    let view = there(&theirs);
+    assert_eq!(view["generation"], id(60));
+    assert_eq!(view["draft"]["body"], "A\r\nB");
+    assert_eq!(view["draft"]["stale"], json!(["body"]));
+    assert_eq!(
+        view["draft"]["notes"],
+        json!([{"comment":id(30),"text":"Reply"}])
+    );
+    // Only its own store hands it over, and only once nothing is on the way.
+    let other = attached(data.as_deref().unwrap(), &id(1), &id(99), &id(5));
+    assert_eq!(other.err().unwrap().code(), "denied");
+    let (_, data) = call(input(), None, 7).unwrap();
+    let (_, sent) = call(save("body", 7), data.as_deref(), 8).unwrap();
+    let refused = entry(&sent.unwrap()).carry(&next, &id(60));
+    assert_eq!(refused.unwrap_err().code(), "conflict");
 }
 
 #[test]

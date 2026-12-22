@@ -609,8 +609,8 @@ fn typing_joins_the_kept_text_once_its_issue_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db");
     let (mut owner, mut member) = pair();
-    let [gone, saved, stays] = [id(), id(), id()];
-    for issue in [&gone, &saved, &stays] {
+    let [gone, saved, stays, late] = [id(), id(), id(), id()];
+    for issue in [&gone, &saved, &stays, &late] {
         let p = json!({"issue":issue,"fields":{"title":"Plan"}});
         let (_, event) = author(&mut owner, "issue.create", p);
         member.replay(&context(&event), &event).unwrap();
@@ -639,6 +639,21 @@ fn typing_joins_the_kept_text_once_its_issue_is_gone() {
     blank["generation"] = left["generation"].take();
     left = w.edit_draft(&blank).unwrap();
     assert_eq!(left["draft"]["unsaved"], json!(["title", "body"]));
+    let note = |issue: &str, generation: Value, comment: &str, text: &str| {
+        draft(
+            issue,
+            json!({"action":"input","generation":generation,"field":"comment",
+            "comment":comment,"text":text}),
+        )
+    };
+    let reply = id();
+    w.edit_draft(&note(
+        &gone,
+        left["generation"].take(),
+        &reply,
+        "Half a reply",
+    ))
+    .unwrap();
     w.edit_draft(&typed(&stays, "body", "", "Still going"))
         .unwrap();
     let done = w.edit_draft(&typed(&saved, "body", "", "")).unwrap();
@@ -652,13 +667,20 @@ fn typing_joins_the_kept_text_once_its_issue_is_gone() {
 
     purge(&mut owner, &gone);
     purge(&mut owner, &saved);
+    purge(&mut owner, &late);
     let next = State::join(&owner.checkpoint(), w.device(), &id()).unwrap();
     w.sync_adopt_pages(1, b"next", (&[], &[]), &SyncPages::default(), |s| {
         s.adopt(next, &id())
     })
     .unwrap();
-    let waits = json!({"issue":gone,"key":"REP-1","title":"Plan","body":"Half a thought"});
-    assert_eq!(w.kept(&ask).unwrap(), json!({"items":[waits],"next":null}));
+    let row = |issue: &str, key: &str, title: &str, body: &str| json!({"issue":issue,"key":key,"title":title,"body":body});
+    let waits = row(&gone, "REP-1", "Plan", "Half a thought");
+    let mut answer = row(&gone, "REP-1", "Plan", "Half a reply");
+    answer["comment"] = json!(reply);
+    assert_eq!(
+        w.kept(&ask).unwrap(),
+        json!({"items":[waits, answer],"next":null})
+    );
     let read = draft(&gone, json!({"action":"read"}));
     let kept = w.edit_draft(&read).unwrap();
     assert_eq!(kept["draft"]["body"], "Half a thought");
@@ -667,6 +689,22 @@ fn typing_joins_the_kept_text_once_its_issue_is_gone() {
     discard["discard"] = json!(gone);
     assert_eq!(w.kept(&discard).unwrap(), empty);
     assert_eq!(w.kept(&discard).unwrap_err().code(), "absent");
+    // Whoever had it open and began to write only now loses nothing either.
+    let first = w
+        .edit_draft(&note(&late, Value::Null, &reply, "First words"))
+        .unwrap();
+    let mut seen = typed(&late, "title", "REP-4", "Plan");
+    seen["generation"] = first["generation"].clone();
+    w.edit_draft(&seen).unwrap();
+    let mut answer = row(&late, "REP-4", "Plan", "First words");
+    answer["comment"] = json!(reply);
+    let kept = w.kept(&ask).unwrap();
+    assert_eq!(kept["items"][1], answer);
+    assert_eq!(kept["items"][0]["title"], "Plan");
+    discard["discard"] = json!(late);
+    assert_eq!(w.kept(&discard).unwrap(), empty);
+    let never = w.edit_draft(&note(&id(), Value::Null, &reply, "Nowhere"));
+    assert_eq!(never.unwrap_err().code(), "absent");
     assert_eq!(w.edit_draft(&read).unwrap()["draft"], Value::Null);
     let still = w
         .edit_draft(&draft(&stays, json!({"action":"read"})))

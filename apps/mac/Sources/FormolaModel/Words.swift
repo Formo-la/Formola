@@ -57,6 +57,10 @@ public enum Words {
     public static let noMatches = "No matching issues"
     public static let breathe = "Nothing here. Breathe."
     public static let blankTitle = "Enter a title. Your draft is open."
+    /// Text can be refused for its length, or for characters nobody can type.
+    public static let refusedText = "Formola can't save this text. It may be too long."
+    public static let commentChanged = "This comment changed while you were editing."
+    static let refusedValue = "Formola couldn't accept that value."
     public static let readOnly = "Read-only. Changes are unavailable here."
     public static let stale = "This issue changed while you were editing."
     public static let inTrash = "This issue is in Trash."
@@ -84,7 +88,7 @@ public enum Words {
             case "key_exhausted": return "No issue keys are available. Your draft is open."
             case "unsupported", "incompatible": return "This version of Formola can't do that with this workspace."
             case "unavailable": return "Formola's helper stopped. Reopen the workspace to continue."
-            case "invalid": return "Formola couldn't accept that value."
+            case "invalid": return refusedValue
             default: return failure.outcome == "unknown" ? lostReply : "Something went wrong. Nothing changed."
             }
         case let failure as SyncFailure:

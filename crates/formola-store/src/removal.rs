@@ -2,6 +2,7 @@
 //! installation lease exclusive across preflight, the registration change and
 //! content deletion.
 use super::*;
+use formola_core::draft::{Draft, attached};
 use std::fs;
 
 pub struct Removal {
@@ -9,7 +10,14 @@ pub struct Removal {
     path: PathBuf,
     anchor: Vec<u8>,
     directory: PathBuf,
-    settled: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
+
+/// The private recovery of one store. Text that waits there is nowhere else.
+struct Entries {
+    directory: PathBuf,
+    files: Vec<PathBuf>,
+    waiting: Vec<(String, Draft)>,
 }
 
 /// One checked store while no other handle can use it.
@@ -41,17 +49,21 @@ impl Held {
         })
     }
 
-    /// Text somebody typed and never saved is nowhere else. Refuse to go on
-    /// while any is left.
-    fn drafts(&self) -> Result<(PathBuf, Vec<PathBuf>)> {
+    fn drafts(&self) -> Result<Entries> {
         let (workspace, incarnation) = (&self.identity.workspace, &self.identity.incarnation);
         let directory = draft::directory(&self.path, incarnation)?;
-        let mut settled = vec![];
+        let mut files = vec![];
+        let mut waiting = vec![];
         let mut active = 0;
         for entry in fs::read_dir(&directory)? {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_str().ok_or_else(Error::denied)?;
+            // A write that never finished. The entry before it is still there.
+            if name.starts_with(".tmp") {
+                files.push(entry.path());
+                continue;
+            }
             let issue = if let Some(archived) = name.strip_prefix("group-") {
                 archived
             } else {
@@ -65,23 +77,28 @@ impl Held {
                 return Err(Error::denied());
             }
             let bytes = draft::load(&entry.path())?.ok_or_else(Error::stale)?;
-            if !formola_core::draft::settled_draft(&bytes, workspace, incarnation, issue)? {
-                return Err(Error::new("conflict"));
+            if let Some(draft) = attached(&bytes, workspace, incarnation, issue)?
+                && !draft.settled()
+            {
+                waiting.push((issue.to_owned(), draft));
             }
-            settled.push(entry.path());
+            files.push(entry.path());
         }
-        Ok((directory, settled))
+        Ok(Entries {
+            directory,
+            files,
+            waiting,
+        })
     }
 
-    fn removal(self) -> Result<Removal> {
-        let (directory, settled) = self.drafts()?;
+    fn removal(self, entries: Entries) -> Result<Removal> {
         transfer::finish(self.conn)?;
         Ok(Removal {
             _lease: self.lease,
             path: self.path,
             anchor: self.anchor,
-            directory,
-            settled,
+            directory: entries.directory,
+            files: entries.files,
         })
     }
 }
@@ -115,33 +132,57 @@ impl Workspace {
         }
         sql::integrity(&tx)?;
         tx.commit()?;
-        held.removal()
+        let entries = held.drafts()?;
+        if !entries.waiting.is_empty() {
+            return Err(Error::new("conflict"));
+        }
+        held.removal(entries)
     }
 
     /// Continue a copy that cannot follow its group any more as a workspace of
     /// its own at `dest`, for the same person. Every local change comes along,
-    /// sent or not. The group, its keys and its queue stay behind, so the old
-    /// identity can be invited again. Finish the removal of the source only
-    /// after registering the new store.
+    /// sent or not, and so does text that waits to be saved. The group, its
+    /// keys and its queue stay behind, so the old identity can be invited
+    /// again. Finish the removal of the source only after registering the new
+    /// store.
     pub fn separate(source: &Path, workspace: &str, dest: &Path) -> Result<(Self, Removal)> {
         let mut held = Held::take(source, workspace)?;
-        held.drafts()?;
+        let mut entries = held.drafts()?;
         let tx = held
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         held.identity.check(&tx)?;
-        if !pages::header(&tx)?.shared() {
+        let header = pages::header(&tx)?;
+        if !header.shared() {
             return Err(Error::denied());
         }
         sql::integrity(&tx)?;
+        // Nobody else is here, so what the receipts say about a save is final.
+        let owner = json!({"person":header.person()});
+        for (_, draft) in &mut entries.waiting {
+            let op = draft.pending().and_then(|save| save["op"].as_str());
+            let receipt = match op {
+                Some(op) => pages::lookup(&tx, "receipt", op)?,
+                None => None,
+            };
+            draft.settle(&owner, receipt.as_ref().map(|r| r.data.as_slice()))?;
+        }
+        entries.waiting.retain(|(_, draft)| !draft.settled());
         let mut next = Self::carry(dest, &tx, true)?;
         tx.commit()?;
         next.verify()?;
-        Ok((next, held.removal()?))
+        let scope = next.draft_scope()?;
+        for (issue, draft) in entries.waiting.drain(..) {
+            let bytes = draft.carry(&scope.owner, &random())?;
+            draft::install(&scope.directory.join(issue), true, &bytes)?;
+        }
+        drop(scope);
+        Ok((next, held.removal(entries)?))
     }
 
-    /// The store an interrupted [Self::separate] left behind. Only for one no
-    /// registration has ever named, since nobody can have used it.
+    /// What an interrupted [Self::separate] left behind: the new store before
+    /// any registration has named it, or the old one after the new one is
+    /// registered. The other one has the text that waits here too.
     pub fn discard(path: &Path) -> Result<()> {
         sql::anchor(path)?;
         let workspace: String = sql::open(path, false)?.query_row(
@@ -149,7 +190,9 @@ impl Workspace {
             [],
             |row| row.get(0),
         )?;
-        Held::take(path, &workspace)?.removal()?.finish()
+        let held = Held::take(path, &workspace)?;
+        let entries = held.drafts()?;
+        held.removal(entries)?.finish()
     }
 }
 
@@ -160,7 +203,7 @@ impl Removal {
         if sql::anchor(&self.path)? != self.anchor {
             return Err(Error::denied());
         }
-        for file in self.settled {
+        for file in self.files {
             fs::remove_file(file)?;
         }
         fs::remove_dir(&self.directory)?;

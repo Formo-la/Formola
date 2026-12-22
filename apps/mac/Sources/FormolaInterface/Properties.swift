@@ -203,21 +203,25 @@ struct PropertiesView: View {
     }
 }
 
-/// One issue in its own window, sharing the document with its tab.
+/// One issue in a window of its own. It shares every letter with the issue's tab.
 struct SingleIssueWindow: View {
     let app: AppModel
     let issue: String?
     @Environment(\.look) private var look
+    @Environment(\.dismiss) private var dismiss
     @State private var properties = false
     @State private var ui = ListUI()
-    @State private var document: IssueDocument?
+    /// The workspace this issue is in. macOS can bring the window back before it is open.
+    @State private var home: WorkspaceModel?
+
+    private var document: IssueDocument? { issue.flatMap { home?.held($0) } }
 
     var body: some View {
         Group {
-            if let workspace = app.workspace, let document {
+            if let workspace = home, let document {
                 VStack(spacing: 0) {
                     Text(document.key).font(look.mono(TypeSize.label)).foregroundStyle(Palette.ink2).frame(height: 30)
-                    DocumentView(document: document, workspace: workspace, properties: $properties)
+                    DocumentView(app: app, document: document, workspace: workspace, properties: $properties)
                 }
                 .inspector(isPresented: $properties) {
                     if let detail = document.detail { PropertiesView(detail: detail, workspace: workspace) }
@@ -228,14 +232,29 @@ struct SingleIssueWindow: View {
                 .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
                     ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
                 }
-                .onDisappear { Task { _ = await document.finish() } }
             } else {
                 Quiet(text: "This issue isn't open in a workspace.")
             }
         }
         .workspaceFrame(WindowSize.single, minimumHeight: 460)
-        .task(id: issue) { document = issue.flatMap { app.workspace?.document($0) } }
+        .onAppear(perform: enter)
+        .onChange(of: app.workspace.map(ObjectIdentifier.init)) { enter() }
+        // Its workspace closed, or the issue was deleted for good.
+        .onChange(of: document == nil) { _, gone in if gone, home != nil { dismiss() } }
+        .onDisappear(perform: leave)
         .ignoresSafeArea(edges: .top)
         .background(Palette.floor)
+    }
+
+    private func enter() {
+        guard home == nil, let issue, let workspace = app.workspace else { return }
+        home = workspace
+        workspace.hold(issue)
+    }
+
+    private func leave() {
+        guard let issue, let left = home else { return }
+        home = nil
+        Task { await left.release(issue) }
     }
 }

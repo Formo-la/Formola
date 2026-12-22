@@ -51,7 +51,7 @@ enum Drafts {
         session.close()
         let reopened = try app.connect(workspace: record.workspace, expectedIncarnation: record.incarnation)
         defer { reopened.close() }
-        let recovered = try reopened.reconcileDraft(issue: issue)
+        let recovered = try reopened.settledDraft(issue: issue)
         let actual = try reopened.request("issue.get", ["issue": .string(issue)], as: Value.self)
         guard actual["title"] == .string("Synthetic edit 209"), actual["revision"] == .string(revision),
               recovered.generation == generation, recovered.draft?.settled == true

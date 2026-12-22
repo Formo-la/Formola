@@ -44,6 +44,8 @@ struct NativeText: NSViewRepresentable {
         context.coordinator.parent = self
         if view.string != text, !view.hasMarkedText() {
             view.string = text
+            // The steps back lead through a text that isn't there any more.
+            context.coordinator.undo.removeAllActions()
             view.needsDisplay = true
         }
         apply(view)
@@ -72,18 +74,33 @@ struct NativeText: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativeText
+        /// Each field takes back only what was typed in it.
+        let undo = UndoManager()
+        private var composing = false
 
         init(_ parent: NativeText) { self.parent = parent }
 
+        func undoManager(for view: NSTextView) -> UndoManager? { undo }
+
         func textDidChange(_ notification: Notification) {
             guard let view = notification.object as? NSTextView else { return }
-            parent.text = view.string
-            parent.onEdit(view.hasMarkedText())
+            take(view, composing: view.hasMarkedText())
             view.invalidateIntrinsicContentSize()
         }
 
         func textDidEndEditing(_ notification: Notification) {
+            // What an input method was still putting together stands as it is now.
+            if let view = notification.object as? NSTextView {
+                if view.hasMarkedText() { view.unmarkText() }
+                if composing { take(view, composing: false) }
+            }
             parent.onCommit(.blur)
+        }
+
+        private func take(_ view: NSTextView, composing: Bool) {
+            self.composing = composing
+            parent.text = view.string
+            parent.onEdit(composing)
         }
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -112,6 +129,12 @@ final class PlaceholderTextView: NSTextView {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    /// Its tab or its window goes away. That ends the typing like leaving the field does.
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil, let window, window.firstResponder === self { window.makeFirstResponder(nil) }
+        super.viewWillMove(toWindow: newWindow)
     }
 
     override func draw(_ dirtyRect: NSRect) {

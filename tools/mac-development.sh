@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build an unsigned Formola development app bundle on macOS.
+# Build an unsigned Formola development app bundle on macOS, and the server to try its
+# sync with.
 #
 #   bash tools/mac-development.sh VERSION COMMIT
 #
@@ -17,6 +18,8 @@ flags=(-c release --package-path "$root/apps/mac" --product Formola -Xswiftc -en
 
 cd "$root"
 cargo build --locked --release -p formola-cli -p formola-sync --bin formola --bin formola-sync
+# Apart from the helpers, so what the server needs doesn't change what they are made of.
+cargo build --locked --release -p formola-self-host
 python3 tools/fonts.py
 swift build "${flags[@]}"
 bin=$(swift build "${flags[@]}" --show-bin-path)
@@ -74,15 +77,28 @@ Sync is a preview for test workspaces. Nobody independent has reviewed its encry
 yet. It works with a server you run yourself. Its keys are one item in your login
 keychain. Every new build asks once before reading it.
 
-To try it, start a server from the source:
+To try it on one Mac, unzip both files and open Terminal in their folder.
 
-  cargo build --locked --release -p formola-self-host
-  target/release/formola-self-host serve formola-test.db 127.0.0.1:9090
+1. Start the server. macOS blocks a downloaded tool until the first line allows it. The
+   server says nothing and runs until you press Control-C.
 
-Turn on sync in Settings, Account, and choose your own server at http://127.0.0.1:9090.
-Formola shows the command that makes the code it asks for. DATABASE is formola-test.db.
-Another account on this Mac can be the second device. Another Mac reaches the same
-address through a tunnel, ssh -L 9090:127.0.0.1:9090 THIS-MAC.
+     xattr -d com.apple.quarantine formola-self-host
+     ./formola-self-host serve formola-test.db 127.0.0.1:9090
+
+2. In Formola, turn on sync in Settings, Account, and choose your own server at
+   http://127.0.0.1:9090. Formola shows the command that makes the code it asks for.
+   Run it in a second Terminal window in the same folder, as ./formola-self-host, with
+   formola-test.db for DATABASE.
+
+3. Open a second copy with a folder of its own. It stands for another Mac. If you moved
+   the app, name its new place.
+
+     open -n --env FORMOLA_DEVELOPMENT_HOME="\$HOME/Formola second Mac" "Formola Development.app"
+
+   Add a device in the first copy. Join with that invitation in the second.
+
+Delete formola-test.db and the second copy's folder when you are done. A real second Mac
+reaches the same address through a tunnel, ssh -L 9090:127.0.0.1:9090 THIS-MAC.
 TEXT
 
 # Ad-hoc signatures only. They let macOS run the arm64 code; they are not an identity.
@@ -90,5 +106,9 @@ codesign --force --sign - "$app"
 codesign --verify --strict --verbose=1 "$app"
 
 zip="Formola-Development-${version}-macos-arm64.zip"
-(cd "$out" && ditto -c -k --keepParent "Formola Development.app" "$zip" && shasum -a 256 "$zip" > SHA256SUMS)
+server="formola-self-host-${version}-macos-arm64.zip"
+cp target/release/formola-self-host "$out/"
+codesign --force --sign - "$out/formola-self-host"
+(cd "$out" && ditto -c -k --keepParent "Formola Development.app" "$zip" && ditto -c -k formola-self-host "$server" \
+  && shasum -a 256 "$zip" "$server" > SHA256SUMS)
 echo "$out/$zip"

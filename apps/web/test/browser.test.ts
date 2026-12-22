@@ -2340,6 +2340,18 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         expect(unwrap(yield* save(late.generation)).draft).toMatchObject({ settled: true });
         expect((yield* look).title).toBe("Typed late");
 
+        // A reply waits like any other text, under the identity its comment will have.
+        const reply = { field: "comment", comment: crypto.randomUUID() };
+        const { generation } = unwrap(yield* draft(read));
+        const text = "Half a reply";
+        const half = unwrap(yield* draft({ action: "input", ...reply, text, generation }));
+        const notes = [{ comment: reply.comment, text }];
+        expect(half.draft).toMatchObject({ unsaved: [], settled: false, notes });
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(read))).toEqual(half);
+        const gone = { action: "escape", ...reply, generation: half.generation };
+        expect(unwrap(yield* draft(gone)).draft).toMatchObject({ settled: true, notes: [] });
+
         // Sixty-four issues can hold unsaved text. A finished one takes no place.
         let next = yield* make;
         for (let held = 1; held < 64; held++) {

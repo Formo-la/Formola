@@ -49,11 +49,6 @@ public struct Failure: Error, Decodable, Sendable {
     public let recovery: String
     public let retryable: Bool
 
-    // Bound here after matching the in-flight call. A missing operation.get
-    // receipt must never count as evidence of an unchanged issue.update.
-    private enum CodingKeys: CodingKey { case code, outcome, recovery, retryable }
-    fileprivate(set) var rejectedUpdate: String?
-
     var exitStatus: Int32 {
         switch code {
         case "invalid", "limit", "unsupported": 2
@@ -290,9 +285,8 @@ func checkedReply<R: Decodable>(_ frame: Data, id: String?, operation: String?, 
     guard reply.v == 2, (id == nil || reply.id == id), (1...64).contains(reply.id.utf8.count),
           reply.id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) })
     else { throw ProcessFailure.incompatible }
-    if var failure = reply.error {
+    if let failure = reply.error {
         guard failure.valid else { throw ProcessFailure.incompatible }
-        if method == "issue.update" && failure.outcome == "unchanged" { failure.rejectedUpdate = operation }
         throw failure
     }
     guard let result = reply.result else { throw ProcessFailure.incompatible }

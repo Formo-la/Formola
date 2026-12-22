@@ -92,25 +92,35 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
 
     // Nothing moves while anybody still uses this copy.
     assert_eq!(code(Workspace::separate(&old, &workspace, &new)), "busy");
-    // Text that was never saved is nowhere else.
-    let draft = json!({"v":1,"incarnation":incarnation,"issue":unsent,"action":"input",
-        "generation":null,"over":before[1]["title"],"field":"title","text":"Typing",
-        "composing":true,"editedAt":"0"});
-    let typing = w.edit_draft(&draft).unwrap();
-    drop(w);
-    assert_eq!(
-        code(Workspace::separate(&old, &workspace, &new)),
-        "conflict"
-    );
-    assert!(!new.exists());
-    let mut w = Workspace::open(&old, &workspace).unwrap();
-    w.edit_draft(
-        &json!({"v":1,"incarnation":incarnation,"issue":unsent,"action":"escape",
-        "generation":typing["generation"],"field":"title"}),
-    )
-    .unwrap();
+    // Two saves whose answers got lost. One of them happened.
+    let draft = |issue: &str, more: Value| {
+        let mut p = json!({"v":1,"incarnation":incarnation,"issue":issue});
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        p
+    };
+    let send = |w: &mut Workspace, issue: &str, over: &Value, text: &str| {
+        let typing = json!({"action":"input","generation":null,"over":over,"field":"title",
+            "text":text,"composing":false,"editedAt":"0"});
+        let typing = w.edit_draft(&draft(issue, typing)).unwrap();
+        let submit = json!({"action":"submit","generation":typing["generation"],"field":"title",
+            "trigger":"blur","now":"1","op":id()});
+        w.edit_draft(&draft(issue, submit)).unwrap()
+    };
+    let sent = send(&mut w, &unsent, &before[1]["title"], "Typing");
+    let done = send(&mut w, &received, &before[0]["title"], "Saved after all");
+    w.execute("issue.update", &done["draft"]["pending"], &|| false)
+        .unwrap();
+    let reply = id();
+    let typing = json!({"action":"input","generation":sent["generation"],"field":"comment",
+        "comment":reply,"text":"Half a reply"});
+    w.edit_draft(&draft(&unsent, typing)).unwrap();
     drop(w);
     assert_eq!(code(Workspace::separate(&old, &id(), &new)), "denied");
+    // A power cut in the middle of a letter leaves this behind.
+    let drafts = dir.path().join(format!(".drafts-{incarnation}"));
+    fs::write(drafts.join(".tmpAbCdEf"), "Half").unwrap();
 
     let (mut kept, removal) = Workspace::separate(&old, &workspace, &new).unwrap();
     kept.verify().unwrap();
@@ -123,16 +133,37 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
     assert_eq!(status["sync"], "off");
     for old in &before {
         let row = read(&mut kept, "issue.get", json!({"issue":old["issue"]}));
-        for field in ["key", "title", "assignee", "status", "life"] {
+        for field in ["key", "assignee", "status", "life"] {
             assert_eq!(row[field], old[field], "{field}");
         }
     }
+    let title = |w: &mut Workspace, issue: &str| {
+        read(w, "issue.get", json!({"issue":issue}))["title"].clone()
+    };
+    assert_eq!(title(&mut kept, &received), "Saved after all");
+    assert_eq!(title(&mut kept, &unsent), before[1]["title"]);
     let found = read(&mut kept, "comment.list", json!({"issue":unsent}));
     assert_eq!(found["items"][0]["author"], me.as_str());
     let bin = read(&mut kept, "issue.get", json!({"issue":trashed}));
     assert_eq!(bin["life"], "deleted");
     let views = read(&mut kept, "view.list", json!({}));
     assert_eq!(views["personal"][&view]["name"], "Only here");
+    // What was typed and never saved waits here the way it did there, and
+    // nothing else does.
+    let look = |w: &mut Workspace, issue: &str| {
+        let look = json!({"v":1,"incarnation":w.incarnation(),"issue":issue,"action":"read"});
+        w.edit_draft(&look).unwrap()["draft"].take()
+    };
+    assert_eq!(look(&mut kept, &received), Value::Null);
+    let waits = look(&mut kept, &unsent);
+    assert_eq!(waits["pending"], Value::Null);
+    assert_eq!(waits["title"], "Typing");
+    assert_eq!(waits["unsaved"], json!(["title"]));
+    assert_eq!(waits["stale"], json!([]));
+    assert_eq!(
+        waits["notes"],
+        json!([{"comment":reply,"text":"Half a reply"}])
+    );
     let after = read(&mut kept, "people.list", json!({}));
     let names = |list: &Value| -> Vec<(String, String, bool)> {
         list["items"]
@@ -166,7 +197,7 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
     assert!(old.exists());
     removal.finish().unwrap();
     assert!(!old.exists() && !dir.path().join("old.floor").exists());
-    assert!(!dir.path().join(format!(".drafts-{incarnation}")).exists());
+    assert!(!drafts.exists());
 
     // The same workspace fits here again beside what was kept.
     let mut group = owner;
@@ -193,10 +224,18 @@ fn only_a_shared_copy_can_be_separated_and_a_leftover_can_be_discarded() {
         code(Workspace::separate(&dir.path().join("own"), &id, &new)),
         "denied"
     );
-    let (_, w, _) = group(&old);
+    let (_, mut w, issue) = group(&old);
     let shared = w.workspace().to_owned();
+    let reply = json!({"v":1,"incarnation":w.incarnation(),"issue":issue,"action":"input",
+        "generation":null,"field":"comment","comment":issue,"text":"Not sent"});
+    w.edit_draft(&reply).unwrap();
     drop(w);
-    let (kept, removal) = Workspace::separate(&old, &shared, &new).unwrap();
+    let waits = |w: &mut Workspace| {
+        let look = json!({"v":1,"incarnation":w.incarnation(),"issue":issue,"action":"read"});
+        w.edit_draft(&look).unwrap()["draft"]["notes"][0]["text"].take()
+    };
+    let (mut kept, removal) = Workspace::separate(&old, &shared, &new).unwrap();
+    assert_eq!(waits(&mut kept), "Not sent");
     drop(removal);
     assert_eq!(code(Workspace::discard(&new)), "busy");
     drop(kept);
@@ -205,7 +244,11 @@ fn only_a_shared_copy_can_be_separated_and_a_leftover_can_be_discarded() {
     Workspace::discard(&new).unwrap();
     assert!(!new.exists() && !dir.path().join("new.floor").exists());
     assert_eq!(code(Workspace::discard(&new)), "absent");
-    let (kept, removal) = Workspace::separate(&old, &shared, &new).unwrap();
+    let mut w = Workspace::open(&old, &shared).unwrap();
+    assert_eq!(waits(&mut w), "Not sent", "the old one loses nothing");
+    drop(w);
+    let (mut kept, removal) = Workspace::separate(&old, &shared, &new).unwrap();
+    assert_eq!(waits(&mut kept), "Not sent");
     removal.finish().unwrap();
     assert!(!old.exists());
     drop(kept);

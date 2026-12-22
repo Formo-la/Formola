@@ -30,7 +30,8 @@ enum Signing {
 /// - production: the signed helper and the team constant, nothing else;
 /// - development (`-DFORMOLA_DEVELOPMENT`): an unsigned app bundle whose helper and sync
 ///   component are checked against the digests recorded when the bundle was built, with
-///   its own data folder;
+///   its own data folder, or the one `FORMOLA_DEVELOPMENT_HOME` names. A second copy
+///   opened with another folder stands for another Mac;
 /// - debug (`swift run`): a helper named by `FORMOLA_DEVELOPMENT_HELPER`, and a sync
 ///   component named by `FORMOLA_DEVELOPMENT_SYNC`.
 /// Release builds without the flag cannot compile the other two paths.
@@ -98,12 +99,10 @@ enum Launch {
     /// Development data never shares a folder with a production installation.
     private static var root: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        #if DEBUG
+        #if FORMOLA_DEVELOPMENT || DEBUG
         if let custom = ProcessInfo.processInfo.environment["FORMOLA_DEVELOPMENT_HOME"] {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
-        #endif
-        #if FORMOLA_DEVELOPMENT || DEBUG
         return support.appendingPathComponent("Formola Development", isDirectory: true)
         #else
         return support.appendingPathComponent("Formola", isDirectory: true)

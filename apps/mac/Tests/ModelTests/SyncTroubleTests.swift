@@ -781,9 +781,8 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(workspace.toast?.message, "COR-2 was deleted for good. What you wrote there last is in Trash.")
         XCTAssertEqual(workspace.kept.first?.body, "A thought, and the rest of it")
         // Only the stand-in hides the issue. The engine beneath it has every letter.
-        try keeper.lose([])
-        let stored: Value = try await workspace.engine.call("issue.get", ["issue": .string(second)])
-        XCTAssertEqual(stored["body"]?.string, "A thought, and the rest of it")
+        let stored = try await workspace.engine.run { try $0.draft(issue: second) }
+        XCTAssertEqual(stored.draft?.body, "A thought, and the rest of it")
     }
 
     func testQuittingWhileJoiningBringsNothingHalfway() async throws {

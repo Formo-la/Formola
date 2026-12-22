@@ -391,6 +391,8 @@ final class ChromeView: NSView {
 @MainActor
 public final class Delegate: NSObject, NSApplicationDelegate {
     public var app: AppModel?
+    /// Tests answer in place of a person.
+    var ask: @MainActor (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
     private let network = NWPathMonitor()
     private var online = true
 
@@ -410,11 +412,29 @@ public final class Delegate: NSObject, NSApplicationDelegate {
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let app else { return .terminateNow }
+        // Whatever someone is typing ends as if they had left its field.
+        for window in sender.windows { window.makeFirstResponder(nil) }
         Task {
-            await app.finish()
-            sender.reply(toApplicationShouldTerminate: true)
+            let leaves = await mayQuit(app)
+            if leaves { await app.finish() }
+            sender.reply(toApplicationShouldTerminate: leaves)
         }
         return .terminateLater
+    }
+
+    /// Formola keeps every letter by itself, so quitting asks nothing. Only when it can't keep
+    /// some of them does their writer decide.
+    func mayQuit(_ app: AppModel) async -> Bool {
+        guard let loose = await app.looseEnd() else { return true }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .critical
+        alert.messageText = "Quit and lose what you typed in \(loose.key)?"
+        let why = if case .failed(let words) = loose.saveState { words + " " } else { "" }
+        alert.informativeText = why + "Only its window has the text, so copy it somewhere else first."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Quit Anyway").hasDestructiveAction = true
+        return ask(alert) == .alertSecondButtonReturn
     }
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }

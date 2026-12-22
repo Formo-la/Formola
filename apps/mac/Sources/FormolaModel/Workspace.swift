@@ -46,7 +46,8 @@ public final class WorkspaceModel {
         }
     }
 
-    public let engine: Engine
+    /// A new one takes over when its helper stops.
+    public private(set) var engine: Engine
     private let registered: String
     /// Follows a rename, here or from another device.
     public var name: String { settings?.name ?? registered }
@@ -78,7 +79,13 @@ public final class WorkspaceModel {
     public private(set) var working: Set<String> = []
     /// Text of this person that lost its issue. See `KeptIssue`.
     public internal(set) var kept: [KeptIssue] = []
+    /// The issues that are tabs, in order.
     public private(set) var documents: [IssueDocument] = []
+    /// The issues in windows of their own, and those whose window is just closing.
+    private var apart: [String: IssueDocument] = [:]
+    private var leaving: Set<String> = []
+    /// The message about an issue that couldn't close.
+    private var explained: String?
     public private(set) var viewSequence = "0"
     /// No active issues anywhere in the workspace, whatever is filtered. Nil until known.
     public private(set) var isEmpty: Bool?
@@ -133,17 +140,19 @@ public final class WorkspaceModel {
         try? data.write(to: tabs, options: .atomic)
     }
 
-    /// Reopens the previous tabs. An issue that no longer opens is left out.
-    private func restoreTabs() async {
+    /// Reopens the previous tabs. Returns the issues that no longer open.
+    private func restoreTabs() async -> Set<String> {
         guard let data = try? Data(contentsOf: tabs), let record = try? JSONDecoder().decode(Tabs.self, from: data)
-        else { return }
+        else { return [] }
+        var closed: Set<String> = []
         for id in record.open where !documents.contains(where: { $0.id == id }) {
-            let document = IssueDocument(id: id, workspace: self)
+            let document = opened(id) ?? IssueDocument(id: id, workspace: self)
             await document.load()
-            if document.detail != nil { documents.append(document) }
+            if document.detail != nil { documents.append(document) } else { closed.insert(id) }
         }
         activeDocument = record.active.flatMap { id in documents.contains { $0.id == id } ? id : nil } ?? documents.first?.id
         saveTabs()
+        return closed
     }
 
     // MARK: Reading
@@ -168,9 +177,42 @@ public final class WorkspaceModel {
             .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
-    /// Starts the projection. The change cursor is taken before the first read so no
-    /// concurrent edit is skipped.
+    /// Starts the projection.
     public func start() async {
+        await connect()
+        views.restore()
+        await reload()
+        let closed = await restoreTabs()
+        await loadKept()
+        let lost = kept.filter { closed.contains($0.id) }
+        if !lost.isEmpty { show(Words.lost(lost)) }
+        listen()
+        // macOS may ask before Formola can read its keys. The issues don't wait for that.
+        Task { await sync.load() }
+    }
+
+    /// Goes on with a new helper after the last one stopped. Tabs, windows, the selection
+    /// and every letter typed since stay where they are.
+    func goOn(with next: Engine) async {
+        listening?.cancel()
+        // Whatever still ran with the old one has failed by then.
+        for document in every { await document.turns.take {} }
+        engine.close()
+        engine = next
+        (disconnected, absent) = (false, [])
+        // Whatever couldn't be done without a helper is over. What still needs a look stays.
+        if toast?.action == nil { toast = nil }
+        await connect()
+        await reload()
+        for document in every { await document.resume() }
+        await closeGone()
+        await loadKept()
+        listen()
+    }
+
+    /// Reads what doesn't depend on a view. The change cursor is taken before the first read
+    /// so no concurrent edit is skipped.
+    private func connect() async {
         pending = journal.load()
         // Observe before the first snapshot so no outside change is missed.
         await engine.observe()
@@ -179,13 +221,6 @@ public final class WorkspaceModel {
         avatars = pictures?.avatars ?? []
         await loadShared()
         await views.load()
-        views.restore()
-        await reload()
-        await restoreTabs()
-        await loadKept()
-        listen()
-        // macOS may ask before Formola can read its keys. The issues don't wait for that.
-        Task { await sync.load() }
     }
 
     /// The people and settings every device here shares.
@@ -201,7 +236,7 @@ public final class WorkspaceModel {
         listening?.cancel()
         listening = nil
         engine.close()
-        documents = []
+        (documents, apart) = ([], [:])
         trail = []
     }
 
@@ -240,20 +275,31 @@ public final class WorkspaceModel {
             await reload()
         }
         await refreshDocuments()
+        for document in every { await document.follow() }
+        await closeGone()
     }
 
     /// After any change every open issue re-reads: a status, a new sub-issue or a move can show
     /// in another issue's plan, and local reads are cheap. Text being typed is never replaced.
-    func refreshDocuments() async {
-        for document in documents where document.detail != nil { await document.refresh() }
-        let gone = documents.filter(\.isGone)
-        guard !gone.isEmpty else { return }
-        // The engine gets the last letters before they join the other text that waits in Trash.
-        for document in gone {
-            await document.finish()
+    /// An open issue can wait for this while it saves, so nothing here waits for one of those.
+    private func refreshDocuments() async {
+        for document in every where document.detail != nil { await document.refresh() }
+    }
+
+    /// An issue that is gone for good closes once the engine has every letter typed there. They
+    /// join the other text that waits in Trash. What the engine can't take stays on screen.
+    private func closeGone() async {
+        var gone: [IssueDocument] = []
+        for document in every where document.isGone {
+            guard await document.store() else { continue }
             drop(document.id)
+            apart[document.id] = nil
+            gone.append(document)
         }
-        show(gone.count == 1 ? "\(gone[0].key) was deleted for good." : "\(gone.count) open issues were deleted for good.")
+        guard !gone.isEmpty else { return }
+        let known = gone.filter { $0.detail != nil }
+        show(known.isEmpty ? Words.gone : known.count == 1 ? "\(known[0].key) was deleted for good."
+             : "\(known.count) open issues were deleted for good.")
         await loadKept(announcing: true)
     }
 
@@ -482,7 +528,7 @@ public final class WorkspaceModel {
     func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async -> Int {
         guard canWrite else { show(Words.readOnly); return 0 }
         var known: [String: IssueRow] = [:]
-        for row in documents.compactMap(\.detail?.row) + rows { known[row.issue] = row }
+        for row in every.compactMap(\.detail?.row) + rows { known[row.issue] = row }
         // An issue outside the loaded list, such as a Done sub-issue, is read first so its
         // change carries the current revision instead of being skipped.
         for id in ids where known[id] == nil {
@@ -547,19 +593,20 @@ public final class WorkspaceModel {
     /// Journals the exact intent, sends it once and keeps it if the reply is lost.
     func send(_ method: String, _ params: [String: Value], op: String, summary: String,
               issue: String?) async -> Outcome {
+        let engine = engine
         guard !disconnected else { return .failed(Words.failure(ProcessFailure.unavailable)) }
         let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
                                  summary: summary)
         do { try journal.add(write) } catch { return .failed("Formola couldn't record the change safely. Nothing changed.") }
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
-        let outcome = await dispatch(write)
+        let outcome = await dispatch(write, to: engine)
         if case .saved = outcome { await refreshDocuments() }
         return outcome
     }
 
     /// Sends a journaled write. The journal entry goes only when the outcome is known.
-    private func dispatch(_ write: PendingWrite) async -> Outcome {
+    private func dispatch(_ write: PendingWrite, to engine: Engine) async -> Outcome {
         do {
             let receipt: WriteReceipt = try await engine.call(write.method, write.params)
             journal.remove(write.op)
@@ -571,28 +618,27 @@ public final class WorkspaceModel {
             pending = journal.load()
             return .failed(Words.failure(failure))
         } catch ProcessFailure.unknown {
-            return lost(write)
-        } catch let failure as Failure {
-            _ = failure
-            return lost(write)
+            return lost(write, by: engine)
+        } catch is Failure {
+            return lost(write, by: engine)
         } catch {
             // Refused before anything was sent: unavailable, incompatible, invalid or untrusted.
             journal.remove(write.op)
             pending = journal.load()
-            if case ProcessFailure.unavailable = error { connectionLost() }
+            if case ProcessFailure.unavailable = error { stopped(engine) }
             return .failed(Words.failure(error))
         }
     }
 
-    private func lost(_ write: PendingWrite) -> Outcome {
+    private func lost(_ write: PendingWrite, by engine: Engine) -> Outcome {
         pending = journal.load()
-        connectionLost()
+        stopped(engine)
         toast = Toast(message: Words.lostReply, action: .check(write.op))
         return .uncertain
     }
 
-    /// The helper's session ends after a lost reply. Reopen reconnects and checks receipts.
-    func connectionLost() { disconnected = true }
+    /// A helper's session ends with it, and after a lost reply. Reopen goes on with a new one.
+    func stopped(_ engine: Engine) { if engine === self.engine { disconnected = true } }
 
     /// Looks up the original operation. Absent means not saved yet; never resend blindly.
     public func check(_ op: String) async {
@@ -617,7 +663,7 @@ public final class WorkspaceModel {
     public func retry(_ op: String) async {
         guard absent.contains(op), let write = pending.first(where: { $0.op == op }) else { return }
         absent.remove(op)
-        switch await dispatch(write) {
+        switch await dispatch(write, to: engine) {
         case .saved: show("Saved: \(write.summary).")
         case .failed(let message): show("Not saved: \(write.summary). \(message)")
         case .uncertain: break
@@ -793,6 +839,8 @@ public final class WorkspaceModel {
     }
 
     public func delete(_ row: IssueRow, preview: DeletePreview) async {
+        // Its tab goes too. What is written there comes back with the issue.
+        if let open = opened(row.issue), await !open.store() { return explain(open) }
         let op = newID()
         let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
                                    "scopeDigest": .string(preview.scopeDigest),
@@ -850,30 +898,67 @@ public final class WorkspaceModel {
 
     // MARK: Documents
 
-    /// Opens or reuses the document for an issue. Tabs show them in order.
-    @discardableResult
-    public func open(_ issue: String) -> IssueDocument {
-        if let existing = documents.first(where: { $0.id == issue }) {
-            activeDocument = issue
-            return existing
-        }
+    /// Every open issue once, as a tab or in a window of its own.
+    var every: [IssueDocument] { documents + apart.values.filter { one in !documents.contains { $0 === one } } }
+
+    /// An issue that is open here. Its tab and its own window share it, so nobody types past
+    /// themselves.
+    public func opened(_ issue: String) -> IssueDocument? { documents.first { $0.id == issue } ?? apart[issue] }
+
+    private func document(_ issue: String) -> IssueDocument {
+        if let existing = opened(issue) { return existing }
         let document = IssueDocument(id: issue, workspace: self)
-        documents.append(document)
-        activeDocument = issue
-        saveTabs()
-        Task { await document.load() }
+        Task {
+            await document.load()
+            if document.isGone { await closeGone() }
+        }
         return document
     }
 
-    /// The shared document for an issue, for a separate window. It also appears as a tab.
-    public func document(_ issue: String) -> IssueDocument {
-        if let existing = documents.first(where: { $0.id == issue }) { return existing }
-        let document = IssueDocument(id: issue, workspace: self)
-        documents.append(document)
-        if activeDocument == nil { activeDocument = issue }
+    private func add(_ document: IssueDocument) {
+        if !documents.contains(where: { $0 === document }) { documents.append(document) }
+        activeDocument = document.id
         saveTabs()
-        Task { await document.load() }
+    }
+
+    /// Opens an issue as a tab, or shows the tab it has.
+    @discardableResult
+    public func open(_ issue: String) -> IssueDocument {
+        let document = document(issue)
+        add(document)
         return document
+    }
+
+    /// Opens an issue for a window of its own, which releases it when it closes.
+    @discardableResult
+    public func hold(_ issue: String) -> IssueDocument {
+        let document = document(issue)
+        apart[issue] = document
+        leaving.remove(issue)
+        return document
+    }
+
+    /// The issue in a window of its own. None once that window has nothing more to show.
+    public func held(_ issue: String) -> IssueDocument? { apart[issue] }
+
+    /// The issue's own window closed. If something there still needs its writer, the issue
+    /// goes on as a tab and says why.
+    public func release(_ issue: String) async {
+        guard let document = apart[issue] else { return }
+        leaving.insert(issue)
+        let done = await document.finish()
+        // It can be back in a window by now.
+        guard leaving.remove(issue) != nil else { return }
+        apart[issue] = nil
+        guard !done, !documents.contains(where: { $0 === document }) else { return }
+        add(document)
+        explain(document)
+    }
+
+    /// The window with the tabs closed. They come back with it, and with them whatever still
+    /// needs its writer.
+    public func rest() async {
+        for document in documents where apart[document.id] == nil { await document.finish() }
     }
 
     /// The open issue Back returns to, if any.
@@ -892,22 +977,51 @@ public final class WorkspaceModel {
         retracing = false
     }
 
-    /// Commits first. A tab whose work can't be secured stays open and says why.
+    /// Saves first. A tab with something that needs its writer stays open and says why.
     public func close(_ issue: String) async {
         guard let document = documents.first(where: { $0.id == issue }) else { return }
-        guard await document.finish() else {
-            activeDocument = issue
-            return show(document.isInTrash
-                ? "\(document.key) is in Trash with text you haven't saved. Restore it, or press Escape in the text to drop it."
-                : "\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
+        if document.isGone {
+            await closeGone()
+            if opened(issue) != nil { explain(document) }
+            return
         }
+        // The issue's own window goes on with whatever is typed there.
+        if apart[issue] == nil, await !document.finish() { return explain(document) }
         drop(issue)
+    }
+
+    /// Brings an issue forward that can't close yet, and says why.
+    func explain(_ document: IssueDocument) {
+        if documents.contains(where: { $0 === document }) { activeDocument = document.id }
+        show(reason(document))
+        explained = toast?.id
+    }
+
+    /// Why an issue can't close yet, and what to do about it.
+    public func reason(_ document: IssueDocument) -> String {
+        if document.isGone {
+            return "\(document.key) was deleted for good, and Formola couldn't keep your text. Copy it, then press Escape in the text to drop it."
+        }
+        if document.isInTrash, !document.hasLooseText {
+            return "\(document.key) is in Trash with text you haven't saved. Restore it, or press Escape in the text to drop it."
+        }
+        let words = "\(document.key) has changes that aren't saved yet."
+        return document.saveState == .unsaved ? words : "\(words) \(document.saveState.words)"
+    }
+
+    /// Hands the engine every letter typed in this workspace. Returns an open issue with
+    /// something that only its window has even then.
+    func store() async -> IssueDocument? {
+        var loose: IssueDocument?
+        for document in every where await !document.store() { loose = loose ?? document }
+        return loose
     }
 
     /// Takes a tab away and shows the one from before it.
     private func drop(_ issue: String) {
         documents.removeAll { $0.id == issue }
         trail.removeAll { $0 == issue }
+        if let explained, toast?.id == explained { toast = nil }
         if activeDocument == issue {
             let previous = backTarget?.id ?? documents.last?.id
             retracing = true

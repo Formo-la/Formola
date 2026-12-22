@@ -133,7 +133,7 @@ public final class AppModel {
     /// Returns true once the new workspace is the open one.
     @discardableResult
     private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async -> Bool {
-        guard !busy else { return false }
+        guard !busy, await mayLeave() else { return false }
         busy = true
         notice = nil
         defer { busy = false }
@@ -150,9 +150,8 @@ public final class AppModel {
         return false
     }
 
-    /// Opens an export or archive as a new workspace from inside an open one. The open
-    /// workspace closes first, keeping its drafts. If the copy can't open, the previous
-    /// workspace comes back and says why.
+    /// Opens an export or archive as a new workspace from inside an open one, which closes
+    /// first. If the copy can't open, the previous workspace comes back and says why.
     public func openCopy(from source: URL, archive: Bool) async {
         guard !busy else { return }
         let previous = workspace.flatMap { current in registrations.first { $0.workspace == current.engine.workspace } }
@@ -164,6 +163,28 @@ public final class AppModel {
         if let reason, let workspace { workspace.show(reason) }
     }
 
+    /// Hands the engine every letter typed in the open workspace. Returns an open issue with
+    /// something that only its window has even then.
+    func secure() async -> IssueDocument? {
+        guard let workspace else { return nil }
+        let loose = await workspace.store()
+        guard loose != nil, workspace.disconnected, await reconnect(workspace) else { return loose }
+        return await workspace.store()
+    }
+
+    /// The open workspace closes only once nothing typed there would be lost.
+    private func mayLeave() async -> Bool {
+        guard let loose = await secure() else { return true }
+        workspace?.explain(loose)
+        return false
+    }
+
+    /// An open issue with text that would be lost if Formola quit now, whatever it tried.
+    public func looseEnd() async -> IssueDocument? {
+        await atMost(5) { _ = await self.secure() }
+        return workspace?.every.first(where: \.hasLooseText)
+    }
+
     /// Selects and opens a workspace, closing the previous session first.
     @discardableResult
     public func open(_ registration: Registration) async -> Bool { await turns.take { await self.enter(registration) } }
@@ -172,6 +193,8 @@ public final class AppModel {
     @discardableResult
     func enter(_ registration: Registration) async -> Bool {
         guard !quitting else { return false }
+        if let workspace, workspace.engine.workspace == registration.workspace, !workspace.disconnected { return true }
+        guard await mayLeave() else { return false }
         phase = .opening(registration.name)
         notice = nil
         await close()
@@ -192,21 +215,18 @@ public final class AppModel {
         }
     }
 
-    /// Commits open drafts and ends the session. The workspace stays as it is on disk.
-    /// Returns false when a draft couldn't be saved. It is still there next time.
-    @discardableResult
-    func close() async -> Bool {
-        guard let current = workspace else { return true }
-        var saved = true
-        for document in current.documents where await !document.finish() { saved = false }
+    /// Saves what is typed and ends the session. What has to wait is still there next time.
+    func close() async {
+        guard let current = workspace else { return }
+        for document in current.every { await document.finish() }
         await current.stop()
         workspace = nil
-        return saved
     }
 
-    /// Leaves the current workspace open on disk and shows the first-run choices.
+    /// Closes the open workspace and shows the first-run choices.
     public func closeToFirstRun() async {
         await turns.take {
+            guard await self.mayLeave() else { return }
             await self.close()
             self.notice = nil
             self.phase = .firstRun
@@ -216,9 +236,24 @@ public final class AppModel {
     /// Reopens after the helper stopped. Pending writes are checked against the
     /// original operation, never resent automatically.
     public func reopen() async {
-        guard let id = workspace?.engine.workspace ?? registrations.first?.workspace,
-              let registration = registrations.first(where: { $0.workspace == id }) else { return await start() }
+        if let workspace { return await turns.take { await self.reconnect(workspace) } }
+        guard let registration = registrations.first else { return await start() }
         await open(registration)
+    }
+
+    /// Gives the open workspace a new helper. Everything on screen stays, with every letter
+    /// typed since the last one stopped.
+    @discardableResult
+    private func reconnect(_ workspace: WorkspaceModel) async -> Bool {
+        guard let installation, workspace === self.workspace else { return false }
+        do {
+            let last = workspace.engine
+            await workspace.goOn(with: try await Engine.open(installation, workspace: last.workspace, incarnation: last.incarnation))
+            return true
+        } catch {
+            workspace.show(Words.failure(error))
+            return false
+        }
     }
 
     /// Saves a plaintext portable copy to a new file the person chose. Rust refuses to

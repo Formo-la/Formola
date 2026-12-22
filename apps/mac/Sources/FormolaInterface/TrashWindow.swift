@@ -107,7 +107,10 @@ private struct KeptCard: View {
             VStack(alignment: .leading, spacing: Gap.tight) {
                 HStack(spacing: 7) {
                     Text(lost.key).font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink3)
-                    Text(lost.title).font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink).lineLimit(1)
+                    // Its title can be gone for good as well.
+                    if lost.title != lost.key {
+                        Text(lost.title).font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink).lineLimit(1)
+                    }
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)

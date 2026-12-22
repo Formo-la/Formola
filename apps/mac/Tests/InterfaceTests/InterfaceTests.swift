@@ -931,6 +931,7 @@ final class InterfaceTests: HostedTests {
         await settle(0.5)
         try snapshot(window, "12b-issue-properties")
         UserDefaults.standard.set(false, forKey: "properties")
+        await settle(0.5)
         try await trash(document, in: workspace, window)
         await app.finish()
     }

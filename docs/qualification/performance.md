@@ -106,3 +106,25 @@ The [final launch series and capacity record](runs/native.md) preserves 100 warm
 The final disk M check measured 6,244 KiB helper high water and 34.7455 ms median command time. The measured p95 was 58.396 ms against 50. Filtering p95 was 22.574 ms against 20. The distant hit took 80.819 ms through 81 calls. It would be incorrect to report the 100 ms search objective as reliably met across these runs. The earlier helper and median launch observations were about 52 and 123 times larger respectively. These are descriptive ratios across unlike sessions. Hardware, cold starts, load and the original five-launch baseline limit the comparison.
 
 The final RAM-backed M launch series measured 10.5635 ms median and 22.851 ms p95. Its L run needed 30,396 KiB across generation and recovery and returned a first distant hit in 759.807 ms, missing 500 ms. An independent consumer then restored a separate installation from the freshly made L backup. Across [200 full searches](runs/native.md) after ten warmups, median was 187.4605 ms, p95 414.396 ms, maximum 679.888 ms. Five exceeded 500 ms. Each search traversed 801 pages to reach the first match. These are in-process timings in a restored fork without the original local event and receipt collections. The measurements do not cover sending 801 individual IPC requests. Retain the failed original observation.
+
+## With accounts and sync, against main
+
+22 December 2026, for PERF-01, PERF-02 and PERF-04. The engine and the sync crate at `6005da4` ran against main at `3ffd67b` by turns, on the same shared x86-64 Linux machine with four CPUs. Local work used the release build of [`stored`](../../crates/formola-store/examples/stored.rs) with the M fixture of 10,000 issues, five runs each. Values are medians, with the range in brackets.
+
+| M fixture | Main | With accounts and sync | Budget |
+| --- | ---: | ---: | ---: |
+| Create, ms | 12.8 (11.1 to 14.6) | 11.6 (9.9 to 12.2) | 30 |
+| History page, ms | 1.0 (0.9 to 1.5) | 1.3 (1.0 to 1.4) | 25 |
+| Reopen, ms | 1.1 (0.9 to 1.3) | 1.3 (1.1 to 1.4) | |
+| Read, median of 200, µs | 110 (75 to 121) | 101 (75 to 116) | 5,000 |
+| Write, median of 200, µs | 947 (764 to 956) | 858 (771 to 951) | 30,000 |
+| Export, s | 1.74 (1.52 to 2.15) | 1.67 (1.56 to 1.88) | |
+| Import, s | 1.96 (1.76 to 2.21) | 1.81 (1.65 to 2.00) | |
+| Peak memory, KiB | 14,972 | 15,080 | |
+| Database, bytes | 96,825,344 | 96,825,344 | 104,857,600 |
+
+Every range overlaps, so this shows no regression and no gain.
+
+For the encrypted side `catch_up` in [the joined tests](../../crates/formola-sync/src/e2e.rs) lets two devices exchange 100 small edits of the S fixture through a real relay, three runs each. It took 0.296, 0.316 and 0.323 s on main and 0.288, 0.314 and 0.353 s here, against a budget of 3 s. At most 46,848 bytes went in one direction before and 46,847 after, against 98,304. The device's own pages took 151 to 162 reads and 246 to 256 writes on main, and 92 to 94 reads and 126 to 128 writes here. These are debug builds on a shared machine, fit for a comparison and not for a promise.
+
+The browser package is 279,838 gzip bytes at `8f0aaee`, 6,882 under its budget of 286,720.

@@ -477,7 +477,7 @@ struct ToastView: View {
         switch toast.action {
         case .undo(let intents): Task { await workspace.undo(intents) }
         case let .restoreComment(issue, comment, revision):
-            Task { await workspace.documents.first { $0.id == issue }?.restore(comment: comment, revision: revision) }
+            Task { await workspace.opened(issue)?.restore(comment: comment, revision: revision) }
         case .open(let issue): open(issue)
         case .check(let op): Task { await workspace.check(op) }
         case let .restoreView(ref, definition): Task { await workspace.views.restoreDeleted(ref, definition) }

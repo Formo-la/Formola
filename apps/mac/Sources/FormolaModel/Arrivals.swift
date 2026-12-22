@@ -85,9 +85,9 @@ extension AppModel {
         let wasOpen = self.workspace?.engine.workspace == workspace
         let unsure = "Formola isn't sure a change in \(registration.name) was saved. Check it in the workspace first."
         guard Journal(directory: profile, workspace: workspace).load().isEmpty else { return unsure }
-        if wasOpen, await !close() {
-            await enter(registration)
-            return "An open issue in \(registration.name) has text that isn't saved yet. Save or discard it first."
+        if wasOpen {
+            if let loose = await secure() { return self.workspace?.reason(loose) }
+            await close()
         }
         do {
             let kept = try await registry { installation in
@@ -106,11 +106,8 @@ extension AppModel {
         } catch {
             await refreshRegistry()
             if wasOpen { await enter(registration) }
-            return switch (error as? Failure)?.code {
-            case "conflict": "An issue in \(registration.name) has text that isn't saved yet. Open it, then try again."
-            case "busy": "\(registration.name) is still open somewhere else, such as a terminal. Close it there, then try again."
-            default: Words.failure(error)
-            }
+            guard (error as? Failure)?.code == "busy" else { return Words.failure(error) }
+            return "\(registration.name) is still open somewhere else, such as a terminal. Close it there, then try again."
         }
     }
 

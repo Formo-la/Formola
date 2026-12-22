@@ -47,7 +47,7 @@ pub(super) fn load(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(data))
 }
 
-fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
+pub(super) fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
     if bytes.is_empty() {
         fs::remove_file(path)?;
     } else {
@@ -123,8 +123,8 @@ impl std::fmt::Debug for DraftCommit {
 }
 
 pub(super) struct DraftScope {
-    owner: Value,
-    directory: PathBuf,
+    pub(super) owner: Value,
+    pub(super) directory: PathBuf,
     _lease: sql::Lease,
 }
 
@@ -152,9 +152,9 @@ impl DraftScope {
         let mut found = Vec::new();
         for (issue, data) in self.entries()? {
             if let Some(marker) = pages::lookup(db, "retired", &issue)?
-                && let Ok(Some(text)) = draft::stranded(&data, &self.owner, &marker)
+                && let Ok(texts) = draft::stranded(&data, &self.owner, &marker)
             {
-                found.push(text);
+                found.extend(texts);
             }
         }
         Ok(found)
@@ -168,8 +168,10 @@ impl DraftScope {
 impl Workspace {
     /// Dispatch the exact stored command, including after a lost response.
     /// The checked generation and operation must both match. A failure
-    /// leaves the submission pending, even on cancellation. Use a fresh
-    /// read and explicit rejection only after proving non-commit.
+    /// leaves the submission pending, even on cancellation. The private lease
+    /// lasts from the first check to the receipt. So whoever gets it next and
+    /// finds no receipt knows that this save never happened, and once it is
+    /// settled it never can.
     pub fn commit_pending(
         &mut self,
         issue: &formola_core::IssueId,
@@ -205,7 +207,9 @@ impl Workspace {
 
     /// Trusted local host only. A successful call confirms only the private
     /// recovery state. Submit the returned pending command separately, then
-    /// acknowledge the actual durable workspace receipt.
+    /// acknowledge the actual durable workspace receipt. After a lost answer
+    /// `settle` does whichever of acknowledge and rejected is true, which only
+    /// a store that keeps its drafts' lease for the length of a save can know.
     pub fn edit_draft(&mut self, request: &Value) -> Result<Value> {
         let issue = request["issue"]
             .as_str()
@@ -215,7 +219,18 @@ impl Workspace {
             return Err(Error::stale());
         }
         let scope = self.draft_scope()?;
-        self.locked_draft(&scope, issue, request)
+        if request["action"] != "settle" {
+            return self.locked_draft(&scope, issue, request);
+        }
+        let mut answer = request.clone();
+        answer["action"] = json!("acknowledge");
+        match self.locked_draft(&scope, issue, &answer) {
+            Err(e) if e.code() == "absent" => {
+                answer["action"] = json!("rejected");
+                self.locked_draft(&scope, issue, &answer)
+            }
+            settled => settled,
+        }
     }
 
     pub(super) fn draft_scope(&self) -> Result<DraftScope> {
@@ -312,7 +327,13 @@ impl Workspace {
                     &self.seek,
                 );
                 detail = match now {
-                    Err(e) if e.code() == "absent" => Value::Null,
+                    // An entry knows more about its issue than what remains.
+                    Err(e) if e.code() == "absent" && !create => Value::Null,
+                    Err(e) if e.code() == "absent" => {
+                        let marker = pages::lookup(&tx, "retired", issue)?;
+                        let left = marker.as_ref().map(draft::remains);
+                        left.transpose()?.unwrap_or_default()
+                    }
                     now => now?,
                 };
                 self.name = header.name().to_owned();
