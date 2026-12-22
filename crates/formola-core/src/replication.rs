@@ -108,6 +108,7 @@ impl State {
         self.history.clear();
         self.imported_policies.clear();
         self.personal = None;
+        self.kept.clear();
         self.snapshot()
     }
 }
@@ -222,6 +223,7 @@ impl State {
                 && s.person.is_empty()
                 && s.incarnation.is_empty()
                 && s.personal.is_none()
+                && s.kept.is_empty()
                 && s.imported_policies.is_empty(),
         )?;
         check(
@@ -290,10 +292,17 @@ impl State {
         if e.changes.len() > 64 || serde_json::to_vec(&e).map_err(|_| INVALID)?.len() > 120 * 1024 {
             return Err(LIMIT);
         }
-        let mut staged = Vec::with_capacity(e.changes.len());
         let mut targets = BTreeSet::new();
         for c in &e.changes {
             check(targets.insert((c.kind.as_str(), c.id.as_str())))?;
+        }
+        // An issue that a cut removed takes no part in a later group. Every
+        // replica knows the same cuts here, so all of them leave out the same.
+        let changes = std::iter::once(main)
+            .chain(e.changes[1..].iter().filter(|c| !self.left_out(c)))
+            .collect::<Vec<_>>();
+        let mut staged = Vec::with_capacity(changes.len());
+        for &c in &changes {
             let mut r = match self.lookup(&c.kind, &c.id) {
                 Some(old) => {
                     if (e.method == "issue.create" && c.kind == "issue")
@@ -369,10 +378,10 @@ impl State {
             receipt["key"] = json!(main.key);
             // A plan or Trash group is one local commit. Return the exact
             // subordinate effects for review and revision-checked follow-up.
-            if e.changes.len() > 1 && e.changes[1].kind == "issue" {
+            if changes.get(1).is_some_and(|c| c.kind == "issue") {
                 let children = staged
                     .iter()
-                    .zip(&e.changes)
+                    .zip(&changes)
                     .skip(1)
                     .map(|(row, change)| {
                         json!({"issue":row.id,"key":row.key,"revision":row.revision,
@@ -382,8 +391,7 @@ impl State {
                 receipt["children"] = Value::Array(children);
             }
         }
-        if let Some((i, c)) = e
-            .changes
+        if let Some((i, c)) = changes
             .iter()
             .enumerate()
             .find(|(_, c)| c.kind == "comment")
@@ -421,7 +429,7 @@ impl State {
         } else if e.method == "issue.create" {
             self.issued += 1;
         }
-        for (ordinal, (r, c)) in staged.into_iter().zip(&e.changes).enumerate() {
+        for (ordinal, (r, c)) in staged.into_iter().zip(changes).enumerate() {
             self.dirty.insert((c.kind.clone(), c.id.clone()));
             self.dirty
                 .insert(("history".into(), self.history.len().to_string()));
@@ -477,24 +485,8 @@ impl State {
 }
 
 impl State {
-    // A concurrent local event may already have consumed a checkpoint
-    // seed. Its validated observation is evidence even when the producer
-    // predates the cut. Match the exact entity and field in both cases.
-    fn historical_witness(&self, c: &Change, field: &str, tag: &String) -> bool {
-        let target = |ch: &Change| ch.kind == c.kind && ch.id == c.id;
-        self.events.get(tag).is_some_and(|e| {
-            e.changes
-                .iter()
-                .any(|ch| target(ch) && ch.values.contains_key(field))
-        }) || self.events.values().any(|e| {
-            e.changes.iter().any(|ch| {
-                target(ch)
-                    && ch
-                        .observed
-                        .get(field)
-                        .is_some_and(|tags| tags.contains(tag))
-            })
-        })
+    fn left_out(&self, c: &Change) -> bool {
+        c.kind == "issue" && self.retired_issue(&c.id)
     }
 
     /// Authenticate first, then validate actual changed fields and observations.
@@ -510,6 +502,9 @@ impl State {
         }
         for (i, c) in e.changes.iter().enumerate() {
             check(valid_id(&c.id) && !c.values.is_empty())?;
+            if i > 0 && self.left_out(c) {
+                continue;
+            }
             let r = self.lookup(&c.kind, &c.id);
             let create = matches!(
                 (e.method.as_str(), c.kind.as_str()),
@@ -538,14 +533,13 @@ impl State {
                                 }),
                         )?;
                     }
-                    check(tags.windows(2).all(|pair| pair[0] < pair[1]))?;
+                    // The log is authenticated and totally ordered. A value seen
+                    // before a cut or a concurrent edit replaced it needs no proof
+                    // here, because reducing removes only what is still present.
                     check(
                         tags.len() <= 512
-                            && tags.iter().all(|tag| {
-                                valid_id(tag)
-                                    && (r.fields.get(k).is_some_and(|v| v.contains_key(tag))
-                                        || self.historical_witness(c, k, tag))
-                            }),
+                            && tags.windows(2).all(|pair| pair[0] < pair[1])
+                            && tags.iter().all(|tag| valid_id(tag)),
                     )?;
                 }
             }
@@ -562,8 +556,10 @@ impl State {
                     if e.device != self.owner || e.method != "workspace.update" {
                         return Err(DENIED);
                     }
+                    // Another device may have planned an issue meanwhile. Both
+                    // changes stand: the number stays, the calendar dates it.
                     for (k, v) in &c.values {
-                        self.setting(k, v, true)?
+                        self.setting(k, v, false)?
                     }
                 }
                 "issue" => {
@@ -864,6 +860,7 @@ impl State {
         incoming.history = std::mem::take(&mut self.history);
         incoming.receipts.append(&mut self.receipts);
         incoming.personal = self.personal.take();
+        incoming.kept = std::mem::take(&mut self.kept);
         incoming.imported_policies = std::mem::take(&mut self.imported_policies);
         *self = incoming;
         Ok(())

@@ -95,14 +95,15 @@ pub fn run(
             .iter()
             .any(|d| d.slot == h.slot && equal(&digest, &d.digest));
     let mut old = load::<Mail>(db, "mail/current")?;
-    if old.as_ref().is_some_and(|b| b.until <= t) {
+    // A new invitation ends the one before, which its device may have left
+    // open when it stopped. An invitation that ran out ends by itself.
+    if op == "invite" && owner || old.as_ref().is_some_and(|b| b.until <= t) {
         clear(db, open)?;
         old = None;
     }
     let mut m = match (op, old) {
         ("invite", _) if !owner => return Err(Denied),
-        ("invite", Some(_)) => return Err(Busy),
-        ("invite", None) => Mail {
+        ("invite", _) => Mail {
             digest: credential(ticket)?,
             peer: None,
             until: t + 300,

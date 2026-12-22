@@ -31,13 +31,6 @@ impl Segment {
         let mut seen = Keys::new();
         let mut status = BTreeSet::new();
         for e in events {
-            // A change to cycle boundaries may require a witness anywhere in
-            // the workspace, including hidden assignments on deleted issues.
-            if e.method == "workspace.update"
-                && e.changes.iter().any(|c| c.values.contains_key("cycles"))
-            {
-                return Ok(None);
-            }
             if e.changes.len() > 64 {
                 return Err(LIMIT);
             }
@@ -128,56 +121,6 @@ impl Segment {
         let before = state.deleted_ops();
         let mut dirty = BTreeSet::new();
         for (ctx, e) in contexts.iter().zip(events) {
-            if !state.events.contains_key(&e.op) {
-                // Consumed seed tags can require a witness in an earlier
-                // operation. Do not decide absence from a partial event log.
-                for c in &e.changes {
-                    for (field, tags) in &c.observed {
-                        let values = state
-                            .lookup(&c.kind, &c.id)
-                            .and_then(|r| r.fields.get(field));
-                        let missing = tags
-                            .iter()
-                            .filter(|tag| values.is_none_or(|v| !v.contains_key(tag.as_str())))
-                            .collect::<Vec<_>>();
-                        if missing.is_empty() {
-                            continue;
-                        }
-                        // First try the original producer and the surviving
-                        // alternatives. A one-step concurrent edit of a
-                        // checkpoint seed is witnessed by the new candidate.
-                        let candidates = values
-                            .into_iter()
-                            .flat_map(|v| v.keys())
-                            .chain(missing.iter().copied())
-                            .cloned()
-                            .collect::<BTreeSet<_>>();
-                        for op in candidates {
-                            if state.events.contains_key(&op) || !seen.insert(("event", op.clone()))
-                            {
-                                continue;
-                            }
-                            if seen.len() > 4096 {
-                                return Ok(None);
-                            }
-                            if let Some(row) = lookup("event", &op)? {
-                                check(row.kind == "event" && row.id == op)?;
-                                bytes = bytes.checked_add(row.data.len()).ok_or(LIMIT)?;
-                                if bytes > 32 * 1024 * 1024 {
-                                    return Ok(None);
-                                }
-                                state.events.insert(op, decode(&row)?);
-                            }
-                        }
-                        if missing
-                            .iter()
-                            .any(|tag| !state.historical_witness(c, field, tag))
-                        {
-                            return Ok(None);
-                        }
-                    }
-                }
-            }
             state.replay(ctx, e)?;
             dirty.append(&mut state.dirty);
         }

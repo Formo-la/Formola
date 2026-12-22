@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod between;
 mod hosted;
 
 fn id() -> String {
@@ -41,6 +42,8 @@ enum Ask {
 }
 const YES: &[u8] = &[1];
 const STOP: &[u8] = &[];
+/// Not an answer: the app itself is gone.
+const GONE: &[u8] = b"gone";
 
 /// One installation: a private home, its protected slots and its registry.
 struct App {
@@ -174,7 +177,13 @@ impl App {
                 (2, 8) => Ask::Choose(value()),
                 _ => panic!("unknown frame {version} {kind}"),
             };
-            send(&mut mine, 2, kind, &answer(ask));
+            let answer = answer(ask);
+            if answer == GONE {
+                drop(mine);
+                child.wait().unwrap();
+                return Value::Null;
+            }
+            send(&mut mine, 2, kind, &answer);
         };
         assert!(child.wait().unwrap().success());
         result
@@ -256,6 +265,9 @@ struct Operator {
     exe: PathBuf,
     db: PathBuf,
     port: u16,
+    /// What lies between the devices and this server, and its address.
+    way: between::Way,
+    shown: u16,
     _dir: tempfile::TempDir,
 }
 impl Operator {
@@ -266,11 +278,14 @@ impl Operator {
             .local_addr()
             .unwrap()
             .port();
+        let way = between::Way::new();
         let mut server = Self {
             child: None,
             exe: std::env::var_os("FORMOLA_SELF_HOST").unwrap().into(),
             db: dir.path().join("operator"),
             port,
+            shown: way.open(port),
+            way,
             _dir: dir,
         };
         server.up();
@@ -297,7 +312,7 @@ impl Operator {
         }
     }
     fn origin(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+        format!("http://127.0.0.1:{}", self.shown)
     }
     fn own(&self) -> Value {
         json!({"own":self.origin()})
@@ -374,14 +389,25 @@ struct Outcome {
     guest: Value,
     slot: String,
 }
+fn pair(
+    left: (&mut App, &str),
+    right: &mut App,
+    relay: &dyn Meeting,
+    whom: (Option<&str>, &str),
+    how: (bool, People),
+) -> Outcome {
+    pair_with(left, right, relay, whom, how, |_| YES)
+}
 /// Both devices at once, each driven by its own person. Only the invitation
 /// travels between them, and each checks the words the other one reads out.
-fn pair(
+/// `step` answers what the owner's device says it is doing.
+fn pair_with(
     (left, workspace): (&mut App, &str),
     right: &mut App,
     relay: &dyn Meeting,
     (person, name): (Option<&str>, &str),
     (typed, people): (bool, People),
+    step: impl Fn(&Value) -> &'static [u8] + Send,
 ) -> Outcome {
     let (invite, invited) = mpsc::channel::<Value>();
     let (say, heard) = mpsc::channel::<Value>();
@@ -402,11 +428,12 @@ fn pair(
                 whom["recipient"] = recipient.into();
             }
             left.run(&scope, None, json!({"invite":whom}), |ask| match ask {
-                Ask::Step(step) => {
-                    if step["step"] == "invited" && !sent.replace(true) {
-                        invite.send(step).unwrap();
+                Ask::Step(now) => {
+                    let answer = step(&now).to_vec();
+                    if now["step"] == "invited" && !sent.replace(true) {
+                        invite.send(now).unwrap();
                     }
-                    YES.to_vec()
+                    answer
                 }
                 Ask::Confirm(view) => {
                     assert_eq!(view["review"], "words");

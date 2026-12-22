@@ -1,7 +1,8 @@
 //! Per-installation continuity. Each durable update gets a fresh wrapping key.
 //! Only the protector may hold those keys. A copied workspace cannot send.
 use super::{
-    checkpoint::Stage,
+    checkpoint::{Moved, Owed, Stage},
+    clock::Clock,
     mls::{Keys, Session},
     recovery::{Floor, Scope, Signer},
     stream::{Pending, Profile, Stamp},
@@ -52,6 +53,12 @@ pub(crate) struct Record {
     pub base: Accepted,
     pub pending: Option<Pending>,
     pub stage: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
+    /// Its server was asked to admit this new group, so it may hold a part of
+    /// it, whatever became of the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
     pub skipped: usize,
     pub skipped_handshakes: usize,
     pub paused: bool,
@@ -71,23 +78,57 @@ mod secret_bytes {
     }
 }
 impl Record {
-    pub fn eligible(&self, now: u64) -> impl Iterator<Item = &String> {
+    /// Deletions nobody can take back any more by now.
+    pub fn eligible(&self, clock: Clock) -> impl Iterator<Item = &String> {
         self.trash
             .iter()
-            .filter(move |(_, start)| now.saturating_sub(**start) >= 30 * 86400)
+            .filter(move |(_, start)| clock.over(**start))
             .map(|(op, _)| op)
+    }
+    /// Whether this owner should make a new encrypted copy unasked, since a
+    /// recovery finds only the last one and Trash is emptied with one. Each
+    /// costs every other device a step, so once a month has to do for both.
+    pub fn monthly(&self, w: &Workspace, clock: Clock) -> Result<bool> {
+        let now = clock.now();
+        // A copy from tomorrow was dated by a clock that has been set since.
+        if now.saturating_sub(self.seconds) < 30 * 86400
+            && self.seconds <= now.saturating_add(86400)
+        {
+            return Ok(false);
+        }
+        if self.at.head > 0 {
+            return Ok(true);
+        }
+        let due = self.eligible(clock).cloned().collect::<Vec<_>>();
+        Ok(!due.is_empty() && self.base.checkpoint_state(Some(w))?.expires(&due))
+    }
+    /// A change to the group that nothing else may overtake on this device.
+    pub fn changing(&self) -> bool {
+        self.stage.is_some() || self.owed.is_some()
+    }
+    fn change(&self) -> Option<RosterChange> {
+        match (&self.stage, &self.owed) {
+            (Some(stage), _) => stage.moved.as_ref().map(|m| match m {
+                Moved::In(m) => RosterChange::Adds(self.binding(m)),
+                Moved::Out(m) => RosterChange::Removes(self.binding(m)),
+            }),
+            (None, Some(owed)) => (self.roster.iter())
+                .find(|m| owed.removes(&m.device))
+                .map(|m| RosterChange::Removes(self.binding(m))),
+            (None, None) => None,
+        }
     }
 
     pub fn bindings(&self, roster: &[Member]) -> Vec<Binding> {
-        roster
-            .iter()
-            .map(|m| Binding {
-                device: m.device.clone(),
-                person: m.person.clone(),
-                label: m.label.clone(),
-                owner: m.pin == self.scope.owner,
-            })
-            .collect()
+        roster.iter().map(|m| self.binding(m)).collect()
+    }
+    fn binding(&self, m: &Member) -> Binding {
+        Binding {
+            device: m.device.clone(),
+            person: m.person.clone(),
+            label: m.label.clone(),
+            owner: m.pin == self.scope.owner,
+        }
     }
 
     pub fn member(&self, pin: Hash) -> Result<&Member> {
@@ -101,10 +142,11 @@ impl Record {
             .load(self.scope.handle, self.at.r#gen, &self.snapshot)
     }
     /// Whether this owner may start a new group: this one never began, or it
-    /// was retired. Anything else still has devices that depend on it.
+    /// was retired. Anything else still has devices that depend on it, or a
+    /// copy on a server that only these credentials can end.
     pub fn ended(&self) -> Result<()> {
         self.owner()?;
-        if self.retired || self.floor.r#gen == 0 {
+        if self.retired || self.floor.r#gen == 0 && !self.asked {
             Ok(())
         } else {
             Err(Error::Conflict)
@@ -115,8 +157,10 @@ impl Record {
         self.roster[0].slot != self.roster[0].alias
     }
     pub fn owner(&self) -> Result<&Signer> {
-        check(self.keys.fingerprint() == self.scope.owner)?;
-        self.signer.as_ref().ok_or(Error::Authentication)
+        self.signer
+            .as_ref()
+            .filter(|_| self.keys.fingerprint() == self.scope.owner)
+            .ok_or(Error::Authentication)
     }
     pub fn destination(&self, relay: &Relay) -> Result<()> {
         if self.unlinked {
@@ -137,7 +181,7 @@ impl Record {
     }
     pub fn maintenance_ready(&self, relay: &Relay) -> Result<()> {
         self.destination(relay)?;
-        if self.stage.is_some() {
+        if self.changing() {
             return Err(Error::Conflict);
         }
         if self.paused {
@@ -337,6 +381,22 @@ impl Device {
             w.sync_apply_pages(version, sealed, acked, pages, apply)
         })
     }
+    /// As [Self::commit], when a cut has no place left for some of the work
+    /// that was never sent.
+    pub(crate) fn commit_without<F>(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        settled: (&[String], &[String]),
+        apply: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    {
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_adopt_pages(version, sealed, settled, pages, apply)
+        })
+    }
     fn write(
         &mut self,
         w: &mut Workspace,
@@ -476,7 +536,7 @@ impl Device {
     fn settled(&mut self, w: &Workspace) -> Result<Record> {
         let r = self.load(w)?;
         r.owner()?;
-        if r.stage.is_some()
+        if r.changing()
             || r.unlinked
             || r.retired
             || r.paused
@@ -511,6 +571,9 @@ pub struct LocalStatus {
     pub pending: u64,
     pub prepared_append: bool,
     pub checkpoint_pending: bool,
+    /// Whom that checkpoint brings in or takes out. Until it is published, a
+    /// device on its way out can still read what is written.
+    pub change: Option<RosterChange>,
     /// That checkpoint carries a new recovery key the person has saved.
     pub rotation_pending: bool,
     pub published_generation: u32,
@@ -518,7 +581,10 @@ pub struct LocalStatus {
     /// recipients before dispatch. Use with the published generation.
     pub recipient_review_head: Option<u64>,
     pub published_seconds: Option<u64>,
-    pub eligible_trash: usize,
+}
+pub enum RosterChange {
+    Adds(Binding),
+    Removes(Binding),
 }
 pub struct Binding {
     pub device: String,
@@ -542,7 +608,7 @@ impl Device {
         if !r.base.review
             || r.unlinked
             || r.retired
-            || r.stage.is_some()
+            || r.changing()
             || r.floor.r#gen != expected_generation
             || r.at.r#gen != expected_generation
         {
@@ -552,15 +618,14 @@ impl Device {
         self.flush_review(w, &mut r, expected_head)
     }
 
-    pub fn status(&mut self, w: &Workspace, now: u64) -> Result<LocalStatus> {
+    pub fn status(&mut self, w: &Workspace) -> Result<LocalStatus> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
-        let recipient_review_head =
-            if r.base.review && r.stage.is_none() && !r.unlinked && !r.retired {
-                Some(w.sync_head()?)
-            } else {
-                None
-            };
+        let recipient_review_head = if r.base.review && !r.changing() && !r.unlinked && !r.retired {
+            Some(w.sync_head()?)
+        } else {
+            None
+        };
         Ok(LocalStatus {
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
@@ -574,12 +639,12 @@ impl Device {
             retired: r.retired,
             pending: w.sync_pending()?,
             prepared_append: r.pending.is_some(),
-            checkpoint_pending: r.stage.is_some(),
-            rotation_pending: r.stage.as_ref().is_some_and(|s| s.rotated),
+            checkpoint_pending: r.changing(),
+            change: r.change(),
+            rotation_pending: r.awaited().is_some(),
             published_generation: r.floor.r#gen,
             recipient_review_head,
             published_seconds: (r.floor.r#gen > 0).then_some(r.seconds),
-            eligible_trash: r.eligible(now).count(),
         })
     }
 }

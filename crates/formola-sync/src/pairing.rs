@@ -5,6 +5,7 @@ use super::{
     wire::{Access, Head},
 };
 use aws_lc_rs::{
+    hmac,
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair},
 };
@@ -158,6 +159,14 @@ pub(crate) trait Post {
     fn get(&mut self, index: usize) -> Result<Vec<u8>>;
 }
 const MAX: usize = 16384;
+const PROOF: usize = 32;
+/// What the first message proves with. Only someone who has the full code gets
+/// an answer. Otherwise whoever runs the mailbox could speak first, pretend to
+/// be the new device and read what its owner says before any words are compared.
+fn greeting(pin: &Hash, hello: &[u8]) -> (hmac::Key, Vec<u8>) {
+    let text = [b"EXPERIMENTAL-formola-pair-v2 hello", hello].concat();
+    (hmac::Key::new(hmac::HMAC_SHA256, pin), text)
+}
 impl Pairing {
     fn init(tls: Connection, pin: Hash) -> Self {
         Self {
@@ -313,6 +322,12 @@ impl Pairing {
     }
     fn flight(&mut self, mut input: &[u8]) -> Result<Vec<u8>> {
         if !input.is_empty() {
+            if self.count == 0 {
+                let (hello, proof) = input.split_last_chunk::<PROOF>().ok_or(Error::Unverified)?;
+                let (key, text) = greeting(&self.pin, hello);
+                hmac::verify(&key, &text, proof).map_err(|_| Error::Unverified)?;
+                input = hello;
+            }
             self.count += 1;
         }
         if input.len() > MAX || self.count > 24 {
@@ -324,7 +339,7 @@ impl Pairing {
             }
             self.tls
                 .process_new_packets()
-                .map_err(|_| Error::Authentication)?;
+                .map_err(|_| Error::Unverified)?;
         }
         if !self.tls.is_handshaking() {
             if !self.sent {
@@ -372,6 +387,11 @@ impl Pairing {
             }
         }
         if !out.is_empty() {
+            // The joining device always speaks first.
+            if self.count == 0 {
+                let (key, text) = greeting(&self.pin, &out);
+                out.extend(hmac::sign(&key, &text).as_ref());
+            }
             self.count += 1;
         }
         if out.len() > MAX || self.count > 24 {
@@ -447,6 +467,12 @@ impl Pairing {
     /// Time left before the invitation expires.
     pub fn remaining(&self) -> std::time::Duration {
         self.deadline.saturating_duration_since(Instant::now())
+    }
+    /// The five minutes began when the invitation was made, not when this
+    /// device took it up.
+    pub(crate) fn ends_in(&mut self, seconds: u64) {
+        let end = Instant::now() + std::time::Duration::from_secs(seconds);
+        self.deadline = self.deadline.min(end);
     }
     pub fn compare(&self) -> Result<Comparison> {
         self.live()?;
@@ -532,16 +558,18 @@ impl Pairing {
     /// The joining device is done once its own answer was delivered. The
     /// pinned owner signs its admission only after both people answered, and
     /// that closes this channel, often before the last message is read here.
-    pub fn finish(self) -> Result<Joiner> {
+    /// What stays behind can still tell whether the owner closed it.
+    pub fn finish(&mut self) -> Result<Joiner> {
         check(self.answered())?;
-        let (mut access, candidate) = self.join.ok_or(Error::Invalid)?;
-        let offer = self.offer.ok_or(Error::Invalid)?;
+        let offer = self.offer.clone().ok_or(Error::Invalid)?;
+        let hello = self.hello.clone().ok_or(Error::Invalid)?;
+        let (mut access, candidate) = self.join.take().ok_or(Error::Invalid)?;
         access.handle = offer.scope.handle;
         Ok(Joiner {
             offer,
             access,
             candidate,
-            hello: self.hello.ok_or(Error::Invalid)?,
+            hello,
             frames: vec![],
         })
     }
@@ -559,23 +587,31 @@ impl Post for Mailbox<'_> {
         Ok(())
     }
     fn get(&mut self, index: usize) -> Result<Vec<u8>> {
-        let (flight, _) = self
-            .relay
-            .mail(&self.access, "receive", index as u8, None, &[])?;
-        Ok(flight)
+        self.relay
+            .mail(&self.access, "receive", index as u8, None, &[])
+            .map(|mail| mail.flight)
     }
 }
 impl<'a> Mailbox<'a> {
-    fn open(relay: &'a Relay, auth: &Access, handle: Hash, p: &Pairing, op: &str) -> Result<Self> {
+    fn open(
+        relay: &'a Relay,
+        auth: &Access,
+        handle: Hash,
+        p: &mut Pairing,
+        op: &str,
+    ) -> Result<Self> {
         let mut access = Access {
             handle,
             slot: auth.slot,
             bearer: auth.bearer,
             account: auth.account,
         };
-        let (_, found) = relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
-        if let Some(handle) = found {
+        let mail = relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
+        if let Some(handle) = mail.handle {
             access.handle = handle;
+        }
+        if let Some(left) = mail.left {
+            p.ends_in(left);
         }
         Ok(Self { relay, access })
     }
@@ -633,10 +669,10 @@ impl Pairing {
             auth.handle = wire::unhex(handle)?;
             check(auth.handle != [0; 32])?;
         }
-        let (auth, _) = self.join.as_ref().ok_or(Error::Invalid)?;
-        let mail = Mailbox::open(relay, auth, auth.handle, self, "pair")?;
-        let (auth, _) = self.join.as_mut().ok_or(Error::Invalid)?;
+        let (mut auth, candidate) = self.join.take().ok_or(Error::Invalid)?;
+        let mail = Mailbox::open(relay, &auth, auth.handle, self, "pair")?;
         auth.handle = mail.access.handle;
+        self.join = Some((auth, candidate));
         Ok(mail)
     }
 }
@@ -664,6 +700,62 @@ fn dictionary_and_bit_order() {
     );
 }
 
+#[cfg(test)]
+fn offer(relay: &Relay) -> Result<Offer> {
+    let (signer, _) = recovery::Signer::new()?;
+    Ok(Offer {
+        profile: Default::default(),
+        scope: Scope {
+            origin: relay.origin().into(),
+            handle: [1; 32],
+            owner: [2; 32],
+            verifier: signer.verifier()?,
+        },
+        workspace: id(),
+        at: Head {
+            r#gen: 1,
+            head: 0,
+            prev: [3; 32],
+        },
+        slot: [4; 16],
+        alias: [4; 16],
+        person: id(),
+        name: "Second device".into(),
+    })
+}
+#[test]
+fn whoever_runs_the_mailbox_cannot_speak_first() -> Result<()> {
+    let relay = Relay::loopback(1234);
+    // The reference is all a server is told. It pretends to have the code.
+    let mut owner = Pairing::invite(offer(&relay)?)?;
+    let mut stranger = Pairing::join(&BASE32_NOPAD.encode(&owner.mailbox()), &relay, None)?;
+    let hello = stranger.exchange(&[])?;
+    assert_eq!(owner.exchange(&hello), Err(Error::Unverified));
+    assert!(!owner.arrived());
+    // One attempt is all there is, even for the right device.
+    let hello = Pairing::join(&owner.code(), &relay, None)?.exchange(&[])?;
+    assert_eq!(owner.exchange(&hello), Err(Error::Cancelled));
+
+    // Without a proof, or with one for another message, there is no answer.
+    for cut in [PROOF, 0] {
+        let mut owner = Pairing::invite(offer(&relay)?)?;
+        let mut hello = Pairing::join(&owner.code(), &relay, None)?.exchange(&[])?;
+        hello.truncate(hello.len() - cut);
+        hello[60] ^= 1;
+        assert_eq!(owner.exchange(&hello), Err(Error::Unverified));
+    }
+    let owner = Pairing::invite(offer(&relay)?)?;
+    let mut join = Pairing::join(&owner.code(), &relay, None)?;
+    // The new device checks in turn. Another owner's key ends the attempt.
+    let mut other = Pairing::invite(offer(&relay)?)?;
+    let hello = join.exchange(&[])?;
+    assert_eq!(other.exchange(&hello), Err(Error::Unverified));
+    let mut other = Pairing::invite(offer(&relay)?)?;
+    other.pin = owner.pin;
+    let reply = other.exchange(&hello)?;
+    assert_eq!(join.exchange(&reply), Err(Error::Unverified));
+    Ok(())
+}
 #[test]
 fn a_lost_reply_or_two_answers_at_once_keep_one_channel() -> Result<()> {
     use std::{cell::RefCell, rc::Rc};
@@ -687,26 +779,7 @@ fn a_lost_reply_or_two_answers_at_once_keep_one_channel() -> Result<()> {
         }
     }
     let relay = Relay::loopback(1234);
-    let (signer, _) = recovery::Signer::new()?;
-    let mut owner = Pairing::invite(Offer {
-        profile: Default::default(),
-        scope: Scope {
-            origin: relay.origin().into(),
-            handle: [1; 32],
-            owner: [2; 32],
-            verifier: signer.verifier()?,
-        },
-        workspace: id(),
-        at: Head {
-            r#gen: 1,
-            head: 0,
-            prev: [3; 32],
-        },
-        slot: [4; 16],
-        alias: [4; 16],
-        person: id(),
-        name: "Second device".into(),
-    })?;
+    let mut owner = Pairing::invite(offer(&relay)?)?;
     let mut guest = Pairing::join(&owner.code(), &relay, None)?;
     let shared = Rc::new(RefCell::new(vec![]));
     let mut left = Flaky(shared.clone(), 0);

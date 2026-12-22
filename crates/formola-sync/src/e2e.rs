@@ -8,6 +8,8 @@ use std::{
     process::{Child, Command},
     time::{Duration, Instant},
 };
+mod cuts;
+mod trash;
 fn guard() -> Box<dyn Protector> {
     Box::new(MemoryProtector::default())
 }
@@ -225,12 +227,13 @@ fn loopback_replication() -> Result<()> {
     let count = std::cell::Cell::new(0);
     let cancel = || {
         count.set(count.get() + 1);
-        count.get() >= 2
+        count.get() >= 3
     };
     assert_eq!(
         owner.publish(&mut a, &relay, None, None, &cancel),
         Err(Error::Cancelled)
     );
+    assert!(!owner.withdraw(&mut a, &relay)?, "the server has it");
     let mut owner = Device::resume(&a, owner.into_protector())?;
     kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
     let (mut guest, mut b) =
@@ -245,7 +248,7 @@ fn loopback_replication() -> Result<()> {
     );
     guest.pause(&mut b, false)?;
     guest.sign_out(&mut b, &mut relay)?;
-    assert!(guest.status(&b, 22)?.unlinked);
+    assert!(guest.status(&b)?.unlinked);
     assert_eq!(
         guest.sync(&mut b, &relay, 22, true, &|| false),
         Err(Error::Authentication)
@@ -262,8 +265,11 @@ fn loopback_replication() -> Result<()> {
     let right = get(&mut b, &issue)?;
     assert_eq!(left["observed"]["title"], right["observed"]["title"]);
     assert_eq!(left["alternateCounts"]["title"], 1);
-    // Prepare a cut, then let the member consume its predecessor.
-    owner.prepare(&mut a, &relay, Change::Refresh, 25, false)?;
+    // Prepare a cut whose hold on other writers has run out, then let the
+    // member consume its predecessor.
+    let mut r = owner.load(&a)?;
+    checkpoint::propose(&mut r, Some(&a), Change::Refresh, relay.clock(25), false)?;
+    owner.flush(&mut a, &mut r)?;
     let issue2 = new(&mut b, "Indivisible upload")?;
     let expected = get(&mut b, &issue2)?;
     b.call("comment.create",&json!({"incarnation":b.incarnation(),"issue":issue2,"op":id(),"comment":id(),"body":"Grouped action","expected":expected["revision"]}),&||false)?;
@@ -292,14 +298,18 @@ fn loopback_replication() -> Result<()> {
     assert!(relay.send(&r.access, "append", header, &bad, None).is_err());
     let at = owner.head(&a)?;
     let mut staged = owner.load(&a)?;
-    assert!(staged.receive(Some(&a), &bad, &[], 25).is_err());
+    assert!(
+        staged
+            .receive(Some(&a), &bad, &[], relay.clock(25))
+            .is_err()
+    );
     assert!(staged.at == r.at);
     assert_eq!(owner.head(&a)?, at);
     assert_eq!(
         owner.publish(&mut a, &relay, None, None, &|| false),
         Err(Error::Conflict)
     );
-    assert!(!owner.status(&a, 28)?.checkpoint_pending);
+    assert!(!owner.status(&a)?.checkpoint_pending);
     current(&mut owner, &mut a, &relay)?;
     assert_eq!(get(&mut a, &issue2)?["title"], "Indivisible upload");
     owner.prepare(&mut a, &relay, Change::Refresh, 40, false)?;
@@ -385,7 +395,7 @@ fn loopback_replication() -> Result<()> {
     // A copy older than this kit's own checkpoint is refused unread.
     assert!(matches!(
         kit.retrieve(&relay, 2, &ticket, &|| false),
-        Err(Error::Authentication)
+        Err(Error::Unverified)
     ));
     assert_eq!(wire::TRAFFIC.get(), [0; 4]);
     checkpoint::RESTORES.set(0);
@@ -469,7 +479,7 @@ fn loopback_replication() -> Result<()> {
         }
     }
     owner.retire(&mut a, &relay)?;
-    assert!(owner.status(&a, 60)?.retired);
+    assert!(owner.status(&a)?.retired);
     assert_eq!(
         owner.sync(&mut a, &relay, 60, false, &|| false),
         Err(Error::Revoked)
@@ -499,7 +509,7 @@ fn https_base_path_carries_a_whole_group() -> Result<()> {
     kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
-    assert_eq!(guest.status(&b, 16)?.origin, relay.origin());
+    assert_eq!(guest.status(&b)?.origin, relay.origin());
     edit(&mut b, &issue, "From the second device")?;
     current(&mut guest, &mut b, &relay)?;
     current(&mut owner, &mut a, &relay)?;
@@ -507,12 +517,12 @@ fn https_base_path_carries_a_whole_group() -> Result<()> {
     // The same server under its other address is a different destination.
     assert_eq!(
         guest.sync(&mut b, &local, 20, false, &|| false),
-        Err(Error::Authentication)
+        Err(Error::Unverified)
     );
     let ticket = server.ticket("recovery", &kit.handle());
     assert!(matches!(
         kit.retrieve_view(&local, &ticket, &|| false),
-        Err(Error::Authentication)
+        Err(Error::Unverified)
     ));
     let view = kit.retrieve_view(&relay, &ticket, &|| false)?;
     assert_eq!(view.name(), "Synthetic");
@@ -574,10 +584,7 @@ fn a_typed_code_adds_a_named_device_at_the_current_position() -> Result<()> {
     left.advance(&mut invitation)?;
     right.advance(&mut guest)?;
     // Once the offer is out, both people are confirming that position.
-    assert_eq!(
-        owner.refresh(&a, &mut invitation),
-        Err(Error::Authentication)
-    );
+    assert_eq!(owner.refresh(&a, &mut invitation), Err(Error::Unverified));
     let (here, there) = (invitation.compare()?, guest.compare()?);
     assert_eq!(here.label.as_deref(), Some("Travel Mac"));
     assert_eq!((here.words, &here.person), (there.words, &there.person));
@@ -620,7 +627,7 @@ fn a_typed_code_adds_a_named_device_at_the_current_position() -> Result<()> {
     );
     assert_eq!(b.person(), person);
     assert_eq!(get(&mut b, &issue)?["title"], "Edited while waiting");
-    for status in [owner.status(&a, 16)?, guest.status(&b, 16)?] {
+    for status in [owner.status(&a)?, guest.status(&b)?] {
         let names = status
             .members
             .iter()
@@ -683,7 +690,7 @@ fn an_owner_starts_again_without_a_new_identity() -> Result<()> {
         enroll.replace(&mut a, &saved, &mut owner),
         Err(Error::Conflict)
     );
-    assert_eq!(owner.status(&a, 21)?.handle, abandoned);
+    assert_eq!(owner.status(&a)?.handle, abandoned);
     let again = |a: &Workspace, owner: &mut Device, seconds| {
         Enrollment::prepare_with(
             a,
@@ -731,7 +738,7 @@ fn an_owner_starts_again_without_a_new_identity() -> Result<()> {
     enroll.replace(&mut a, &kit.export()?, &mut owner)?;
     owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?;
     current(&mut owner, &mut a, &relay)?;
-    let status = owner.status(&a, 51)?;
+    let status = owner.status(&a)?;
     assert_eq!((status.members.len(), status.retired), (1, false));
     assert_eq!(identity(&a), before);
     assert_eq!(get(&mut a, &theirs)?["title"], "From the other person");
@@ -915,13 +922,26 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
         countdown: fail.clone(),
     });
     let mut owner = prepare.confirm(&mut w, &kit.export()?, vault)?;
-    // A lost publication acknowledgement must not require another ticket.
+    // The server hears nothing before this device has noted that it asks.
     fail.set(1);
     assert_eq!(
         owner.publish(&mut w, &relay, Some(&ticket), None, &|| false),
         Err(Error::Storage)
     );
     owner = Device::resume(&w, owner.into_protector())?;
+    owner.ended(&w)?;
+    assert_eq!(
+        owner.publish(&mut w, &relay, None, None, &|| false),
+        Err(Error::Authentication)
+    );
+    // A lost publication acknowledgement must not require another ticket.
+    fail.set(2);
+    assert_eq!(
+        owner.publish(&mut w, &relay, Some(&ticket), None, &|| false),
+        Err(Error::Storage)
+    );
+    owner = Device::resume(&w, owner.into_protector())?;
+    assert_eq!(owner.ended(&w), Err(Error::Conflict));
     kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
     // A reservation which never became durable cannot have transmitted anything.
     new(&mut w, "One local edit")?;
@@ -948,7 +968,7 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
         owner.prepare(&mut w, &relay, Change::Refresh, 20, false),
         Err(Error::Storage)
     ));
-    assert!(!owner.status(&w, 20)?.checkpoint_pending);
+    assert!(!owner.status(&w)?.checkpoint_pending);
     owner.prepare(&mut w, &relay, Change::Refresh, 21, false)?;
     // Fail after transition acceptance, after sealing, and after publication.
     for _ in 0..3 {
@@ -958,8 +978,8 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
             Err(Error::Storage)
         );
         owner = Device::resume(&w, owner.into_protector())?;
-        assert!(owner.status(&w, 22)?.checkpoint_pending);
-        assert_eq!(owner.status(&w, 22)?.published_generation, 1);
+        assert!(owner.status(&w)?.checkpoint_pending);
+        assert_eq!(owner.status(&w)?.published_generation, 1);
     }
     kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
     assert_eq!(kit.floor(), 2);
@@ -999,8 +1019,11 @@ fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
     trash(&mut w, "delete")?;
     current(&mut owner, &mut w, &relay)?;
     let deadline = 30 + 2_592_000;
-    assert_eq!(owner.status(&w, deadline - 1)?.eligible_trash, 0);
-    assert_eq!(owner.status(&w, deadline)?.eligible_trash, 1);
+    let due = |d: &mut Device, w: &Workspace, seconds| -> Result<usize> {
+        Ok(d.load(w)?.eligible(relay.clock(seconds)).count())
+    };
+    assert_eq!(due(&mut owner, &w, deadline - 1)?, 0);
+    assert_eq!(due(&mut owner, &w, deadline)?, 1);
     owner.prepare(&mut w, &relay, Change::Refresh, deadline, false)?;
     trash(&mut w, "restore")?;
     kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
@@ -1011,7 +1034,7 @@ fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
     ));
     assert_eq!(w.sync_pending()?, 0);
     assert_eq!(get(&mut w, &issue)?["title"], "Preserve this issue");
-    assert_eq!(owner.status(&w, deadline + 1)?.eligible_trash, 0);
+    assert_eq!(due(&mut owner, &w, 2 * deadline)?, 0);
     Ok(())
 }
 
@@ -1236,7 +1259,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
             Ok(())
         })?;
         owner = Device::resume(&a, owner.into_protector())?;
-        let status = owner.status(&a, i)?;
+        let status = owner.status(&a)?;
         assert_eq!(
             (status.members.len(), status.device_limit),
             (i as usize, 16)
@@ -1248,7 +1271,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
     ));
     let (first, b) = &mut guests[0];
     first.adopt(b, &relay, 16, false, &|| false)?;
-    assert_eq!(first.status(b, 16)?.members.len(), 16);
+    assert_eq!(first.status(b)?.members.len(), 16);
     assert_eq!(get(b, &issue)?["title"], "First issue");
     let offline = new(b, "Member change")?;
     current(first, b, &relay)?;
@@ -1269,7 +1292,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
         last.sync(c, &relay, 18, false, &|| false),
         Err(Error::Revoked)
     );
-    assert_eq!(owner.status(&a, 18)?.members.len(), 15);
+    assert_eq!(owner.status(&a)?.members.len(), 15);
     Ok(())
 }
 

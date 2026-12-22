@@ -45,6 +45,7 @@ state_fields! {
  prefix:String, issued:u64, head:u64, sample:bool,
  settings:Record,
  #[serde(default,skip_serializing_if="Option::is_none")] personal:Option<Value>,
+ #[serde(default,skip_serializing_if="Vec::is_empty")] kept:Vec<kept::Kept>,
  #[serde(default)] imported_policies:Vec<Value>,
  // device -> (person,writer serial), owner is the designated device.
  bindings:BTreeMap<String,(String,u64)>, owner:String,
@@ -209,6 +210,7 @@ pub use embedding::{
 };
 mod edit;
 mod flat;
+mod kept;
 use flat::Flat;
 mod maintenance;
 pub mod query;
@@ -363,6 +365,11 @@ impl Record {
             .get("life")
             .is_some_and(|m| m.values().any(|v| v == "deleted"))
     }
+    /// Every deletion is past its grace, and nobody still edits or restores it.
+    fn expired(&self, ops: &BTreeSet<&String>) -> bool {
+        let gone = |tags: &Flat<Value>| tags.keys().all(|op| ops.contains(op));
+        self.deleted() && !self.live() && self.fields.get("life").is_some_and(gone)
+    }
     fn deletion_group(&self) -> Option<&String> {
         self.fields
             .get("life")?
@@ -452,6 +459,7 @@ impl State {
             sample: false,
             settings,
             personal: None,
+            kept: Vec::new(),
             imported_policies: Vec::new(),
             bindings: BTreeMap::from([(device.into(), (person.into(), 0))]),
             owner: device.into(),

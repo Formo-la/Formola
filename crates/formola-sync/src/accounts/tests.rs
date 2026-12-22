@@ -118,7 +118,7 @@ impl Boundary for Directory {
                         && body["ref"].as_str().unwrap().len() == 64
                 );
                 self.reference = body["ref"].as_str().unwrap().to_owned();
-                json!({"handle":handle,"alias":alias})
+                json!({"handle":handle,"alias":alias,"seconds":300})
             }
             "/v1/send" => {
                 assert_eq!(body.as_object().unwrap().len(), 3);
@@ -230,7 +230,7 @@ fn serialized_account_and_local_kit() -> Result<()> {
     assert_eq!(found.invitations[0].handle, "ee".repeat(32));
     assert_eq!(h.recovery_info(&kit, &|| false)?, 2);
     h.boundary.stale = true;
-    assert_eq!(h.recovery_info(&kit, &|| false), Err(Error::Authentication));
+    assert_eq!(h.recovery_info(&kit, &|| false), Err(Error::Unverified));
     let code = data_encoding::BASE32_NOPAD.encode(&[7; 32]);
     let reference = Pairing::reference(&code)?;
     h.pair(Some(&kit.handle()), &reference, &code, &|| false)?;
@@ -241,7 +241,7 @@ fn cancellation_lost_confirmation_and_identity_substitution() -> Result<()> {
     profile()?.cancel(&|| false)?;
     assert!(matches!(
         profile()?.confirm("124", None, &|| false),
-        Err(Error::Authentication)
+        Err(Error::Unverified)
     ));
     let mut f = profile()?;
     f.boundary.lose = "/v1/confirm";
@@ -322,7 +322,7 @@ fn fresh_recovery_and_offline_device_sign_out() -> Result<()> {
         Err(Error::Unknown)
     );
     let mut device = Device::resume(&w, device.into_protector())?;
-    assert!(device.status(&w, 400)?.unlinked);
+    assert!(device.status(&w)?.unlinked);
     assert_eq!(
         device.sync(&mut w, &Relay::loopback(1234), 400, true, &|| false),
         Err(Error::Authentication)
@@ -396,10 +396,7 @@ fn anonymous_capacity_and_changed_mailbox_prefix() -> Result<()> {
     assert_eq!(h.boundary.messages.len(), 1);
     assert_eq!(h.advance_pairing(&mut p, &|| false), Err(Error::Waiting));
     h.boundary.messages[0]["payload"] = "00".into();
-    assert_eq!(
-        h.advance_pairing(&mut p, &|| false),
-        Err(Error::Authentication)
-    );
+    assert_eq!(h.advance_pairing(&mut p, &|| false), Err(Error::Unverified));
     assert_eq!(p.exchange(&[]), Err(Error::Cancelled));
     h.abort_pairing(p, &|| false)?;
     assert!(h.boundary.messages.is_empty());

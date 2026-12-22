@@ -45,6 +45,7 @@ pub fn device(
         "draft" => Ok(ws.edit_draft(input)?),
         "prepare-undo" => Ok(ws.prepare_undo(input)?),
         "copy-preview" => Ok(ws.copy_preview(input)?),
+        "kept" => Ok(ws.kept(input)?),
         "commit" => {
             if input.as_object().is_none_or(|o| o.len() != 4) {
                 return Err(invalid());

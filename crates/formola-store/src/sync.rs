@@ -128,8 +128,28 @@ fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
 
 /// Which waiting local edits a control update settles.
 enum Queue<'a> {
-    Prefix(&'a [String]),
+    /// The front of the queue arrived. The others lost what they were about.
+    Settled(&'a [String], &'a [String]),
     All,
+}
+impl Queue<'_> {
+    fn settle(&self, db: &Connection) -> Result<()> {
+        let Self::Settled(acked, lost) = self else {
+            db.execute("DELETE FROM outbox", [])?;
+            return Ok(());
+        };
+        remove_prefix(db, acked)?;
+        for op in *lost {
+            if db
+                .prepare_cached("DELETE FROM outbox WHERE op=?")?
+                .execute([op])?
+                != 1
+            {
+                return Err(Error::stale());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn version(tx: &Connection) -> Result<u64> {
@@ -254,6 +274,46 @@ impl Workspace {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// Text of this person's edits whose issue a cut removed for good, one page
+    /// at a time. With `discard`, first let go of everything about one issue.
+    pub fn kept(&mut self, request: &Value) -> Result<Value> {
+        let known = |map: &serde_json::Map<String, Value>| {
+            map.keys()
+                .all(|k| matches!(k.as_str(), "incarnation" | "from" | "discard"))
+        };
+        if !request.as_object().is_some_and(known) {
+            return Err(Error::invalid());
+        }
+        if request["incarnation"] != self.incarnation() {
+            return Err(Error::stale());
+        }
+        let from = match request.get("from") {
+            Some(from) => from.as_u64().ok_or_else(Error::invalid)?,
+            None => 0,
+        };
+        let from = usize::try_from(from).map_err(|_| Error::invalid())?;
+        let Some(issue) = request.get("discard") else {
+            return self.read(|_, h| Ok(h.kept(from)?));
+        };
+        let issue = issue
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(Error::invalid)?;
+        self.check_file()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let generation = self.identity.check(&tx)?;
+        let mut header = pages::header(&tx)?;
+        let row = header.discard_kept(issue)?;
+        let page = header.kept(from)?;
+        let none = |_: &str| Err(Error::storage());
+        sql::save(&tx, header.head(), vec![row], none, true)?;
+        sql::commit(tx)?;
+        self.identity.floor.publish(generation + 1)?;
+        Ok(page)
     }
 
     /// Exact size of the durable overlay, including entries beyond one page.
@@ -542,7 +602,24 @@ impl Workspace {
         if acked.len() > 64 {
             return Err(Error::limit());
         }
-        self.apply_inner(expected, sealed, Queue::Prefix(acked), pages, apply)
+        self.apply_inner(expected, sealed, Queue::Settled(acked, &[]), pages, apply)
+    }
+
+    /// As [Self::sync_apply_pages], when an owner's cut leaves some waiting
+    /// edits without the issue they were about. Those never travel. The caller
+    /// keeps their text in the state it installs with this same commit.
+    pub fn sync_adopt_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        (acked, lost): (&[String], &[String]),
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        if acked.len() > 64 {
+            return Err(Error::limit());
+        }
+        self.apply_inner(expected, sealed, Queue::Settled(acked, lost), pages, apply)
     }
 
     /// Replace an ended group with a new one whose first checkpoint already
@@ -600,12 +677,7 @@ impl Workspace {
             return Err(Error::stale());
         }
         sql::consistent(&tx)?;
-        match queue {
-            Queue::Prefix(acked) => remove_prefix(&tx, acked)?,
-            Queue::All => {
-                tx.execute("DELETE FROM outbox", [])?;
-            }
-        }
+        queue.settle(&tx)?;
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
         pages.apply(&tx)?;

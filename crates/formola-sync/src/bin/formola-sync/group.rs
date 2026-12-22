@@ -5,7 +5,7 @@ use formola_core::valid_id;
 use formola_store::Workspace;
 use formola_sync::{
     AdoptionReview, Binding, Change, ChannelProtector, Device, Enrollment, Error, LocalStatus,
-    Outcome, RecoveryKit, Relay, Result, Setup,
+    Outcome, RecoveryKit, Relay, Result, RosterChange, Setup,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, time::Duration};
@@ -30,6 +30,8 @@ pub enum Progress {
     },
     /// The group never started, or a change still needs its new recovery key.
     Unfinished,
+    /// Only the owner's device can let more changes in.
+    Held,
 }
 impl Progress {
     fn view(&self) -> Value {
@@ -41,14 +43,16 @@ impl Progress {
             Self::More => json!({"state":"more"}),
             Self::Review { generation } => json!({"state":"review","generation":generation}),
             Self::Unfinished => json!({"state":"unfinished"}),
+            Self::Held => json!({"state":"held"}),
         }
     }
 }
 
+fn member(m: &Binding) -> Value {
+    json!({"device":m.device,"person":m.person,"label":m.label,"owner":m.owner})
+}
 fn members(all: &[Binding]) -> Vec<Value> {
-    all.iter()
-        .map(|m| json!({"device":m.device,"person":m.person,"label":m.label,"owner":m.owner}))
-        .collect()
+    all.iter().map(member).collect()
 }
 fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
     json!({"handle":s.handle,"origin":s.origin,"account":s.account,"owner":s.owner,
@@ -56,9 +60,13 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
         "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
         "recipientReviewHead":s.recipient_review_head,
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
+        "change":s.change.as_ref().map(|c| match c {
+            RosterChange::Adds(m) => json!({"adds":member(m)}),
+            RosterChange::Removes(m) => json!({"removes":member(m)}),
+        }),
         "rotationPending":s.rotation_pending,
         "publishedGeneration":s.published_generation,"publishedSeconds":s.published_seconds,
-        "eligibleTrash":s.eligible_trash,"progress":progress.map(Progress::view)})
+        "progress":progress.map(Progress::view)})
 }
 
 impl<'a> Group<'a> {
@@ -84,7 +92,12 @@ impl<'a> Group<'a> {
         let mut earlier = None;
         let mut fresh = None;
         if again && w.sync_record()?.0 != 0 {
-            earlier = Some(Device::resume(&w, Box::new(slot))?);
+            let mut d = Device::resume(&w, Box::new(slot))?;
+            if d.ended(&w).is_err() {
+                let old = Link::kept(host, &w, &mut d)?;
+                d.abandon(&mut w, old.relay()?)?;
+            }
+            earlier = Some(d);
         } else {
             fresh = Some(Box::new(slot));
         }
@@ -116,7 +129,7 @@ impl<'a> Group<'a> {
         Link::of(self.host, req, &self.w, &mut self.d)
     }
     pub fn status(&mut self) -> Result<LocalStatus> {
-        self.d.status(&self.w, now()?)
+        self.d.status(&self.w)
     }
     /// The effect already happened. A failed read here must not deny that.
     pub fn done(&mut self, progress: Option<&Progress>) -> Result<Value> {
@@ -136,21 +149,25 @@ impl<'a> Group<'a> {
     pub fn activate(&mut self, link: &mut Link) -> Result<()> {
         self.host.step(&json!({"step":"sending"}))?;
         let host = self.host;
+        // A server admits a new group once. All that is missing from an earlier
+        // try may be its reply, so ask for admission only when it is needed.
         match link {
             Link::Own(relay) => match self.publish(relay, None, None) {
-                // The operator admits a new group once, with a code that lasts
-                // minutes. A lost reply needs no second one.
                 Err(Error::Authentication) => {
                     let ticket = host.ticket()?;
                     self.publish(relay, Some(&ticket), None)
                 }
                 other => other,
             },
-            Link::Hosted(hosted) => {
-                let pass = hosted.initialize(&self.w, &mut self.d, &|| host.stopped())?;
-                hosted.activate(&mut self.w, &mut self.d, pass, &|| host.stopped())?;
-                Ok(())
-            }
+            Link::Hosted(hosted) => self.patiently(|g| {
+                let stop = || host.stopped();
+                let sent = (g.d).publish(&mut g.w, hosted.relay()?, None, None, &stop);
+                if !matches!(sent, Err(Error::Authentication)) {
+                    return sent.map(drop);
+                }
+                let pass = hosted.initialize(&g.w, &mut g.d, &stop)?;
+                hosted.activate(&mut g.w, &mut g.d, pass, &stop).map(drop)
+            }),
         }
     }
 
@@ -163,7 +180,12 @@ impl<'a> Group<'a> {
             if before.published_generation == 0 || before.rotation_pending {
                 return Ok(Progress::Unfinished);
             }
-            self.finish(relay)?;
+            match self.finish(relay) {
+                // The group moved first, or the invitation ended. The change is
+                // withdrawn, and everything is as it was before it.
+                Err(Error::Conflict | Error::Expired) if !self.status()?.checkpoint_pending => {}
+                other => other?,
+            }
         }
         let mut upkeep = true;
         loop {
@@ -191,10 +213,14 @@ impl<'a> Group<'a> {
                     });
                     match reviewed {
                         Err(Error::Review) => return Ok(Progress::Review { generation }),
+                        // The owner began the next change before this one was read.
+                        Err(Error::Waiting) => return Ok(Progress::Held),
                         other => other?,
                     }
                 }
-                Outcome::Current {
+                // A new copy also makes room for work the full one refused.
+                Outcome::Held
+                | Outcome::Current {
                     owner_cut_requested: true,
                     ..
                 } if upkeep && before.owner && !before.paused => {
@@ -205,6 +231,7 @@ impl<'a> Group<'a> {
                     }
                 }
                 Outcome::Checkpoint { .. } => return Ok(Progress::More),
+                Outcome::Held => return Ok(Progress::Held),
                 Outcome::Current {
                     generation,
                     position,
@@ -276,36 +303,55 @@ impl<'a> Group<'a> {
         rotated: Option<&[u8]>,
     ) -> Result<()> {
         let host = self.host;
+        self.patiently(|g| {
+            let stop = || host.stopped();
+            (g.d).publish(&mut g.w, relay, ticket, rotated, &stop)?;
+            Ok(())
+        })
+    }
+    /// Try something repeatable again after a short failure, twice at most.
+    fn patiently(&mut self, mut send: impl FnMut(&mut Self) -> Result<()>) -> Result<()> {
         let mut tries = 0;
         loop {
-            let wait = match self
-                .d
-                .publish(&mut self.w, relay, ticket, rotated, &|| host.stopped())
-            {
-                Ok(_) => return Ok(()),
+            let wait = match send(self) {
                 Err(Error::Offline | Error::Unknown) if tries < 2 => 2,
                 Err(Error::Throttled(n)) if tries < 2 && (1..=60).contains(&n) => n,
-                Err(e) => return Err(e),
+                other => return other,
             };
             tries += 1;
-            host.wait(Duration::from_secs(wait), &json!({"step":"sending"}))?;
+            self.host
+                .wait(Duration::from_secs(wait), &json!({"step":"sending"}))?;
         }
     }
     pub fn cut(&mut self, relay: &Relay, change: Change) -> Result<()> {
-        self.d.prepare(&mut self.w, relay, change, now()?, false)?;
+        let host = self.host;
+        let stop = || host.stopped();
+        self.d
+            .prepare_checked(&mut self.w, relay, change, now()?, None, &stop)?;
         self.publish(relay, None, None)
     }
     /// The same cut with a new recovery key. The person saves the key before
     /// anything depends on it.
     pub fn cut_and_rotate(&mut self, relay: &Relay, change: Change) -> Result<()> {
         let host = self.host;
+        let stop = || host.stopped();
         let mut saved = None;
+        let mut save = |kit: RecoveryKit| {
+            saved = Some(host.save(&kit)?);
+            Ok(())
+        };
         self.d
-            .prepare_checked(&mut self.w, relay, change, now()?, true, |kit| {
-                saved = Some(host.save(kit)?);
-                Ok(())
-            })?;
+            .prepare_checked(&mut self.w, relay, change, now()?, Some(&mut save), &stop)?;
         self.publish(relay, None, saved.as_ref().map(|b| b.as_slice()))
+    }
+    /// A person can stop their own change to the group while the server has not
+    /// taken it. Afterwards the next run completes it. The status says which.
+    /// An app that went away takes nothing back, since it keeps the anchor.
+    pub fn unless_stopped(&mut self, relay: &Relay, done: Result<()>) -> Result<()> {
+        if done.is_err() && self.host.stopped() {
+            let _ = self.d.withdraw(&mut self.w, relay);
+        }
+        done
     }
     /// Complete a cut an earlier run could not. A new recovery key has to be
     /// read back from where the person saved it.
@@ -320,9 +366,11 @@ impl<'a> Group<'a> {
         } else {
             None
         };
+        let named = status.change.is_some() || status.rotation_pending;
         match self.publish(relay, None, saved.as_ref().map(|b| b.as_slice())) {
-            // The group moved before this cut did. It is withdrawn, not lost.
-            Err(Error::Conflict) if !self.status()?.checkpoint_pending => Ok(()),
+            // Nobody waits for a plain new copy. The next run makes one if it
+            // is still due.
+            Err(Error::Conflict) if !named && !self.status()?.checkpoint_pending => Ok(()),
             other => other,
         }
     }
@@ -330,24 +378,51 @@ impl<'a> Group<'a> {
         if !valid_id(device) {
             return Err(Error::Invalid);
         }
-        for last in [false, false, true] {
-            // Held work stays held. It must not keep a recipient in the group.
-            if matches!(self.catch_up(relay)?, Progress::Unfinished) {
-                return Err(Error::Conflict);
-            }
-            let change = Change::Remove(device.into());
-            let done = if rotate {
-                self.cut_and_rotate(relay, change)
-            } else {
-                self.cut(relay, change)
-            };
-            match done {
-                // Someone wrote in between. A saved key cannot be reused.
-                Err(Error::Conflict) if !last && !rotate => {}
-                other => return other,
+        // Held work stays held. It must not keep a recipient in the group.
+        if matches!(self.catch_up(relay)?, Progress::Unfinished) {
+            return Err(Error::Conflict);
+        }
+        // An earlier run may have removed it without being able to say so.
+        let gone = self.status()?.members.iter().all(|m| m.device != device);
+        let change = if gone {
+            Change::Refresh
+        } else {
+            Change::Remove(device.into())
+        };
+        let done = match (gone, rotate) {
+            (_, true) => self.cut_and_rotate(relay, change),
+            (false, false) => self.cut(relay, change),
+            (true, false) => Ok(()),
+        };
+        self.unless_stopped(relay, done)
+    }
+    /// Turn sync off for everyone. What others wrote is on the server alone
+    /// until it was read, so read it first, also while sync is paused.
+    pub fn retire(&mut self, relay: &Relay) -> Result<()> {
+        let facts = self.status()?;
+        if facts.checkpoint_pending && facts.owner {
+            self.d.withdraw(&mut self.w, relay)?;
+        }
+        let host = self.host;
+        for _ in 0..64 {
+            host.step(&json!({"step":"syncing"}))?;
+            let stop = || host.stopped();
+            match self.d.sync(&mut self.w, relay, now()?, true, &stop) {
+                Ok(Outcome::More) => {}
+                Err(Error::Throttled(n)) if (1..=60).contains(&n) => {
+                    host.wait(Duration::from_secs(n), &json!({"step":"syncing"}))?;
+                }
+                Err(
+                    e @ (Error::Cancelled | Error::Offline | Error::Unknown | Error::Throttled(_)),
+                ) => {
+                    return Err(e);
+                }
+                // Read as far as it goes. Sync that cannot go on must not be
+                // impossible to turn off.
+                _ => break,
             }
         }
-        Err(Error::Conflict)
+        self.d.retire(&mut self.w, relay)
     }
 
     /// Compare a saved key with this owner without contacting anyone.

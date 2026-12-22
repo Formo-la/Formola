@@ -333,7 +333,7 @@ impl<B: Boundary> DeviceFlow<B> {
             let n = profile
                 .account
                 .parse::<u64>()
-                .map_err(|_| Error::Authentication)?;
+                .map_err(|_| Error::Unverified)?;
             check((1..=9_007_199_254_740_991).contains(&n) && profile.account == n.to_string())?;
             self.profile = Some(profile);
         }
@@ -414,6 +414,8 @@ struct Reserved {
 struct Paired {
     handle: String,
     alias: String,
+    /// Until the invitation expires. Both clocks may be wrong about when.
+    seconds: u64,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -490,7 +492,9 @@ impl<B: Boundary> Hosted<B> {
     /// Continue with a grant from the protected store. It only ever works with
     /// the two services it was issued for.
     pub fn resume(boundary: B, mut relay: Relay, grant: Grant) -> Result<Self> {
-        check(grant.origins() == (boundary.origin(), relay.origin()))?;
+        if grant.origins() != (boundary.origin(), relay.origin()) {
+            return Err(Error::Authentication);
+        }
         unhex::<16>(&grant.account)?;
         unhex::<32>(&grant.session)?;
         expires(boundary.now(), grant.expires, 30 * 86400)?;
@@ -700,6 +704,7 @@ impl<B: Boundary> Hosted<B> {
         let place = (p.handle.as_str(), p.alias.as_str());
         let mut pairing = device.join_hosted(code, &self.relay, &self.grant.account, place)?;
         pairing.directory = Some(Binding::new(&self.grant.session, unhex(&p.alias)?));
+        pairing.ends_in(p.seconds);
         Ok(pairing)
     }
     fn recovery_relay(&self) -> Result<&Relay> {

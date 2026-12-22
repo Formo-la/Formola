@@ -184,6 +184,30 @@ fn asking_again_finishes_an_attempt_that_stopped_anywhere() {
     s.settled(&kept);
     assert_eq!(separate(&s.home, &s.workspace)["error"]["code"], "absent");
 
+    // The same, and an invitation brought the workspace back before anybody
+    // asked again. Now it leaves for the second time.
+    let dir = tempfile::tempdir().unwrap();
+    let s = Shared::new(dir.path());
+    let (old, first) = (id(), id());
+    drop(Workspace::create(&slot(&s.home, &old), "Core").unwrap());
+    let own = Workspace::create(&slot(&s.home, &first), "Core")
+        .unwrap()
+        .workspace()
+        .to_owned();
+    let intent = json!({"workspace":s.workspace,"slot":old,"next":first});
+    fs::write(s.marker(), intent.to_string()).unwrap();
+    private(&s.marker());
+    let stores = json!({&own:first,&s.workspace:s.slot});
+    let list = json!({"generation":id(),"default":own,"stores":stores});
+    fs::write(s.home.join("registry.json"), list.to_string()).unwrap();
+    let kept = separate(&s.home, &s.workspace)["result"].clone();
+    let twice = kept["workspace"].as_str().unwrap();
+    assert!(twice != own && twice != s.workspace);
+    assert_eq!(s.stores().as_object().unwrap().len(), 2);
+    assert_eq!(s.stores()[&own], first.as_str());
+    assert!(slot(&s.home, &first).exists() && !slot(&s.home, &old).exists());
+    assert!(!s.path().exists() && !s.marker().exists());
+
     // A marker that names somebody else's store removes nothing.
     let dir = tempfile::tempdir().unwrap();
     let s = Shared::new(dir.path());

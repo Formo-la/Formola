@@ -75,8 +75,8 @@ fn verify(scope: &Scope, signed: &[u8], context: &[u8]) -> Result<Vec<u8>> {
     if signed.len() > FRAME {
         return Err(Error::Limit);
     }
-    let sign = CoseSign1::from_slice(signed).map_err(|_| Error::Authentication)?;
-    let payload = sign.payload.as_ref().ok_or(Error::Authentication)?;
+    let sign = CoseSign1::from_slice(signed).map_err(|_| Error::Unverified)?;
+    let payload = sign.payload.as_ref().ok_or(Error::Unverified)?;
     // Accept only the exact protected algorithm, no unprotected headers or detached content.
     let canonical = unsigned(payload.clone())
         .signature(sign.signature.clone())
@@ -86,7 +86,7 @@ fn verify(scope: &Scope, signed: &[u8], context: &[u8]) -> Result<Vec<u8>> {
     check(canonical == signed)?;
     let verifier = UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, &scope.verifier);
     sign.verify_signature(context, |sig, msg| verifier.verify(msg, sig))
-        .map_err(|_| Error::Authentication)?;
+        .map_err(|_| Error::Unverified)?;
     Ok(payload.clone())
 }
 impl Signer {
@@ -242,8 +242,8 @@ impl Archive {
             buf.extend(&part.data)
         }
         check(hash(&buf) == info.whole)?;
-        let identity: pq::Identity = secret.parse().map_err(|_| Error::Authentication)?;
-        let plain = age::decrypt(&identity, &buf).map_err(|_| Error::Authentication)?;
+        let identity: pq::Identity = secret.parse().map_err(|_| Error::Unverified)?;
+        let plain = age::decrypt(&identity, &buf).map_err(|_| Error::Unverified)?;
         Ok((info, hash(&bytes), Zeroizing::new(plain)))
     }
 }
@@ -306,12 +306,12 @@ impl RecoveryKit {
     }
 }
 impl RecoveryKit {
-    pub(crate) fn matches(&self, scope: &Scope, signer: &Signer) -> Result<()> {
-        let id: pq::Identity = self.secret.parse().map_err(|_| Error::Authentication)?;
+    pub(crate) fn matches(&self, scope: &Scope, (recipient, version): (&str, u32)) -> Result<()> {
+        let id: pq::Identity = self.secret.parse().map_err(|_| Error::Unverified)?;
         check(
             &self.scope == scope
-                && self.version == signer.version
-                && signer.recipient == id.to_public().to_string(),
+                && self.version == version
+                && recipient == id.to_public().to_string(),
         )
     }
 }

@@ -4,7 +4,7 @@ use formola_sync::{Error, RecoveryKit, Result, accounts::Grant};
 use serde_json::{Value, json};
 use std::{
     cell::Cell,
-    io::{self, Read, Write},
+    io::{Read, Write},
     os::unix::net::UnixStream,
     thread::sleep,
     time::{Duration, Instant},
@@ -32,9 +32,6 @@ const PERSON: Duration = Duration::from_secs(20 * 60);
 const APP: Duration = Duration::from_secs(10);
 const BEAT: Duration = Duration::from_millis(900);
 
-fn lost(_: io::Error) -> Error {
-    Error::Unknown
-}
 fn encode(value: &Value) -> Result<Vec<u8>> {
     serde_json::to_vec(value).map_err(|_| Error::Invalid)
 }
@@ -56,26 +53,28 @@ impl Host {
         let [hi, lo] = u16::try_from(bytes.len())
             .map_err(|_| Error::Limit)?
             .to_be_bytes();
-        self.socket.set_write_timeout(Some(APP)).map_err(lost)?;
-        (&self.socket)
-            .write_all(&[version, kind, hi, lo])
+        self.socket
+            .set_write_timeout(Some(APP))
+            .and_then(|()| (&self.socket).write_all(&[version, kind, hi, lo]))
             .and_then(|()| (&self.socket).write_all(bytes))
-            .map_err(lost)
+            .map_err(|_| Error::Unknown)
     }
     fn read(&self, wait: Duration) -> Result<([u8; 2], Zeroizing<Vec<u8>>)> {
         let mut header = [0; 4];
         self.socket
             .set_read_timeout(Some(wait.max(APP)))
-            .map_err(lost)?;
-        (&self.socket).read_exact(&mut header).map_err(lost)?;
+            .and_then(|()| (&self.socket).read_exact(&mut header))
+            .map_err(|_| Error::Unknown)?;
         let [version, kind, hi, lo] = header;
         let size = usize::from(u16::from_be_bytes([hi, lo]));
         if size > LIMIT {
             return Err(Error::Invalid);
         }
-        self.socket.set_read_timeout(Some(APP)).map_err(lost)?;
         let mut bytes = Zeroizing::new(vec![0; size]);
-        (&self.socket).read_exact(&mut bytes).map_err(lost)?;
+        self.socket
+            .set_read_timeout(Some(APP))
+            .and_then(|()| (&self.socket).read_exact(&mut bytes))
+            .map_err(|_| Error::Unknown)?;
         Ok(([version, kind], bytes))
     }
     fn exchange(&self, kind: u8, bytes: &[u8], wait: Duration) -> Result<Zeroizing<Vec<u8>>> {

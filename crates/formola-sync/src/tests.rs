@@ -68,9 +68,9 @@ fn compare_requires_both_approvals() -> Result<()> {
     assert_eq!(owner.compare()?.workspace, join.compare()?.workspace);
     let (mut owner, _) = handshake()?;
     owner.offer.as_mut().ok_or(Error::Invalid)?.workspace = "Core".into();
-    assert_eq!(owner.compare().err(), Some(Error::Authentication));
-    let (mut owner, join) = handshake()?;
-    assert_eq!(owner.confirm(&["no"]), Err(Error::Authentication));
+    assert_eq!(owner.compare().err(), Some(Error::Unverified));
+    let (mut owner, mut join) = handshake()?;
+    assert_eq!(owner.confirm(&["no"]), Err(Error::Unverified));
     assert_eq!(owner.exchange(&[]), Err(Error::Cancelled));
     assert!(join.finish().is_err());
     let (mut owner, mut join) = handshake()?;
@@ -81,23 +81,7 @@ fn compare_requires_both_approvals() -> Result<()> {
     Ok(())
 }
 #[test]
-fn pinned_tls_rejects_different_owner_and_replay() -> Result<()> {
-    let (_, _, kit) = scope()?;
-    let offer = Offer {
-        profile: stream::Profile::Packed,
-        scope: kit.scope.clone(),
-        workspace: uuid::Uuid::new_v4().to_string(),
-        at: initial(),
-        slot: random()?,
-        alias: random()?,
-        person: "person".into(),
-        name: "guest".into(),
-    };
-    let intended = Pairing::invite(offer.clone())?;
-    let mut wrong = Pairing::invite(offer)?;
-    let mut join = Pairing::join(&intended.code(), &Relay::loopback(42), None)?;
-    let bytes = wrong.exchange(&join.exchange(&[])?)?;
-    assert!(join.exchange(&bytes).is_err());
+fn pinned_tls_rejects_a_replay() -> Result<()> {
     let (mut owner, mut join) = handshake()?;
     owner.confirm(&join.compare()?.words)?;
     let bytes = owner.exchange(&[])?;

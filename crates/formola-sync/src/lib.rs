@@ -24,7 +24,10 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     Crypto,
     Paused,
+    /// A sign-in, a code or an authority this device does not have, or no longer.
     Authentication,
+    /// Something that arrived failed a check, whoever sent it. Nothing was taken from it.
+    Unverified,
     Incompatible,
     Invalid,
     Limit,
@@ -40,6 +43,7 @@ pub enum Error {
     Cancelled,
     Revoked,
     Expired,
+    /// Another device has to do its part first.
     Waiting,
     /// Retry delay in seconds. Zero means no delay was supplied. Wait for a fresh trigger.
     Throttled(u64),
@@ -108,7 +112,7 @@ fn readable(name: &str) -> Result<()> {
 }
 fn check(ok: bool) -> Result<()> {
     if !ok {
-        return Err(Error::Authentication);
+        return Err(Error::Unverified);
     }
     Ok(())
 }
@@ -123,6 +127,7 @@ pub use wire::Relay;
 
 pub mod accounts;
 mod checkpoint;
+mod clock;
 mod device;
 mod exchange;
 mod schedule;
@@ -130,7 +135,9 @@ mod stream;
 #[cfg(test)]
 mod tests;
 pub use checkpoint::{Change, Enrollment, Setup};
-pub use device::{Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector};
+pub use device::{
+    Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector, RosterChange,
+};
 pub use exchange::{AdoptionReview, Outcome, Recovery};
 pub use schedule::{Trigger, Triggers};
 fn id() -> String {

@@ -16,12 +16,16 @@ mod wasm;
 
 pub const PAGE: usize = 524288;
 pub const HEADER: usize = 32768;
+/// In place of a cut, `pause` with this gives up the one before.
+const NO_CUT: &str = "00000000000000000000000000000000";
 pub type Result<T> = std::result::Result<T, Fault>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     Invalid,
     Denied,
+    /// A cut adds a device whose invitation is over. That never changes back.
+    Invitation,
     Stale,
     Capacity,
     Busy,
@@ -36,6 +40,7 @@ impl Fault {
         match self {
             Self::Invalid => (400, "invalid"),
             Self::Denied => (403, "denied"),
+            Self::Invitation => (403, "invitation"),
             Self::Stale => (409, "stale"),
             Self::Capacity => (413, "capacity"),
             Self::Busy => (409, "paused"),
@@ -273,7 +278,11 @@ struct State {
     welcome: bool,
     owner: String,
     roster: Vec<Device>,
+    /// The cut that may commit next, and until when nobody else writes.
     pause: Option<(String, u64)>,
+    /// Cuts the owner gave up at this position. None of them can commit later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dropped: Vec<String>,
     pending: Option<Stage>,
     published: String,
     retired: bool,
@@ -284,6 +293,38 @@ impl State {
     // A first member must be able to catch up after the remaining devices join.
     fn window(&self) -> u32 {
         if self.format == 2 { 16 } else { 8 }
+    }
+    fn paused(&self, now: u64) -> bool {
+        self.pause.as_ref().is_some_and(|(_, end)| *end > now)
+    }
+    /// One device owns the group, so its newer cut takes the place of the one
+    /// before. A copy of the older request may still be on its way and must not
+    /// commit after that. Without a cut, everyone can write again at once.
+    fn fence(&mut self, cut: Option<String>, now: u64) -> Result<()> {
+        if cut.as_ref().is_some_and(|c| self.dropped.contains(c)) {
+            return Err(Stale);
+        }
+        let old = self.pause.take();
+        match old {
+            Some((held, end)) if Some(&held) == cut.as_ref() && end > now => {
+                self.pause = Some((held, end));
+                return Ok(());
+            }
+            Some((held, _)) if Some(&held) != cut.as_ref() => {
+                if self.dropped.len() == 16 {
+                    self.dropped.remove(0);
+                }
+                self.dropped.push(held);
+            }
+            _ => {}
+        }
+        self.pause = cut.map(|c| (c, now + 120));
+        Ok(())
+    }
+    /// The position moved. Every cut made for the one before is void already.
+    fn moved(&mut self) {
+        self.pause = None;
+        self.dropped.clear();
     }
 }
 #[derive(Serialize, Deserialize)]
@@ -296,6 +337,12 @@ struct Stage {
     bytes: u32,
     manifest: String,
     added: Vec<String>,
+}
+impl Stage {
+    /// After a day the parts have to be sent once more, from the first one on.
+    fn over(&self, now: u64) -> bool {
+        now >= self.start + 86400
+    }
 }
 #[derive(Serialize, Deserialize)]
 struct Batch {
@@ -361,11 +408,12 @@ pub fn capabilities(hosted: bool) -> Result<Vec<u8>> {
         &[],
     )
 }
-fn summary(s: &State) -> Result<Vec<u8>> {
-    response(
-        json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":[],"pending":s.pending.as_ref().map(|x|&x.cut),"published":s.published,"cleanup":s.obsolete.is_some(),"cutRequested":s.bytes>=8388608||s.head>=8192,"retired":s.retired}),
-        &[],
-    )
+fn summary(s: &State, now: u64) -> Result<Vec<u8>> {
+    let mut reply = json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":[],"pending":s.pending.as_ref().map(|x|&x.cut),"published":s.published,"cleanup":s.obsolete.is_some(),"cutRequested":s.bytes>=8388608||s.head>=8192,"retired":s.retired});
+    if let Some(p) = &s.pending {
+        reply["index"] = if p.over(now) { 0 } else { p.uploaded }.into();
+    }
+    response(reply, &[])
 }
 fn stage(cut: String, op: String, start: u64, added: Vec<String>) -> Stage {
     Stage {
@@ -379,11 +427,18 @@ fn stage(cut: String, op: String, start: u64, added: Vec<String>) -> Stage {
         added,
     }
 }
-fn batch(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], op: &str) -> Result<Vec<u8>> {
+fn batch(
+    db: &dyn Records,
+    h: &Header,
+    s: &mut State,
+    data: &[u8],
+    op: &str,
+    now: u64,
+) -> Result<Vec<u8>> {
     let pos = h.head.ok_or(Invalid)?;
     let key = format!("g{}/log/{pos}", s.r#gen);
     if pos == s.head && op == "read" {
-        return summary(s);
+        return summary(s, now);
     }
     if let Some(b) = load::<Batch>(db, &key)? {
         if op != "read"
@@ -410,7 +465,7 @@ fn batch(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], op: &str) -> 
     if pos != s.head || h.prev.as_ref() != Some(&s.prev) {
         return Err(Stale);
     }
-    if s.pause.is_some() {
+    if s.paused(now) {
         return Err(Busy);
     }
     if s.head + h.frames.len() as u32 > 16384 || s.bytes + data.len() as u32 > 16777216 {
@@ -436,6 +491,7 @@ fn batch(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], op: &str) -> 
     s.head += h.frames.len() as u32;
     s.bytes += data.len() as u32;
     s.prev = h.frames.last().ok_or(Invalid)?.digest.clone();
+    s.moved();
     response(
         json!({"v":1,"gen":s.r#gen,"head":s.head,"prev":s.prev,"frames":h.frames}),
         &[],
@@ -500,9 +556,9 @@ fn start_cut(
         if p.op != hash(&h.encode()?) {
             return Err(Conflict);
         }
-        return summary(s);
+        return summary(s, a.now);
     }
-    if s.pause.as_ref().map(|p| &p.0) != Some(&cut) {
+    if !s.paused(a.now) || s.pause.as_ref().map(|p| &p.0) != Some(&cut) {
         return Err(Stale);
     }
     if s.r#gen == u32::MAX || s.obsolete.is_some() {
@@ -527,18 +583,17 @@ fn start_cut(
         if !s.roster.contains(d) {
             // Self-host has no directory aliases. Hosted grants bind one
             // generation so an old invitation cannot undo a later removal.
-            let unauthorized = if a.admitted.is_empty() {
-                d.alias != d.slot
-            } else {
-                !a.admitted
-                    .contains(&format!("{}:{}:{}:{}", s.r#gen, d.alias, d.slot, d.digest))
-            };
-            if unauthorized
+            let hosted = !a.admitted.is_empty();
+            if !hosted && d.alias != d.slot
                 || s.roster
                     .iter()
                     .any(|known| known.slot == d.slot || known.digest == d.digest)
             {
                 return Err(Denied);
+            }
+            let grant = format!("{}:{}:{}:{}", s.r#gen, d.alias, d.slot, d.digest);
+            if hosted && !a.admitted.contains(&grant) {
+                return Err(Invitation);
             }
             added.push(d.slot.clone())
         }
@@ -558,9 +613,9 @@ fn start_cut(
     )?;
     db.set(&format!("{k}/data"), data)?;
     s.roster = h.roster.clone();
-    s.pause = None;
+    s.moved();
     s.pending = Some(stage(cut, hash(&h.encode()?), a.now, added));
-    summary(s)
+    summary(s, a.now)
 }
 impl Header {
     fn encode(&self) -> Result<Vec<u8>> {
@@ -573,7 +628,7 @@ fn upload(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], now: u64) ->
     if h.cut.as_ref() != Some(&p.cut) || index > p.parts.len() {
         return Err(Stale);
     }
-    if now >= p.start + 86400 {
+    if p.over(now) {
         // Re-stage the exact same authenticated cut. Retain fingerprints as an equivocation fence.
         if s.r#gen == 0 {
             return Err(Stale);
@@ -636,18 +691,18 @@ fn upload(db: &dyn Records, h: &Header, s: &mut State, data: &[u8], now: u64) ->
         offset = end;
         p.uploaded += 1;
     }
-    summary(s)
+    summary(s, now)
 }
 fn publish(h: &Header, s: &mut State, now: u64) -> Result<Vec<u8>> {
     if h.cut.as_ref() == Some(&s.published) && s.r#gen == h.r#gen && h.total == Some(s.total) {
-        return summary(s);
+        return summary(s, now);
     }
     let p = s.pending.take().ok_or(Stale)?;
     if h.cut.as_ref() != Some(&p.cut)
         || h.total != Some(p.parts.len() as u32)
         || p.uploaded != p.parts.len() as u32
         || p.parts.len() < 3
-        || now >= p.start + 86400
+        || p.over(now)
     {
         return Err(Stale);
     }
@@ -664,7 +719,7 @@ fn publish(h: &Header, s: &mut State, now: u64) -> Result<Vec<u8>> {
     s.total = p.uploaded;
     s.bytes = 0;
     s.published = p.cut;
-    summary(s)
+    summary(s, now)
 }
 fn consume(
     db: &dyn Records,
@@ -687,17 +742,19 @@ fn consume(
     {
         return Err(Denied);
     }
-    if s.retired
-        || !owner
-            && !a.recovery
-            && s.pending
-                .as_ref()
-                .is_some_and(|p| p.added.contains(&h.slot))
-    {
+    // The first answer to the owner may never have arrived. Say it again.
+    let again = s.retired && owner && op == "retire";
+    if s.retired && !again {
         return Err(Denied);
     }
-    if s.pause.as_ref().is_some_and(|(_, end)| *end <= a.now) {
-        s.pause = None
+    // This device is on its way in. Its copy is there once the cut is published.
+    if !owner
+        && !a.recovery
+        && s.pending
+            .as_ref()
+            .is_some_and(|p| p.added.contains(&h.slot))
+    {
+        return Err(Busy);
     }
     if !owner
         && !a.recovery
@@ -738,22 +795,25 @@ fn consume(
     }
     let charged_slot = if a.recovery { &s.owner } else { &h.slot };
     let rows = if op == "stage" && s.format == 1 { 2 } else { 1 };
+    // Giving a cut up needs no room for the one it was to become.
+    let resume = op == "pause" && h.cut.as_deref() == Some(NO_CUT);
+    let charge = if resume { "resume" } else { op };
     s.budgets
-        .admit(charged_slot, op, rows * h.frames.len() as u32, a.now)?;
+        .admit(charged_slot, charge, rows * h.frames.len() as u32, a.now)?;
     match op {
         "activate" => {
             if s.r#gen == 0 && s.pending.as_ref().map(|p| &p.cut) == h.cut.as_ref() {
-                summary(s)
+                summary(s, a.now)
             } else {
                 Err(Stale)
             }
         }
-        "head" => summary(s),
+        "head" => summary(s, a.now),
         "retire" => {
             s.retired = true;
-            summary(s)
+            summary(s, a.now)
         }
-        "read" | "receipt" | "append" => batch(db, h, s, data, op),
+        "read" | "receipt" | "append" => batch(db, h, s, data, op, a.now),
         "pause" => {
             let cut = h.cut.clone().ok_or(Invalid)?;
             if h.head != Some(s.head) || h.prev.as_ref() != Some(&s.prev) {
@@ -762,14 +822,8 @@ fn consume(
             if s.obsolete.is_some() || cut == s.published {
                 return Err(Busy);
             }
-            if let Some((ref paused, _)) = s.pause {
-                if *paused != cut {
-                    return Err(Busy);
-                }
-            } else {
-                s.pause = Some((cut, a.now + 120))
-            }
-            summary(s)
+            s.fence((!resume).then_some(cut), a.now)?;
+            summary(s, a.now)
         }
         "transition" => start_cut(db, h, s, data, a),
         "stage" => upload(db, h, s, data, a.now),
@@ -784,7 +838,7 @@ fn consume(
                     s.obsolete = None
                 }
             }
-            summary(s)
+            summary(s, a.now)
         }
         "checkpoint" | "recovery" => checkpoint(db, h, s, a.recovery),
         "transitions" => {

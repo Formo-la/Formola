@@ -1,12 +1,13 @@
 #![cfg(feature = "server")]
 #![forbid(unsafe_code)]
 use formola_self_host::{
-    Fault, credential, hash,
+    Auth, Fault, Records, credential, handle, hash,
     native::{issue, open, request},
+    parse,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{cell::RefCell, collections::BTreeMap, path::Path};
 
 const OWNER: &str = "01010101010101010101010101010101";
 fn fixture() -> Value {
@@ -152,6 +153,224 @@ fn cut_fences_old_writer_and_exposes_commit() {
         issue(&mut db, &workspace(), "purge", 90010).unwrap(),
         "removed"
     );
+}
+/// The owner alone, at the start of generation one.
+fn cut(db: &mut Connection, id: &str) -> Value {
+    let prev = send(db, "head", json!({"gen":1}), &[], 5).unwrap()["prev"].clone();
+    json!({"gen":1,"head":0,"prev":prev,"cut":id})
+}
+fn commit(mut h: Value, added: Option<Value>) -> Value {
+    let id = h["cut"].clone();
+    let owner = json!({"slot":OWNER,"alias":OWNER,"digest":credential(&bearer()).unwrap()});
+    h["roster"] = Value::Array([Some(owner), added].into_iter().flatten().collect());
+    h["frames"] = json!([{"id":id,"size":1,"digest":hash(b"x")}]);
+    h
+}
+#[test]
+fn a_cut_the_owner_gave_up_never_commits() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let none = "00".repeat(16);
+    let [first, second] = ["ab", "cd"].map(|c| cut(&mut db, &c.repeat(16)));
+    send(&mut db, "pause", first.clone(), &[], 10).unwrap();
+    // The same request again does not lengthen the lease.
+    send(&mut db, "pause", first.clone(), &[], 100).unwrap();
+    assert_eq!(
+        request(&mut db, "append", &input("append"), &bearer(), "", 129),
+        Err(Fault::Busy)
+    );
+    // It ran out, and the owner has a newer cut. Late copies of the older
+    // requests may arrive in any order.
+    send(&mut db, "pause", second.clone(), &[], 200).unwrap();
+    for t in 201..204 {
+        assert_eq!(
+            send(&mut db, "pause", first.clone(), &[], t),
+            Err(Fault::Stale)
+        );
+        assert_eq!(
+            send(&mut db, "transition", commit(first.clone(), None), b"x", t),
+            Err(Fault::Stale)
+        );
+    }
+    // Giving that one up as well lets everyone write again at once.
+    let resume = cut(&mut db, &none);
+    for t in 204..206 {
+        send(&mut db, "pause", resume.clone(), &[], t).unwrap();
+    }
+    for old in [&first, &second] {
+        assert_eq!(
+            send(&mut db, "pause", old.clone(), &[], 206),
+            Err(Fault::Stale)
+        );
+        assert_eq!(
+            send(&mut db, "transition", commit(old.clone(), None), b"x", 206),
+            Err(Fault::Stale)
+        );
+    }
+    let third = cut(&mut db, &"ef".repeat(16));
+    send(&mut db, "pause", third.clone(), &[], 207).unwrap();
+    send(&mut db, "transition", commit(third, None), b"x", 208).unwrap();
+    // An accepted cut can only go forward.
+    assert_eq!(send(&mut db, "pause", resume, &[], 209), Err(Fault::Busy));
+}
+#[test]
+fn writers_continue_as_soon_as_a_cut_is_given_up() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let first = cut(&mut db, &"ab".repeat(16));
+    send(&mut db, "pause", first.clone(), &[], 10).unwrap();
+    let resume = cut(&mut db, &"00".repeat(16));
+    send(&mut db, "pause", resume, &[], 11).unwrap();
+    request(&mut db, "append", &input("append"), &bearer(), "", 12).unwrap();
+    // The position moved, which voids every cut made for the one before.
+    for op in ["pause", "transition"] {
+        let h = if op == "pause" {
+            first.clone()
+        } else {
+            commit(first.clone(), None)
+        };
+        let data: &[u8] = if op == "pause" { &[] } else { b"x" };
+        assert_eq!(send(&mut db, op, h, data, 13), Err(Fault::Stale), "{op}");
+    }
+}
+#[test]
+fn an_upload_continues_where_the_server_says() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let first = cut(&mut db, &"ab".repeat(16));
+    let head = |db: &mut Connection, t| send(db, "head", json!({"gen":1}), &[], t).unwrap();
+    assert!(head(&mut db, 9).get("index").is_none());
+    send(&mut db, "pause", first.clone(), &[], 10).unwrap();
+    let reply = send(&mut db, "transition", commit(first.clone(), None), b"x", 11);
+    assert_eq!(reply.unwrap()["index"], 0);
+    let mut part = |index: usize, t: u64| {
+        let kind = ["manifest", "descriptor", "archive"][index];
+        let data = [index as u8 + 1; 9];
+        let frame =
+            json!({"id":format!("{:032x}", index + 1),"size":9,"kind":kind,"digest":hash(&data)});
+        let h = json!({"gen":2,"cut":first["cut"],"index":index,"frames":[frame]});
+        send(&mut db, "stage", h, &data, t).map(|r| r["index"].clone())
+    };
+    assert_eq!(part(0, 12), Ok(json!(1)));
+    assert_eq!(part(1, 13), Ok(json!(2)));
+    // Sent twice, because the answer to it was lost.
+    assert_eq!(part(1, 14), Ok(json!(2)));
+    // A day later the parts are needed again from the start.
+    assert_eq!(part(2, 11 + 86400), Err(Fault::Stale));
+    assert_eq!(part(0, 12 + 86400), Ok(json!(1)));
+    assert_eq!(head(&mut db, 13 + 86400)["index"], 1);
+    assert_eq!(head(&mut db, 13 + 2 * 86400)["index"], 0);
+}
+#[test]
+fn a_device_on_its_way_in_is_told_to_wait() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let (slot, secret) = ("03".repeat(16), "88".repeat(32));
+    let member = json!({"slot":slot,"alias":slot,"digest":credential(&secret).unwrap()});
+    let ask = |db: &mut Connection, t| {
+        let b = pack(json!({"slot":slot,"gen":2,"index":0}), &[]);
+        request(db, "checkpoint", &b, &secret, "", t).map(|b| unpack(&b).0["total"].clone())
+    };
+    assert_eq!(ask(&mut db, 9), Err(Fault::Denied));
+    let first = cut(&mut db, &"ab".repeat(16));
+    send(&mut db, "pause", first.clone(), &[], 10).unwrap();
+    assert_eq!(ask(&mut db, 11), Err(Fault::Denied));
+    let adding = commit(first.clone(), Some(member));
+    send(&mut db, "transition", adding, b"x", 12).unwrap();
+    assert_eq!(ask(&mut db, 13), Err(Fault::Busy));
+    let mut data = vec![];
+    let mut frames = vec![];
+    for (i, kind) in ["manifest", "descriptor", "archive", "welcome"]
+        .iter()
+        .enumerate()
+    {
+        let part = [i as u8 + 1; 9];
+        frames.push(
+            json!({"id":format!("{:032x}", i + 1),"size":9,"kind":kind,"digest":hash(&part)}),
+        );
+        data.extend(part);
+    }
+    let upload = json!({"gen":2,"cut":first["cut"],"index":0,"frames":frames});
+    send(&mut db, "stage", upload, &data, 14).unwrap();
+    assert_eq!(ask(&mut db, 15), Err(Fault::Busy));
+    let publish = json!({"gen":2,"cut":first["cut"],"total":4});
+    send(&mut db, "publish", publish, &[], 16).unwrap();
+    assert_eq!(ask(&mut db, 17), Ok(json!(4)));
+}
+#[test]
+fn only_the_owner_hears_twice_that_a_group_ended() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    for t in 5..8 {
+        let reply = send(&mut db, "retire", json!({"gen":1}), &[], t).unwrap();
+        assert_eq!(reply["retired"], true);
+    }
+    let other = pack(json!({"slot":"03".repeat(16),"gen":1}), &[]);
+    assert_eq!(
+        request(&mut db, "retire", &other, &"88".repeat(32), "", 8),
+        Err(Fault::Denied)
+    );
+    assert_eq!(
+        send(&mut db, "head", json!({"gen":1}), &[], 9),
+        Err(Fault::Denied)
+    );
+}
+/// The hosted adapter's side of the transaction, without its Worker.
+#[derive(Default)]
+struct Memory(RefCell<BTreeMap<String, Vec<u8>>>);
+impl Records for Memory {
+    fn get(&self, k: &str) -> Result<Option<Vec<u8>>, Fault> {
+        Ok(self.0.borrow().get(k).cloned())
+    }
+    fn set(&self, k: &str, v: &[u8]) -> Result<(), Fault> {
+        self.0.borrow_mut().insert(k.into(), v.into());
+        Ok(())
+    }
+    fn delete(&self, k: &str) -> Result<(), Fault> {
+        self.0.borrow_mut().remove(k);
+        Ok(())
+    }
+    fn clean(&self, prefix: &str) -> Result<u32, Fault> {
+        let before = self.0.borrow().len();
+        self.0.borrow_mut().retain(|k, _| !k.starts_with(prefix));
+        Ok((before - self.0.borrow().len()) as u32)
+    }
+}
+#[test]
+fn an_ended_invitation_is_a_different_refusal() {
+    let db = Memory::default();
+    let digest = credential(&bearer()).unwrap();
+    let call = |op: &str, body: &[u8], admitted: &[&str], now: u64| {
+        let admitted = admitted.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let auth = Auth {
+            digest: &digest,
+            alias: OWNER,
+            now,
+            initialize: op == "activate",
+            recovery: false,
+            admitted: &admitted,
+        };
+        handle(&db, op, parse(op, body)?, auth).map(|b| unpack(&b).0)
+    };
+    for op in ["activate", "stage", "publish"] {
+        call(op, &input(op), &["none"], 2).unwrap();
+    }
+    let head = call("head", &pack(json!({"gen":1}), &[]), &["none"], 3).unwrap();
+    let first = json!({"gen":1,"head":0,"prev":head["prev"],"cut":"ab".repeat(16)});
+    call("pause", &pack(first.clone(), &[]), &["none"], 4).unwrap();
+    let (slot, alias, secret) = ("03".repeat(16), "04".repeat(16), hash(b"device"));
+    let member = json!({"slot":slot,"alias":alias,"digest":secret});
+    let adding = pack(commit(first, Some(member)), b"x");
+    let grant = format!("1:{alias}:{slot}:{secret}");
+    let older = format!("0:{alias}:{slot}:{secret}");
+    for admitted in [["none"], [older.as_str()]] {
+        assert_eq!(
+            call("transition", &adding, &admitted, 5),
+            Err(Fault::Invitation)
+        );
+    }
+    assert_eq!(Fault::Invitation.status(), (403, "invitation"));
+    call("transition", &adding, &[&grant], 6).unwrap();
 }
 #[test]
 fn error_rolls_back_frame_ids_and_data() {
@@ -448,6 +667,19 @@ fn a_typed_code_finds_only_its_own_open_mailbox() {
     request(&mut db, "invite", &invite, &bearer(), &code, 316).unwrap();
     assert_eq!(rows(&db), 1);
     assert_eq!(find(&mut db, &next, 317), Err(Fault::Denied));
+    // So does a new one while the last is still open, for its owner alone.
+    let stranger = mail(&workspace(), &slot, 0, &[]);
+    assert_eq!(
+        request(&mut db, "invite", &stranger, &peer, &next, 317),
+        Err(Fault::Denied)
+    );
+    request(&mut db, "invite", &invite, &bearer(), &next, 317).unwrap();
+    assert_eq!(rows(&db), 1);
+    assert_eq!(find(&mut db, &code, 317), Err(Fault::Denied));
+    assert_eq!(
+        unpack(&find(&mut db, &next, 317).unwrap()).0["expires"],
+        617
+    );
     // A membership change closes the mailbox and its entry together.
     send(&mut db, "retire", json!({"gen":1}), &[], 318).unwrap();
     assert_eq!(rows(&db), 0);

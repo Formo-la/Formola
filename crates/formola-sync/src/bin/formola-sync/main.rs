@@ -151,9 +151,10 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
                 }
                 Action::RotateKit => {
                     group.settle(link.relay()?)?;
-                    group.cut_and_rotate(link.relay()?, formola_sync::Change::Refresh)?;
+                    let done = group.cut_and_rotate(link.relay()?, formola_sync::Change::Refresh);
+                    group.unless_stopped(link.relay()?, done)?;
                 }
-                Action::Retire => group.d.retire(&mut group.w, link.relay()?)?,
+                Action::Retire => group.retire(link.relay()?)?,
                 _ => return Err(Error::Invalid),
             }
         }

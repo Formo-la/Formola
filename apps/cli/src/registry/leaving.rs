@@ -124,39 +124,39 @@ impl Registry {
         }
         let stores = manifest["stores"].as_object().ok_or_else(invalid)?;
         let registered = |slot: &str| stores.iter().find(|(_, s)| *s == slot);
-        let Some(current) = stores.get(id).and_then(Value::as_str) else {
-            // The list already shows the new one. Only the old content may remain.
-            let intent = earlier.ok_or(Fault::new("absent"))?;
+        let current = stores.get(id).and_then(Value::as_str);
+        if let Some(intent) = &earlier {
             let (old, next) = (named(&intent["slot"])?, named(&intent["next"])?);
-            let (kept, _) = registered(next).ok_or(Fault::new("storage"))?;
-            if registered(old).is_some() {
+            // An attempt that never reached the list left a copy nobody has
+            // seen. After one that did, only the old content may remain.
+            let finished = current != Some(old);
+            let leftover = if finished { old } else { next };
+            if registered(leftover).is_some() {
                 return Err(Fault::new("denied"));
             }
-            let kept = summary(&self.registered(&manifest, kept)?);
-            let path = self.slot(old);
+            let kept = if current.is_none() {
+                let (kept, _) = registered(next).ok_or(Fault::new("storage"))?;
+                Some(summary(&self.registered(&manifest, kept)?))
+            } else {
+                None
+            };
+            let path = self.slot(leftover);
             if path.try_exists()? {
                 owned(&path, false)?;
                 Workspace::discard(&path).map_err(|e| Fault {
-                    unknown: true,
+                    unknown: finished,
                     ..e.into()
                 })?;
             }
-            self.erase(None, &marker)?;
-            return Ok(kept);
-        };
-        let old = current.to_owned();
-        // An attempt that never reached the list left a copy nobody has seen.
-        if let Some(intent) = &earlier {
-            let next = named(&intent["next"])?;
-            let path = self.slot(next);
-            if registered(next).is_some() {
-                return Err(Fault::new("denied"));
+            if finished {
+                self.erase(None, &marker)?;
             }
-            if path.try_exists()? {
-                owned(&path, false)?;
-                Workspace::discard(&path)?;
+            // Unless an invitation has brought this workspace back since.
+            if let Some(kept) = kept {
+                return Ok(kept);
             }
         }
+        let old = current.ok_or(Fault::new("absent"))?.to_owned();
         let next = new_id();
         self.declare(&marker, &json!({"workspace":id,"slot":old,"next":next}))?;
         let place = self.slot(&next);

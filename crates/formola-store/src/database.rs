@@ -305,11 +305,34 @@ pub(crate) fn init(
 }
 
 pub(crate) fn commit(tx: rusqlite::Transaction<'_>) -> Result<()> {
-    tx.commit().map_err(|e| {
-        let mut mapped = Error::from(e);
-        mapped.unknown = mapped.code() == "storage";
-        mapped
-    })
+    tx.commit().map_err(uncommitted)
+}
+
+// A full disk ends a commit before its last frame is whole, and only that frame
+// makes the others count. SQLite rolls back, so nothing happened. After any
+// other storage failure the frame may be there, and only a new look can tell.
+fn uncommitted(e: rusqlite::Error) -> Error {
+    let full = e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull);
+    let mut mapped = Error::from(e);
+    mapped.unknown = mapped.code() == "storage" && !full;
+    mapped
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_full_disk_leaves_no_doubt_about_a_failed_commit() {
+    use rusqlite::ffi;
+    let outcome = |code| {
+        let failure = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        let e = uncommitted(failure);
+        (e.code(), e.unknown(), e.damaged)
+    };
+    assert_eq!(outcome(ffi::SQLITE_FULL), ("storage", false, false));
+    assert_eq!(outcome(ffi::SQLITE_IOERR), ("storage", true, false));
+    let sync = ffi::SQLITE_IOERR_FSYNC;
+    assert_eq!(outcome(sync), ("storage", true, false));
+    assert_eq!(outcome(ffi::SQLITE_CORRUPT), ("storage", true, true));
+    assert_eq!(outcome(ffi::SQLITE_BUSY), ("busy", false, false));
 }
 
 pub(crate) struct Identity {

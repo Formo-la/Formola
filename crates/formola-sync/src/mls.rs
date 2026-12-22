@@ -47,7 +47,7 @@ impl IdentityProvider for LeafKey {
         _: Option<MlsTime>,
         _: Option<&ExtensionList>,
     ) -> Result<()> {
-        Err(Error::Authentication)
+        Err(Error::Unverified)
     }
     fn identity(&self, id: &SigningIdentity, _: &ExtensionList) -> Result<Vec<u8>> {
         Ok(key(id)?.to_vec())
@@ -180,7 +180,7 @@ impl Candidate {
             .keys
             .client(repo.clone(), self.packages)
             .join_group(None, &parse(welcome, WireFormat::Welcome)?, None)
-            .map_err(|_| Error::Authentication)?;
+            .map_err(|_| Error::Unverified)?;
         check(
             group.group_id() == id
                 && group.cipher_suite() == SUITE
@@ -215,7 +215,7 @@ impl Session {
         key(self
             .group
             .member_at_index(index)
-            .ok_or(Error::Authentication)?
+            .ok_or(Error::Unverified)?
             .signing_identity())
     }
     pub fn verify_roster(
@@ -261,9 +261,9 @@ impl Session {
         let ReceivedMessage::ApplicationMessage(app) = self
             .group
             .process_incoming_message(msg)
-            .map_err(|_| Error::Authentication)?
+            .map_err(|_| Error::Unverified)?
         else {
-            return Err(Error::Authentication);
+            return Err(Error::Unverified);
         };
         check(app.authenticated_data == aad)?;
         Ok((self.peer(app.sender_index)?, app.data().to_vec()))
@@ -293,9 +293,9 @@ impl Session {
         if let Rotation::Add(package) = rotation {
             commit = commit
                 .add_member(parse(package, WireFormat::KeyPackage)?)
-                .map_err(|_| Error::Authentication)?
+                .map_err(|_| Error::Unverified)?
         }
-        let out = commit.build().map_err(|_| Error::Authentication)?;
+        let out = commit.build().map_err(|_| Error::Unverified)?;
         check(out.commit_message.wire_format() == WireFormat::PrivateMessage)?;
         Ok((
             out.commit_message.to_bytes().map_err(|_| Error::Crypto)?,
@@ -323,9 +323,9 @@ impl Session {
         let ReceivedMessage::Commit(c) = self
             .group
             .process_incoming_message(msg)
-            .map_err(|_| Error::Authentication)?
+            .map_err(|_| Error::Unverified)?
         else {
-            return Err(Error::Authentication);
+            return Err(Error::Unverified);
         };
         check(!c.is_external && c.committer == 0 && c.authenticated_data == aad)?;
         if !matches!(c.effect, CommitEffect::NewEpoch(_)) {
@@ -343,5 +343,5 @@ pub(crate) fn package_ref(bytes: &[u8]) -> Result<Vec<u8>> {
     package
         .to_reference(&provider)
         .map(|v| v.to_vec())
-        .map_err(|_| Error::Authentication)
+        .map_err(|_| Error::Unverified)
 }

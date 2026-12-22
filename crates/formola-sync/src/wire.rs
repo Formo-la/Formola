@@ -1,6 +1,11 @@
 use super::*;
+use clock::Clock;
 use serde_json::Value;
-use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    sync::Arc,
+    time::{Duration, Instant, UNIX_EPOCH},
+};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const HEADER: usize = 32768;
@@ -269,11 +274,20 @@ pub(crate) fn undelivered(error: &ureq::Error) -> Error {
         },
     }
 }
+/// One answer about a mailbox. `handle` names the workspace behind a typed
+/// code, and `left` counts the seconds until the server closes it by itself.
+pub(crate) struct Mail {
+    pub flight: Vec<u8>,
+    pub handle: Option<Hash>,
+    pub left: Option<u64>,
+}
 
 /// One pinned relay. Every request goes to this origin alone.
 pub struct Relay {
     origin: String,
     team_capability: std::cell::Cell<Option<bool>>,
+    /// The time on the server's last answer, and when that arrived.
+    heard: std::cell::Cell<Option<(u64, Instant)>>,
     agent: ureq::Agent,
     session: Option<zeroize::Zeroizing<String>>,
 }
@@ -283,6 +297,16 @@ thread_local! {
     pub(crate) static TRAFFIC: std::cell::Cell<[usize;4]> = const { std::cell::Cell::new([0;4]) };
     /// Trust one disposable certificate in this test thread only.
     pub(crate) static ROOTS: std::cell::RefCell<Option<RootCerts>> = const { std::cell::RefCell::new(None) };
+    /// How far the server's clock is ahead of the invented times most tests
+    /// use. `None` for one that says no time, `Real` for the actual header.
+    pub(crate) static SKEW: std::cell::Cell<Skew> = const { std::cell::Cell::new(Skew::Ahead(0)) };
+}
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(crate) enum Skew {
+    Ahead(i64),
+    None,
+    Real,
 }
 
 impl Relay {
@@ -302,12 +326,45 @@ impl Relay {
             agent: client(&origin),
             origin,
             team_capability: std::cell::Cell::new(None),
+            heard: std::cell::Cell::new(None),
             session: None,
         }
     }
     pub fn set_session(&mut self, s: Option<String>) {
         self.team_capability.set(None);
         self.session = s.map(Into::into)
+    }
+    fn listen(&self, headers: &ureq::http::HeaderMap) {
+        let time = headers
+            .get("date")
+            .and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok())
+            .and_then(|date| Some(date.duration_since(UNIX_EPOCH).ok()?.as_secs()));
+        if let Some(time) = time {
+            self.heard.set(Some((time, Instant::now())));
+        }
+    }
+    /// This computer's time beside the server's, as far as it said one.
+    pub(crate) fn clock(&self, local: u64) -> Clock {
+        #[cfg(test)]
+        match SKEW.get() {
+            Skew::Ahead(by) => {
+                return Clock {
+                    local,
+                    server: Some(local.saturating_add_signed(by)),
+                };
+            }
+            Skew::None => {
+                return Clock {
+                    local,
+                    server: None,
+                };
+            }
+            Skew::Real => {}
+        }
+        Clock {
+            local,
+            server: (self.heard.get()).map(|(time, then)| time + then.elapsed().as_secs()),
+        }
     }
     /// Discover compatibility without disclosing credentials. Returns true
     /// if this call used one request. Discovery does not authenticate an operator.
@@ -321,6 +378,16 @@ impl Relay {
             .header("content-type", "application/octet-stream")
             .send_empty()
             .map_err(|e| unreachable(&e))?;
+        match response.status().as_u16() {
+            // It is being restarted, or whatever stands in front of it can't
+            // reach it. That says nothing about what it speaks.
+            500..=599 => return Err(Error::Offline),
+            429 => {
+                let body = response.body_mut().with_config().limit(1024).read_to_vec();
+                return Err(throttle(&body.map_err(|_| Error::Unknown)?));
+            }
+            _ => {}
+        }
         if response.status().as_u16() != 200
             || response.headers().contains_key("content-encoding")
             || response
@@ -385,6 +452,7 @@ impl Relay {
         self.team_capability.set(Some(
             self.session.is_none() && c.operations.iter().any(|op| op == "activate-team16"),
         ));
+        self.listen(response.headers());
         Ok(true)
     }
     pub fn require_team(&self) -> Result<()> {
@@ -436,7 +504,7 @@ impl Relay {
         index: u8,
         ticket: Option<&str>,
         raw: &[u8],
-    ) -> Result<(Vec<u8>, Option<Hash>)> {
+    ) -> Result<Mail> {
         if index >= 24 || raw.len() > 16384 {
             return Err(Error::Limit);
         }
@@ -466,7 +534,11 @@ impl Relay {
                 && (op == "receive") != body.is_empty()
                 && m.handle.is_some() == (auth.handle == [0; 32]),
         )?;
-        Ok((body.to_vec(), m.handle.as_deref().map(unhex).transpose()?))
+        Ok(Mail {
+            flight: body.to_vec(),
+            handle: m.handle.as_deref().map(unhex).transpose()?,
+            left: (self.heard.get()).map(|(time, _)| m.expires.saturating_sub(time)),
+        })
     }
     fn post(&self, auth: &Access, op: &str, body: &[u8], ticket: Option<&str>) -> Result<Vec<u8>> {
         if op == "recovery" && self.session.is_some() == ticket.is_some() {
@@ -503,15 +575,21 @@ impl Relay {
             .read_to_vec()
             .map_err(|_| Error::Unknown)?;
         if status != 200 {
-            return Err(match status {
-                401 => Error::Authentication,
-                403 => Error::Revoked,
-                404 if op != "receive" => Error::Continuity,
-                409 => Error::Conflict,
-                413 => Error::Limit,
-                429 => throttle(&b),
-                404 if op == "receive" => Error::Waiting,
-                400 => Error::Invalid,
+            return Err(match (status, refusal(&b).as_deref()) {
+                (401, _) => Error::Authentication,
+                // Only the server itself knows who belongs to the group. A
+                // page from something in front of it removes nobody.
+                (403, Some("denied")) => Error::Revoked,
+                (403, Some("invitation")) => Error::Expired,
+                (404, Some("absent")) if op == "receive" => Error::Waiting,
+                (404, Some("absent")) => Error::Continuity,
+                // The owner's device is in the middle of a change to the
+                // group. Reading again helps only with the other conflicts.
+                (409, Some("paused")) => Error::Waiting,
+                (409, _) => Error::Conflict,
+                (413, _) => Error::Limit,
+                (429, _) => throttle(&b),
+                (400, _) => Error::Invalid,
                 _ => Error::Unknown,
             });
         }
@@ -522,8 +600,20 @@ impl Relay {
         {
             return Err(Error::Incompatible);
         }
+        self.listen(response.headers());
         Ok(b)
     }
+}
+/// The server's own word for why it refused, as one complete v1 object.
+fn refusal(body: &[u8]) -> Option<String> {
+    #[derive(Deserialize)]
+    struct Refusal {
+        v: u8,
+        error: String,
+    }
+    let object = body.trim_ascii_start().starts_with(b"{");
+    let said = serde_json::from_slice::<Refusal>(body).ok()?;
+    (object && said.v == 1).then_some(said.error)
 }
 // Only a complete v1 throttle can authorize a delayed resend. Distinguish
 // omitted retryAfter from an explicit zero, null or conflicting field.

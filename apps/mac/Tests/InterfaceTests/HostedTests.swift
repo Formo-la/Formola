@@ -9,11 +9,15 @@ import XCTest
 class HostedTests: XCTestCase {
     private var windows: [NSWindow] = []
 
-    override func setUp() async throws {
+    /// macOS answers questions about a window only for an app that finished launching.
+    private static let launched: Void = {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.regular)
+        NSApp.finishLaunching()
         Typeface.register()
-    }
+    }()
+
+    override func setUp() async throws { Self.launched }
 
     override func tearDown() async throws {
         for window in windows { window.orderOut(nil) }

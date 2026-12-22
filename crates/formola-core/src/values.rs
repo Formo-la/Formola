@@ -162,13 +162,15 @@ impl State {
             "cycle" => {
                 if !v.is_null() {
                     let num = u32::try_from(v.as_u64().ok_or(INVALID)?).map_err(|_| INVALID)?;
-                    let c = self.settings.value("cycles");
-                    check(!local || c["enabled"] == true)?;
-                    cycle_bounds(
-                        text(c, "anchor")?,
-                        c["length"].as_u64().ok_or(INVALID)? as u16,
-                        num,
-                    )?;
+                    check((1..=i32::MAX as u32).contains(&num))?;
+                    // Only someone choosing a cycle here needs one with dates. The
+                    // calendar can have changed since another device chose.
+                    if local {
+                        let c = self.settings.value("cycles");
+                        check(c["enabled"] == true)?;
+                        let length = c["length"].as_u64().ok_or(INVALID)? as u16;
+                        cycle_bounds(text(c, "anchor")?, length, num)?;
+                    }
                 }
             }
             "placement" => {

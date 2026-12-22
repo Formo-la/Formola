@@ -7,10 +7,11 @@ use formola_sync::{
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// How long a joining device waits for the owner to finish admitting it, and
-/// how long the server may take to learn of it once the channel has closed.
-const ADMISSION: Duration = Duration::from_secs(10 * 60);
-const NOTICE: Duration = Duration::from_secs(15);
+/// How long a joining device waits until its owner lets it in, a little longer
+/// than the owner's device keeps trying. Once the other side has closed the
+/// channel, the server needs only a moment to say what that meant.
+const ADMISSION: Duration = Duration::from_secs(11 * 60);
+const NOTICE: Duration = Duration::from_secs(8);
 type Cancel<'a> = &'a dyn Fn() -> bool;
 
 /// One open invitation, wherever its messages are left.
@@ -19,6 +20,10 @@ trait Line {
     fn advance(&mut self, p: &mut Pairing, cancel: Cancel<'_>) -> Result<()>;
     /// Give the place back. It expires by itself if this cannot be sent.
     fn end(&mut self, p: Pairing) -> Result<()>;
+    /// Whether the other side closed this channel before its time was up.
+    fn closed(&mut self, p: &mut Pairing, cancel: Cancel<'_>) -> bool {
+        p.remaining() > Duration::from_secs(5) && self.advance(p, cancel) == Err(Error::Revoked)
+    }
 }
 struct Own<'a>(&'a Relay, Option<Mailbox<'a>>);
 impl Line for Own<'_> {
@@ -134,7 +139,8 @@ pub fn invite(
 fn admit(group: &mut Group<'_>, line: &mut dyn Line, mut p: Pairing) -> Result<()> {
     let done = welcome(group, line, &mut p).and_then(|()| {
         group.host.step(&json!({"step":"adding"}))?;
-        group.cut(line.relay()?, p.admission()?.into())
+        let done = group.cut(line.relay()?, p.admission()?.into());
+        group.unless_stopped(line.relay()?, done)
     });
     // A prepared admission is finished by a later run, and the other device is
     // still waiting for it. Otherwise nothing was added, so make room.
@@ -239,34 +245,34 @@ fn enter(
     .and_then(|()| pump(host, line, &mut p, &waiting, &|p| Ok(p.agreed())));
     // Adding this device closes the channel, and so does a no. Only the
     // server's own answer to this device tells the two apart.
-    let closed = match met {
-        Ok(()) => false,
-        Err(Error::Revoked | Error::Expired) if p.answered() => true,
+    let start = Instant::now();
+    let mut closed = match met {
+        Ok(()) => None,
+        Err(Error::Revoked | Error::Expired) if p.answered() => Some(start),
         Err(e) => {
             let _ = line.end(p);
             return Err(e);
         }
     };
     let mut joiner = p.finish()?;
-    let relay = line.relay()?;
-    let start = Instant::now();
     let mut pace = Pace::default();
-    while let Err(e) = joiner.fetch(relay, &|| host.stopped()) {
-        let limit = if closed && e == Error::Revoked {
-            NOTICE
-        } else {
-            ADMISSION
-        };
-        if start.elapsed() >= limit {
-            return Err(Error::Revoked);
+    let stop = || host.stopped();
+    while let Err(mut e) = joiner.fetch(line.relay()?, &stop) {
+        // From the moment its owner let this device in, the server says to
+        // wait, and sending the copy may take long. Before that it knows
+        // nothing of this device.
+        if e == Error::Revoked {
+            if closed.is_none() && line.closed(&mut p, &stop) {
+                closed = Some(Instant::now());
+            }
+            if start.elapsed() >= ADMISSION || closed.is_some_and(|t| t.elapsed() >= NOTICE) {
+                return Err(e);
+            }
+            e = Error::Waiting;
         }
-        let wait = pace.next(if e == Error::Revoked {
-            Error::Waiting
-        } else {
-            e
-        })?;
-        host.wait(wait, &json!({"step":"admitting"}))?;
+        host.wait(pace.next(e)?, &json!({"step":"admitting"}))?;
     }
+    let relay = line.relay()?;
     host.step(&json!({"step":"opening"}))?;
     let mut identity = Value::Null;
     let (device, workspace) = joiner.install(

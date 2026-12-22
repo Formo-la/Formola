@@ -121,7 +121,8 @@ with tempfile.TemporaryDirectory() as tmp:
     data = subprocess.check_output([CLI, "serve", "--stdio"], env=env,
                                    input=json.dumps(hello).encode() + b"\n", timeout=15)
     caps = json.loads(data)["result"]
-    assert not {"draft", "commit", "copy-preview", "prepare-undo"}.intersection(caps["operations"])
+    private = ("draft", "commit", "copy-preview", "prepare-undo", "kept")
+    assert not set(private).intersection(caps["operations"])
     issue = str(uuid.uuid4())
     selection = {"incarnation": caps["incarnation"], "issue": issue}
     read = {"device": 1, "action": "draft", "input": {**selection, "v": 1, "action": "read"}}
@@ -141,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with subprocess.Popen([CLI, "serve", "--stdio", *mode], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as child:
             assert packet(child, hello)["result"] == caps
-            for action in ("draft", "commit", "copy-preview", "prepare-undo"):
+            for action in private:
                 local = {"v": 2, "method": action, "params": read["input"]}
                 assert packet(child, local)["error"]["code"] == "unsupported"
             if mode:
@@ -160,6 +161,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     ("draft", read["input"]),
                     ("prepare-undo", {"incarnation": caps["incarnation"], "items": [proposal]}),
                     ("copy-preview", {"issue": issue, "expected": issue, "viewSequence": "0"}),
+                    ("kept", {"incarnation": caps["incarnation"]}),
+                    ("kept", {"incarnation": caps["incarnation"], "discard": issue}),
                 ]:
                     one = subprocess.run([CLI, action, "--workspace", workspace, "--json"], env=env,
                                          input=json.dumps(body).encode() + b"\n", capture_output=True, timeout=15)

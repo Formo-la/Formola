@@ -2,96 +2,112 @@ import AppKit
 import ApplicationServices
 import XCTest
 
-/// One thing in a window as VoiceOver gets it: through the system's accessibility API.
-/// SwiftUI describes its views only once something asked that way. A process may ask itself
-/// without permission and is answered on the asking thread, so only the main one may ask.
-@MainActor
+/// One thing in a window as VoiceOver gets it: through the system's accessibility API, which
+/// is what makes SwiftUI describe its views at all.
 struct Control {
-    private let element: AXUIElement
-
-    private init(_ element: AXUIElement) { self.element = element }
-
-    /// This process, which lists its windows.
-    static let app = Control(AXUIElementCreateApplication(getpid()))
-
-    private func read(_ attribute: String) -> CFTypeRef? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
-        return value
-    }
-
-    private func list(_ attribute: String) -> [Control] {
-        (read(attribute) as? [AXUIElement] ?? []).map { Control($0) }
-    }
-
-    var role: String { read(kAXRoleAttribute) as? String ?? "" }
-    var identifier: String? { read(kAXIdentifierAttribute) as? String }
+    let role: String
     /// The description, or the title where there is none.
-    var name: String {
-        if let described = read(kAXDescriptionAttribute) as? String, !described.isEmpty { return described }
-        return read(kAXTitleAttribute) as? String ?? ""
-    }
-    var value: String { read(kAXValueAttribute).map { "\($0)" } ?? "" }
-    var isEnabled: Bool { read(kAXEnabledAttribute) as? Bool ?? true }
-    /// Close, minimize and zoom belong to the system.
-    var isWindowButton: Bool {
-        let kind = read(kAXSubroleAttribute) as? String ?? ""
-        return [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole].contains(kind)
-    }
-    var canBePressed: Bool {
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(element, &names) == .success else { return false }
-        return (names as? [String])?.contains(kAXPressAction) == true
-    }
-    var children: [Control] { list(kAXChildrenAttribute) }
-    var windows: [Control] { list(kAXWindowsAttribute) }
+    let name: String
+    let value: String
+    let isEnabled: Bool
+    let canBePressed: Bool
+    fileprivate let element: AXUIElement
 
-    func press() -> AXError { AXUIElementPerformAction(element, kAXPressAction as CFString) }
-    func focus() -> AXError { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, true as CFTypeRef) }
+    fileprivate init(_ element: AXUIElement) {
+        func read(_ attribute: String) -> Any? { Self.read(element, attribute) }
+        var actions: CFArray?
+        AXUIElementCopyActionNames(element, &actions)
+        let described = read(kAXDescriptionAttribute) as? String ?? ""
+        self.element = element
+        role = read(kAXRoleAttribute) as? String ?? ""
+        name = described.isEmpty ? read(kAXTitleAttribute) as? String ?? "" : described
+        value = read(kAXValueAttribute).map { "\($0)" } ?? ""
+        isEnabled = read(kAXEnabledAttribute) as? Bool ?? true
+        canBePressed = (actions as? [String])?.contains(kAXPressAction) == true
+    }
+
+    fileprivate static func read(_ element: AXUIElement, _ attribute: String) -> Any? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+    }
+
+    fileprivate static func all(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
+        read(element, attribute) as? [AXUIElement] ?? []
+    }
 }
 
+@MainActor private final class Answer<T> { var value: T? }
+
 extension HostedTests {
-    /// Everything assistive technology finds in a window and its sheet, in order.
-    func controls(_ window: NSWindow) -> [Control] {
-        let mark = window.accessibilityIdentifier()
-        guard let root = Control.app.windows.first(where: { $0.identifier == mark }) else { return [] }
-        var found: [Control] = []
-        func visit(_ control: Control) {
-            guard found.count < 2000 else { return }
-            found.append(control)
-            for child in control.children { visit(child) }
+    /// A process may ask the system about itself without permission. It's answered on the
+    /// thread that asks, inside whatever runs there. So ask on the main thread, in a turn of
+    /// its own: SwiftUI's answers crash inside a Swift task.
+    private func ask<T>(_ question: @escaping @MainActor () -> T) async -> T {
+        let answer = Answer<T>()
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async {
+                answer.value = question()
+                done.resume()
+            }
         }
-        for child in root.children where !child.isWindowButton { visit(child) }
+        return answer.value!
+    }
+
+    /// Everything assistive technology finds in a window and its sheet, in order.
+    func controls(_ window: NSWindow) async -> [Control] {
+        let mark = window.accessibilityIdentifier()
+        // Close, minimize and zoom belong to the system.
+        let system = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole]
+        return await ask {
+            let app = AXUIElementCreateApplication(getpid())
+            var found: [Control] = []
+            func visit(_ element: AXUIElement) {
+                guard found.count < 2000 else { return }
+                found.append(Control(element))
+                for child in Control.all(element, kAXChildrenAttribute) { visit(child) }
+            }
+            for root in Control.all(app, kAXWindowsAttribute) where Control.read(root, kAXIdentifierAttribute) as? String == mark {
+                for child in Control.all(root, kAXChildrenAttribute)
+                where !system.contains(Control.read(child, kAXSubroleAttribute) as? String ?? "") { visit(child) }
+            }
+            return found
+        }
+    }
+
+    /// Looks at a window again until it holds what's wanted, or the time is over.
+    @nonobjc private func look(_ window: NSWindow, _ seconds: Double, until fits: ([Control]) -> Bool) async -> [Control] {
+        let end = Date().addingTimeInterval(seconds)
+        var found = await controls(window)
+        while !fits(found), Date() < end {
+            await settle(0.05)
+            found = await controls(window)
+        }
         return found
     }
 
-    private func find(_ window: NSWindow, _ name: String, _ fits: (Control) -> Bool,
-                      file: StaticString, line: UInt) async throws -> Control {
+    @nonobjc private func find(_ window: NSWindow, _ name: String, _ fits: (Control) -> Bool,
+                               file: StaticString, line: UInt) async throws -> Control {
         window.makeKeyAndOrderFront(nil)
-        var found: Control?
-        _ = await wait(6) {
-            found = controls(window).first { $0.name == name && $0.isEnabled && fits($0) }
-            return found != nil
-        }
-        if found == nil { try write(window, "missing-\(name.filter(\.isLetter).prefix(24))") }
-        return try XCTUnwrap(found, "Nothing usable is called \(name)", file: file, line: line)
+        func wanted(_ control: Control) -> Bool { control.name == name && control.isEnabled && fits(control) }
+        let found = await look(window, 6) { $0.contains(where: wanted) }
+        if !found.contains(where: wanted) { try write(found, "missing-\(name.filter(\.isLetter).prefix(24))") }
+        return try XCTUnwrap(found.first(where: wanted), "Nothing usable is called \(name)", file: file, line: line)
     }
 
-    private func write(_ window: NSWindow, _ name: String) throws {
-        let lines = controls(window).map { [$0.role, $0.name, $0.value, $0.isEnabled ? "" : "off"].joined(separator: " | ") }
+    private func write(_ found: [Control], _ name: String) throws {
+        let lines = found.map { [$0.role, $0.name, $0.value, $0.isEnabled ? "" : "off"].joined(separator: " | ") }
         try Data(lines.joined(separator: "\n").utf8).write(to: evidence.appendingPathComponent("\(name).txt"))
     }
 
     /// What VoiceOver finds, as text beside the window's picture. Everything someone can use
     /// there has a name.
     func describe(_ window: NSWindow, _ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        var found: [Control] = []
-        _ = await wait(3) {
-            let before = found.count
-            found = controls(window)
-            return found.count > 1 && found.count == before
+        var count = 0
+        let found = await look(window, 3) { controls in
+            defer { count = controls.count }
+            return controls.count > 1 && controls.count == count
         }
-        try write(window, name)
+        try write(found, name)
         XCTAssertGreaterThan(found.count, 1, "VoiceOver finds nothing in \(name)", file: file, line: line)
         let usable = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, kAXMenuButtonRole, kAXTextFieldRole, kAXTextAreaRole]
         for control in found where usable.contains(control.role) && control.name.isEmpty {
@@ -101,22 +117,25 @@ extension HostedTests {
 
     /// Waits until the window says something.
     func says(_ window: NSWindow, _ text: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let said = await wait(12) { controls(window).contains { $0.name.contains(text) || $0.value.contains(text) } }
-        if !said { try write(window, "unsaid-\(text.filter(\.isLetter).prefix(24))") }
-        XCTAssertTrue(said, "Nothing says \(text)", file: file, line: line)
+        func said(_ control: Control) -> Bool { control.name.contains(text) || control.value.contains(text) }
+        let found = await look(window, 12) { $0.contains(where: said) }
+        if !found.contains(where: said) { try write(found, "unsaid-\(text.filter(\.isLetter).prefix(24))") }
+        XCTAssertTrue(found.contains(where: said), "Nothing says \(text)", file: file, line: line)
     }
 
     /// Presses a control by its name.
     func activate(_ window: NSWindow, _ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
-        let control = try await find(window, name, { $0.canBePressed }, file: file, line: line)
-        XCTAssertEqual(control.press(), .success, name, file: file, line: line)
+        let control = try await find(window, name, \.canBePressed, file: file, line: line)
+        let pressed = await ask { AXUIElementPerformAction(control.element, kAXPressAction as CFString) }
+        XCTAssertEqual(pressed, .success, name, file: file, line: line)
         await settle(0.3)
     }
 
     /// Replaces what a field holds, found by its name.
     func fill(_ window: NSWindow, _ name: String, _ text: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let field = try await find(window, name, { [kAXTextFieldRole, kAXTextAreaRole].contains($0.role) }, file: file, line: line)
-        XCTAssertEqual(field.focus(), .success, name, file: file, line: line)
+        let focused = await ask { AXUIElementSetAttributeValue(field.element, kAXFocusedAttribute as CFString, true as CFTypeRef) }
+        XCTAssertEqual(focused, .success, name, file: file, line: line)
         await settle(0.1)
         (window.firstResponder as? NSTextView)?.selectAll(nil)
         await type(window, text, file: file, line: line)

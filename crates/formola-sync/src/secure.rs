@@ -230,3 +230,121 @@ fn https_never_follows_a_redirect_or_falls_back() {
     let relay = Relay::at(&format!("https://localhost:{gone}")).unwrap();
     assert_eq!(relay.verify(), Err(Error::Offline));
 }
+
+fn answer(status: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// Something stands in front of most servers. While the server restarts, or
+/// when a person is not let through, that something answers in its place.
+#[test]
+fn a_refusal_counts_only_in_the_servers_own_words() {
+    let next = Arc::new(std::sync::Mutex::new((String::new(), String::new())));
+    let said = next.clone();
+    let front = Front::start("", move |_| {
+        let (status, body) = said.lock().unwrap().clone();
+        if status.is_empty() {
+            capabilities()
+        } else {
+            answer(&status, &body)
+        }
+    });
+    front.trust();
+    let relay = || Relay::at(&format!("https://localhost:{}", front.port)).unwrap();
+    let set = |status: &str, body: &str| *next.lock().unwrap() = (status.into(), body.into());
+    let page = "<html>Not now</html>";
+    for (status, body, expected) in [
+        ("502 Bad Gateway", page, Error::Offline),
+        ("503 Unavailable", page, Error::Offline),
+        (
+            "503 Unavailable",
+            r#"{"v":1,"error":"unknown"}"#,
+            Error::Offline,
+        ),
+        (
+            "429 Slow",
+            r#"{"v":1,"error":"throttled","retryAfter":7}"#,
+            Error::Throttled(7),
+        ),
+        (
+            "429 Slow",
+            r#"{"v":1,"error":"throttled"}"#,
+            Error::Throttled(0),
+        ),
+        ("429 Slow", page, Error::Unknown),
+        ("200 OK", page, Error::Incompatible),
+        ("404 Missing", page, Error::Incompatible),
+    ] {
+        set(status, body);
+        assert_eq!(relay().verify(), Err(expected), "{status} {body}");
+    }
+    let denied = r#"{"v":1,"error":"denied"}"#;
+    let access = wire::Access::fresh([7; 32]).unwrap();
+    for (status, body, op, expected) in [
+        (
+            "401 Signed out",
+            r#"{"v":1,"error":"session"}"#,
+            "head",
+            Error::Authentication,
+        ),
+        ("403 Forbidden", denied, "head", Error::Revoked),
+        (
+            "403 Forbidden",
+            r#"{"v":1,"error":"invitation"}"#,
+            "head",
+            Error::Expired,
+        ),
+        // Nobody was removed from a group by a page like these.
+        ("403 Forbidden", page, "head", Error::Unknown),
+        ("403 Forbidden", r#"["denied"]"#, "head", Error::Unknown),
+        (
+            "403 Forbidden",
+            r#"{"v":2,"error":"denied"}"#,
+            "head",
+            Error::Unknown,
+        ),
+        ("404 Missing", page, "head", Error::Unknown),
+        (
+            "404 Missing",
+            r#"{"v":1,"error":"absent"}"#,
+            "head",
+            Error::Continuity,
+        ),
+        (
+            "409 Conflict",
+            r#"{"v":1,"error":"paused"}"#,
+            "head",
+            Error::Waiting,
+        ),
+        (
+            "409 Conflict",
+            r#"{"v":1,"error":"stale"}"#,
+            "head",
+            Error::Conflict,
+        ),
+        (
+            "409 Conflict",
+            r#"{"v":1,"error":"conflict"}"#,
+            "head",
+            Error::Conflict,
+        ),
+        (
+            "413 Full",
+            r#"{"v":1,"error":"capacity"}"#,
+            "head",
+            Error::Limit,
+        ),
+        ("502 Bad Gateway", page, "head", Error::Unknown),
+    ] {
+        set("", "");
+        let relay = relay();
+        relay.verify().unwrap();
+        set(status, body);
+        let done = relay.send(&access, op, serde_json::json!({"gen":1}), &[], None);
+        assert_eq!(done.err(), Some(expected), "{status} {body}");
+    }
+}

@@ -1,6 +1,7 @@
 //! Owner cut protocol. A pending Commit, an accepted Commit, and a sealed archive
 //! have independent durable boundaries. Only the exact stored bytes can cross them.
 use super::{
+    clock::Clock,
     device::{Accepted, Member, Record, Trash, observe},
     mls::{Keys, Rotation},
     recovery::{Archive, Floor, Scope, Signer},
@@ -13,6 +14,11 @@ use formola_store::Workspace;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
+
+/// In place of a cut, `pause` with this gives up the one before for good.
+const NO_CUT: &str = "00000000000000000000000000000000";
+/// How long a new device waits for its owner to let it in, in seconds.
+const PATIENCE: u64 = 600;
 
 // A 32 MiB cut spans at least 64 pages. An active transfer may start
 // partway through a 60-call slot window and cross two minute boundaries.
@@ -87,6 +93,27 @@ struct Before {
     recipient: String,
     version: u32,
 }
+/// Who a cut brings in or takes out. Named until the cut is published, since
+/// nobody else follows it before then.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) enum Moved {
+    In(Member),
+    Out(Member),
+}
+/// A decision of the owner that outlives the cut made for it. Other edits can
+/// take the place that cut was made for. Then it is made again behind them.
+#[derive(Serialize, Deserialize, Clone)]
+pub(crate) struct Owed {
+    remove: Option<String>,
+    /// Recipient and version of the recovery key the person has saved.
+    key: Option<(String, u32)>,
+    seconds: u64,
+}
+impl Owed {
+    pub fn removes(&self, device: &str) -> bool {
+        self.remove.as_deref() == Some(device)
+    }
+}
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Stage {
     eligible: Vec<String>,
@@ -99,6 +126,7 @@ pub(crate) struct Stage {
     welcome: Option<Frame>,
     accepted: bool,
     pub rotated: bool,
+    pub moved: Option<Moved>,
     frames: Vec<Frame>,
     digest: Option<Hash>,
 }
@@ -115,8 +143,23 @@ impl Stage {
             welcome: None,
             accepted: prior.r#gen == 0,
             rotated: false,
+            moved: None,
             frames: vec![],
             digest: None,
+        })
+    }
+    /// A new device was approved for one exact place, and nobody waits for a
+    /// plain new copy. Neither is owed without the place it was made for.
+    fn owed(&self, signer: &Signer) -> Option<Owed> {
+        let remove = match &self.edit {
+            Edit::Remove(device) => Some(device.clone()),
+            _ => None,
+        };
+        let key = (self.rotated).then(|| (signer.recipient.clone(), signer.version));
+        (remove.is_some() || key.is_some()).then_some(Owed {
+            remove,
+            key,
+            seconds: self.seconds,
         })
     }
 }
@@ -377,8 +420,12 @@ impl Enrollment {
             stamp: None,
             label: setup.label.map(str::to_owned),
         };
+        // No traffic from here, but the server may have said its time before.
+        let clock = relay.clock(seconds);
+        let seconds = clock.now();
         let mut trash = Trash::new();
-        observe(&mut trash, &base, seconds);
+        observe(&mut trash, &base);
+        clock.settle(&mut trash);
         let mut record = Record {
             profile,
             trash,
@@ -398,6 +445,8 @@ impl Enrollment {
             base: Accepted::default(),
             pending: None,
             stage: Some(Stage::new(manifest_head(0), seconds)?),
+            owed: None,
+            asked: false,
             skipped: 0,
             skipped_handshakes: 0,
             paused: false,
@@ -499,16 +548,17 @@ impl From<Admission> for Change {
         Self::Add(Box::new(v))
     }
 }
-fn proposal(
+/// Stage one change at this record's position, in memory only. With an unsent
+/// `overlay` nothing leaves Trash, since that work may be about it.
+pub(crate) fn propose(
     r: &mut Record,
     w: Option<&Workspace>,
     action: Change,
-    seconds: u64,
-    rotate: bool,
+    clock: Clock,
     overlay: bool,
-) -> Result<Option<RecoveryKit>> {
+) -> Result<()> {
     let mut session = r.session()?;
-    let mut stage = Stage::new(r.at, seconds)?;
+    let mut stage = Stage::new(r.at, clock.now())?;
     stage.before = Some(Before {
         roster: r.roster.clone(),
         serial: r.serial,
@@ -526,7 +576,9 @@ fn proposal(
             check(i > 0)?;
             let old = r.roster.remove(i);
             stage.edit = Edit::Remove(device.clone());
-            Rotation::Remove(old.pin)
+            let pin = old.pin;
+            stage.moved = Some(Moved::Out(old));
+            Rotation::Remove(pin)
         }
         Change::Add(pair) => {
             if pair.deadline <= Instant::now() {
@@ -559,7 +611,7 @@ fn proposal(
                     check(m.alias == hello.alias)?
                 }
             }
-            r.roster.push(Member {
+            let new = Member {
                 pin,
                 device: hello.device.clone(),
                 person: offer.person.clone(),
@@ -569,7 +621,9 @@ fn proposal(
                 digest: hello.digest,
                 stamp: None,
                 label: hello.label.clone(),
-            });
+            };
+            stage.moved = Some(Moved::In(new.clone()));
+            r.roster.push(new);
             r.serial = r.serial.checked_add(1).ok_or(Error::Limit)?;
             stage.edit = Edit::Bind {
                 slot: hello.slot,
@@ -580,7 +634,7 @@ fn proposal(
     };
     let mut preview = r.base.checkpoint_state(w)?;
     if !overlay {
-        stage.eligible = r.eligible(seconds).cloned().collect();
+        stage.eligible = r.eligible(clock).cloned().collect();
     }
     preview.purge_checkpoint(&stage.eligible)?;
     stage.edit.apply(r.profile, &r.roster, &mut preview)?;
@@ -603,20 +657,8 @@ fn proposal(
         })
     }
     r.snapshot = session.save()?.into();
-    stage.rotated = rotate;
     r.stage = Some(stage);
-    if rotate {
-        let signer = r.signer.as_mut().ok_or(Error::Authentication)?;
-        let secret = signer.rotate()?;
-        Ok(Some(RecoveryKit::new(
-            r.scope.clone(),
-            r.floor.clone(),
-            signer.version,
-            secret,
-        )))
-    } else {
-        Ok(None)
-    }
+    Ok(())
 }
 fn cut_header(prior: Head, cut: &str) -> Value {
     json!({"gen":prior.r#gen,"head":prior.head,"prev":hex::encode(prior.prev),"cut":cut})
@@ -633,17 +675,17 @@ impl Device {
     pub fn check_kit(&mut self, w: &Workspace, kit: &mut RecoveryKit) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
-        if r.floor.r#gen == 0 || r.stage.is_some() || r.retired {
+        if r.floor.r#gen == 0 || r.changing() || r.retired {
             return Err(Error::Conflict);
         }
         let signer = r.owner()?;
-        kit.matches(&r.scope, signer)?;
+        kit.matches(&r.scope, (&signer.recipient, signer.version))?;
         kit.advance(&signer.receipt(&r.scope, &r.floor)?)
     }
     pub fn receipt(&mut self, w: &Workspace) -> Result<Vec<u8>> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
-        if r.floor.r#gen == 0 || r.stage.is_some() {
+        if r.floor.r#gen == 0 || r.changing() {
             return Err(Error::Conflict);
         }
         r.owner()?.receipt(&r.scope, &r.floor)
@@ -658,7 +700,19 @@ impl Device {
         seconds: u64,
         rotate: bool,
     ) -> Result<Option<RecoveryKit>> {
-        self.prepare_checked(w, relay, action, seconds, rotate, |_| Ok(()))
+        let mut kit = None;
+        self.prepare_checked(
+            w,
+            relay,
+            action,
+            seconds,
+            rotate.then_some(&mut |new| {
+                kit = Some(new);
+                Ok(())
+            }),
+            &|| false,
+        )?;
+        Ok(kit)
     }
     /// For process hosts, save and verify the new provisional kit before
     /// committing its public recipient. Losing the worker during save must
@@ -669,9 +723,9 @@ impl Device {
         relay: &Relay,
         action: Change,
         seconds: u64,
-        rotate: bool,
-        save: impl FnOnce(&RecoveryKit) -> Result<()>,
-    ) -> Result<Option<RecoveryKit>> {
+        rotate: Option<&mut dyn FnMut(RecoveryKit) -> Result<()>>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         // Allow owner maintenance, especially removal, while unsent
@@ -679,8 +733,11 @@ impl Device {
         r.maintenance_ready(relay)?;
         r.owner()?;
         let overlay = w.sync_pending()? > 0 || r.pending.is_some();
-        if overlay && matches!(action, Change::Add(_)) {
-            return Err(Error::Conflict);
+        if matches!(action, Change::Add(_)) {
+            check(rotate.is_none())?;
+            if overlay {
+                return Err(Error::Conflict);
+            }
         }
         if r.at.r#gen == u32::MAX || r.skipped_handshakes >= 256 {
             return Err(Error::Limit);
@@ -699,77 +756,220 @@ impl Device {
         if head.cleanup {
             return Err(Error::Limit);
         }
-        let kit = proposal(&mut r, Some(w), action, seconds, rotate, overlay)?;
-        if let Some(kit) = &kit {
-            save(kit)?;
+        let clock = relay.clock(seconds);
+        clock.settle(&mut r.trash);
+        propose(&mut r, Some(w), action, clock, overlay)?;
+        if let Some(save) = rotate {
+            save(r.rotate()?)?;
         }
-        self.flush(w, &mut r)?;
-        Ok(kit)
+        // From here on this device owes exactly this change. Find out first
+        // whether the server takes one now, while giving up is still free.
+        let at = r.at;
+        self.place(w, &mut r, relay, Some(at), cancel)
+    }
+    /// One page of what other devices wrote, verified against the position the
+    /// server named, reduced and stored.
+    pub(crate) fn pull(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        relay: &Relay,
+        to: Head,
+        clock: Clock,
+    ) -> Result<()> {
+        let from = json!({"gen":r.at.r#gen,"head":r.at.head});
+        let page = relay.send(&r.access, "read", from, &[], None)?;
+        check(
+            page.at == stream::end(r.at, &page.frames)?
+                && page.at.head <= to.head
+                && (page.at.head != to.head || page.at == to),
+        )?;
+        let (acked, events) = r.receive(Some(w), &page.frames, &w.sync_outbox()?, clock)?;
+        self.reduce(w, r, &acked, &events, clock.local)
+    }
+    /// Put the staged cut at the end of what the server holds, where nobody
+    /// else writes until it is in, and store it. If other edits got there
+    /// first, only a verified page of them shows that this cut can no longer
+    /// commit. Then what the owner still owes is staged again behind them, and
+    /// anything else is taken back. `known` is the position of a cut that is
+    /// not stored yet.
+    fn place(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        relay: &Relay,
+        mut known: Option<Head>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        let mut stored = known.is_none();
+        let mut refused = None;
+        for _ in 0..3 {
+            let to = if let Some(at) = known.take() {
+                at
+            } else {
+                if cancel() {
+                    return Err(Error::Cancelled);
+                }
+                let head = relay.send(&r.access, "head", json!({"gen":r.at.r#gen}), &[], None)?;
+                if let Some(cut) = head.pending {
+                    // The server took it. Only its answer got lost.
+                    return check(r.stage.as_ref().is_some_and(|stage| {
+                        stage.prior == head.at && hex::encode(stage.cut) == cut
+                    }));
+                }
+                head.at
+            };
+            if to.r#gen != r.at.r#gen || to.head < r.at.head {
+                return Err(Error::Continuity);
+            }
+            let seconds = match (&r.stage, &r.owed) {
+                (Some(stage), _) => stage.seconds,
+                (None, Some(owed)) => owed.seconds,
+                (None, None) => return Err(Error::Invalid),
+            };
+            if let Some(stage) = &r.stage {
+                // The new device has given up by now. Nobody would open the copy.
+                if matches!(stage.moved, Some(Moved::In(_)))
+                    && relay.clock(seconds).now().saturating_sub(seconds) >= PATIENCE
+                {
+                    if to == r.at {
+                        match stage.void(r, relay) {
+                            Err(Error::Conflict) => continue,
+                            other => other?,
+                        }
+                    }
+                    r.withdraw()?;
+                    self.flush(w, r)?;
+                    return Err(Error::Expired);
+                }
+                if to.head > r.at.head || refused == Some(to) {
+                    r.owed = stage.owed(r.owner()?);
+                    r.withdraw()?;
+                }
+            }
+            // This may run long after the decision. The next ordinary run
+            // dates what was deleted in between.
+            let undated = Clock {
+                local: seconds,
+                server: None,
+            };
+            while r.at.head < to.head {
+                if cancel() {
+                    return Err(Error::Cancelled);
+                }
+                self.pull(w, r, relay, to, undated)?;
+                if r.owed.is_none() {
+                    return Err(Error::Conflict);
+                }
+            }
+            if r.at != to {
+                return Err(Error::Continuity);
+            }
+            if r.stage.is_none() {
+                self.restage(w, r, relay)?;
+                stored = false;
+            }
+            match r.stage.as_ref().ok_or(Error::Invalid)?.pause(r, relay) {
+                Err(Error::Conflict) => refused = Some(to),
+                other => {
+                    other?;
+                    return if stored { Ok(()) } else { self.flush(w, r) };
+                }
+            }
+        }
+        Err(Error::Conflict)
+    }
+    /// Make the cut for what is owed again, where this record stands now.
+    fn restage(&mut self, w: &mut Workspace, r: &mut Record, relay: &Relay) -> Result<()> {
+        let Some(owed) = r.owed.take() else {
+            self.flush(w, r)?;
+            return Err(Error::Conflict);
+        };
+        let overlay = w.sync_pending()? > 0 || r.pending.is_some();
+        let clock = relay.clock(owed.seconds);
+        let change = owed.remove.map_or(Change::Refresh, Change::Remove);
+        let (roster, serial) = (r.roster.clone(), r.serial);
+        if let Err(e) = propose(r, Some(w), change, clock, overlay) {
+            // All of this is local. Trying again would end the same way, and
+            // must not keep this device from everything else.
+            if e != Error::Storage {
+                (r.roster, r.serial) = (roster, serial);
+                self.flush(w, r)?;
+            }
+            return Err(e);
+        }
+        if let Some((recipient, version)) = owed.key {
+            let signer = r.signer.as_mut().ok_or(Error::Authentication)?;
+            (signer.recipient, signer.version) = (recipient, version);
+            r.stage.as_mut().ok_or(Error::Invalid)?.rotated = true;
+        }
+        Ok(())
+    }
+    /// Take back a change the server has not accepted, because the person
+    /// stopped it. False once it has. Then it can only be completed.
+    pub fn withdraw(&mut self, w: &mut Workspace, relay: &Relay) -> Result<bool> {
+        let _lock = crate::SyncLease::take(w)?;
+        let mut r = self.load(w)?;
+        r.destination(relay)?;
+        r.owner()?;
+        let Some(stage) = &r.stage else {
+            if r.owed.take().is_some() {
+                self.flush(w, &mut r)?;
+            }
+            return Ok(true);
+        };
+        if stage.accepted {
+            return Ok(false);
+        }
+        let prior = stage.prior;
+        for _ in 0..3 {
+            let head = relay.send(&r.access, "head", json!({"gen":prior.r#gen}), &[], None)?;
+            if head.pending.is_some() {
+                return Ok(false);
+            }
+            if head.at.r#gen != prior.r#gen || head.at.head < prior.head {
+                return Err(Error::Continuity);
+            }
+            if head.at == prior {
+                match stage.void(&r, relay) {
+                    Err(Error::Conflict) => continue,
+                    other => other?,
+                }
+            }
+            r.withdraw()?;
+            self.flush(w, &mut r)?;
+            return Ok(true);
+        }
+        Err(Error::Conflict)
     }
 
-    fn accept(&mut self, w: &mut Workspace, r: &mut Record, relay: &Relay) -> Result<()> {
-        let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
-        let cut = hex::encode(stage.cut);
-        let mut h = cut_header(stage.prior, &cut);
-        let head = relay.send(&r.access, "head", json!({"gen":r.at.r#gen}), &[], None)?;
-        if head.pending.is_none()
-            && head.at.r#gen == stage.prior.r#gen
-            && head.at.head > stage.prior.head
-        {
-            // Only an authenticated successor at this same predecessor can
-            // rule out the prepared transition. Preserve the burned handshake.
-            let page = relay.send(
-                &r.access,
-                "read",
-                json!({"gen":r.at.r#gen,"head":r.at.head}),
-                &[],
-                None,
-            )?;
-            check(
-                page.at == stream::end(r.at, &page.frames)?
-                    && page.at.head <= head.at.head
-                    && (page.at.head != head.at.head || page.at == head.at),
-            )?;
-            let stage = r.stage.take().ok_or(Error::Continuity)?;
-            let before = stage.before.ok_or(Error::Continuity)?;
-            r.roster = before.roster;
-            r.serial = before.serial;
-            let signer = r.signer.as_mut().ok_or(Error::Continuity)?;
-            signer.recipient = before.recipient;
-            signer.version = before.version;
-            let mut session = r.session()?;
-            session.abandon()?;
-            r.snapshot = session.save()?.into();
-            r.skipped_handshakes += 1;
-            if r.skipped_handshakes > 256 {
-                return Err(Error::Review);
-            }
-            let (acked, events) =
-                r.receive(Some(w), &page.frames, &w.sync_outbox()?, stage.seconds)?;
-            self.reduce(w, r, &acked, &events, stage.seconds)?;
-            return Err(Error::Conflict);
-        }
-        if head.at != stage.prior {
-            return Err(Error::Conflict);
-        }
+    fn accept(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        relay: &Relay,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.place(w, r, relay, None, cancel)?;
         // Validate both accepted trees before changing the remote group.
         // A checkpoint preview alone omits the private event journal.
         let mut base = r.base.state(Some(w))?;
-        if let Some(id) = head.pending {
-            check(id == cut)?
-        } else {
-            let pause = relay.send(&r.access, "pause", h.clone(), &[], None)?;
-            check(pause.at == stage.prior)?;
-        }
+        let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
+        let cut = hex::encode(stage.cut);
+        let mut h = cut_header(stage.prior, &cut);
         h["roster"]=Value::Array(r.roster.iter().map(|m|json!({"slot":hex::encode(m.slot),"alias":hex::encode(m.alias),"digest":hex::encode(m.digest)})).collect());
         let commit = stage.commit.as_ref().ok_or(Error::Invalid)?;
-        let response = relay.send(
-            &r.access,
-            "transition",
-            h,
-            std::slice::from_ref(commit),
-            None,
-        )?;
+        let sent = std::slice::from_ref(commit);
+        let response = match relay.send(&r.access, "transition", h, sent, None) {
+            // The invitation behind this device is over and never comes back,
+            // so no copy of this request can be accepted any more.
+            Err(Error::Expired) => {
+                r.withdraw()?;
+                self.flush(w, r)?;
+                return Err(Error::Expired);
+            }
+            other => other?,
+        };
         check(response.pending == Some(cut) && response.at == stage.prior)?;
         let mut session = r.session()?;
         session.accept()?;
@@ -790,7 +990,6 @@ impl Device {
         stage.accepted = true;
         stage.commit = None;
         let edit = std::mem::replace(&mut stage.edit, Edit::None);
-        let seconds = stage.seconds;
         let mut eligible = std::mem::take(&mut stage.eligible);
         // A local restore can race an already prepared cut. Recheck the overlay
         // and fence a later write at the same transaction that installs the cut.
@@ -808,7 +1007,10 @@ impl Device {
         base.purge_checkpoint(&eligible)?;
         edit.apply(r.profile, &r.roster, &mut base)?;
         base.validate()?;
-        observe(&mut r.trash, &base, seconds);
+        observe(&mut r.trash, &base);
+        // Every other device starts from the copy, which has no log. What it
+        // sends later has to be judged here the way it judged it itself.
+        base.forget_events();
         r.base.replace(base)?;
         let roster = r.roster.clone();
         let profile = r.profile;
@@ -840,16 +1042,18 @@ impl Device {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let stage = r.stage.as_ref().ok_or(Error::Conflict)?;
-        let saved = if stage.rotated {
+        if !r.changing() {
+            return Err(Error::Conflict);
+        }
+        let saved = if let Some(key) = r.awaited() {
             let k = RecoveryKit::import(rotated.ok_or(Error::Review)?)?;
-            k.matches(&r.scope, r.owner()?)?;
+            k.matches(&r.scope, key)?;
             Some(k)
         } else {
             None
         };
-        if !stage.accepted {
-            self.accept(w, &mut r, relay)?;
+        if r.stage.as_ref().is_none_or(|s| !s.accepted) {
+            self.accept(w, &mut r, relay, cancel)?;
         }
         if r.stage.as_ref().is_none_or(|s| s.digest.is_none()) {
             let data = snapshot(&r, Some(w))?;
@@ -876,18 +1080,22 @@ impl Device {
         };
         let current = relay.send(&r.access, "head", query.clone(), &[], None);
         let head = match current {
-            Err(Error::Revoked | Error::Continuity) if g == 1 => relay.send(
-                &r.access,
-                activation,
-                json!({"gen":g,"cut":cut}),
-                &[],
-                Some(ticket.ok_or(Error::Authentication)?),
-            )?,
+            Err(Error::Revoked | Error::Continuity) if g == 1 => {
+                let ticket = ticket.ok_or(Error::Authentication)?;
+                if !r.asked {
+                    r.asked = true;
+                    self.flush(w, &mut r)?;
+                }
+                let first = json!({"gen":g,"cut":cut});
+                relay.send(&r.access, activation, first, &[], Some(ticket))?
+            }
             other => other?,
         };
+        let stage = r.stage.as_ref().ok_or(Error::Invalid)?;
         if head.at.r#gen != g {
             check(head.pending == Some(cut.clone()) && head.at.r#gen == g - 1)?;
-            let mut index = 0;
+            // An earlier upload may have ended halfway.
+            let mut index = head.index.unwrap_or(0).min(stage.frames.len());
             let mut waits = 0;
             while index < stage.frames.len() {
                 let mut end = index;
@@ -950,18 +1158,95 @@ impl Device {
         }
         r.owner()?.receipt(&r.scope, &r.floor)
     }
+    /// Make way for a new set-up in place of one that never finished here. Its
+    /// server may hold the group all the same. Then end it there first, since
+    /// a new set-up replaces the only credentials that can.
+    pub fn abandon(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
+        {
+            let _lock = crate::SyncLease::take(w)?;
+            let r = self.load(w)?;
+            match r.ended() {
+                Err(Error::Conflict) if r.floor.r#gen == 0 => {}
+                other => return other,
+            }
+        }
+        self.retire(w, relay)
+    }
     pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.destination(relay)?;
         r.owner()?;
-        relay.send(&r.access, "retire", json!({"gen":r.at.r#gen}), &[], None)?;
+        match relay.send(&r.access, "retire", json!({"gen":r.at.r#gen}), &[], None) {
+            // Nobody can remove the owner's device. A server that no longer
+            // knows it has ended or lost the group already.
+            Ok(_) | Err(Error::Revoked) => {}
+            Err(other) => return Err(other),
+        }
         r.retired = true;
+        r.owed = None;
         self.flush(w, &mut r)
     }
 }
 
+impl Stage {
+    /// Nobody else writes until this cut is in, or for two minutes at most.
+    fn pause(&self, r: &Record, relay: &Relay) -> Result<()> {
+        let header = cut_header(self.prior, &hex::encode(self.cut));
+        let reply = relay.send(&r.access, "pause", header, &[], None)?;
+        check(reply.at == self.prior)
+    }
+    /// Everybody writes again, and this cut never commits. A copy of the
+    /// request for it that is still on its way comes too late, just as it does
+    /// once others have written.
+    fn void(&self, r: &Record, relay: &Relay) -> Result<()> {
+        let nothing = cut_header(self.prior, NO_CUT);
+        let reply = relay.send(&r.access, "pause", nothing, &[], None)?;
+        check(reply.at == self.prior)
+    }
+}
 impl Record {
+    /// A new recovery key for the staged cut. The old one stays in force until
+    /// that cut is published.
+    pub(crate) fn rotate(&mut self) -> Result<RecoveryKit> {
+        let signer = self.signer.as_mut().ok_or(Error::Authentication)?;
+        let secret = signer.rotate()?;
+        self.stage.as_mut().ok_or(Error::Invalid)?.rotated = true;
+        Ok(RecoveryKit::new(
+            self.scope.clone(),
+            self.floor.clone(),
+            signer.version,
+            secret,
+        ))
+    }
+    /// The saved recovery key that still waits for the copy made for it.
+    pub fn awaited(&self) -> Option<(&str, u32)> {
+        if let Some(stage) = &self.stage {
+            let signer = self.signer.as_ref().filter(|_| stage.rotated)?;
+            return Some((&signer.recipient, signer.version));
+        }
+        let (recipient, version) = self.owed.as_ref()?.key.as_ref()?;
+        Some((recipient, *version))
+    }
+    /// Take back a cut that can no longer commit. The handshake position it
+    /// used stays used.
+    fn withdraw(&mut self) -> Result<()> {
+        let stage = self.stage.take().ok_or(Error::Continuity)?;
+        let before = stage.before.ok_or(Error::Continuity)?;
+        self.roster = before.roster;
+        self.serial = before.serial;
+        let signer = self.signer.as_mut().ok_or(Error::Continuity)?;
+        signer.recipient = before.recipient;
+        signer.version = before.version;
+        let mut session = self.session()?;
+        session.abandon()?;
+        self.snapshot = session.save()?.into();
+        self.skipped_handshakes += 1;
+        if self.skipped_handshakes > 256 {
+            return Err(Error::Review);
+        }
+        Ok(())
+    }
     pub fn active_roster(&self) -> &[Member] {
         self.stage
             .as_ref()
@@ -1060,7 +1345,7 @@ mod tests {
         // Changing only the accepted rows must break independent readback.
         assert!(matches!(
             check_saved(&r, &kit, None),
-            Err(Error::Authentication)
+            Err(Error::Unverified)
         ));
         r.roster.push(guest.clone());
         r.serial = 2;
@@ -1078,7 +1363,7 @@ mod tests {
             r.roster[1].person = r.roster[0].person.clone();
             assert!(matches!(
                 restore(&snapshot(&r, None)?, None, &id()),
-                Err(Error::Authentication)
+                Err(Error::Unverified)
             ));
             r.roster[1] = guest.clone();
             r.roster.swap(0, 1);
@@ -1091,7 +1376,7 @@ mod tests {
         r.trash.insert(id(), 10);
         assert!(matches!(
             restore(&snapshot(&r, None)?, None, &id()),
-            Err(Error::Authentication)
+            Err(Error::Unverified)
         ));
         guest.writer = 2;
         r.roster[1] = guest;
@@ -1099,7 +1384,7 @@ mod tests {
         r.serial = 3;
         assert!(matches!(
             restore(&snapshot(&r, None)?, None, &id()),
-            Err(Error::Authentication)
+            Err(Error::Unverified)
         ));
         Ok(())
     }

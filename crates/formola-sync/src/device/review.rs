@@ -127,7 +127,7 @@ fn an_owner_reads_and_removes_while_its_own_work_is_held() -> Result<()> {
         Err(Error::Review)
     );
     assert!(h.w.query("issue.get", &read, &|| false).is_ok());
-    let status = h.owner.status(&h.w, 22)?;
+    let status = h.owner.status(&h.w)?;
     assert_eq!(status.pending, 2);
     assert!(status.recipient_review_head.is_some() && !status.prepared_append);
 
@@ -135,7 +135,7 @@ fn an_owner_reads_and_removes_while_its_own_work_is_held() -> Result<()> {
     h.owner
         .prepare(&mut h.w, &h.relay, Change::Remove(device), 23, false)?;
     h.owner.publish(&mut h.w, &h.relay, None, None, &|| false)?;
-    let status = h.owner.status(&h.w, 24)?;
+    let status = h.owner.status(&h.w)?;
     assert_eq!((status.members.len(), status.pending), (1, 2));
     // Fewer recipients, and still the owner's word before anything leaves.
     let head = status.recipient_review_head.unwrap();
@@ -172,7 +172,7 @@ fn added_recipient_cannot_receive_a_racing_overlay_without_fresh_review() -> Res
         mut peer,
         first,
     } = held()?;
-    let held = owner.status(&w, 21)?;
+    let held = owner.status(&w)?;
     let head = held.recipient_review_head.unwrap();
     assert_eq!((held.published_generation, held.pending), (2, 2));
     assert_eq!(held.members.len(), 2);
@@ -196,11 +196,11 @@ fn added_recipient_cannot_receive_a_racing_overlay_without_fresh_review() -> Res
         Err(Error::Domain("stale"))
     );
     let mut owner = Device::resume(&w, owner.into_protector())?;
-    let fresh = owner.status(&w, 22)?;
+    let fresh = owner.status(&w)?;
     assert_eq!(fresh.pending, 3);
     assert_eq!(owner.head(&w)?, (2, 0));
     owner.confirm_recipients(&mut w, 2, fresh.recipient_review_head.unwrap())?;
-    assert_eq!(owner.status(&w, 22)?.recipient_review_head, None);
+    assert_eq!(owner.status(&w)?.recipient_review_head, None);
     assert_eq!(owner.head(&w)?, (2, 0));
     assert!(matches!(
         owner.sync(&mut w, &relay, 23, false, &|| false)?,

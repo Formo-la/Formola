@@ -19,6 +19,9 @@ impl Link {
         if req.server.is_some() {
             return Err(Error::Invalid);
         }
+        Self::kept(host, w, d)
+    }
+    pub fn kept(host: &Host, w: &Workspace, d: &mut Device) -> Result<Self> {
         let relay = d.relay(w)?;
         let Some(account) = d.account(w)? else {
             return Ok(Self::Own(relay));

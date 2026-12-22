@@ -29,6 +29,9 @@ pub enum Outcome {
     Checkpoint {
         generation: u32,
     },
+    /// Nothing more goes out until the owner's device has finished a change to
+    /// the group, or has made room with a new encrypted copy.
+    Held,
 }
 /// A verified generation and its actual recipients, bound to the local
 /// revision whose unsent operations were replayed with their observations.
@@ -231,6 +234,8 @@ impl Joiner {
             seconds: v.info.seconds,
             pending: None,
             stage: None,
+            owed: None,
+            asked: false,
             skipped: 0,
             skipped_handshakes: 0,
             paused: false,
@@ -371,8 +376,10 @@ impl Device {
             return Err(Error::Cancelled);
         }
         let mut calls = usize::from(relay.verify()?);
+        let mut clock = relay.clock(now);
         let mut observed = None;
         let mut requested = false;
+        let mut refused = None;
         loop {
             if cancel() {
                 return Err(Error::Cancelled);
@@ -383,8 +390,13 @@ impl Device {
             let g = r.at.r#gen;
             if observed.is_none() {
                 let h = relay.send(&r.access, "head", json!({"gen":g}), &[], None)?;
+                clock = relay.clock(now);
                 calls += 1;
                 if h.pending.is_some() {
+                    return Ok(Outcome::Held);
+                }
+                // Refused at a place where nobody wrote. Asking again changes nothing.
+                if refused.take() == Some(h.at) {
                     return Err(Error::Conflict);
                 }
                 if h.at.r#gen > g {
@@ -395,45 +407,31 @@ impl Device {
                 if h.at.r#gen != g || h.at.head < r.at.head {
                     return Err(Error::Continuity);
                 }
+                if clock.settle(&mut r.trash) {
+                    self.flush(w, &mut r)?;
+                }
                 requested = h.cut_requested;
                 observed = Some(h.at);
                 continue;
             }
             let at = observed.ok_or(Error::Invalid)?;
-            let queue = w.sync_outbox()?;
             if r.at.head < at.head {
-                let reply = relay.send(
-                    &r.access,
-                    "read",
-                    json!({"gen":g,"head":r.at.head}),
-                    &[],
-                    None,
-                )?;
+                self.pull(w, &mut r, relay, at, clock)?;
                 calls += 1;
-                check(
-                    reply.at == stream::end(r.at, &reply.frames)?
-                        && reply.at.head <= at.head
-                        && (reply.at.head != at.head || reply.at.prev == at.prev),
-                )?;
-                let (acked, events) = r.receive(Some(w), &reply.frames, &queue, now)?;
-                self.reduce(w, &mut r, &acked, &events, now)?;
                 continue;
             }
             if at != r.at {
                 return Err(Error::Continuity);
             }
+            let queue = w.sync_outbox()?;
             if queue.is_empty() {
                 if r.pending.is_some() {
                     return Err(Error::Continuity);
                 }
-                let month = r.at.head > 0 && now.saturating_sub(r.seconds) >= 30 * 86400;
                 return Ok(Outcome::Current {
                     generation: g,
                     position: r.at.head,
-                    owner_cut_requested: requested
-                        || r.at.head >= 8192
-                        || month
-                        || r.eligible(now).next().is_some(),
+                    owner_cut_requested: requested || r.at.head >= 8192 || r.monthly(w, clock)?,
                 });
             }
             if r.base.review {
@@ -449,7 +447,7 @@ impl Device {
             if Instant::now() >= deadline {
                 return Ok(Outcome::More);
             }
-            r.preview_ack(Some(w), &queue, now)?;
+            r.preview_ack(Some(w), &queue, clock)?;
             if cancel() {
                 return Err(Error::Cancelled);
             }
@@ -458,7 +456,19 @@ impl Device {
             }
             let frames = &r.pending.as_ref().ok_or(Error::Continuity)?.frames;
             let h = json!({"gen":g,"head":r.at.head,"prev":hex::encode(r.at.prev)});
-            let reply = relay.send(&r.access, "append", h, frames, None)?;
+            let reply = match relay.send(&r.access, "append", h, frames, None) {
+                // Someone else wrote first. Read that, then send after it. The
+                // preview above goes, the kept reservation stays.
+                Err(Error::Conflict) => {
+                    calls += 1;
+                    refused = observed.take();
+                    r = self.load(w)?;
+                    continue;
+                }
+                // The owner is changing the group, or its room is used up.
+                Err(Error::Waiting | Error::Limit) => return Ok(Outcome::Held),
+                other => other?,
+            };
             calls += 1;
             check(
                 reply.at == stream::end(r.at, frames)?
@@ -592,9 +602,15 @@ impl Device {
         let mut local = v.base;
         // Only a reservation is limited to one wire page. Local edits
         // beyond it retain their original acceptance order across the cut.
-        let mut unsent = 0;
+        // Some may be about an issue that this cut emptied from Trash.
+        let mut unsent = vec![];
+        let mut lost = vec![];
         w.sync_overlay(current, &acked, cancel, |event| {
-            unsent += 1;
+            unsent.push(event.op().to_owned());
+            if local.vanished(event) {
+                lost.push(event.op().to_owned());
+                return Ok(());
+            }
             local.replay(
                 &Context::local(&id(), v.info.seconds).authenticated(&me.person, &me.device),
                 event,
@@ -608,7 +624,7 @@ impl Device {
             }
         })?;
         let count = acked.len() as u64;
-        if w.sync_head()? != current || w.sync_pending()? != unsent + count {
+        if w.sync_head()? != current || w.sync_pending()? != unsent.len() as u64 + count {
             return Err(Error::Domain("stale"));
         }
         approve(&AdoptionReview {
@@ -617,7 +633,7 @@ impl Device {
             seconds: v.info.seconds,
             handle: hex::encode(r.scope.handle),
             local_head: current,
-            unsent,
+            unsent: (unsent.len() - lost.len()) as u64,
             acknowledged: count,
             members: r.bindings(&v.members),
         })?;
@@ -627,7 +643,9 @@ impl Device {
         if w.sync_head()? != current {
             return Err(Error::Domain("stale"));
         }
-        if !acked.is_empty() {
+        // A reservation that came through is done. One that holds an edit
+        // without a place can never be sent the way it was made.
+        if !acked.is_empty() || r.pending.as_ref().is_some_and(|p| p.holds(&lost)) {
             r.pending = None
         }
         if let Some(p) = &mut r.pending {
@@ -645,9 +663,13 @@ impl Device {
         r.snapshot = session.save()?.into();
         r.skipped = 0;
         r.skipped_handshakes = 0;
-        self.commit(w, &mut r, &acked, |s| {
+        self.commit_without(w, &mut r, (&acked, &lost), |s| {
             if s.head() != current {
                 return Err(formola_core::Error::stale());
+            }
+            // What the person wrote there stays with them.
+            if !lost.is_empty() {
+                s.salvage(&local, &unsent)?;
             }
             s.adopt(local, &id())?;
             Ok(())

@@ -184,7 +184,7 @@ fn run() -> Result<()> {
         hosted.advance_pairing(&mut owner, c)?;
         owner.admission()?;
         hosted.abort_pairing(guest, c)?;
-        require(d.status(&w, 10)?.members.len() == 1)?;
+        require(d.status(&w)?.members.len() == 1)?;
     }
     hosted.sign_out(c)
 }
