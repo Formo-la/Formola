@@ -430,7 +430,8 @@ package final class SyncModel {
     private func tell(_ run: SyncRun) {
         if self.run === run { self.run = nil }
         guard let workspace, let ending = SyncWords.ending(of: run, in: workspace.name) else { return }
-        workspace.show("\(ending.title). \(ending.detail)")
+        // What worked needs no more than its name. What didn't needs the reason too.
+        workspace.show(run.outcome == .done ? "\(ending.title)." : "\(ending.title). \(ending.detail)")
     }
 
     /// Its window closed. Nobody is shown how it ended when that opens again.

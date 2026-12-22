@@ -119,6 +119,7 @@ struct WorkspacePane: View {
                     LabeledContent("Name") {
                         TextField("", text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
                             .onSubmit { Task { await workspace.rename(name) } }
+                            .accessibilityLabel("Workspace name")
                     }
                         .disabled(workspace.settings?.owner != true)
                     LabeledContent("Issue keys") { Text("\(workspace.prefix)-1, \(workspace.prefix)-2, …") }
@@ -152,8 +153,9 @@ struct WorkspacePane: View {
                     }
                     ForEach(workspace.labels, id: \.self) { label in
                         LabeledContent {
-                            Picker("", selection: Binding(get: { workspace.tone(of: label) },
-                                                          set: { tone in Task { await workspace.setTone(tone, for: label) } })) {
+                            Picker("Color of \(label)", selection: Binding(
+                                get: { workspace.tone(of: label) },
+                                set: { tone in Task { await workspace.setTone(tone, for: label) } })) {
                                 ForEach(Words.tones, id: \.self) { tone in
                                     Label { Text(Words.tone(tone)) } icon: { Image(nsImage: LabelSwatch.image(tone)) }.tag(tone)
                                 }

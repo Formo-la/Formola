@@ -11,7 +11,7 @@ enum WindowSize {
     static let single = CGSize(width: 640, height: 600)
     static let trash = CGSize(width: 460, height: 520)
     static let sync = CGSize(width: 480, height: 620)
-    static let join = CGSize(width: 460, height: 520)
+    static let join = CGSize(width: 460, height: 560)
 }
 
 extension View {
@@ -328,7 +328,7 @@ struct Primary: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(look.ui(TypeSize.control, .medium))
+            .font(look.ui(TypeSize.control, .medium)).lineLimit(1)
             .foregroundStyle(Palette.floor)
             .padding(.horizontal, 14)
             .frame(height: 32)
@@ -346,7 +346,7 @@ struct Secondary: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(look.ui(TypeSize.control, .medium))
+            .font(look.ui(TypeSize.control, .medium)).lineLimit(1)
             .foregroundStyle(danger ? Palette.signal : Palette.ink)
             .padding(.horizontal, 12)
             .frame(height: 30)

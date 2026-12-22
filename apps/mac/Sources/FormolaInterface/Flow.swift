@@ -60,6 +60,7 @@ struct StepBar: View {
         .animation(look.fade(FadeMs.feedback), value: step)
         .accessibilityElement()
         .accessibilityLabel("Step \(step) of \(steps)")
+        .accessibilityAddTraits(.isStaticText)
     }
 }
 
@@ -94,8 +95,9 @@ struct Countdown: View {
         .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink)
         .padding(.horizontal, 10)
         .frame(height: 26)
-        .background(Capsule().fill(Palette.raised))
-        .overlay(Capsule().strokeBorder(Palette.line2, lineWidth: 1))
+        // The border of a continuous capsule sticks out at both ends.
+        .background(Capsule(style: .circular).fill(Palette.raised))
+        .overlay(Capsule(style: .circular).strokeBorder(Palette.line2, lineWidth: 1))
     }
 }
 
@@ -156,6 +158,7 @@ struct QRCode: View {
                 .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white))
                 .accessibilityElement()
                 .accessibilityLabel("Invitation as a code to scan")
+                .accessibilityAddTraits(.isImage)
         }
     }
 

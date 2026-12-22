@@ -450,7 +450,9 @@ struct ToastView: View {
 
     var body: some View {
         HStack(spacing: Gap.panel) {
-            Text(toast.message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink).lineLimit(2)
+            Text(toast.message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, Gap.control)
             Spacer(minLength: 6)
             if let title = toast.actionTitle {
                 Button(title) { act() }.buttonStyle(Secondary())

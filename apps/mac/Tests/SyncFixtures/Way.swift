@@ -147,10 +147,13 @@ final class Way: @unchecked Sendable {
     }
 
     /// Holds the first request with this name until the test lets it `go`. Then nobody
-    /// answers that one, and everything after it passes.
-    func hold(_ name: String) -> Held {
+    /// answers that one, and everything after it passes. The `slow` one takes a second.
+    func hold(_ name: String, slow: String? = nil) -> Held {
         let held = Held()
-        set { now in now == name && held.catches() ? .cut : .pass }
+        set { now in
+            if now == slow { Thread.sleep(forTimeInterval: 1) }
+            return now == name && held.catches() ? .cut : .pass
+        }
         return held
     }
 

@@ -50,10 +50,11 @@ struct TrashWindow: View {
             }
             if app.workspace?.trashPartial == true {
                 Text("Showing the most recent 1,000 deleted issues.").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, 18)
             }
             Text("Restoring brings back the issue with its sub-issues and discussion. Issues in Trash can be removed for good after the date shown.")
-                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).padding(14)
+                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+                .padding(.horizontal, 18).padding(.vertical, 14)
         }
         .workspaceFrame(WindowSize.trash, minimumHeight: 360)
         .background(Palette.floor)
@@ -124,7 +125,7 @@ private struct KeptCard: View {
                 Button("Throw away…") { asking = true }.buttonStyle(Secondary())
                 Spacer()
                 CopyButton(title: "Copy text", text: lost.text)
-                Button(lost.isHere ? "Add the comments again" : "Make a new issue") {
+                Button(lost.isHere ? "Add them again" : "Make a new issue") {
                     working = true
                     Task {
                         await workspace.reuse(lost)

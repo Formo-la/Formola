@@ -390,7 +390,7 @@ extension SyncWords {
         case (.newKey, .cancelled) where run.status?.keyLost == true:
             "Nobody can open the newest encrypted copy until you make a new key."
         case (.newKey, .cancelled): "Your key opens the encrypted copy as before."
-        case (.checkKey, .conflict): "The key fits, but a change to the group isn't finished. Sync first, then check again."
+        case (.checkKey, .conflict): "The key fits, but a change to the devices isn't finished. Sync first, then check again."
         case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain), (.checkKey, .unverified),
              (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain), (.updateKey, .unverified):
             failure(SyncFailure(.kit))

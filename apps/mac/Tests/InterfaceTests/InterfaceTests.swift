@@ -974,9 +974,10 @@ final class InterfaceTests: HostedTests {
         try await show(ToolSheetView(sheet: .share(row), workspace: workspace, ui: ui), CGSize(width: 360, height: 330), "15-share")
         let preview = try await workspace.previewDelete(row)
         try await show(ToolSheetView(sheet: .delete(row, preview), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "16-delete")
-        try await show(SettingsView(app: app), CGSize(width: 520, height: 420), "17-settings")
+        try await describe(show(SettingsView(app: app), CGSize(width: 520, height: 420), "17-settings"), "17-settings")
+        try await describe(show(WorkspacePane(app: app), CGSize(width: 520, height: 640), "78-workspace-settings"), "78-workspace-settings")
         try await show(TrashWindow(app: app), CGSize(width: 460, height: 360), "18-trash")
-        try await show(PrivacyPane(app: app), CGSize(width: 520, height: 420), "77-privacy")
+        try await describe(show(PrivacyPane(app: app), CGSize(width: 520, height: 420), "77-privacy"), "77-privacy")
         await app.finish()
     }
 }

@@ -6,7 +6,7 @@ import XCTest
 /// is what makes SwiftUI describe its views at all.
 struct Control {
     let role: String
-    /// The description, or the title where there is none.
+    /// The description, or the title where there is none, or the text that is its title.
     let name: String
     let value: String
     let isEnabled: Bool
@@ -19,10 +19,10 @@ struct Control {
         func read(_ attribute: String) -> Any? { Self.read(element, attribute) }
         var actions: CFArray?
         AXUIElementCopyActionNames(element, &actions)
-        let described = read(kAXDescriptionAttribute) as? String ?? ""
+        let named = [kAXDescriptionAttribute, kAXTitleAttribute].lazy.compactMap { read($0) as? String }.first { !$0.isEmpty }
         self.element = element
         role = read(kAXRoleAttribute) as? String ?? ""
-        name = described.isEmpty ? read(kAXTitleAttribute) as? String ?? "" : described
+        name = named ?? read(kAXTitleUIElementAttribute).flatMap { Self.read($0 as! AXUIElement, kAXValueAttribute) as? String } ?? ""
         value = read(kAXValueAttribute).map { "\($0)" } ?? ""
         isEnabled = read(kAXEnabledAttribute) as? Bool ?? true
         canBePressed = (actions as? [String])?.contains(kAXPressAction) == true
@@ -62,14 +62,16 @@ extension HostedTests {
     /// Everything assistive technology finds in a window and its sheet, in order.
     func controls(_ window: NSWindow) async -> [Control] {
         let mark = window.accessibilityIdentifier()
-        // Close, minimize and zoom belong to the system.
+        // Close, minimize and zoom belong to the system, and so do the parts of a scroll bar.
         let system = [kAXCloseButtonSubrole, kAXMinimizeButtonSubrole, kAXZoomButtonSubrole, kAXFullScreenButtonSubrole]
         return await ask {
             let app = AXUIElementCreateApplication(getpid())
             var found: [Control] = []
             func visit(_ element: AXUIElement) {
                 guard found.count < 2000 else { return }
-                found.append(Control(element))
+                let control = Control(element)
+                found.append(control)
+                guard control.role != kAXScrollBarRole else { return }
                 for child in Control.all(element, kAXChildrenAttribute) { visit(child) }
             }
             for root in Control.all(app, kAXWindowsAttribute) where Control.read(root, kAXIdentifierAttribute) as? String == mark {
@@ -106,7 +108,7 @@ extension HostedTests {
     }
 
     /// What VoiceOver finds, as text beside the window's picture. Everything someone can use
-    /// there has a name.
+    /// there has a name, and nothing is of a kind VoiceOver would call unknown.
     func describe(_ window: NSWindow, _ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         var count = 0
         let found = await look(window, 3) { controls in
@@ -118,6 +120,9 @@ extension HostedTests {
         let usable = [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXPopUpButtonRole, kAXMenuButtonRole, kAXTextFieldRole, kAXTextAreaRole]
         for control in found where usable.contains(control.role) && control.name.isEmpty {
             XCTFail("\(control.role) in \(name) has no name. Its value is \(control.value)", file: file, line: line)
+        }
+        for control in found where control.role == kAXUnknownRole {
+            XCTFail("VoiceOver has no word for what \(control.name) in \(name) is", file: file, line: line)
         }
     }
 

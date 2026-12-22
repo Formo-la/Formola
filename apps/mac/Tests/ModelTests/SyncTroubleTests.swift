@@ -475,6 +475,34 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertNil(done)
     }
 
+    func testClosingTheWindowLetsWhatWasAgreedGoOn() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Bo's Mac")
+        let (sync, _) = try await share(desk, owner)
+        _ = try await issue(desk, "Everyone sees this")
+        try await settled(desk)
+
+        // Both agreed, and the new copy takes a while.
+        let held = way.hold("transition", slow: "pause")
+        let adding = try XCTUnwrap(sync.add(person: nil, name: "Bo"))
+        let added = Task { try await follow(adding, agree) }
+        let joining = guest.join(try await invitation(adding), at: server)
+        let joined = Task { try await follow(joining, agree) }
+        try await until("the server is asked") { held.isWaiting }
+        XCTAssertEqual(adding.step, .adding)
+        sync.dismiss(adding)
+        XCTAssertTrue(adding.isLeft)
+        held.go()
+
+        let failure = try await added.value
+        XCTAssertNil(failure)
+        let refused = try await joined.value
+        XCTAssertNil(refused)
+        try await until("the desk says so") { desk.workspace?.toast?.message == "Bo was added." }
+        XCTAssertNil(sync.run)
+        XCTAssertEqual(guest.workspace?.rows.map(\.title), ["Everyone sees this"])
+    }
+
     func testStartingOverEndsWhatTheOldServerHasFirst() async throws {
         let (owner, desk) = try await mac("Desk")
         let sync = try await create(desk)

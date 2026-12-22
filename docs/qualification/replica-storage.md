@@ -14,11 +14,11 @@ The [SQLite transaction](../../crates/formola-store/src/sync.rs) checks file ide
 
 ## Private control compatibility
 
-The [accepted projection](../../crates/formola-sync/src/device/accepted.rs) keeps the authenticated event log for duplicate detection, prior observations and source arbitration. Only SQLite needs local receipts, imported policies and display history. The original owner checkpoint still excludes local identity and events. Tests compare that projection with the original complete-state filtering rule. A guest installs its verified joined state directly. Checkpoint adoption and purge fencing now read the checked head without decoding another workspace.
+The [accepted projection](../../crates/formola-sync/src/device/accepted.rs) keeps the authenticated event log for duplicate detection and source arbitration. Only SQLite needs local receipts, imported policies and display history. The original owner checkpoint still excludes local identity and events. Tests compare that projection with the original complete-state filtering rule. A guest installs its verified joined state directly. Checkpoint adoption and purge fencing now read the checked head without decoding another workspace.
 
 The private control record still uses a JSON State byte string inside the original sealed envelope. Canonical JSON rows have escaped string newlines. A fixed whitespace layout allows the reader to separate the already authenticated rows and decode only the dependencies. Earlier readers accept the resulting State. A compact legacy record goes through complete typed validation before conversion. This layout is private to authenticated local storage. Never use it as an input parser for requests, checkpoints, imports or relay data. Those paths keep their own validation. The installation anchor, ciphertext digest, key rotation, membership checks, public contracts and relay profiles are unchanged.
 
-Only an owner tracks Trash time. Surviving deletion tags retain their first observed time. If a page loses a deletion witness, recheck all active tags because one group operation may still cover another item. A checkpoint cannot infer eligibility from a partial view.
+Only an owner tracks Trash time. Surviving deletion tags retain their first observed time, dated by the later of two clocks. If a page loses a deletion witness, recheck all active tags because one group operation may still cover another item. A checkpoint cannot infer eligibility from a partial view.
 
 ## Evidence and scope
 

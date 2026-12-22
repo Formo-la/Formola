@@ -306,6 +306,7 @@ struct DocumentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("SUB-ISSUES").font(look.ui(TypeSize.caption, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if let progress = document.progressText { Text(progress).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3) }
                 }
@@ -665,8 +666,8 @@ struct CommentCard: View {
             }
             .foregroundStyle(added ? Palette.ink : Palette.ink3)
             .padding(.horizontal, 8).frame(height: 22)
-            .background(Capsule().fill(added ? Palette.line2 : .clear))
-            .overlay(Capsule().strokeBorder(added ? Palette.ink3 : Palette.line3, lineWidth: 1))
+            .background(Capsule(style: .circular).fill(added ? Palette.line2 : .clear))
+            .overlay(Capsule(style: .circular).strokeBorder(added ? Palette.ink3 : Palette.line3, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)

@@ -14,18 +14,33 @@ struct RunView: View {
     /// Where the group is. A typed code names no server, so the invitation page says it.
     var origin: String?
     var person: (String) -> String? = { _ in nil }
+    /// Who sits here.
+    var me: String?
     /// A device that came since this Mac last sent something.
     var isNew: (String) -> Bool = { _ in false }
     let close: () -> Void
     var again: (() -> Void)?
 
+    /// Nobody has to agree that signing in worked. What it was for goes on by itself, or the
+    /// page behind this one says who is signed in.
+    private var goesOn: Bool { run.purpose == .signIn && run.outcome == .done }
+
     var body: some View {
-        if let ending = SyncWords.ending(of: run, in: name) {
-            EndingPage(run: run, ending: ending, close: close, again: again)
-        } else if let question = run.question {
-            asked(question)
-        } else {
-            working
+        Group {
+            if goesOn {
+                working
+            } else if let ending = SyncWords.ending(of: run, in: name) {
+                EndingPage(run: run, ending: ending, close: close, again: again)
+            } else if let question = run.question {
+                asked(question)
+            } else {
+                working
+            }
+        }
+        .onChange(of: goesOn, initial: true) {
+            guard goesOn else { return }
+            announce("Signed in with GitHub")
+            close()
         }
     }
 
@@ -36,7 +51,7 @@ struct RunView: View {
         case .ticket: TicketPage(run: run, handle: handle)
         case .words(let words): WordsPage(run: run, words: words, name: name, person: person)
         case .recipients(let members, let unsent):
-            RecipientsPage(run: run, members: members, unsent: unsent, name: name, person: person, isNew: isNew)
+            RecipientsPage(run: run, members: members, unsent: unsent, name: name, person: person, me: me, isNew: isNew)
         case .recovery(let copy): RecoveryPage(run: run, copy: copy)
         case .account(let account): AccountReviewPage(run: run, account: account)
         case .sessions(let sessions): SessionsPage(run: run, sessions: sessions)
@@ -479,20 +494,21 @@ private struct RecipientsPage: View {
     let unsent: Int
     let name: String
     let person: (String) -> String?
+    let me: String?
     let isNew: (String) -> Bool
     @Environment(\.look) private var look
 
     var body: some View {
         FlowPage(title: "Send your edits to these devices?",
-                 detail: "The group of \(name) changed while \(SyncWords.changes(unsent)) waited on this Mac. Everyone here gets \(unsent == 1 ? "it" : "them") once you agree.") {
+                 detail: "Who can read \(name) changed while \(SyncWords.changes(unsent)) waited on this Mac. Everyone here gets \(unsent == 1 ? "it" : "them") once you agree.") {
             VStack(spacing: 0) {
                 ForEach(members) { member in
-                    DeviceRow(label: member.label, detail: person(member.person) ?? "Someone new") {
+                    DeviceRow(label: member.label, detail: member.person == me ? "You" : person(member.person) ?? "Someone new") {
                         if isNew(member.device) {
                             Text("New").font(look.ui(TypeSize.caption, .medium)).foregroundStyle(Palette.ink)
                                 .padding(.horizontal, 7).padding(.vertical, 2)
-                                .background(Capsule().fill(Palette.raised))
-                                .overlay(Capsule().strokeBorder(Palette.line2, lineWidth: 1))
+                                .background(Capsule(style: .circular).fill(Palette.raised))
+                                .overlay(Capsule(style: .circular).strokeBorder(Palette.line2, lineWidth: 1))
                         }
                     }
                 }

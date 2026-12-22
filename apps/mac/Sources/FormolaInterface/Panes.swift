@@ -163,10 +163,14 @@ struct ConfirmCard: View {
         .slab(Palette.raised, radius: 11)
         .id(mark)
         .transition(.opacity)
-        .onAppear {
-            announce(title)
-            // It has its place on the page from the next turn on.
-            Task { page?.scrollTo(mark) }
+        .onAppear { announce(title) }
+        .task {
+            // The page has room to scroll once it was laid out with this card, and all of it
+            // once it stops growing.
+            for milliseconds in [30, 220] {
+                guard (try? await Task.sleep(for: .milliseconds(milliseconds))) != nil else { return }
+                withAnimation(look.move(MoveMs.control)) { page?.scrollTo(mark) }
+            }
         }
     }
 }

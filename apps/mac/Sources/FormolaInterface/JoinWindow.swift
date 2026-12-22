@@ -142,7 +142,7 @@ struct JoinWindow: View {
             }
         case .no:
             FlowPage(title: "\(name) is already on this Mac",
-                     detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed from the group, keep the copy here as a workspace of your own, then use a new invitation.") {
+                     detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed, keep the copy here as a workspace of your own, then use a new invitation.") {
                 EmptyView()
             } actions: {
                 Button("Keep the copy as my own…") { leaving = .asking }.buttonStyle(Secondary())
@@ -237,7 +237,9 @@ private struct JoinPage: View {
                 }
                 PreviewNote()
             }
-            Button("Lost every device? Recover with your recovery key", action: recover).buttonStyle(Aside())
+            if draft.trimmed.isEmpty {
+                Button("Lost every device? Recover with your recovery key", action: recover).buttonStyle(Aside())
+            }
         } actions: {
             Button("Continue", action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(!ready)
         }

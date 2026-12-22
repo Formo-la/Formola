@@ -93,7 +93,7 @@ private struct SyncPages: View {
             VStack(spacing: 0) {
                 if run.purpose == .turnOn { steps(run.isSending ? 4 : 3) }
                 RunView(run: run, name: workspace.name, handle: sync.status?.handle, origin: sync.status?.origin,
-                        person: name(of:), isNew: sync.isNew, close: { close(run) },
+                        person: name(of:), me: workspace.me?.person, isNew: sync.isNew, close: { close(run) },
                         again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil)
             }
         } else if ui.page == .leave, sync.isSetUp {
@@ -252,11 +252,11 @@ struct LeavePage: View {
     private var isUnfinished: Bool { status?.publishedGeneration == 0 }
 
     var body: some View {
-        FlowPage(title: isUnfinished ? "Keep \(name) on this Mac only?" : "Leave the group and keep your copy?",
+        FlowPage(title: isUnfinished ? "Keep \(name) on this Mac only?" : "Keep your own copy of \(name)?",
                  detail: SyncWords.leaving(status), news: problem) {
             if let problem { Note(text: problem, color: Palette.signal) }
         } actions: {
-            Button(isUnfinished ? "Back" : "Stay", action: stay).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+            Button("Back", action: stay).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
             Button("Keep my own copy", action: leave).buttonStyle(Secondary(danger: true))
         }
     }
@@ -553,12 +553,14 @@ private struct ManagePage: View {
     private var busy: Bool { sync.isBusy }
     private var full: Bool { status.deviceLimit.map { status.members.count >= $0 } ?? false }
     private var server: String { SyncWords.server(status.origin, hosted: status.hosted) }
+    /// Its owner took this Mac out. All that is left to choose is a copy of one's own.
+    private var isOut: Bool { !status.owner && sync.glance.action == .separate }
 
     var body: some View {
         Scroll {
             VStack(alignment: .leading, spacing: 18) {
                 standing
-                devices
+                if !isOut { devices }
                 if status.owner { recoveryKey }
                 thisMac
             }
@@ -670,7 +672,7 @@ private struct ManagePage: View {
                     if status.keyLost {
                         Button("Make a new key…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
                     } else {
-                        Button("Check a saved key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
+                        Button("Check a key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
                         Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
                         Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
                             .accessibilityLabel("Replace the recovery key")
@@ -689,14 +691,7 @@ private struct ManagePage: View {
         VStack(alignment: .leading, spacing: Gap.control) {
             SlabTitle(text: "This Mac")
             VStack(alignment: .leading, spacing: Gap.section) {
-                Toggle(isOn: Binding(get: { status.paused }, set: { on in Task { await sync.setPaused(on) } })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Pause sync").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
-                        Text("Edits stay on this Mac and send when you resume.").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .toggleStyle(.switch).disabled(!sync.canPause)
+                if !isOut { pause }
                 if status.paused, !status.unlinked {
                     Button("Sync once") { sync.syncNow() }.buttonStyle(Secondary()).disabled(busy || !sync.isConnected)
                 }
@@ -705,8 +700,24 @@ private struct ManagePage: View {
                 WaitingList(sync: sync)
             }
             .padding(13).slab(Palette.panel, radius: 11)
-            leaving
+            if !isOut { leaving }
         }
+    }
+
+    private var pause: some View {
+        HStack(spacing: Gap.section) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Pause sync").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
+                Text("Edits stay on this Mac and send when you resume.").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            // VoiceOver doesn't connect a switch with two lines of text beside it.
+            Toggle("Pause sync", isOn: Binding(get: { status.paused }, set: { on in Task { await sync.setPaused(on) } }))
+                .labelsHidden().toggleStyle(.switch)
+                .accessibilityLabel("Pause sync")
+        }
+        .disabled(!sync.canPause)
     }
 
     private func fact(_ name: String, _ value: String) -> some View {
@@ -716,7 +727,10 @@ private struct ManagePage: View {
             Text(value).foregroundStyle(Palette.ink3).textSelection(.enabled).lineLimit(1).truncationMode(.middle)
         }
         .font(look.ui(TypeSize.item))
-        .accessibilityElement(children: .combine)
+        // Combined with text one can select, VoiceOver would call it unknown.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(name), \(value)")
+        .accessibilityAddTraits(.isStaticText)
     }
 
     @ViewBuilder private var leaving: some View {
@@ -780,24 +794,31 @@ struct WaitingList: View {
             .font(look.ui(TypeSize.item))
             .accessibilityElement(children: .combine)
         } else {
-            DisclosureGroup(isExpanded: $shown) {
-                VStack(alignment: .leading, spacing: Gap.tight) {
-                    ForEach(changes) { change in
-                        Text(SyncWords.waiting(change)).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2).lineLimit(1)
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Button { withAnimation(look.move(MoveMs.control)) { shown.toggle() } } label: {
+                    HStack(spacing: Gap.inset) {
+                        Text("Waiting to send").foregroundStyle(Palette.ink2)
+                        Spacer()
+                        Text(SyncWords.changes(sync.waiting)).foregroundStyle(Palette.ink3)
+                        Image(systemName: shown ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink3)
                     }
-                    if sync.waiting > changes.count, !changes.isEmpty {
-                        Text("and \(sync.waiting - changes.count) more").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
+                    .font(look.ui(TypeSize.item)).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Waiting to send, \(SyncWords.changes(sync.waiting))")
+                .accessibilityValue(shown ? "Expanded" : "Collapsed")
+                if shown {
+                    VStack(alignment: .leading, spacing: Gap.tight) {
+                        ForEach(changes) { change in
+                            Text(SyncWords.waiting(change)).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2).lineLimit(1)
+                        }
+                        if sync.waiting > changes.count, !changes.isEmpty {
+                            Text("and \(sync.waiting - changes.count) more").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
+                        }
                     }
+                    .transition(.opacity)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, Gap.inset)
-            } label: {
-                HStack {
-                    Text("Waiting to send").foregroundStyle(Palette.ink2)
-                    Spacer()
-                    Text(SyncWords.changes(sync.waiting)).foregroundStyle(Palette.ink3)
-                }
-                .font(look.ui(TypeSize.item))
             }
             .task(id: "\(shown) \(sync.waiting)") { if shown { changes = await sync.waitingChanges() } }
         }

@@ -276,7 +276,7 @@ The owner assigned the complete account, identity, synchronization and collabora
 | Join window, also from first run | Takes an invitation as text, as 52 typed characters or from the Mac's camera. Both screens show six words and what they stand for before anything is shared. Opens a recovery key too |
 | List window | The footer says how sync stands and opens a small panel with the last check, the changes waiting and the one thing to do next |
 | Issue window | A card for each disagreement shows every version, who wrote it and what each choice keeps. Typing goes on while others change the rest of the issue |
-| Trash | Your own text of an issue that another device deleted for good waits on top. Make a new issue of it, add the comments again or throw it away |
+| Trash | Your own text of an issue that another device deleted for good waits on top. Make a new issue of it, add your comments again or throw it away |
 
 A person, an account, a device and a membership stay four things. Naming yourself needs no account. Signing in uploads nothing. Turning on sync names its server and readers first. Every refusal has its own words, and a run that stops says where things stand and how to go on.
 
@@ -288,7 +288,7 @@ A person, an account, a device and a membership stay four things. Naming yoursel
 | --- | --- |
 | [The worker](../../crates/formola-sync/tests/worker), 16 with an own server and 9 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, one account on two devices, sign-out, a full account, recovery, closing. A server in between cuts, delays or changes single answers |
 | [The Swift process layer](../../apps/mac/Tests/SessionTests/SyncTests.swift), 8, and [the preview's keychain](../../apps/mac/Tests/SessionTests/DevelopmentCustodyTests.swift), 3 on macOS | Protected slots, saved keys, separated and joined copies, helpers whose digest differs |
-| [The Mac model](../../apps/mac/Tests/ModelTests), 25 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Sixteen of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
+| [The Mac model](../../apps/mac/Tests/ModelTests), 26 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Seventeen of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
 | [The windows](../../apps/mac/Tests/InterfaceTests), 7 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
 
 **Independent review.** Four reviewers read `c6f930e` on their own, one each for the engine with sync, the services, the Mac's process and model layers, and the windows. The first two also ran their own probes against the real programs. All 64 findings are resolved. These changed the most.

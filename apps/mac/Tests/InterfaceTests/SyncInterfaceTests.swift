@@ -124,6 +124,10 @@ final class SyncInterfaceTests: WindowJourneys {
         _ = await wait(10) { sync.background == nil }
         try await says(window, "Laptop")
         try await take(window, "95-sync-two-devices")
+        try await activate(window, "Pause sync")
+        try await says(window, "Sync paused")
+        try await activate(window, "Pause sync")
+        try await says(window, "Synced")
 
         // The list says where its edits are, and more when asked.
         let other = try XCTUnwrap(guest.app.workspace)
@@ -267,11 +271,12 @@ final class SyncInterfaceTests: WindowJourneys {
     private func leave(_ guest: Desk) async throws {
         let old = try XCTUnwrap(guest.app.workspace)
         let window = try await manage(guest, "118-sync-removed")
+        try await hides(window, "Pause sync")
         try await activate(window, "Keep as my own")
         try await says(window, "Everything here stays, sent or not.")
         try await take(window, "124-leave")
         await escape(window)
-        try await hides(window, "Leave the group and keep your copy?")
+        try await hides(window, "Keep your own copy of Core?")
 
         // Something else still has the workspace open, so nothing can happen yet.
         try await activate(window, "Keep as my own")
@@ -383,6 +388,7 @@ final class SyncInterfaceTests: WindowJourneys {
         await isAsked(run) { if case .recipients = $0 { true } else { false } }
         try await says(window, "Bo's Mac")
         try await says(window, "New")
+        try await says(window, "Laptop, You")
         try await take(window, "139-recipients")
         await proceed(window)
         XCTAssertTrue(run.isAsking, "Return is too quick an answer to who gets them")
