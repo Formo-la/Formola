@@ -274,6 +274,59 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
     90000,
   );
   it.effect(
+    "a person names and pictures themselves in this browser and keeps both",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Core" }))),
+        );
+        const people = send(page, workspace, {
+          v: 2,
+          id: "people",
+          method: "people.list",
+          params: {},
+        }).pipe(Effect.map((reply) => unwrap(reply).result));
+        const change = (row: Record<string, unknown>, patch: object) =>
+          send(page, workspace, {
+            v: 2,
+            id: "profile",
+            method: "person.update",
+            params: {
+              incarnation,
+              op: crypto.randomUUID(),
+              person: row.person,
+              expected: row.revision,
+              patch,
+            },
+          });
+        const first = yield* people;
+        const [me] = first.items as Record<string, unknown>[];
+        const [, choice] = first.avatars as { avatar: string; color: string }[];
+        if (!me || !choice) return yield* Effect.die("profile");
+        expect(me).toMatchObject({ name: "Me", me: true, avatar: null, color: null });
+        unwrap(yield* change(me, { name: "Ada Example", avatar: choice.avatar }));
+        // What someone saw before their last change can't undo it.
+        expect(yield* change(me, { name: "Me" })).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
+        yield* visit(page, origin);
+        const [kept] = (yield* people).items as Record<string, unknown>[];
+        expect(kept).toMatchObject({ ...choice, name: "Ada Example", person: me.person });
+        if (!kept) return yield* Effect.die("profile");
+        // No picture ever comes from an address. One that only a newer app knows shows initials.
+        expect(yield* change(kept, { avatar: "https://pictures.invalid/ada.png" })).toMatchObject({
+          ok: false,
+          error: { code: "invalid" },
+        });
+        unwrap(yield* change(kept, { avatar: crypto.randomUUID() }));
+        expect((yield* people).items).toMatchObject([{ name: "Ada Example", color: null }]);
+      }),
+    90_000,
+  );
+  it.effect(
     "calendar changes use the first surviving witness even in Trash",
     () =>
       Effect.gen(function* () {

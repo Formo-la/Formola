@@ -118,10 +118,7 @@ fn run() -> Result<()> {
         Err(Error::Unknown)
     ))?;
     let (enrollment, mut kit) = hosted.reserve(&w, Setup::default(), c)?;
-    require(matches!(
-        hosted.recovery_info(&kit, c),
-        Err(Error::Authentication)
-    ))?;
+    require(matches!(hosted.recovery_info(&kit, c), Err(Error::Revoked)))?;
     let mut d = enrollment.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
     let ticket = hosted.initialize(&w, &mut d, c)?;
     // A cancelled attempt must not reach the loopback relay.
@@ -129,10 +126,7 @@ fn run() -> Result<()> {
         hosted.activate(&mut w, &mut d, ticket, &|| true),
         Err(Error::Cancelled)
     ))?;
-    require(matches!(
-        hosted.recovery_info(&kit, c),
-        Err(Error::Authentication)
-    ))?;
+    require(matches!(hosted.recovery_info(&kit, c), Err(Error::Revoked)))?;
     require(hosted.discover(c)?.workspaces.is_empty())?;
     let fresh = hosted.initialize(&w, &mut d, c)?;
     kit.advance(&hosted.activate(&mut w, &mut d, fresh, c)?)?;
