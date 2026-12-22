@@ -545,7 +545,8 @@ struct ListWindow: View {
         if let menu = ui.menu, !workspace.selection.isEmpty {
             let choices = toolChoices(menu, workspace: workspace, ui: ui)
             let view = ChoiceMenu(title: menu.title, choices: choices, command: ui.menuCommand, close: { ui.menu = nil })
-                .frame(width: 236)
+                // A cycle's dates need more room to stay whole beside "now".
+                .frame(width: menu == .cycle ? 284 : 236)
             if menu == .status, let id = ui.menuAnchor, let anchor = anchors[id] {
                 let mark = geometry[anchor]
                 let height = CGFloat(choices.count) * 29 + 9

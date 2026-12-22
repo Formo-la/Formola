@@ -394,13 +394,14 @@ struct CommandField: View {
                         }
                     }
                     .padding(Self.inset)
+                    // Only the panel's edge moves; the rows answer at once.
+                    .transaction { $0.animation = nil }
                 }
                 .onChange(of: followed) { _, id in if let id { proxy.scrollTo(id) } }
             }
             // The panel is as tall as its results and eases to the next height as they change.
-            .animation(look.animation(MotionMs.selection)) {
-                $0.frame(height: height)
-            }
+            .frame(height: height)
+            .animation(look.animation(MotionMs.selection), value: height)
             .onChange(of: height, initial: true) { held = height }
         }
         .slab(Palette.panel, radius: 12)

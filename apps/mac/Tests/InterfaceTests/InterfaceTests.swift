@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 import SwiftUI
 import XCTest
 @testable import FormolaInterface
@@ -143,11 +142,13 @@ final class InterfaceTests: XCTestCase {
     }
 
     /// Where a panel that starts at the top of an otherwise empty window ends, as drawn.
+    /// Reads the bitmap directly, fast enough to follow an animation.
     private func bottom(_ window: NSWindow) throws -> CGFloat {
         let rep = try picture(window)
-        let size = window.contentView?.bounds.size ?? .zero
-        for y in stride(from: size.height - 1, to: 0, by: -1) where color(rep, size.width / 2, y, width: size.width).r > 4 { return y + 1 }
-        return 0
+        let bytes = try XCTUnwrap(rep.bitmapData)
+        let middle = rep.pixelsWide / 2 * (rep.bitsPerPixel / 8) + 1
+        let last = (0..<rep.pixelsHigh).last { bytes[$0 * rep.bytesPerRow + middle] > 4 } ?? 0
+        return CGFloat(last + 1) * (window.contentView?.bounds.height ?? 0) / CGFloat(rep.pixelsHigh)
     }
 
     /// What the status mark of the row at this height shows, read from its lower half.
@@ -781,38 +782,6 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
-    func testZZProbe() async throws {
-        struct Scoped: View {
-            fileprivate let box: Box
-            var body: some View {
-                VStack(spacing: 0) {
-                    ScrollView { Color.white.frame(height: 900) }
-                        .animation(.easeOut(duration: 0.16)) { $0.frame(height: box.height) }
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        struct Valued: View {
-            fileprivate let box: Box
-            var body: some View {
-                VStack(spacing: 0) {
-                    ScrollView { Color.white.frame(height: 900) }
-                        .frame(height: box.height).animation(.easeOut(duration: 0.16), value: box.height)
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        for name in ["scoped", "valued"] {
-            let box = Box()
-            let view = name == "scoped" ? AnyView(Scoped(box: box)) : AnyView(Valued(box: box))
-            let window = try await show(view.ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
-            box.height = 60
-            var edges: [CGFloat] = []
-            for _ in 0..<60 { edges.append((try? bottom(window)) ?? -1); await settle(0.004) }
-            print("PROBE \(name) \(edges)")
-        }
-    }
-
     /// Recurring cycles in the window: the Cycle menu, the issue header, the footer.
     func testCyclesInTheWindow() async throws {
         let app = try await sample()
@@ -1076,5 +1045,3 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 }
-
-@Observable @MainActor private final class Box { var height: CGFloat = 320 }
