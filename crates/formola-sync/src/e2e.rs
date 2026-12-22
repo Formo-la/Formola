@@ -81,7 +81,7 @@ fn a_device_is_added_even_when_its_channel_closes_first() -> Result<()> {
     let (enroll, kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?;
 
     let mut invitation = owner.invite(&a, None, "Guest")?;
     let mut left = owner.mailbox(&a, &relay, &mut invitation)?;
@@ -101,7 +101,7 @@ fn a_device_is_added_even_when_its_channel_closes_first() -> Result<()> {
     assert!(!invitation.agreed());
     left.advance(&mut invitation)?;
     owner.prepare(&mut a, &relay, invitation.admission()?.into(), 15, false)?;
-    owner.publish(&mut a, &relay, None, None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, None, None, &|| false)?;
     assert_eq!(right.advance(&mut guest), Err(Error::Revoked));
     assert!(guest.answered() && !guest.agreed());
     let mut join = guest.finish()?;
@@ -220,7 +220,7 @@ fn loopback_replication() -> Result<()> {
     let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
     let mut owner = Device::resume(&a, owner.into_protector())?;
@@ -230,12 +230,12 @@ fn loopback_replication() -> Result<()> {
         count.get() >= 3
     };
     assert_eq!(
-        owner.publish(&mut a, &relay, None, None, &cancel),
+        owner.publish(&mut a, &relay, 30, None, None, &cancel),
         Err(Error::Cancelled)
     );
     assert!(!owner.withdraw(&mut a, &relay)?, "the server has it");
     let mut owner = Device::resume(&a, owner.into_protector())?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     assert_eq!(get(&mut b, &issue)?["title"], "Synthetic checkpoint text");
@@ -306,14 +306,14 @@ fn loopback_replication() -> Result<()> {
     assert!(staged.at == r.at);
     assert_eq!(owner.head(&a)?, at);
     assert_eq!(
-        owner.publish(&mut a, &relay, None, None, &|| false),
+        owner.publish(&mut a, &relay, 30, None, None, &|| false),
         Err(Error::Conflict)
     );
     assert!(!owner.status(&a)?.checkpoint_pending);
     current(&mut owner, &mut a, &relay)?;
     assert_eq!(get(&mut a, &issue2)?["title"], "Indivisible upload");
     owner.prepare(&mut a, &relay, Change::Refresh, 40, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let mut guest = Device::resume(&b, guest.into_protector())?;
     assert_eq!(
         guest.sync(&mut b, &relay, 41, false, &|| false)?,
@@ -428,7 +428,7 @@ fn loopback_replication() -> Result<()> {
     let offline = new(&mut b, "Local only")?;
     owner.prepare(&mut a, &relay, Change::Refresh, 42, false)?;
     let prior_kit = RecoveryKit::import(&kit.export()?)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     assert!(matches!(kit.inspect(&archive), Err(Error::Continuity)));
     guest.adopt_checked(&mut b, &relay, 4, &|| false, |view| {
         assert_eq!((view.acknowledged, view.unsent), (0, 1));
@@ -444,12 +444,13 @@ fn loopback_replication() -> Result<()> {
         .unwrap();
     assert!(
         owner
-            .publish(&mut a, &relay, None, Some(&kit.export()?), &|| false)
+            .publish(&mut a, &relay, 30, None, Some(&kit.export()?), &|| false)
             .is_err()
     );
     replacement.advance(&owner.publish(
         &mut a,
         &relay,
+        30,
         None,
         Some(&replacement.export()?),
         &|| false,
@@ -503,10 +504,10 @@ fn https_base_path_carries_a_whole_group() -> Result<()> {
     let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     assert_eq!(guest.status(&b)?.origin, relay.origin());
@@ -545,7 +546,7 @@ fn a_typed_code_adds_a_named_device_at_the_current_position() -> Result<()> {
     let (enroll, kit) = Enrollment::prepare_with(&a, &relay, 10, setup)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?;
 
     let person = a.person().to_owned();
     let mut invitation = owner.invite(&a, Some(&person), "Owner")?;
@@ -601,7 +602,7 @@ fn a_typed_code_adds_a_named_device_at_the_current_position() -> Result<()> {
     }
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
     assert_eq!(join.fetch(&relay, &|| false), Err(Error::Revoked));
-    owner.publish(&mut a, &relay, None, None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, None, None, &|| false)?;
     join.fetch(&relay, &|| false)?;
     let seen = std::cell::Cell::new(None);
     let (mut guest, mut b) = join.install(
@@ -710,12 +711,12 @@ fn an_owner_starts_again_without_a_new_identity() -> Result<()> {
     a.verify()?;
     let mut owner = Device::resume(&a, owner.into_protector())?;
     let ticket = server.ticket("ticket", &handle);
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
 
     // Someone joins. A live group is never replaced under its members.
     let (admit, join) = confirm(&mut owner, &a, &handle, &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 40, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     assert_eq!(get(&mut b, &issue)?["title"], "Edited while saving");
@@ -736,7 +737,7 @@ fn an_owner_starts_again_without_a_new_identity() -> Result<()> {
     let (enroll, kit) = again(&a, &mut owner, 50)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     enroll.replace(&mut a, &kit.export()?, &mut owner)?;
-    owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?;
     current(&mut owner, &mut a, &relay)?;
     let status = owner.status(&a)?;
     assert_eq!((status.members.len(), status.retired), (1, false));
@@ -758,7 +759,7 @@ fn an_owner_starts_again_without_a_new_identity() -> Result<()> {
     let mut right = returning.mailbox_join(&relay, None)?;
     agree((&mut left, &mut invitation), (&mut right, &mut returning))?;
     owner.prepare(&mut a, &relay, invitation.admission()?.into(), 60, false)?;
-    owner.publish(&mut a, &relay, None, None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, None, None, &|| false)?;
     let (_, mut c) =
         returning
             .finish()?
@@ -925,24 +926,24 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
     // The server hears nothing before this device has noted that it asks.
     fail.set(1);
     assert_eq!(
-        owner.publish(&mut w, &relay, Some(&ticket), None, &|| false),
+        owner.publish(&mut w, &relay, 30, Some(&ticket), None, &|| false),
         Err(Error::Storage)
     );
     owner = Device::resume(&w, owner.into_protector())?;
     owner.ended(&w)?;
     assert_eq!(
-        owner.publish(&mut w, &relay, None, None, &|| false),
+        owner.publish(&mut w, &relay, 30, None, None, &|| false),
         Err(Error::Authentication)
     );
     // A lost publication acknowledgement must not require another ticket.
     fail.set(2);
     assert_eq!(
-        owner.publish(&mut w, &relay, Some(&ticket), None, &|| false),
+        owner.publish(&mut w, &relay, 30, Some(&ticket), None, &|| false),
         Err(Error::Storage)
     );
     owner = Device::resume(&w, owner.into_protector())?;
     assert_eq!(owner.ended(&w), Err(Error::Conflict));
-    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut w, &relay, 30, None, None, &|| false)?)?;
     // A reservation which never became durable cannot have transmitted anything.
     new(&mut w, "One local edit")?;
     fail.set(1);
@@ -974,14 +975,14 @@ fn interrupted_transitions_are_reconciled_before_resend() -> Result<()> {
     for _ in 0..3 {
         fail.set(1);
         assert_eq!(
-            owner.publish(&mut w, &relay, None, None, &|| false),
+            owner.publish(&mut w, &relay, 30, None, None, &|| false),
             Err(Error::Storage)
         );
         owner = Device::resume(&w, owner.into_protector())?;
         assert!(owner.status(&w)?.checkpoint_pending);
         assert_eq!(owner.status(&w)?.published_generation, 1);
     }
-    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut w, &relay, 30, None, None, &|| false)?)?;
     assert_eq!(kit.floor(), 2);
     assert_eq!(owner.head(&w)?, (2, 0));
     Ok(())
@@ -997,7 +998,7 @@ fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
     let (prepare, mut kit) = Enrollment::prepare(&w, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &prepare.handle());
     let mut owner = prepare.confirm(&mut w, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut w, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut w, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let trash = |w: &mut Workspace, action: &str| -> Result<()> {
         let prev = w.query(
             "issue.deletePreview",
@@ -1026,7 +1027,7 @@ fn pending_restore_after_cut_preparation_survives_publication() -> Result<()> {
     assert_eq!(due(&mut owner, &w, deadline)?, 1);
     owner.prepare(&mut w, &relay, Change::Refresh, deadline, false)?;
     trash(&mut w, "restore")?;
-    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut w, &relay, 30, None, None, &|| false)?)?;
     assert_eq!(w.sync_pending()?, 1);
     assert!(matches!(
         owner.sync(&mut w, &relay, deadline + 1, false, &|| false)?,
@@ -1057,10 +1058,10 @@ fn accepted_cost() -> Result<()> {
     let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     eprintln!("enroll_us={}", start.elapsed().as_micros());
@@ -1134,10 +1135,10 @@ fn catch_up() -> Result<()> {
     let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, None, None, &|| false)?)?;
     let (mut guest, mut b) =
         join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     let key = |i: u32| format!("00000041-0000-4000-8000-{i:012x}");
@@ -1238,7 +1239,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
     let (enroll, mut kit) = Enrollment::prepare_with(&a, &relay, 1, team())?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?)?;
     let mut guests = Vec::new();
     for i in 2..=16 {
         retry_minute(|| {
@@ -1248,7 +1249,8 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
                 direct_join(&mut owner, &a, &relay)?
             };
             owner.prepare(&mut a, &relay, admit.into(), i, false)?;
-            let receipt = retry_minute(|| owner.publish(&mut a, &relay, None, None, &|| false))?;
+            let receipt =
+                retry_minute(|| owner.publish(&mut a, &relay, 30, None, None, &|| false))?;
             kit.advance(&receipt)?;
             guests.push(join.install(
                 &dir.path().join(format!("{i}.db")),
@@ -1286,7 +1288,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
     let (last, c) = guests.last_mut().unwrap();
     retry_minute(|| owner.prepare(&mut a, &relay, Change::Remove(c.device().into()), 17, false))?;
     kit.advance(&retry_minute(|| {
-        owner.publish(&mut a, &relay, None, None, &|| false)
+        owner.publish(&mut a, &relay, 30, None, None, &|| false)
     })?)?;
     assert_eq!(
         last.sync(c, &relay, 18, false, &|| false),

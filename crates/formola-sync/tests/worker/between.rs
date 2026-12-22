@@ -3,7 +3,7 @@
 use super::*;
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicU8, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
 };
 
 /// What happens to one request on its way.
@@ -295,6 +295,34 @@ fn a_new_key_can_get_lost_before_it_is_in_use() {
     }
 }
 
+/// A person saves a key once. What the server doesn't answer afterwards goes on
+/// with that key, by itself or as soon as it answers.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn nobody_saves_a_second_key_because_a_server_is_silent() {
+    let mut p = Pair::new();
+    let (action, scope) = (json!("rotateKit"), p.desk.scope(&p.workspace));
+    p.relay.way.once("pause", Act::Lose);
+    let (done, first) = p.desk.rekey(&p.workspace, action.clone());
+    assert_eq!(done["result"]["publishedGeneration"], 3, "{done}");
+
+    p.relay.way.set(|op| match op {
+        "pause" => Act::Refuse(502, "<html>"),
+        _ => Act::Pass,
+    });
+    let (left, second) = p.desk.rekey(&p.workspace, action);
+    assert_eq!(left, json!({"error":"unknown"}));
+    assert_eq!(p.status()["rotationPending"], true);
+    p.relay.way.clear();
+    let done = (p.desk).run(&scope, None, json!("finish"), |ask| match ask {
+        Ask::Kit => second.clone(),
+        Ask::Step(_) => YES.to_vec(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(done["result"]["publishedGeneration"], 4, "{done}");
+    assert_ne!(first, second);
+}
+
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
 fn a_lost_app_or_answer_leaves_the_decision_standing() {
@@ -360,6 +388,68 @@ fn turning_sync_off_reads_what_others_wrote_first() {
 
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn turning_sync_off_knows_when_only_the_answer_is_missing() {
+    let mut p = Pair::new();
+    // It asks again by itself, and says so when no answer ever comes.
+    let way = &p.relay.way;
+    way.set(|op| match op {
+        "retire" => Act::Lose,
+        _ => Act::Pass,
+    });
+    let off = p.desk.quiet(&p.workspace, json!("retire"));
+    assert_eq!(off, json!({"error":"unknown"}));
+    assert_eq!(p.status()["retired"], false);
+    p.relay.way.once("retire", Act::Lose);
+    let off = p.desk.quiet(&p.workspace, json!("retire"));
+    assert_eq!(off["result"]["retired"], true, "{off}");
+}
+
+/// A server that lost the group, or came back from a backup, has no say in
+/// whether the owner can turn sync off, whatever change still waits here.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_server_without_its_data_keeps_nobody_on_it() {
+    #[derive(PartialEq, Debug)]
+    enum Has {
+        Nothing,
+        OldEdits,
+        OldDevices,
+    }
+    for has in [Has::Nothing, Has::OldEdits, Has::OldDevices] {
+        let mut p = Pair::new();
+        let copy = (has != Has::Nothing).then(|| p.relay.backup());
+        issue(&mut p.desk.open(&p.workspace), "After the backup");
+        p.desk.synced(&p.workspace);
+        if has == Has::OldDevices {
+            let (done, _) = p.desk.rekey(&p.workspace, json!("rotateKit"));
+            assert_eq!(done["result"]["publishedGeneration"], 3, "{done}");
+        }
+        // The laptop is lost, and the server never takes its removal.
+        p.relay.way.set(|op| match op {
+            "transition" => Act::Refuse(502, "<html>"),
+            _ => Act::Pass,
+        });
+        p.remove(|_| YES);
+        p.relay.way.clear();
+        assert_eq!(p.status()["checkpointPending"], true);
+        p.relay.lose_data(copy);
+
+        let off = p.desk.quiet(&p.workspace, json!("retire"));
+        assert_eq!(off["result"]["retired"], true, "{has:?} {off}");
+        assert_eq!(off["result"]["checkpointPending"], false);
+        assert_eq!(off["result"]["change"], Value::Null);
+        // Nobody goes on there, and a new set-up can.
+        let theirs = p.laptop.sync(&p.workspace);
+        assert_eq!(theirs, json!({"error":"revoked"}), "{has:?}");
+        p.desk.enroll(&p.workspace, p.relay.own(), true);
+        let live = p.desk.activate(&p.workspace, &p.relay);
+        assert_eq!(live["result"]["publishedGeneration"], 1, "{live}");
+        p.desk.synced(&p.workspace);
+    }
+}
+
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
 fn starting_over_first_ends_what_the_server_may_hold() {
     let relay = Operator::start();
     let mut desk = App::new();
@@ -408,15 +498,13 @@ fn starting_over_first_ends_what_the_server_may_hold() {
 fn name(step: &Value) -> String {
     step["step"].as_str().unwrap().into()
 }
-/// Two devices meet while one of them, or the server, takes its time.
-fn meet(slow: Option<Duration>, owner: impl Fn(&Value) -> &'static [u8] + Send) -> (Value, Value) {
+/// Two devices meet while one of them, or the way to the server, has its moods.
+fn meet(mood: impl FnOnce(&Way), owner: impl Fn(&Value) -> &'static [u8] + Send) -> (Value, Value) {
     let relay = Operator::start();
     let (mut desk, mut laptop) = (App::new(), App::new());
     let workspace = desk.create("Synthetic");
     desk.started(&workspace, &relay);
-    if let Some(time) = slow {
-        relay.way.once("stage", Act::Take(time));
-    }
+    mood(&relay.way);
     let done = pair_with(
         (&mut desk, &workspace),
         &mut laptop,
@@ -432,10 +520,14 @@ fn meet(slow: Option<Duration>, owner: impl Fn(&Value) -> &'static [u8] + Send) 
 fn a_new_device_waits_while_its_copy_is_on_the_way() {
     let said = Mutex::new(vec![]);
     // Longer than it takes to find out that the owner has said no.
-    let (owner, guest) = meet(Some(Duration::from_secs(11)), |step| {
-        said.lock().unwrap().push(name(step));
-        YES
-    });
+    let slow = Act::Take(Duration::from_secs(11));
+    let (owner, guest) = meet(
+        |way| way.once("stage", slow),
+        |step| {
+            said.lock().unwrap().push(name(step));
+            YES
+        },
+    );
     assert_eq!(members(&owner["result"]), 2, "{owner}");
     // All that time the owner's app hears what is going on, and nothing else.
     let said = said.into_inner().unwrap();
@@ -444,16 +536,59 @@ fn a_new_device_waits_while_its_copy_is_on_the_way() {
     assert!(said[since..].iter().all(|s| s == "adding"), "{said:?}");
     assert!(guest["result"]["joined"].is_object(), "{guest}");
 }
+/// From the moment two people meet, one request that gets no answer must not
+/// send them back to a new invitation and other words.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn one_lost_answer_keeps_no_new_device_out() {
+    std::thread::scope(|all| {
+        for (since, lost) in [
+            ("invited", "head"),
+            ("adding", "head"),
+            ("adding", "pause"),
+            ("adding", "transition"),
+            ("adding", "stage"),
+            ("adding", "publish"),
+        ] {
+            all.spawn(move || {
+                let begun = Arc::new(AtomicBool::new(false));
+                let (seen, hit) = (begun.clone(), Arc::new(AtomicU8::new(0)));
+                let hits = hit.clone();
+                let (owner, guest) = meet(
+                    |way| {
+                        way.set(move |op| {
+                            let now = op == lost && begun.load(Relaxed);
+                            match now && hits.fetch_add(1, Relaxed) == 0 {
+                                true => Act::Lose,
+                                false => Act::Pass,
+                            }
+                        });
+                    },
+                    |step| {
+                        seen.fetch_or(step["step"] == since, Relaxed);
+                        YES
+                    },
+                );
+                assert!(hit.load(Relaxed) > 0, "{since} {lost}");
+                assert_eq!(members(&owner["result"]), 2, "{since} {lost} {owner}");
+                assert!(guest["result"]["joined"].is_object(), "{lost} {guest}");
+            });
+        }
+    });
+}
 /// `after` this long, which the other device spends on its way in.
 fn stopped_while_adding(after: Duration) {
     let start = Instant::now();
-    let (owner, guest) = meet(None, |step| {
-        if step["step"] != "adding" {
-            return YES;
-        }
-        std::thread::sleep(after);
-        STOP
-    });
+    let (owner, guest) = meet(
+        |_| (),
+        |step| {
+            if step["step"] != "adding" {
+                return YES;
+            }
+            std::thread::sleep(after);
+            STOP
+        },
+    );
     assert_eq!(owner, json!({"error":"cancelled"}));
     assert_eq!(guest, json!({"error":"revoked"}));
     assert!(start.elapsed() < Duration::from_secs(40));

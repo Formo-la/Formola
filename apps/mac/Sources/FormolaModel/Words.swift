@@ -59,6 +59,7 @@ public enum Words {
     public static let blankTitle = "Enter a title. Your draft is open."
     public static let readOnly = "Read-only. Changes are unavailable here."
     public static let stale = "This issue changed while you were editing."
+    public static let inTrash = "This issue is in Trash."
     public static let lostReply = "Could not confirm the save."
     public static let rolledBack = "Could not save this issue. Your draft is open."
     public static let createdOutside = "Created outside this filter."

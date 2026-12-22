@@ -94,7 +94,7 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
     assert_eq!(code(Workspace::separate(&old, &workspace, &new)), "busy");
     // Text that was never saved is nowhere else.
     let draft = json!({"v":1,"incarnation":incarnation,"issue":unsent,"action":"input",
-        "generation":null,"base":before[1]["revision"],"field":"title","text":"Typing",
+        "generation":null,"over":before[1]["title"],"field":"title","text":"Typing",
         "composing":true,"editedAt":"0"});
     let typing = w.edit_draft(&draft).unwrap();
     drop(w);

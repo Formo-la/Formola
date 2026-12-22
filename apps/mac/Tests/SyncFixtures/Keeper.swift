@@ -1,25 +1,27 @@
 import Foundation
 @testable import FormolaProcess
 
-/// The real helper, except for what it answers about text that lost its issue. An owner's
-/// device deletes one for good after thirty days, and no test waits for that.
+/// The real helper, except for what it answers about issues that were deleted for good and
+/// the text they left. That takes thirty days, and no test waits for them.
 struct Keeper {
     /// Use this in place of the helper.
     let helper: String
-    private let file: URL
+    private let file, lost: URL
 
     init(_ real: String, in folder: URL) throws {
         // Formola starts its helper without a PATH.
         guard let python = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
             .map({ "\($0)/python3" }).first(where: FileManager.default.isExecutableFile) else { throw CustodyFailure.unavailable }
         file = folder.appendingPathComponent("kept.json")
+        lost = folder.appendingPathComponent("lost.json")
         let script = folder.appendingPathComponent("keeper")
         helper = script.path
         try keep([])
+        try lose([])
         try Data(#"""
         #!\#(python) -I
         import json, os, subprocess, sys, threading
-        real, file = \#(Self.quoted(real)), \#(Self.quoted(file.path))
+        real, file, lost = \#(Self.quoted(real)), \#(Self.quoted(file.path)), \#(Self.quoted(lost.path))
         if sys.argv[1:2] != ["serve"]:
             os.execv(real, [real, *sys.argv[1:]])
         child = subprocess.Popen([real, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
@@ -34,6 +36,10 @@ struct Keeper {
         threading.Thread(target=back, daemon=True).start()
         for line in sys.stdin.buffer:
             ask = json.loads(line)
+            if ask.get("method") == "issue.get" and ask["params"].get("issue") in json.load(open(lost)):
+                error = {"code": "absent", "outcome": "unchanged", "retryable": False, "recovery": "reread"}
+                tell(json.dumps({"v": 2, "id": ask["id"], "error": error}).encode() + b"\n")
+                continue
             if ask.get("action") != "kept":
                 child.stdin.write(line)
                 child.stdin.flush()
@@ -57,4 +63,6 @@ struct Keeper {
 
     /// What waits on this Mac from now on.
     func keep(_ rows: [[String: Value]]) throws { try JSONEncoder().encode(rows).write(to: file) }
+    /// Issues nobody can open any more.
+    func lose(_ issues: [String]) throws { try JSONEncoder().encode(issues).write(to: lost) }
 }

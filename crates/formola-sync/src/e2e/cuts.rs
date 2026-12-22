@@ -21,10 +21,10 @@ pub(super) fn two() -> Result<Two> {
     let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
-    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 10, Some(&ticket), None, &|| false)?)?;
     let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
     owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
-    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut a, &relay, 15, None, None, &|| false)?)?;
     let (guest, b) = join.install(&dir.path().join("b.db"), &relay, |_| Ok(guard()), &|| false)?;
     Ok(Two {
         server,
@@ -90,7 +90,7 @@ fn a_removal_with_a_new_key_outlives_the_edits_that_overtake_it() -> Result<()> 
     assert!(status.checkpoint_pending && status.rotation_pending);
     // The copy will need the new key, so nothing happens without its file.
     assert_eq!(
-        owner.publish(&mut a, &relay, None, None, &|| false),
+        owner.publish(&mut a, &relay, 30, None, None, &|| false),
         Err(Error::Review)
     );
 
@@ -98,7 +98,7 @@ fn a_removal_with_a_new_key_outlives_the_edits_that_overtake_it() -> Result<()> 
     // reads what came before and holds the others back.
     let writer = RefCell::new((&mut guest, &mut b, &mut theirs));
     let turns = Cell::new(0);
-    let receipt = owner.publish(&mut a, &relay, None, Some(&saved), &|| {
+    let receipt = owner.publish(&mut a, &relay, 30, None, Some(&saved), &|| {
         turns.set(turns.get() + 1);
         if turns.get() == 3 {
             let (guest, b, theirs) = &mut *writer.borrow_mut();
@@ -158,7 +158,7 @@ fn an_owed_removal_survives_a_stop_at_every_turn() -> Result<()> {
         let turns = Cell::new(0);
         let done = t
             .owner
-            .publish(&mut t.a, &t.relay, None, Some(&saved), &|| {
+            .publish(&mut t.a, &t.relay, 30, None, Some(&saved), &|| {
                 turns.set(turns.get() + 1);
                 turns.get() > last
             });
@@ -206,7 +206,8 @@ fn an_overtaken_addition_or_plain_copy_is_taken_back() -> Result<()> {
         let issue = new(&mut t.b, "First")?;
         current(&mut t.guest, &mut t.b, &t.relay)?;
         assert_eq!(
-            t.owner.publish(&mut t.a, &t.relay, None, None, &|| false),
+            t.owner
+                .publish(&mut t.a, &t.relay, 30, None, None, &|| false),
             Err(Error::Conflict)
         );
         let status = t.owner.status(&t.a)?;
@@ -219,7 +220,8 @@ fn an_overtaken_addition_or_plain_copy_is_taken_back() -> Result<()> {
     // The handshake positions those cuts used up do not stop a later one.
     t.owner
         .prepare(&mut t.a, &t.relay, Change::Refresh, 30, false)?;
-    t.owner.publish(&mut t.a, &t.relay, None, None, &|| false)?;
+    t.owner
+        .publish(&mut t.a, &t.relay, 30, None, None, &|| false)?;
     t.guest.adopt(&mut t.b, &t.relay, 3, false, &|| false)?;
     current(&mut t.guest, &mut t.b, &t.relay)
 }
@@ -255,7 +257,7 @@ fn a_person_can_take_a_change_back_until_the_server_has_it() -> Result<()> {
     t.owner.prepare(&mut t.a, &t.relay, remove(), 30, false)?;
     let turns = Cell::new(0);
     assert_eq!(
-        t.owner.publish(&mut t.a, &t.relay, None, None, &|| {
+        t.owner.publish(&mut t.a, &t.relay, 30, None, None, &|| {
             turns.set(turns.get() + 1);
             turns.get() > 2
         }),
@@ -267,7 +269,8 @@ fn a_person_can_take_a_change_back_until_the_server_has_it() -> Result<()> {
         t.guest.sync(&mut t.b, &t.relay, 31, false, &|| false),
         Err(Error::Revoked)
     );
-    t.owner.publish(&mut t.a, &t.relay, None, None, &|| false)?;
+    t.owner
+        .publish(&mut t.a, &t.relay, 30, None, None, &|| false)?;
     assert_eq!(t.owner.status(&t.a)?.members.len(), 1);
     t.owner.verify_accepted(&t.a)
 }
@@ -278,14 +281,15 @@ fn a_person_can_take_a_change_back_until_the_server_has_it() -> Result<()> {
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
 fn an_addition_nobody_waits_for_any_more_is_dropped() -> Result<()> {
     let mut t = two()?;
-    let reset = || wire::SKEW.set(wire::Skew::Ahead(0));
     for (late, goes_on) in [(600, false), (599, true)] {
         let (admit, mut join) = confirm(&mut t.owner, &t.a, &t.kit.handle(), &t.relay)?;
         t.owner
             .prepare(&mut t.a, &t.relay, admit.into(), 20, false)?;
-        wire::SKEW.set(wire::Skew::Ahead(late));
-        let done = t.owner.publish(&mut t.a, &t.relay, None, None, &|| false);
-        reset();
+        // It is this computer that counts them. The server may say anything.
+        let far = if goes_on { 86400 } else { -86400 };
+        wire::SKEW.set(wire::Skew::Ahead(far));
+        let done = (t.owner).publish(&mut t.a, &t.relay, 20 + late, None, None, &|| false);
+        wire::SKEW.set(wire::Skew::Ahead(0));
         if goes_on {
             done?;
             join.fetch(&t.relay, &|| false)?;
@@ -354,15 +358,16 @@ fn an_interrupted_upload_sends_no_page_twice() -> Result<()> {
     let sent = || wire::TRAFFIC.get()[0];
     wire::TRAFFIC.set([0; 4]);
     assert_eq!(
-        t.owner
-            .publish(&mut t.a, &t.relay, None, None, &|| { sent() > PAGE / 2 }),
+        t.owner.publish(&mut t.a, &t.relay, 30, None, None, &|| {
+            sent() > PAGE / 2
+        }),
         Err(Error::Cancelled)
     );
     let first = sent();
     let mut owner = Device::resume(&t.a, t.owner.into_protector())?;
     wire::TRAFFIC.set([0; 4]);
     t.kit
-        .advance(&owner.publish(&mut t.a, &t.relay, None, None, &|| false)?)?;
+        .advance(&owner.publish(&mut t.a, &t.relay, 30, None, None, &|| false)?)?;
     let rest = sent();
     let total = {
         let r = owner.load(&t.a)?;
@@ -399,7 +404,7 @@ fn starting_over_ends_what_the_server_may_hold() -> Result<()> {
 
     let asked = Cell::new(false);
     assert_eq!(
-        owner.publish(&mut a, &relay, Some(&ticket), None, &|| {
+        owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| {
             asked.replace(true)
         }),
         Err(Error::Cancelled)
@@ -439,6 +444,6 @@ fn starting_over_ends_what_the_server_may_hold() -> Result<()> {
     let (enroll, kit) = restart(&a, &mut owner)?;
     let ticket = server.ticket("ticket", &enroll.handle());
     enroll.replace(&mut a, &kit.export()?, &mut owner)?;
-    owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?;
+    owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?;
     current(&mut owner, &mut a, &relay)
 }

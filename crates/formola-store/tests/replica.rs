@@ -513,6 +513,9 @@ fn a_cut_drops_only_the_edits_that_lost_their_issue_and_keeps_their_text() {
         lost.push(write(&mut w, "comment.create", p));
     }
     sent.push(edit(&mut w, &stays, json!({"title":"Still here"})));
+    let typing = json!({"v":1,"issue":gone,"incarnation":w.incarnation(),"action":"input","generation":null,
+        "over":"Unsent","field":"body","text":"Unsent, and unfinished","composing":false,"editedAt":"1"});
+    w.edit_draft(&typing).unwrap();
 
     purge(&mut owner, &gone);
 
@@ -562,7 +565,8 @@ fn a_cut_drops_only_the_edits_that_lost_their_issue_and_keeps_their_text() {
         ask["from"] = page["next"].clone();
     }
     assert!(ask["from"].is_u64());
-    assert_eq!(items.len(), 41);
+    assert_eq!(items.len(), 42);
+    assert_eq!(items.pop().unwrap()["body"], "Unsent, and unfinished");
     assert_eq!(items[0]["body"], "Unsent");
     assert_eq!(items[0].get("comment"), None);
     for item in &items[1..] {
@@ -576,7 +580,7 @@ fn a_cut_drops_only_the_edits_that_lost_their_issue_and_keeps_their_text() {
         w.kept(&request).unwrap_err().code()
     };
     assert_eq!(refused(&mut w, "incarnation", json!(id())), "stale");
-    assert_eq!(refused(&mut w, "from", json!(42)), "cursor_reset");
+    assert_eq!(refused(&mut w, "from", json!(43)), "cursor_reset");
     assert_eq!(refused(&mut w, "from", json!(-1)), "invalid");
     assert_eq!(refused(&mut w, "discard", json!("all")), "invalid");
     assert_eq!(refused(&mut w, "discard", json!(stays)), "absent");
@@ -598,4 +602,75 @@ fn a_cut_drops_only_the_edits_that_lost_their_issue_and_keeps_their_text() {
     let request = json!({"incarnation":w.incarnation()});
     assert_eq!(w.kept(&request).unwrap(), empty);
     assert_eq!(revision(&mut w, &new).as_str().unwrap().len(), 36);
+}
+
+#[test]
+fn typing_joins_the_kept_text_once_its_issue_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("db");
+    let (mut owner, mut member) = pair();
+    let [gone, saved, stays] = [id(), id(), id()];
+    for issue in [&gone, &saved, &stays] {
+        let p = json!({"issue":issue,"fields":{"title":"Plan"}});
+        let (_, event) = author(&mut owner, "issue.create", p);
+        member.replay(&context(&event), &event).unwrap();
+    }
+    let mut w = Workspace::join(&path, member, b"seed").unwrap();
+    let incarnation = w.incarnation().to_owned();
+    let draft = |issue: &str, more: Value| {
+        let mut p = json!({"v":1,"issue":issue,"incarnation":incarnation});
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        p
+    };
+    let typed = |issue: &str, field: &str, over: &str, text: &str| {
+        draft(
+            issue,
+            json!({"action":"input","generation":null,"over":over,"field":field,
+            "text":text,"composing":false,"editedAt":"1"}),
+        )
+    };
+    let mut left = w
+        .edit_draft(&typed(&gone, "body", "", "Half a thought"))
+        .unwrap();
+    // A blank title is no name for anything. The last one stays.
+    let mut blank = typed(&gone, "title", "Plan", " ");
+    blank["generation"] = left["generation"].take();
+    left = w.edit_draft(&blank).unwrap();
+    assert_eq!(left["draft"]["unsaved"], json!(["title", "body"]));
+    w.edit_draft(&typed(&stays, "body", "", "Still going"))
+        .unwrap();
+    let done = w.edit_draft(&typed(&saved, "body", "", "")).unwrap();
+    let submit = json!({"action":"submit","generation":done["generation"],"op":id(),"field":"body",
+        "trigger":"blur","now":"2"});
+    let done = w.edit_draft(&draft(&saved, submit)).unwrap();
+    assert_eq!(done["draft"]["settled"], true);
+    let ask = json!({"incarnation":incarnation});
+    let empty = json!({"items":[],"next":null});
+    assert_eq!(w.kept(&ask).unwrap(), empty, "nothing is lost yet");
+
+    purge(&mut owner, &gone);
+    purge(&mut owner, &saved);
+    let next = State::join(&owner.checkpoint(), w.device(), &id()).unwrap();
+    w.sync_adopt_pages(1, b"next", (&[], &[]), &SyncPages::default(), |s| {
+        s.adopt(next, &id())
+    })
+    .unwrap();
+    let waits = json!({"issue":gone,"key":"REP-1","title":"Plan","body":"Half a thought"});
+    assert_eq!(w.kept(&ask).unwrap(), json!({"items":[waits],"next":null}));
+    let read = draft(&gone, json!({"action":"read"}));
+    let kept = w.edit_draft(&read).unwrap();
+    assert_eq!(kept["draft"]["body"], "Half a thought");
+
+    let mut discard = ask.clone();
+    discard["discard"] = json!(gone);
+    assert_eq!(w.kept(&discard).unwrap(), empty);
+    assert_eq!(w.kept(&discard).unwrap_err().code(), "absent");
+    assert_eq!(w.edit_draft(&read).unwrap()["draft"], Value::Null);
+    let still = w
+        .edit_draft(&draft(&stays, json!({"action":"read"})))
+        .unwrap();
+    assert_eq!(still["draft"]["body"], "Still going");
+    w.verify().unwrap();
 }

@@ -18,6 +18,8 @@ private struct Staged<Content: View>: View {
 @MainActor
 class HostedTests: XCTestCase {
     private var windows: [(window: NSWindow, stage: Stage)] = []
+    /// What someone who hears the screen was told, in order.
+    private(set) var heard: [String] = []
 
     /// macOS answers questions about a window only for an app that finished launching.
     private static let launched: Void = {
@@ -27,7 +29,10 @@ class HostedTests: XCTestCase {
         Typeface.register()
     }()
 
-    override func setUp() async throws { Self.launched }
+    override func setUp() async throws {
+        Self.launched
+        Announcer.say = { [weak self] in self?.heard.append($0) }
+    }
 
     override func tearDown() async throws {
         for shown in windows { shown.window.orderOut(nil) }

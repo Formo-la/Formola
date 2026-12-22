@@ -312,8 +312,10 @@ final class SyncInterfaceTests: WindowJourneys {
         await isAsked(adding, isWords)
         for side in [join, window] { try await activate(side, "They don't match") }
         try await says(join, "This Mac got no issues.")
+        await hears("This Mac didn't join. This Mac got no issues.")
         try await take(join, "131-join-declined")
         try await says(window, "Nothing was shared.")
+        await hears("No device was added. Nothing was shared. Start again for a new invitation.")
         try await take(window, "132-sync-declined")
         XCTAssertEqual(guest.app.phase, .firstRun)
 
@@ -357,6 +359,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let failed = await wait(30) { removing.isOver }
         XCTAssertTrue(failed)
         try await says(window, "Laptop may still read new changes until Formola finishes this")
+        await hears("Removal pending. Laptop may still read new changes until Formola finishes this with 127.0.0.1.")
         try await take(window, "136-removal-pending")
         await proceed(window)
         try await says(window, "Laptop, You · Removal pending")
@@ -399,7 +402,7 @@ final class SyncInterfaceTests: WindowJourneys {
         XCTAssertTrue(sent)
     }
 
-    /// Text about issues that another device deleted for good waits on top of Trash.
+    /// Text about issues that were deleted for good waits on top of Trash.
     func testTextThatLostItsIssue() async throws {
         let keeper = try Keeper(try XCTUnwrap(Mac.tools).helper, in: folder)
         let desk = try await desk("Desk", service: nil, helper: keeper.helper)

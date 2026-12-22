@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -63,8 +64,8 @@ elif mode in ("unknown-draft", "unknown-commit"):
     if mode == "unknown-commit":
         pending = {"op": first["op"], "issue": first["issue"], "incarnation": caps["incarnation"],
                    "expected": caps["person"], "patch": {"title": "Test"}}
-        draft = {"base": caps["person"], "title": "Test", "body": "", "unsaved": ["title"], "composing": [],
-                 "pending": pending, "settled": False}
+        draft = {"base": caps["person"], "title": "Test", "body": "", "unsaved": ["title"], "stale": [],
+                 "composing": [], "pending": pending, "settled": False}
         result = {"generation": caps["device"], "draft": draft}
         print(json.dumps({"v": 2, "id": request["id"], "result": result}), flush=True)
         request = json.loads(sys.stdin.readline())
@@ -76,8 +77,8 @@ elif mode == "unknown-v2":
 elif mode == "mismatched-commit":
     assert request["device"] == 1 and request["action"] == "commit"
     assert set(request["input"]) == {"issue", "incarnation", "generation", "op"}
-    draft = {"base": caps["device"], "title": "Malformed", "body": "", "unsaved": [], "composing": [],
-             "pending": None, "settled": True}
+    draft = {"base": caps["device"], "title": "Malformed", "body": "", "unsaved": [], "stale": [],
+             "composing": [], "pending": None, "settled": True}
     body = {"result": {"op": request["input"]["op"], "revision": caps["person"],
                        "changed": ["title"], "durability": "local",
                        "draft": draft, "generation": caps["workspace"]}}
@@ -184,11 +185,36 @@ with tempfile.TemporaryDirectory() as tmp:
         peer = home / name
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\nhelper = {str(CLI)!r}\n" + PEER)
         peer.chmod(0o700)
-    swift = ["swift", "test", "--jobs", "2", "--package-path", "apps/mac"]
+    swift = ["swift", "test", "--skip-build", "--package-path", "apps/mac"]
+    build = ["swift", "build", "--build-tests", "--jobs", "2", "--package-path", "apps/mac"]
     env = {**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
            "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}
+    subprocess.run(build, env=env, check=True, cwd=ROOT)
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
     apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
-    subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
-    subprocess.run([*swift, "--skip-build", "--skip", apart], env=env, check=True, cwd=ROOT)
+    shown = None
+    if sys.platform == "darwin":
+        # Windows of such devices have the screen to themselves meanwhile. SwiftPM lets only
+        # one command into its build folder, so this starts the bundle as SwiftPM would.
+        def ask(*command):
+            return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+        platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
+        paths = {"DYLD_FRAMEWORK_PATH": f"{platform}/Developer/Library/Frameworks",
+                 "DYLD_LIBRARY_PATH": f"{platform}/Developer/usr/lib"}
+        bundle = Path(ask(*build, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
+        log = open(home/"windows.log", "w+")
+        shown = subprocess.Popen([ask("xcrun", "--find", "xctest"), "-XCTest", "InterfaceTests.SyncInterfaceTests",
+                                  bundle], env={**env, **paths}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    try:
+        subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
+    finally:
+        if shown:
+            code = shown.wait(timeout=600)
+            log.seek(0)
+            said = log.read()
+            print(said, flush=True)
+    if shown:
+        assert code == 0 and re.search(r"Executed [1-9]\d* tests?, with 0 failures", said), "windows of devices that sync"
+        apart += "|SyncInterfaceTests"
+    subprocess.run([*swift, "--skip", apart], env=env, check=True, cwd=ROOT)

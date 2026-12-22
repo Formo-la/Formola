@@ -205,7 +205,8 @@ private struct SyncPages: View {
 
     private func blocked(_ failure: SyncFailure) -> some View {
         FlowPage(title: "Sync is paused",
-                 detail: SyncWords.failure(failure) + " Your issues stay on this Mac and you can go on working.") {
+                 detail: SyncWords.failure(failure) + " Your issues stay on this Mac and you can go on working.",
+                 news: SyncWords.failure(failure)) {
             EmptyView()
         } actions: {
             if [.continuity, .revoked].contains(failure.reason) {

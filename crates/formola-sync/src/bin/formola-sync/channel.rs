@@ -185,6 +185,12 @@ impl Host {
         }
     }
 
+    /// Wait while whatever was said last goes on.
+    pub fn rest(&self, time: Duration) -> Result<()> {
+        let now = self.now.borrow().clone();
+        self.wait(time, &now)
+    }
+
     /// Everything this installation knows about being signed in.
     pub fn account(&self) -> Result<Option<Grant>> {
         self.write(ACCOUNT, 1, &[])?;

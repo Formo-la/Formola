@@ -187,6 +187,8 @@ extension SyncWords {
             guard status.owner else {
                 return "Whoever turned on sync saved it, on \(status.members.first(where: \.owner)?.label ?? "another device"). It \(use)"
             }
+            if status.publishedGeneration == 0 { return "You saved it, but there is no complete encrypted copy to open yet." }
+            if status.rotationPending { return "The new key you saved isn't in use yet. Keep both files until it is." }
             return status.keyLost ? "The file of the current key is lost. Make a new one." : "The key you saved \(use)"
         case .off, .halted, .on: return "You save one when you turn on sync. It \(use)"
         }
@@ -246,14 +248,31 @@ extension SyncWords {
         case .done: return done(run.purpose, run.status, name)
         case .failed(let failure):
             if let ending = halfDone(run) { return ending }
-            guard failure.reason != .unknown else {
-                return Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure) + unused(run) + seen(run))
+            if run.purpose == .updateKey, run.savedKey {
+                return Ending(title: "The updated file was saved", detail: "Formola stopped after that. The key in it is the same, so you can keep it or delete it.")
+            }
+            let earlier = earlier(failure, run, name)
+            if run.isUnclear || failure.reason == .unknown && earlier == nil {
+                return Ending(title: "Formola couldn't confirm this", detail: out(run) + unclear(failure, run))
             }
             let why = (run.hosted ? declined(failure.reason, run) : nil)
-                ?? earlier(failure, run, name) ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
+                ?? earlier ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
             // The server refuses this device only as long as nobody added it.
-            return Ending(title: undone(run.purpose), detail: out(run) + why + unused(run) + (failure.reason == .revoked ? "" : seen(run)))
+            return Ending(title: undone(run.purpose), detail: out(run) + why + unused(run, failure) + (failure.reason == .revoked ? "" : seen(run)))
         }
+    }
+
+    /// The server may have done it, or this Mac can't read what it kept. Neither is a
+    /// reason to say that nothing happened.
+    @MainActor private static func unclear(_ failure: SyncFailure, _ run: SyncRun) -> String {
+        if run.isUnclear {
+            return (failure.reason == .cancelled ? "" : Self.failure(failure) + " ") + "Formola can't tell yet how far this got."
+                + (run.savedKey ? " Keep the file of the key you just saved until it can." : "")
+        }
+        if run.purpose == .end {
+            return "Sync may be off on the server already, but its answer never arrived here. Turn it off once more to be sure."
+        }
+        return Self.failure(failure) + unused(run, failure) + seen(run)
     }
 
     /// The server has part of it, or gets it without anyone asking again. Saying that
@@ -285,10 +304,16 @@ extension SyncWords {
     }
 
     /// Its file would only confuse someone later.
-    @MainActor private static func unused(_ run: SyncRun) -> String {
-        guard run.savedKey, [.newKey, .remove].contains(run.purpose), let status = run.status,
-              !status.rotationPending, !status.keyLost else { return "" }
-        return " The key you just saved isn't in use. Delete its file and keep the earlier one."
+    @MainActor private static func unused(_ run: SyncRun, _ failure: SyncFailure) -> String {
+        guard run.savedKey else { return "" }
+        let isShared = run.status?.retired == false
+        switch run.purpose {
+        // A key that no longer fits says so itself.
+        case .turnOn where !isShared && failure.reason != .conflict: return " The key you just saved opens nothing. Delete its file."
+        case .newKey where isShared, .remove where isShared:
+            return " The key you just saved isn't in use. Delete its file" + (run.status?.keyLost == true ? "." : " and keep the earlier one.")
+        default: return ""
+        }
     }
 
     /// The words matched here, so the owner's device may have let this one in all the same.
@@ -321,10 +346,12 @@ extension SyncWords {
     /// Nothing new begins while another server may still hold a part of this workspace.
     @MainActor private static func earlier(_ failure: SyncFailure, _ run: SyncRun, _ name: String) -> String? {
         guard run.step == .ending, failure.reason != .cancelled, let status = run.status else { return nil }
-        return "The earlier set-up has to end on \(server(status.origin, hosted: status.hosted)) first. "
-            + (status.hosted && failure.reason == .authentication
-                ? "Sign in with the account you began with, then start over." : Self.failure(failure))
-            + " You can also keep \(name) on this Mac only."
+        let why = switch failure.reason {
+        case .authentication where status.hosted: "Sign in with the account you began with, then start over."
+        case .unknown: "It may have ended already, but the server's answer never arrived here. Start over once more to be sure."
+        default: Self.failure(failure)
+        }
+        return "The earlier set-up has to end on \(server(status.origin, hosted: status.hosted)) first. \(why) You can also keep \(name) on this Mac only."
     }
 
     private static func undone(_ purpose: SyncRun.Purpose) -> String {
@@ -386,6 +413,7 @@ extension SyncWords {
         case (.signIn, .conflict): "This account was closed, and the server is still erasing what it had. That can take a few days. Sign in again after that."
         case (.signIn, .limit): "Formola's service has no room for new accounts right now. Go on working on this Mac."
 
+        case (.remove, .cancelled) where !run.removed.isEmpty: "No other device was removed."
         case (.recipients, .cancelled): "Nobody new gets them until you agree."
         case (.newKey, .cancelled) where run.status?.keyLost == true:
             "Nobody can open the newest encrypted copy until you make a new key."

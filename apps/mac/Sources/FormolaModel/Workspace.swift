@@ -235,13 +235,26 @@ public final class WorkspaceModel {
             // Another device can rename the workspace or bring someone new.
             await loadShared()
             await reload()
-            // With more changes than one page, any open document may be behind.
-            // Any change can reshape an open issue's plan, such as a sub-issue added under one
-            // of its items, so every open document re-reads. Local reads are cheap.
-            for document in documents { await document.refresh() }
         } catch {
+            // The feed starts over with a new copy from the owner.
             await reload()
         }
+        await refreshDocuments()
+    }
+
+    /// After any change every open issue re-reads: a status, a new sub-issue or a move can show
+    /// in another issue's plan, and local reads are cheap. Text being typed is never replaced.
+    func refreshDocuments() async {
+        for document in documents where document.detail != nil { await document.refresh() }
+        let gone = documents.filter(\.isGone)
+        guard !gone.isEmpty else { return }
+        // The engine gets the last letters before they join the other text that waits in Trash.
+        for document in gone {
+            await document.finish()
+            drop(document.id)
+        }
+        show(gone.count == 1 ? "\(gone[0].key) was deleted for good." : "\(gone.count) open issues were deleted for good.")
+        await loadKept(announcing: true)
     }
 
     private func parameters() -> [String: Value] {
@@ -545,12 +558,6 @@ public final class WorkspaceModel {
         return outcome
     }
 
-    /// After a confirmed local write every open issue re-reads: a status, a new sub-issue
-    /// or a move can show in another issue's plan. Text being typed is never replaced.
-    func refreshDocuments() async {
-        for document in documents where document.detail != nil { await document.refresh() }
-    }
-
     /// Sends a journaled write. The journal entry goes only when the outcome is known.
     private func dispatch(_ write: PendingWrite) async -> Outcome {
         do {
@@ -793,9 +800,7 @@ public final class WorkspaceModel {
         switch await send("issue.delete", params, op: op, summary: "Delete \(row.key)", issue: row.issue) {
         case .saved:
             selection.remove(row.issue)
-            documents.removeAll { $0.id == row.issue }
-            if activeDocument == row.issue { activeDocument = documents.last?.id }
-            saveTabs()
+            drop(row.issue)
             let others = preview.items.filter { $0.kind == "issue" && $0.target != row.issue }.count
             let more = preview.next == nil ? "" : " or more"
             let message = others > 0 ? "Moved \(row.key) and \(others)\(more) sub-issue\(others == 1 && more.isEmpty ? "" : "s") to Trash"
@@ -892,8 +897,15 @@ public final class WorkspaceModel {
         guard let document = documents.first(where: { $0.id == issue }) else { return }
         guard await document.finish() else {
             activeDocument = issue
-            return show("\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
+            return show(document.isInTrash
+                ? "\(document.key) is in Trash with text you haven't saved. Restore it, or press Escape in the text to drop it."
+                : "\(document.key) has changes that aren't saved yet. \(document.saveState.words)")
         }
+        drop(issue)
+    }
+
+    /// Takes a tab away and shows the one from before it.
+    private func drop(_ issue: String) {
         documents.removeAll { $0.id == issue }
         trail.removeAll { $0 == issue }
         if activeDocument == issue {

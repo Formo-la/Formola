@@ -32,7 +32,7 @@ fn draft_requires_explicit_trusted_local_workspace_and_never_routes_as_a_request
     let workspace = slot["result"]["workspace"].as_str().unwrap();
     let incarnation = &slot["result"]["incarnation"];
     let issue = uuid::Uuid::new_v4().to_string();
-    let create = call(
+    call(
         &home,
         &["request", "--workspace", workspace],
         json!({"v":2,"method":"issue.create","id":"create",
@@ -51,7 +51,7 @@ fn draft_requires_explicit_trusted_local_workspace_and_never_routes_as_a_request
     let mut draft = read.clone();
     draft.as_object_mut().unwrap().extend(
         json!({"action":"input","generation":null,"field":"title","composing":true,
-        "base":create["result"]["revision"],"text":"Editing","editedAt":"0"})
+        "over":"Initial","text":"Editing","editedAt":"0"})
         .as_object()
         .unwrap()
         .clone(),
@@ -134,7 +134,7 @@ fn sample_removal_checks_identity_head_exclusive_use_and_unsaved_input() {
     let pending = db
         .edit_draft(
             &json!({"v":1,"incarnation":inc,"issue":issue,"action":"input","generation":null,
-        "base":row["revision"],"field":"title","text":"Unsecured","composing":true,"editedAt":"0"}),
+        "over":row["title"],"field":"title","text":"Unsecured","composing":true,"editedAt":"0"}),
         )
         .unwrap();
     drop(db);

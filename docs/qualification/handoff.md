@@ -73,7 +73,7 @@ For native setup, use the app's `canonical(_:)` on the private directories after
 | Local input and recovery | [DraftAction](../../apps/mac/Sources/FormolaProcess/Draft.swift), `Workspace::edit_draft` or trusted `formola draft` | `editDraft` then the explicit `commitDraft` trigger |
 | Conditional reversal | [prepareUndo](../../apps/mac/Sources/FormolaProcess/Review.swift) or `formola prepare-undo` | `prepareUndo` |
 | Selected text | `copyPreview` or `formola copy-preview` | `copyPreview` with optional `historyLimit` |
-| Own text of issues deleted for good elsewhere | [Session.kept](../../apps/mac/Sources/FormolaProcess/Kept.swift) and `discardKept`, or `formola kept` | None. The browser doesn't sync |
+| Own text of issues deleted for good elsewhere, typed text that was never saved included | [Session.kept](../../apps/mac/Sources/FormolaProcess/Kept.swift) and `discardKept`, or `formola kept` | None. The browser doesn't sync |
 | Device appearance | [Private native preferences](../../apps/mac/Sources/FormolaProcess/Preferences.swift) | [appearance](../../apps/web/src/preferences.ts) |
 | Private links | [PrivateLink](../../apps/mac/Sources/FormolaProcess/PrivateLink.swift) after explicit local selection | `consumePrivateLink` then `resolvePrivateLink` in the selected workspace |
 | Synthetic removal | [Native removal and recovery](drafts.md) | `removeSample` with incarnation and displayed head |

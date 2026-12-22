@@ -5,7 +5,12 @@ import FormolaProcess
 import SwiftUI
 
 /// Says what came up or changed in place to someone who hears the screen.
-@MainActor func announce(_ text: String) { AccessibilityNotification.Announcement(text).post() }
+@MainActor func announce(_ text: String) { Announcer.say(text) }
+
+/// Where that goes. Tests listen here.
+@MainActor enum Announcer {
+    static var say: @MainActor (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
+}
 
 /// One page of a guided flow: what this is, what someone needs for it, and the choice at
 /// its foot, which stays in place while the rest scrolls.

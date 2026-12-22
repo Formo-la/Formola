@@ -563,7 +563,14 @@ impl Relay {
             unhex::<32>(t)?;
             req = req.header("x-formola-ticket", t)
         }
-        let mut response = req.send(body).map_err(|e| unreachable(&e))?;
+        // What other requests came to shows at the next one. After this one
+        // there is none, so say when it may have arrived.
+        let broken = if op == "retire" {
+            undelivered
+        } else {
+            unreachable
+        };
+        let mut response = req.send(body).map_err(|e| broken(&e))?;
         let status = response.status().as_u16();
         if response.headers().contains_key("content-encoding") {
             return Err(Error::Invalid);

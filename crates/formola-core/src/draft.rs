@@ -26,11 +26,32 @@ pub enum Trigger {
     Pause(u64),
 }
 
+/// What stands in a field: a text, and where versions of it compete, the digest
+/// that issue.get gives of exactly these. Otherwise false.
+#[derive(Clone)]
+struct Standing {
+    text: String,
+    disputed: Value,
+}
+impl Standing {
+    /// Whether somebody who saw that has seen all of this.
+    fn known(&self, seen: &Standing) -> bool {
+        if self.disputed == false {
+            self.text == seen.text
+        } else {
+            self.disputed == seen.disputed
+        }
+    }
+}
+
 struct Input {
     text: String,
     composing: bool,
     edited_at: u64,
     session: Option<String>,
+    /// What its writer saw in the field, once something else stands there.
+    /// Without it, this text goes on from what the draft has beneath it.
+    over: Option<Standing>,
 }
 
 struct Submission {
@@ -63,14 +84,14 @@ impl EditGroup {
     }
 }
 
-/// Keeps a single write in flight. Use a fresh session after navigation,
-/// external changes or conflict review. Preserve unsaved input for comparison.
+/// Keeps every text somebody typed and a single write in flight. A text waits
+/// for a choice, and is never saved, once another one stands where it was
+/// written. Use a fresh session after navigation or conflict review.
 pub struct Draft {
     incarnation: Incarnation,
     issue: IssueId,
     revision: Revision,
-    confirmed: [String; 2],
-    disputed: [bool; 2],
+    confirmed: [Standing; 2],
     queued: [Option<Input>; 2],
     sent: Option<Submission>,
     group: Option<EditGroup>,
@@ -83,15 +104,31 @@ impl Draft {
         if row["life"] != "live" {
             return Err(ABSENT);
         }
+        Self::at(incarnation, row)
+    }
+
+    /// Someone may have moved the issue to Trash. What is typed meanwhile stays.
+    fn at(incarnation: Incarnation, row: &Value) -> Result<Self> {
         let conflicts = row["conflicts"].as_array().ok_or(INVALID)?;
         let name = text(row, "title")?;
         title(name, 240)?;
+        let stands = |field: &str, text: String| {
+            let disputed = conflicts.iter().any(|k| k == field);
+            let disputed = if disputed {
+                json!(super::text(&row["observed"], field)?)
+            } else {
+                json!(false)
+            };
+            Ok(Standing { text, disputed })
+        };
         Ok(Self {
             incarnation,
             issue: IssueId::parse(text(row, "issue")?)?,
             revision: Revision::parse(text(row, "revision")?)?,
-            confirmed: [name.into(), body(text(row, "body")?)?],
-            disputed: ["title", "body"].map(|field| conflicts.iter().any(|k| k == field)),
+            confirmed: [
+                stands("title", name.into())?,
+                stands("body", body(text(row, "body")?)?)?,
+            ],
             queued: [None, None],
             sent: None,
             group: None,
@@ -110,47 +147,68 @@ impl Draft {
         if text.len() > 256 * 1024 {
             return Err(LIMIT);
         }
-        self.queued[field as usize] = Some(Input {
+        let queued = &mut self.queued[field as usize];
+        let over = queued.take().and_then(|input| input.over);
+        *queued = Some(Input {
             text: text.into(),
             composing,
             edited_at,
             session: None,
+            over,
         });
         Ok(())
     }
 
-    /// Go on from the issue as the writer has just seen it. Other changes to
-    /// it don't matter, but text that waits here must still replace the text
-    /// it was written over, and no second version of it that nobody saw.
-    fn advance(&mut self, row: &Value, seen: &str) -> Result<()> {
-        if self.sent.is_some() || row["issue"] != self.issue.as_str() || row["revision"] != seen {
+    /// Go on from the issue as it is now, except while a save is open. Other
+    /// changes to it don't matter. A text that waits here keeps in mind what
+    /// its writer saw, so it never replaces anything else by itself.
+    fn follow(&mut self, row: &Value) -> Result<()> {
+        if self.sent.is_some() || row.is_null() {
+            return Ok(());
+        }
+        if row["issue"] != self.issue.as_str() {
             return Err(STALE);
         }
-        let now = Self::open(self.incarnation.clone(), row)?;
-        let moved = |i: usize| {
-            now.confirmed[i] != self.confirmed[i] || (now.disputed[i] && !self.disputed[i])
-        };
-        if (0..2).any(|i| self.queued[i].is_some() && moved(i)) {
-            return Err(STALE);
+        let now = Self::at(self.incarnation.clone(), row)?;
+        for (i, input) in self.queued.iter_mut().enumerate() {
+            if let Some(input) = input {
+                let saw = input.over.take();
+                let saw = saw.unwrap_or_else(|| self.confirmed[i].clone());
+                input.over = (!now.confirmed[i].known(&saw)).then_some(saw);
+            }
+        }
+        if now.revision != self.revision {
+            self.group = None;
         }
         self.revision = now.revision;
         self.confirmed = now.confirmed;
-        self.disputed = now.disputed;
-        self.group = None;
         Ok(())
+    }
+
+    /// The save of a field that is still open. Later text goes on from it.
+    fn open_save(&self, field: Field) -> Option<&Input> {
+        let sent = self.sent.as_ref();
+        sent.filter(|s| s.field == field && !s.escaped)
+            .map(|s| &s.input)
+    }
+
+    fn waits(&self, field: Field) -> bool {
+        self.queued[field as usize].is_some() || self.open_save(field).is_some()
+    }
+
+    /// Something else stands where the text that waits here was written.
+    pub fn stale(&self, field: Field) -> bool {
+        self.queued[field as usize]
+            .as_ref()
+            .is_some_and(|input| input.over.is_some())
     }
 
     pub fn text(&self, field: Field) -> &str {
         let i = field as usize;
         self.queued[i]
             .as_ref()
-            .or_else(|| {
-                self.sent
-                    .as_ref()
-                    .filter(|s| s.field == field && !s.escaped)
-                    .map(|s| &s.input)
-            })
-            .map_or(&self.confirmed[i], |v| &v.text)
+            .or_else(|| self.open_save(field))
+            .map_or(&self.confirmed[i].text, |v| &v.text)
     }
 
     pub fn escape(&mut self, field: Field) {
@@ -168,7 +226,8 @@ impl Draft {
     }
 
     /// Return issue.update parameters once. Keep the operation and intent
-    /// together across transport loss. A simultaneous trigger sends nothing.
+    /// together across transport loss. A simultaneous trigger sends nothing,
+    /// and neither does a text that needs a choice first.
     pub fn submit(
         &mut self,
         field: Field,
@@ -186,9 +245,6 @@ impl Draft {
         {
             return Ok(None);
         }
-        if self.disputed[i] {
-            return Err(CONFLICT);
-        }
         let value = match field {
             Field::Title => {
                 title(&draft.text, 240)?;
@@ -196,10 +252,18 @@ impl Draft {
             }
             Field::Body => body(&draft.text)?,
         };
-        let input = self.queued[i].take().ok_or(INVALID)?;
-        if value == self.confirmed[i] {
+        // Whoever typed what is there already has nothing to choose either.
+        if value == self.confirmed[i].text {
+            self.queued[i] = None;
             return Ok(None);
         }
+        if self.stale(field) {
+            return Ok(None);
+        }
+        if self.confirmed[i].disputed != false {
+            return Err(CONFLICT);
+        }
+        let input = self.queued[i].take().ok_or(INVALID)?;
         let params = json!({"issue":self.issue.as_str(),"incarnation":self.incarnation.as_str(),
                            "op":op.as_str(),"expected":self.revision.as_str(),"patch":{field.key():value}});
         self.sent = Some(Submission {
@@ -253,7 +317,8 @@ impl Draft {
         )?;
         let op = OperationId::parse(text(receipt, "op")?)?;
         let after = text(&s.params["patch"], key)?.to_owned();
-        let before = std::mem::replace(&mut self.confirmed[field as usize], after.clone());
+        let stands = &mut self.confirmed[field as usize];
+        let before = std::mem::replace(&mut stands.text, after.clone());
         let session = s.input.session.clone();
         let adjacent = self.group.take().filter(|g| {
             g.field == field
@@ -281,6 +346,10 @@ impl Draft {
         }
         self.revision = revision.clone();
         self.sent = None;
+        if let Some(input) = &mut self.queued[field as usize] {
+            let stands = &self.confirmed[field as usize];
+            input.over.take_if(|over| stands.known(over));
+        }
         Ok(self.group.insert(EditGroup {
             before: adjacent.map_or(before, |g| g.before),
             after,
@@ -317,8 +386,15 @@ fn decimal(v: &Value, key: &str) -> Result<u64> {
 }
 
 fn entry(input: &Input) -> Value {
-    json!({"text":input.text, "composing":input.composing,
-           "editedAt":input.edited_at.to_string(),"session":input.session})
+    let mut entry = json!({"text":input.text, "composing":input.composing,
+           "editedAt":input.edited_at.to_string(),"session":input.session});
+    if let Some(over) = &input.over {
+        entry["over"] = json!(over.text);
+        if over.disputed != false {
+            entry["observed"] = over.disputed.clone();
+        }
+    }
+    entry
 }
 
 impl Draft {
@@ -333,7 +409,20 @@ impl Draft {
             v["composing"].as_bool().ok_or(INVALID)?,
             decimal(v, "editedAt")?,
         )?;
-        self.queued[field as usize].as_mut().ok_or(INVALID)?.session = session;
+        let saving = self.open_save(field).is_some();
+        let i = field as usize;
+        let input = self.queued[i].as_mut().ok_or(INVALID)?;
+        input.session = session;
+        if !saving && v.get("over").is_some() {
+            let saw = Standing {
+                text: text(v, "over")?.into(),
+                disputed: match v.get("observed") {
+                    Some(_) => json!(text(v, "observed")?),
+                    None => json!(false),
+                },
+            };
+            input.over = (!self.confirmed[i].known(&saw)).then_some(saw);
+        }
         Ok(())
     }
 
@@ -351,12 +440,22 @@ impl Draft {
         let sent = self.sent.as_ref().map(|s|
             json!({"field":s.field.key(),"input":entry(&s.input),"op":s.params["op"],"escaped":s.escaped}));
         let mut record = json!({"v":1, "owner":owner,"issue":self.issue.as_str(),
-             "generation":generation,"base":self.revision.as_str(),"confirmed":self.confirmed,
-             "disputed":self.disputed,"queued":queued,"sent":sent,"group":self.group_value()});
+             "generation":generation,"base":self.revision.as_str(),
+             "confirmed":self.confirmed.each_ref().map(|v| &v.text),
+             "disputed":self.confirmed.each_ref().map(|v| &v.disputed),
+             "queued":queued,"sent":sent,"group":self.group_value()});
         if !self.ranges.is_empty() {
             record["ranges"] = json!(self.ranges);
         }
         Self::seal(&record)
+    }
+
+    /// What the history still needs once the text is gone. It can be empty.
+    fn index(&self, owner: &Value) -> Result<Vec<u8>> {
+        if self.ranges.is_empty() {
+            return Ok(Vec::new());
+        }
+        Self::seal(&json!({"v":1,"owner":owner,"issue":self.issue.as_str(),"ranges":self.ranges}))
     }
 
     fn seal(record: &Value) -> Result<Vec<u8>> {
@@ -398,24 +497,25 @@ impl Draft {
     }
 
     fn restore(row: &Value) -> Result<Self> {
+        // Earlier builds noted only that versions compete, not which.
+        let stands = |i: usize| {
+            let disputed = row["disputed"][i].clone();
+            check(disputed.is_boolean() || disputed.is_string())?;
+            let text = row["confirmed"][i].as_str().ok_or(INVALID)?.to_owned();
+            Ok(Standing { text, disputed })
+        };
         let mut result = Self {
             incarnation: Incarnation::parse(id(&row["owner"], "incarnation")?)?,
             issue: IssueId::parse(id(row, "issue")?)?,
             revision: Revision::parse(id(row, "base")?)?,
-            confirmed: [
-                row["confirmed"][0].as_str().ok_or(INVALID)?.into(),
-                body(row["confirmed"][1].as_str().ok_or(INVALID)?)?,
-            ],
-            disputed: [
-                row["disputed"][0].as_bool().ok_or(INVALID)?,
-                row["disputed"][1].as_bool().ok_or(INVALID)?,
-            ],
+            confirmed: [stands(0)?, stands(1)?],
             queued: [None, None],
             sent: None,
             group: None,
             ranges: Vec::new(),
         };
-        title(&result.confirmed[0], 240)?;
+        title(&result.confirmed[0].text, 240)?;
+        body(&result.confirmed[1].text)?;
         let s = &row["sent"];
         if !s.is_null() {
             let target = field(s)?;
@@ -447,7 +547,7 @@ impl Draft {
                 revision: result.revision.clone(),
                 field: target,
                 before: before.into(),
-                after: result.confirmed[target as usize].clone(),
+                after: result.confirmed[target as usize].text.clone(),
                 last_sequence: sequence,
                 last_op: OperationId::parse(id(g, "op")?)?,
                 session: Some(id(g, "session")?.to_owned()),
@@ -493,28 +593,18 @@ impl Draft {
     }
 
     fn view(&self, generation: &Value) -> Result<Value> {
-        let composing: Vec<_> = FIELDS
-            .iter()
-            .filter(|f| {
-                self.queued[**f as usize]
-                    .as_ref()
-                    .is_some_and(|v| v.composing)
-            })
-            .map(|f| f.key())
-            .collect();
-        let sent = |f| {
-            self.sent
-                .as_ref()
-                .is_some_and(|s| s.field == f && !s.escaped)
+        let fields = |which: &dyn Fn(Field) -> bool| -> Vec<_> {
+            let fields = FIELDS.into_iter().filter(|f| which(*f));
+            fields.map(Field::key).collect()
         };
-        let unsaved: Vec<_> = FIELDS
-            .into_iter()
-            .filter(|f| self.queued[*f as usize].is_some() || sent(*f))
-            .map(Field::key)
-            .collect();
+        let composing = |f| {
+            let input: &Option<Input> = &self.queued[f as usize];
+            input.as_ref().is_some_and(|v| v.composing)
+        };
         let mut result = json!({"generation":generation,"draft":{
             "base":self.revision.as_str(), "title":self.text(Field::Title),
-            "body":self.text(Field::Body), "unsaved":unsaved, "composing":composing,
+            "body":self.text(Field::Body), "unsaved":fields(&|f| self.waits(f)),
+            "stale":fields(&|f| self.stale(f)), "composing":fields(&composing),
             "pending":self.pending(), "settled":self.settled()}});
         if let Some(group) = self.group_value() {
             result["draft"]["group"] = group;
@@ -567,13 +657,23 @@ impl Evidence<'_> {
     }
 }
 
-/// Whether a command needs the issue as it is now. The first input does, and
-/// so does one by a writer who has seen a later revision than the draft's.
-pub fn needs_issue(request: &Value, previous: Option<&[u8]>) -> bool {
-    request["action"] == "input"
-        && previous
-            .and_then(|data| Draft::checkpoint_row(data).ok())
-            .is_none_or(|row| row["base"] != request["base"])
+/// Whether a command needs the issue as it is now: a text that says what it
+/// replaces, a save, and a read. Only a read goes on without it, since typed
+/// text must be readable whatever happened to the rest.
+pub fn needs_issue(request: &Value) -> bool {
+    match request["action"].as_str() {
+        Some("read" | "submit") => true,
+        Some("input") => request.get("over").is_some(),
+        _ => false,
+    }
+}
+
+/// Whose text a checkpoint holds, from whatever a host knows about its copy.
+fn identity(host: &Value) -> Result<Value> {
+    Ok(
+        json!({"workspace":id(host,"workspace")?,"person":id(host,"person")?,
+              "device":id(host,"device")?,"incarnation":id(host,"incarnation")?}),
+    )
 }
 
 /// A pure transition. Install the optional checkpoint atomically before
@@ -595,7 +695,7 @@ pub fn transition(
         match action {
             "read" => "v incarnation issue action",
             "input" => {
-                "v incarnation issue action generation base field text composing editedAt session"
+                "v incarnation issue action generation over observed field text composing editedAt session"
             }
             "submit" => "v incarnation issue action generation field trigger now op",
             "escape" => "v incarnation issue action generation field",
@@ -604,13 +704,11 @@ pub fn transition(
             _ => return Err(INVALID),
         },
     )?;
-    let owner = evidence.owner;
-    let incarnation = id(owner, "incarnation")?;
+    let owner = identity(evidence.owner)?;
+    let incarnation = id(&owner, "incarnation")?;
     if id(request, "incarnation")? != incarnation {
         return Err(STALE);
     }
-    let owner = json!({"workspace":id(owner,"workspace")?,"person":id(owner,"person")?,
-                       "device":id(owner,"device")?,"incarnation":incarnation});
     let issue = id(request, "issue")?;
     let empty = || json!({"generation":null,"draft":null});
     let row = previous.map(Draft::checkpoint_row).transpose()?;
@@ -627,11 +725,14 @@ pub fn transition(
         Some(active) => active,
         None if action == "read" => return Ok((empty(), None)),
         None if action == "input" && request.get("generation") == Some(&Value::Null) => {
+            if evidence.issue.is_null() {
+                return Err(ABSENT);
+            }
             if evidence.issue["issue"] != issue {
                 return Err(STALE);
             }
             (
-                Draft::open(Incarnation::parse(incarnation)?, evidence.issue)?,
+                Draft::at(Incarnation::parse(incarnation)?, evidence.issue)?,
                 Value::Null,
             )
         }
@@ -641,6 +742,7 @@ pub fn transition(
         draft.ranges = retained;
     }
     if action == "read" {
+        draft.follow(evidence.issue)?;
         return Ok((draft.view(&generation)?, None));
     }
     if request.get("generation") != Some(&generation) {
@@ -649,23 +751,18 @@ pub fn transition(
     check(valid_id(fresh) && generation != fresh)?;
     match action {
         "input" => {
-            let seen = id(request, "base")?;
-            if seen != draft.revision.as_str() {
-                draft.advance(evidence.issue, seen)?;
-            }
-            draft.enqueue(field(request)?, request)?;
+            let target = field(request)?;
+            // Whoever starts to type in a field says what they saw there.
+            check(request.get("over").is_some() || draft.waits(target))?;
+            draft.follow(evidence.issue)?;
+            draft.enqueue(target, request)?;
         }
         "escape" => draft.escape(field(request)?),
         "discard" => {
             if draft.pending().is_some() {
                 return Err(CONFLICT);
             }
-            let archive = if draft.ranges.is_empty() {
-                Vec::new()
-            } else {
-                Draft::seal(&json!({"v":1,"owner":owner,"issue":issue,"ranges":draft.ranges}))?
-            };
-            return Ok((empty(), Some(archive)));
+            return Ok((empty(), Some(draft.index(&owner)?)));
         }
         "submit" => {
             let now = decimal(request, "now")?;
@@ -684,6 +781,10 @@ pub fn transition(
             if evidence.receipt.is_some() {
                 return Err(Error("op_reused"));
             }
+            if evidence.issue["life"] != "live" {
+                return Err(ABSENT);
+            }
+            draft.follow(evidence.issue)?;
             draft.submit(target, trigger, &op)?;
         }
         "acknowledge" | "rejected" => {
@@ -704,6 +805,29 @@ pub fn transition(
         draft.view(&json!(fresh))?,
         Some(draft.checkpoint(fresh, &owner)?),
     ))
+}
+
+/// The index to keep of an entry with nothing left to save, or None while there
+/// is something. A host whose places are full lets go of these entries first.
+pub fn finished(bytes: &[u8], owner: &Value, issue: &str) -> Result<Option<Vec<u8>>> {
+    let row = Draft::checkpoint_row(bytes)?;
+    let owner = identity(owner)?;
+    let (draft, _) = Draft::recover(bytes, &row, &owner, issue)?;
+    draft.settled().then(|| draft.index(&owner)).transpose()
+}
+
+/// What still waits in the entry of an issue that is gone for good, in the form
+/// of other text that lost its place. The marker of the issue has its key.
+pub fn stranded(bytes: &[u8], owner: &Value, marker: &StorageRow) -> Result<Option<Value>> {
+    let row = Draft::checkpoint_row(bytes)?;
+    let (draft, _) = Draft::recover(bytes, &row, &identity(owner)?, &marker.id)?;
+    let key = marker.reservation_key()?;
+    let mut title = draft.text(Field::Title);
+    if title.trim().is_empty() {
+        title = &draft.confirmed[0].text;
+    }
+    let left = json!({"issue":marker.id,"key":key,"title":title,"body":draft.text(Field::Body)});
+    Ok((!draft.settled()).then_some(left))
 }
 
 /// Permit removal of a checked sample only when every attached draft is

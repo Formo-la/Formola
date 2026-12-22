@@ -48,7 +48,7 @@ fn shown(s: &State, n: usize) -> Value {
 fn kept(s: &State) -> Vec<Value> {
     let page = Segment::read(s.snapshot().unwrap())
         .unwrap()
-        .kept(0)
+        .kept(0, &[])
         .unwrap();
     assert_eq!(page["next"], Value::Null);
     page["items"].as_array().unwrap().clone()

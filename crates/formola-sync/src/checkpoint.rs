@@ -107,7 +107,6 @@ pub(crate) struct Owed {
     remove: Option<String>,
     /// Recipient and version of the recovery key the person has saved.
     key: Option<(String, u32)>,
-    seconds: u64,
 }
 impl Owed {
     pub fn removes(&self, device: &str) -> bool {
@@ -156,11 +155,7 @@ impl Stage {
             _ => None,
         };
         let key = (self.rotated).then(|| (signer.recipient.clone(), signer.version));
-        (remove.is_some() || key.is_some()).then_some(Owed {
-            remove,
-            key,
-            seconds: self.seconds,
-        })
+        (remove.is_some() || key.is_some()).then_some(Owed { remove, key })
     }
 }
 pub(crate) fn manifest_head(g: u32) -> Head {
@@ -421,11 +416,9 @@ impl Enrollment {
             label: setup.label.map(str::to_owned),
         };
         // No traffic from here, but the server may have said its time before.
-        let clock = relay.clock(seconds);
-        let seconds = clock.now();
         let mut trash = Trash::new();
         observe(&mut trash, &base);
-        clock.settle(&mut trash);
+        relay.clock(seconds).settle(&mut trash);
         let mut record = Record {
             profile,
             trash,
@@ -539,6 +532,7 @@ impl Enrollment {
     }
 }
 
+#[derive(Clone)]
 pub enum Change {
     Refresh,
     Add(Box<Admission>),
@@ -559,7 +553,7 @@ pub(crate) fn propose(
     overlay: bool,
 ) -> Result<()> {
     let mut session = r.session()?;
-    let mut stage = Stage::new(r.at, clock.now())?;
+    let mut stage = Stage::new(r.at, clock.local)?;
     stage.before = Some(Before {
         roster: r.roster.clone(),
         serial: r.serial,
@@ -766,7 +760,15 @@ impl Device {
         // From here on this device owes exactly this change. Find out first
         // whether the server takes one now, while giving up is still free.
         let at = r.at;
-        self.place(w, &mut r, relay, Some(at), cancel)
+        match self.place(w, &mut r, relay, seconds, Some(at), cancel) {
+            // Only an answer can say no. Without one the change stays, since a
+            // person may have saved a key or compared words for it. Publishing
+            // asks again.
+            Err(Error::Offline | Error::Unknown | Error::Throttled(1..=60)) if r.changing() => {
+                self.flush(w, &mut r)
+            }
+            other => other,
+        }
     }
     /// One page of what other devices wrote, verified against the position the
     /// server named, reduced and stored.
@@ -799,6 +801,7 @@ impl Device {
         w: &mut Workspace,
         r: &mut Record,
         relay: &Relay,
+        seconds: u64,
         mut known: Option<Head>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<()> {
@@ -823,15 +826,11 @@ impl Device {
             if to.r#gen != r.at.r#gen || to.head < r.at.head {
                 return Err(Error::Continuity);
             }
-            let seconds = match (&r.stage, &r.owed) {
-                (Some(stage), _) => stage.seconds,
-                (None, Some(owed)) => owed.seconds,
-                (None, None) => return Err(Error::Invalid),
-            };
+            check(r.changing())?;
             if let Some(stage) = &r.stage {
                 // The new device has given up by now. Nobody would open the copy.
                 if matches!(stage.moved, Some(Moved::In(_)))
-                    && relay.clock(seconds).now().saturating_sub(seconds) >= PATIENCE
+                    && seconds.saturating_sub(stage.seconds) >= PATIENCE
                 {
                     if to == r.at {
                         match stage.void(r, relay) {
@@ -848,17 +847,11 @@ impl Device {
                     r.withdraw()?;
                 }
             }
-            // This may run long after the decision. The next ordinary run
-            // dates what was deleted in between.
-            let undated = Clock {
-                local: seconds,
-                server: None,
-            };
             while r.at.head < to.head {
                 if cancel() {
                     return Err(Error::Cancelled);
                 }
-                self.pull(w, r, relay, to, undated)?;
+                self.pull(w, r, relay, to, relay.clock(seconds))?;
                 if r.owed.is_none() {
                     return Err(Error::Conflict);
                 }
@@ -867,7 +860,7 @@ impl Device {
                 return Err(Error::Continuity);
             }
             if r.stage.is_none() {
-                self.restage(w, r, relay)?;
+                self.restage(w, r, relay.clock(seconds))?;
                 stored = false;
             }
             match r.stage.as_ref().ok_or(Error::Invalid)?.pause(r, relay) {
@@ -881,13 +874,12 @@ impl Device {
         Err(Error::Conflict)
     }
     /// Make the cut for what is owed again, where this record stands now.
-    fn restage(&mut self, w: &mut Workspace, r: &mut Record, relay: &Relay) -> Result<()> {
+    fn restage(&mut self, w: &mut Workspace, r: &mut Record, clock: Clock) -> Result<()> {
         let Some(owed) = r.owed.take() else {
             self.flush(w, r)?;
             return Err(Error::Conflict);
         };
         let overlay = w.sync_pending()? > 0 || r.pending.is_some();
-        let clock = relay.clock(owed.seconds);
         let change = owed.remove.map_or(Change::Refresh, Change::Remove);
         let (roster, serial) = (r.roster.clone(), r.serial);
         if let Err(e) = propose(r, Some(w), change, clock, overlay) {
@@ -949,9 +941,10 @@ impl Device {
         w: &mut Workspace,
         r: &mut Record,
         relay: &Relay,
+        seconds: u64,
         cancel: &dyn Fn() -> bool,
     ) -> Result<()> {
-        self.place(w, r, relay, None, cancel)?;
+        self.place(w, r, relay, seconds, None, cancel)?;
         // Validate both accepted trees before changing the remote group.
         // A checkpoint preview alone omits the private event journal.
         let mut base = r.base.state(Some(w))?;
@@ -1053,6 +1046,7 @@ impl Device {
         &mut self,
         w: &mut Workspace,
         relay: &Relay,
+        seconds: u64,
         ticket: Option<&str>,
         rotated: Option<&[u8]>,
         cancel: &dyn Fn() -> bool,
@@ -1079,7 +1073,7 @@ impl Device {
         };
         let rotated = saved.is_some();
         if r.stage.as_ref().is_none_or(|s| !s.accepted) {
-            self.accept(w, &mut r, relay, cancel)?;
+            self.accept(w, &mut r, relay, seconds, cancel)?;
         }
         if r.stage.as_ref().is_none_or(|s| s.digest.is_none()) {
             let data = snapshot(&r, Some(w))?;
@@ -1199,19 +1193,41 @@ impl Device {
         }
         self.retire(w, relay)
     }
+    /// End the group on its server, for every device. A change to it that was
+    /// still to come is over as well.
     pub fn retire(&mut self, w: &mut Workspace, relay: &Relay) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
         r.destination(relay)?;
         r.owner()?;
-        match relay.send(&r.access, "retire", json!({"gen":r.at.r#gen}), &[], None) {
+        let end = |g: u32| relay.send(&r.access, "retire", json!({"gen":g}), &[], None);
+        let known = r.at.r#gen;
+        let ended = match end(known) {
+            // A server brought back from a backup may be generations behind.
+            // Nobody may go on there with devices that are out by now.
+            Err(Error::Conflict) => {
+                let head = relay.send(&r.access, "head", json!({"gen":known}), &[], None)?;
+                if head.at.r#gen >= known {
+                    return Err(Error::Conflict);
+                }
+                end(head.at.r#gen)
+            }
+            other => other,
+        };
+        match ended {
             // Nobody can remove the owner's device. A server that no longer
             // knows it has ended or lost the group already.
             Ok(_) | Err(Error::Revoked) => {}
             Err(other) => return Err(other),
         }
-        r.retired = true;
+        if let Some(stage) = r.stage.take()
+            && !stage.accepted
+            && let Some(before) = stage.before
+        {
+            r.roster = before.roster;
+        }
         r.owed = None;
+        r.retired = true;
         self.flush(w, &mut r)
     }
 }

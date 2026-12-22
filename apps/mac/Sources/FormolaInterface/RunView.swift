@@ -560,7 +560,7 @@ private struct EndingPage: View {
     private var worked: Bool { run.outcome == .done }
 
     var body: some View {
-        FlowPage(title: ending.title, detail: ending.detail) {
+        FlowPage(title: ending.title, detail: ending.detail, news: ending.detail) {
             if worked { StatusMark(status: .done, size: 22) }
         } actions: {
             if !worked, let again { Button("Start again", action: again).buttonStyle(Secondary()) }

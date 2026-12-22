@@ -163,7 +163,7 @@ impl<'a> Group<'a> {
             },
             Link::Hosted(hosted) => self.patiently(|g| {
                 let stop = || host.stopped();
-                let sent = (g.d).publish(&mut g.w, hosted.relay()?, None, None, &stop);
+                let sent = (g.d).publish(&mut g.w, hosted.relay()?, now()?, None, None, &stop);
                 if !matches!(sent, Err(Error::Authentication)) {
                     return sent.map(drop);
                 }
@@ -226,7 +226,7 @@ impl<'a> Group<'a> {
                     owner_cut_requested: true,
                     ..
                 } if upkeep && before.owner && !before.paused => {
-                    match self.cut(relay, Change::Refresh) {
+                    match self.cut(relay, Change::Refresh, false) {
                         // Another device wrote first. Read that, then stop.
                         Err(Error::Conflict) => {}
                         other => other?,
@@ -307,12 +307,12 @@ impl<'a> Group<'a> {
         let host = self.host;
         self.patiently(|g| {
             let stop = || host.stopped();
-            (g.d).publish(&mut g.w, relay, ticket, rotated, &stop)?;
+            (g.d).publish(&mut g.w, relay, now()?, ticket, rotated, &stop)?;
             Ok(())
         })
     }
     /// Try something repeatable again after a short failure, twice at most.
-    fn patiently(&mut self, mut send: impl FnMut(&mut Self) -> Result<()>) -> Result<()> {
+    pub fn patiently(&mut self, mut send: impl FnMut(&mut Self) -> Result<()>) -> Result<()> {
         let mut tries = 0;
         loop {
             let wait = match send(self) {
@@ -321,29 +321,24 @@ impl<'a> Group<'a> {
                 other => return other,
             };
             tries += 1;
-            self.host
-                .wait(Duration::from_secs(wait), &json!({"step":"sending"}))?;
+            self.host.rest(Duration::from_secs(wait))?;
         }
     }
-    pub fn cut(&mut self, relay: &Relay, change: Change) -> Result<()> {
+    /// Change the group and give every member a new copy. A new recovery key is
+    /// saved by the person before anything depends on it. Only what fails
+    /// before that is asked for again, so nobody saves two.
+    pub fn cut(&mut self, relay: &Relay, change: Change, rotate: bool) -> Result<()> {
         let host = self.host;
-        let stop = || host.stopped();
-        self.d
-            .prepare_checked(&mut self.w, relay, change, now()?, None, &stop)?;
-        self.publish(relay, None, None)
-    }
-    /// The same cut with a new recovery key. The person saves the key before
-    /// anything depends on it.
-    fn cut_and_rotate(&mut self, relay: &Relay, change: Change) -> Result<()> {
-        let host = self.host;
-        let stop = || host.stopped();
         let mut saved = None;
-        let mut save = |kit: RecoveryKit| {
-            saved = Some(host.save(&kit)?);
-            Ok(())
-        };
-        self.d
-            .prepare_checked(&mut self.w, relay, change, now()?, Some(&mut save), &stop)?;
+        self.patiently(|g| {
+            let mut save = |kit: RecoveryKit| {
+                saved = Some(host.save(&kit)?);
+                Ok(())
+            };
+            let save = rotate.then_some(&mut save as &mut dyn FnMut(_) -> _);
+            let stop = || host.stopped();
+            (g.d).prepare_checked(&mut g.w, relay, change.clone(), now()?, save, &stop)
+        })?;
         self.publish(relay, None, saved.as_ref().map(|b| b.as_slice()))
     }
     /// Also when the file of a key that isn't in use yet got lost. Whatever came
@@ -353,7 +348,7 @@ impl<'a> Group<'a> {
             self.d.forget_key(&mut self.w)?;
         }
         self.settle(relay)?;
-        let done = self.cut_and_rotate(relay, Change::Refresh);
+        let done = self.cut(relay, Change::Refresh, true);
         self.unless_stopped(relay, done)
     }
     /// A person can stop their own change to the group while the server has not
@@ -401,19 +396,28 @@ impl<'a> Group<'a> {
         } else {
             Change::Remove(device.into())
         };
-        let done = match (gone, rotate) {
-            (_, true) => self.cut_and_rotate(relay, change),
-            (false, false) => self.cut(relay, change),
-            (true, false) => Ok(()),
-        };
+        if gone && !rotate {
+            return Ok(());
+        }
+        let done = self.cut(relay, change, rotate);
         self.unless_stopped(relay, done)
     }
     /// Turn sync off for everyone. What others wrote is on the server alone
     /// until it was read, so read it first, also while sync is paused.
     pub fn retire(&mut self, relay: &Relay) -> Result<()> {
+        // Sync that cannot go on, such as with a server that lost the group,
+        // must not be impossible to turn off. Only wait for what may pass.
+        let passing = |e: &Error| {
+            use Error::{Cancelled, Offline, Throttled, Unknown};
+            matches!(e, Cancelled | Offline | Unknown | Throttled(_))
+        };
         let facts = self.status()?;
-        if facts.checkpoint_pending && facts.owner {
-            self.d.withdraw(&mut self.w, relay)?;
+        if facts.checkpoint_pending
+            && facts.owner
+            && let Err(e) = self.d.withdraw(&mut self.w, relay)
+            && passing(&e)
+        {
+            return Err(e);
         }
         let host = self.host;
         for _ in 0..64 {
@@ -424,17 +428,22 @@ impl<'a> Group<'a> {
                 Err(Error::Throttled(n)) if (1..=60).contains(&n) => {
                     host.wait(Duration::from_secs(n), &json!({"step":"syncing"}))?;
                 }
-                Err(
-                    e @ (Error::Cancelled | Error::Offline | Error::Unknown | Error::Throttled(_)),
-                ) => {
-                    return Err(e);
-                }
-                // Read as far as it goes. Sync that cannot go on must not be
-                // impossible to turn off.
+                Err(e) if passing(&e) => return Err(e),
+                // Read as far as it goes.
                 _ => break,
             }
         }
-        self.d.retire(&mut self.w, relay)
+        // Asking twice does no harm, and only an answer tells how it went.
+        let mut asked = false;
+        let done = self.patiently(|g| {
+            let done = g.d.retire(&mut g.w, relay);
+            asked |= done == Err(Error::Unknown);
+            done
+        });
+        match done {
+            Err(Error::Offline | Error::Cancelled) if asked => Err(Error::Unknown),
+            other => other,
+        }
     }
 
     /// Compare a saved key with this owner without contacting anyone.

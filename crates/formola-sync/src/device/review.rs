@@ -66,7 +66,7 @@ fn held() -> Result<Held> {
     assert!(out.status.success());
     let ticket = String::from_utf8(out.stdout).unwrap();
     let mut owner = enroll.confirm(&mut w, &kit.export()?, Box::<MemoryProtector>::default())?;
-    kit.advance(&owner.publish(&mut w, &relay, Some(ticket.trim()), None, &|| false)?)?;
+    kit.advance(&owner.publish(&mut w, &relay, 20, Some(ticket.trim()), None, &|| false)?)?;
     let mut invitation = owner.invite(&w, None, "New member")?;
     let mut guest = Pairing::join(&invitation.code(), &relay, None)?;
     let hello = guest.exchange(&[])?;
@@ -82,7 +82,7 @@ fn held() -> Result<Held> {
     owner.prepare(&mut w, &relay, invitation.admission()?.into(), 20, false)?;
     let first = queue(&mut w)?;
     let concurrent = std::cell::RefCell::new(Some(Workspace::open(&path, w.workspace())?));
-    kit.advance(&owner.publish(&mut w, &relay, None, None, &|| {
+    kit.advance(&owner.publish(&mut w, &relay, 20, None, None, &|| {
         if let Some(mut other) = concurrent.borrow_mut().take() {
             queue(&mut other).unwrap();
         }
@@ -134,7 +134,8 @@ fn an_owner_reads_and_removes_while_its_own_work_is_held() -> Result<()> {
     let device = h.copy.device().to_owned();
     h.owner
         .prepare(&mut h.w, &h.relay, Change::Remove(device), 23, false)?;
-    h.owner.publish(&mut h.w, &h.relay, None, None, &|| false)?;
+    h.owner
+        .publish(&mut h.w, &h.relay, 23, None, None, &|| false)?;
     let status = h.owner.status(&h.w)?;
     assert_eq!((status.members.len(), status.pending), (1, 2));
     // Fewer recipients, and still the owner's word before anything leaves.

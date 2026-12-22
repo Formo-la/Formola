@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use formola_core::draft::{Evidence, MAX_CHECKPOINT, needs_issue, transition};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 fn id(n: u32) -> String {
     format!("00000000-0000-4000-8000-{n:012}")
@@ -41,14 +42,15 @@ fn on(
     )
 }
 fn input() -> Value {
-    json!({"action":"input","base":id(6),"generation":null,"field":"body","text":"A\r\nB","composing":false,"editedAt":"12"})
+    json!({"action":"input","over":"Body","generation":null,"field":"body","text":"A\r\nB","composing":false,"editedAt":"12"})
 }
 
 #[test]
 fn session_strict_routing_and_checkpoint_integrity() {
-    let mut first = input();
-    first["base"] = json!(id(99));
-    assert_eq!(call(first, None, 7).unwrap_err().code(), "stale");
+    let mut elsewhere = issue();
+    elsewhere["issue"] = json!(id(99));
+    let wrong = on(&elsewhere, input(), None, 7).unwrap_err();
+    assert_eq!(wrong.code(), "stale");
     let (view, data) = call(input(), None, 7).unwrap();
     let mut data = data.unwrap();
     let previous = Some(data.as_slice());
@@ -153,67 +155,238 @@ fn pause_boundaries_ime_field_escape_and_pending_recovery() {
     assert_eq!(view["draft"]["settled"], true);
 }
 
-/// Typing goes on from the issue on screen, whatever else changed about it.
-/// It stops where someone else changed the very text, or a second version came.
+/// The issue as it is once somebody else changed it.
+fn later(revision: u32, title: &str, body: &str) -> Value {
+    let mut now = issue();
+    now["revision"] = json!(id(revision));
+    now["title"] = json!(title);
+    now["body"] = json!(body);
+    now
+}
+fn typed(field: &str, generation: u32, text: &str) -> Value {
+    json!({"action":"input","generation":id(generation),"field":field,
+        "text":text,"composing":false,"editedAt":"12"})
+}
+/// The same by a writer who says which text they saw there.
+fn replacing(over: &str, mut input: Value) -> Value {
+    input["over"] = json!(over);
+    input
+}
+fn save(field: &str, generation: u32) -> Value {
+    json!({"action":"submit","field":field,"trigger":"blur","now":"13",
+        "op":id(20),"generation":id(generation)})
+}
+fn read() -> Value {
+    json!({"action":"read"})
+}
+
+/// Whatever else changes about the issue, a text that replaces the one its
+/// writer saw is saved without a question.
 #[test]
-fn typing_goes_on_from_the_issue_the_writer_has_seen() {
-    let typed = |field: &str, generation: u32, base: u32| {
-        json!({"action":"input","base":id(base),"generation":id(generation),"field":field,
-            "text":"Mine","composing":false,"editedAt":"12"})
-    };
+fn only_a_change_of_the_same_text_stands_in_the_way() {
     let (view, first) = call(input(), None, 7).unwrap();
     assert_eq!(view["draft"]["unsaved"], json!(["body"]));
-    let first = first.as_deref();
+    assert_eq!(view["draft"]["stale"], json!([]));
+    // Typing on needs no look at the issue. Reading and saving do.
+    let on_it = typed("body", 7, "Mine");
+    assert!(!needs_issue(&on_it));
+    assert!([input(), read(), save("body", 7)].iter().all(needs_issue));
+    let (_, data) = on(&Value::Null, on_it, first.as_deref(), 8).unwrap();
 
-    let mut now = issue();
-    now["revision"] = json!(id(8));
-    now["title"] = json!("Theirs");
-    assert!(needs_issue(&typed("body", 7, 8), first));
-    assert!(!needs_issue(&typed("body", 7, 6), first));
-    let (view, data) = on(&now, typed("body", 7, 8), first, 9).unwrap();
-    assert_eq!(view["draft"]["base"], id(8));
+    let renamed = later(9, "Theirs", "Body");
+    let (view, data) = on(&renamed, save("body", 8), data.as_deref(), 10).unwrap();
+    assert_eq!(view["draft"]["base"], id(9));
     assert_eq!(view["draft"]["title"], "Theirs");
-    assert_eq!(view["draft"]["body"], "Mine");
-    assert_eq!(view["draft"]["unsaved"], json!(["body"]));
-    let (view, _) = on(&now, typed("title", 9, 8), data.as_deref(), 10).unwrap();
-    assert_eq!(view["draft"]["unsaved"], json!(["title", "body"]));
+    let pending = &view["draft"]["pending"];
+    assert_eq!(pending["expected"], id(9));
+    assert_eq!(pending["patch"], json!({"body":"Mine"}));
 
-    // The issue is further on than the writer has seen.
-    let refused = |now: &Value, field: &str, base: u32, data: Option<&[u8]>| {
-        on(now, typed(field, 7, base), data, 9).unwrap_err().code()
-    };
-    assert_eq!(refused(&now, "body", 11, first), "stale");
-    assert_eq!(refused(&Value::Null, "body", 8, first), "stale");
-    // The text that waits replaced another one than the issue has now.
-    let mut other = now.clone();
-    other["body"] = json!("Theirs as well");
-    assert_eq!(refused(&other, "body", 8, first), "stale");
-    assert_eq!(refused(&other, "title", 8, first), "stale");
-    // A second version of it came. Nobody has looked at that one.
-    let mut disputed = now.clone();
-    disputed["conflicts"] = json!(["body"]);
-    assert_eq!(refused(&disputed, "body", 8, first), "stale");
-    // Once it was there from the start, the text goes on, and only a choice sends it.
-    let mut two = issue();
-    two["conflicts"] = json!(["body"]);
-    let (_, data) = on(&two, input(), None, 7).unwrap();
-    let (_, data) = on(&disputed, typed("body", 7, 8), data.as_deref(), 9).unwrap();
-    let submit = |generation: u32| {
-        json!({"action":"submit","field":"body","trigger":"blur","now":"13",
-            "op":id(20),"generation":id(generation)})
-    };
-    let held = on(&disputed, submit(9), data.as_deref(), 10);
-    assert_eq!(held.unwrap_err().code(), "conflict");
+    // Text typed during a save goes on from it, whatever its writer says.
+    let more = replacing("Body", typed("body", 10, "Mine, longer"));
+    let (view, data) = on(&renamed, more, data.as_deref(), 11).unwrap();
+    assert_eq!(view["draft"]["stale"], json!([]));
+    // The save was refused, since somebody was faster.
+    let refused = json!({"action":"rejected","generation":id(11),"op":id(20)});
+    let (view, data) = call(refused, data.as_deref(), 12).unwrap();
+    assert_eq!(view["draft"]["body"], "Mine, longer");
+    let theirs = later(13, "Theirs", "Their body");
+    let (view, _) = on(&theirs, save("body", 12), data.as_deref(), 14).unwrap();
+    assert_eq!(view["draft"]["stale"], json!(["body"]));
+    assert_eq!(view["draft"]["pending"], Value::Null);
+}
 
-    // An answer is still open. The draft stays where it is.
-    let (_, sent) = call(submit(7), first, 9).unwrap();
-    let late = on(&now, typed("body", 9, 8), sent.as_deref(), 10);
-    assert_eq!(late.unwrap_err().code(), "stale");
-    // Escape leaves nothing to save, and says so.
-    let gone = json!({"action":"escape","field":"body","generation":id(9)});
-    let (view, _) = call(gone, sent.as_deref(), 10).unwrap();
-    assert_eq!(view["draft"]["unsaved"], json!([]));
-    assert_eq!(view["draft"]["settled"], false);
+/// Another text came where this one was written. Both are kept, and only the
+/// writer says which one stays.
+#[test]
+fn a_text_never_replaces_one_its_writer_did_not_see() {
+    let theirs = later(8, "Initial", "Theirs");
+    let stale = |view: &Value| view["draft"]["stale"] == json!(["body"]);
+    // It came before the first letter, or after it.
+    let (view, early) = on(&theirs, input(), None, 7).unwrap();
+    assert!(stale(&view));
+    assert_eq!(view["draft"]["base"], id(8));
+    let (_, late) = call(input(), None, 7).unwrap();
+    for data in [early, late] {
+        let (view, _) = on(&theirs, read(), data.as_deref(), 9).unwrap();
+        assert!(stale(&view));
+        assert_eq!(view["draft"]["body"], "A\r\nB");
+        assert_eq!(view["generation"], id(7));
+        // Neither typing on nor leaving the field is an answer.
+        let more = typed("body", 7, "Mine");
+        let (_, data) = on(&Value::Null, more, data.as_deref(), 9).unwrap();
+        let (view, data) = on(&theirs, save("body", 9), data.as_deref(), 10).unwrap();
+        assert!(stale(&view));
+        assert_eq!(view["draft"]["pending"], Value::Null);
+        assert_eq!(view["draft"]["body"], "Mine");
+        assert_eq!(view["draft"]["unsaved"], json!(["body"]));
+        // The other field has nothing to do with it.
+        let title = replacing("Initial", typed("title", 10, "My title"));
+        let (view, _) = on(&theirs, title, data.as_deref(), 11).unwrap();
+        assert!(stale(&view));
+
+        // They have seen it now, and keep theirs. Or a third one came by then.
+        let keep = replacing("Theirs", typed("body", 10, "Mine"));
+        let (view, kept) = on(&theirs, keep, data.as_deref(), 11).unwrap();
+        assert_eq!(view["draft"]["stale"], json!([]));
+        let (view, _) = on(&theirs, save("body", 11), kept.as_deref(), 12).unwrap();
+        assert_eq!(view["draft"]["pending"]["patch"]["body"], "Mine");
+        let third = later(13, "Initial", "A third");
+        let (view, _) = on(&third, save("body", 11), kept.as_deref(), 12).unwrap();
+        assert!(stale(&view));
+
+        // It went back to what it was, or both wrote the same. Nothing is open.
+        let back = later(13, "Initial", "Body");
+        let (view, _) = on(&back, read(), data.as_deref(), 11).unwrap();
+        assert_eq!(view["draft"]["stale"], json!([]));
+        let same = later(13, "Initial", "Mine");
+        let (view, _) = on(&same, save("body", 10), data.as_deref(), 11).unwrap();
+        assert_eq!(view["draft"]["settled"], true);
+        assert_eq!(view["draft"]["stale"], json!([]));
+    }
+}
+
+/// Someone moves the issue to Trash, and empties it later. What was typed
+/// stays readable, and is saved only where the issue is still alive.
+#[test]
+fn typed_text_outlives_the_issue_it_belongs_to() {
+    let mut trashed = issue();
+    trashed["life"] = json!("deleted");
+    trashed["revision"] = json!(id(8));
+    let (_, open) = call(input(), None, 7).unwrap();
+    for data in [open, on(&trashed, input(), None, 7).unwrap().1] {
+        let more = replacing("Body", typed("body", 7, "Mine"));
+        for now in [&trashed, &Value::Null] {
+            let (view, data) = on(now, more.clone(), data.as_deref(), 9).unwrap();
+            assert_eq!(view["draft"]["body"], "Mine");
+            let data = data.as_deref();
+            assert_eq!(on(now, read(), data, 10).unwrap().0, view);
+            let refused = on(now, save("body", 9), data, 10).unwrap_err();
+            assert_eq!(refused.code(), "absent");
+            // It was brought back.
+            let (view, _) = on(&later(11, "Initial", "Body"), save("body", 9), data, 10).unwrap();
+            assert_eq!(view["draft"]["pending"]["patch"]["body"], "Mine");
+        }
+    }
+    let nowhere = on(&Value::Null, input(), None, 7).unwrap_err();
+    assert_eq!(nowhere.code(), "absent");
+}
+
+/// Two devices wrote the description apart from each other. One of the texts is
+/// shown, and the digest stands for both.
+fn versions(mut row: Value, digest: char) -> Value {
+    row["conflicts"] = json!(["body"]);
+    row["observed"] = json!({"title":"0","body":digest.to_string().repeat(64)});
+    row
+}
+
+/// A version that came after the first letter waits for a choice, even while the
+/// text it was written over is still the one shown.
+#[test]
+fn a_version_its_writer_did_not_see_is_never_settled_by_typing() {
+    let two = versions(later(8, "Initial", "Body"), 'a');
+    let stale = |view: &Value| view["draft"]["stale"] == json!(["body"]);
+    let seen = |digest: char, mut input: Value| {
+        input["observed"] = json!(digest.to_string().repeat(64));
+        input
+    };
+    // It came before the first letter, or after it.
+    let (view, early) = on(&two, input(), None, 7).unwrap();
+    assert!(stale(&view));
+    let (_, late) = call(input(), None, 7).unwrap();
+    for data in [early, late] {
+        let (view, data) = on(&two, save("body", 7), data.as_deref(), 8).unwrap();
+        assert!(stale(&view));
+        assert_eq!(on(&two, read(), data.as_deref(), 9).unwrap().0, view);
+        // Settled elsewhere, with the text they knew or with another one.
+        let one = later(9, "Initial", "Body");
+        let (view, _) = on(&one, save("body", 8), data.as_deref(), 9).unwrap();
+        assert_eq!(view["draft"]["pending"]["patch"]["body"], "A\nB");
+        let other = later(9, "Initial", "The other version");
+        assert!(stale(&on(&other, read(), data.as_deref(), 9).unwrap().0));
+
+        // They have seen both. Their own text settles them, but not a third one.
+        let keep = seen('a', replacing("Body", typed("body", 8, "Mine")));
+        let (view, data) = on(&two, keep, data.as_deref(), 9).unwrap();
+        assert!(!stale(&view));
+        let held = on(&two, save("body", 9), data.as_deref(), 10);
+        assert_eq!(held.unwrap_err().code(), "conflict");
+        let three = versions(later(10, "Initial", "Body"), 'b');
+        assert!(stale(&on(&three, read(), data.as_deref(), 10).unwrap().0));
+        // Whoever typed what is shown has nothing to choose.
+        let same = typed("body", 9, "Body");
+        let (_, data) = on(&two, same, data.as_deref(), 10).unwrap();
+        let (view, _) = on(&two, save("body", 10), data.as_deref(), 11).unwrap();
+        assert_eq!(view["draft"]["settled"], true);
+    }
+    // Both were on the screen when they began.
+    let (view, data) = on(&two, seen('a', input()), None, 7).unwrap();
+    assert!(!stale(&view));
+    assert!(!stale(&on(&two, read(), data.as_deref(), 8).unwrap().0));
+}
+
+/// Whoever starts to type says what they replace. A draft without anything to
+/// choose is stored as it always was, so one from an earlier build opens too.
+#[test]
+fn a_draft_says_what_it_replaces_only_where_it_matters() {
+    let mut blind = input();
+    blind.as_object_mut().unwrap().remove("over");
+    assert_eq!(call(blind, None, 7).unwrap_err().code(), "invalid");
+    let (_, data) = call(input(), None, 7).unwrap();
+    let other = call(typed("title", 7, "Mine"), data.as_deref(), 8);
+    assert_eq!(other.unwrap_err().code(), "invalid");
+    let stored = |data: Option<Vec<u8>>| {
+        let row: Value = serde_json::from_slice(&data.unwrap()[32..]).unwrap();
+        row["queued"][1].clone()
+    };
+    let plain = stored(data);
+    assert_eq!(plain["text"], "A\r\nB");
+    assert!(plain.get("over").is_none());
+    let theirs = later(8, "Initial", "Theirs");
+    let (_, data) = on(&theirs, input(), None, 7).unwrap();
+    assert_eq!(stored(data)["over"], "Body");
+    // Earlier builds noted only that versions compete. Which ones, nobody knows.
+    let two = versions(issue(), 'a');
+    let mut began = input();
+    began["observed"] = two["observed"]["body"].clone();
+    let (view, data) = on(&two, began, None, 7).unwrap();
+    assert_eq!(view["draft"]["stale"], json!([]));
+    let mut row: Value = serde_json::from_slice(&data.unwrap()[32..]).unwrap();
+    assert_eq!(row["disputed"], json!([false, two["observed"]["body"]]));
+    row["disputed"] = json!([false, true]);
+    let text = row.to_string();
+    let earlier = [&Sha256::digest(&text)[..], text.as_bytes()].concat();
+    let (view, _) = on(&two, read(), Some(&earlier), 8).unwrap();
+    assert_eq!(view["draft"]["body"], "A\r\nB");
+    assert_eq!(view["draft"]["stale"], json!(["body"]));
+    // Escape leaves nothing to save or to choose.
+    let (_, data) = on(&theirs, input(), None, 7).unwrap();
+    let gone = json!({"action":"escape","field":"body","generation":id(7)});
+    let (view, _) = call(gone, data.as_deref(), 8).unwrap();
+    assert_eq!(view["draft"]["body"], "Theirs");
+    for none in ["unsaved", "stale"] {
+        assert_eq!(view["draft"][none], json!([]));
+    }
+    assert_eq!(view["draft"]["settled"], true);
 }
 
 #[test]

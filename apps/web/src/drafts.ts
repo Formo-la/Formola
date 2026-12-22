@@ -1,6 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { edit_draft, verified } from "../gen/formola_web.js";
+import { draft_needs_issue, edit_draft, finished_draft, verified } from "../gen/formola_web.js";
 import { faultCodes } from "../gen/version";
 import {
   failure,
@@ -36,6 +36,7 @@ const view = Schema.Struct({
       title: Schema.String,
       body: Schema.String,
       unsaved: Schema.Array(field),
+      stale: Schema.Array(field),
       composing: Schema.Array(field),
       pending: Schema.NullOr(
         Schema.Struct({
@@ -104,6 +105,21 @@ function lookup(
   });
 }
 
+// The issue at one state of the workspace. One that no longer exists has none.
+type Seen = { data: string; head?: string };
+
+// What stays of an entry with nothing left to save. An entry that still has
+// something, or can't be read, stays where it is.
+function finished(data: unknown, owner: string, issue: unknown) {
+  if (!(data instanceof Uint8Array) || !Schema.is(uuid)(issue)) return;
+  try {
+    return finished_draft(data, owner, issue);
+  } catch (error) {
+    if (typeof error === "string" && faultCodes.has(error)) return;
+    throw error;
+  }
+}
+
 export function draft(cache: Projection, workspace: string, source: Uint8Array) {
   return Effect.scoped(
     Effect.gen(function* () {
@@ -123,7 +139,8 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
       const key = [workspace, cmd.incarnation, cmd.issue];
       // The index is outside the active-checkpoint count. A history read
       // resolves text only from a currently authorized workspace snapshot.
-      const archive = [workspace, "group", cmd.incarnation, cmd.issue];
+      const group = (issue: string) => [workspace, "group", cmd.incarnation, issue];
+      const archive = group(cmd.issue);
       if (cmd.action === "history") {
         const raw = yield* execute({
           workspace,
@@ -147,7 +164,7 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         { workspace, maxMinor: 0, require: [] },
         until,
       );
-      const install = (issue?: { data: string; head: string }) =>
+      const install = (issue?: Seen) =>
         // A failed indexed lookup closes its connection. A verified retry
         // may have opened a different one before we reach the private store.
         Effect.flatMap(open(host.database, cache), (db) =>
@@ -158,12 +175,10 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
             ({ tx, guard, queue }) => {
               const present = tx.objectStore("workspaces").get(workspace);
               present.onsuccess = guard(() => {
-                if (
-                  !present.result ||
-                  present.result.incarnation !== cmd.incarnation ||
-                  (issue && present.result.head !== issue.head)
-                )
+                if (!present.result || present.result.incarnation !== cmd.incarnation)
                   throw failure("stale");
+                // Another tab changed the workspace after we looked at the issue.
+                if (issue?.head && present.result.head !== issue.head) throw failure("busy");
               });
               // Check receipt and private generation in the same serialization
               // order as workspace commits, including rejection and op reuse.
@@ -214,15 +229,34 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
                       if (next.length) store.put(next, archive);
                       store.delete(key);
                     } else if (next && get.result === undefined) {
-                      const count = store.count(
-                        IDBKeyRange.bound(
-                          [workspace, cmd.incarnation],
-                          [workspace, cmd.incarnation, []],
-                        ),
+                      const range = IDBKeyRange.bound(
+                        [workspace, cmd.incarnation],
+                        [workspace, cmd.incarnation, []],
                       );
+                      const count = store.count(range);
                       count.onsuccess = guard(() => {
-                        if (count.result >= 64) throw failure("limit");
-                        store.add(next, key);
+                        if (count.result < 64) {
+                          store.add(next, key);
+                          return;
+                        }
+                        let room = false;
+                        const entries = store.openCursor(range);
+                        entries.onsuccess = guard(() => {
+                          const entry = entries.result;
+                          if (!entry) {
+                            if (!room) throw failure("limit");
+                            store.add(next, key);
+                            return;
+                          }
+                          const other = Array.isArray(entry.key) ? entry.key[2] : undefined;
+                          const index = finished(entry.value, owner.data, other);
+                          if (index) {
+                            if (index.length) store.put(index, group(String(other)));
+                            entry.delete();
+                            room = true;
+                          }
+                          entry.continue();
+                        });
                       });
                     } else if (next) store.put(next, key);
                     queue(result);
@@ -238,17 +272,24 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
             ["drafts", "workspaces", "records"],
           ),
         );
-      if (cmd.action !== "input") return yield* install();
-      const current = lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until);
-      if (cmd.generation === null) return yield* install(yield* current);
-      // Rust compares the issue with the draft once the writer has seen a
-      // later revision. Ordinary typing needs no second read.
-      return yield* install().pipe(
+      const looks = yield* Effect.try({
+        try: () => draft_needs_issue(bytes),
+        catch: () => failure("invalid"),
+      });
+      if (!looks) return yield* install();
+      const now = lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until).pipe(
         Effect.catchIf(
-          (error) => error.code === "stale",
-          () => Effect.flatMap(current, install),
+          (error) => error.code === "absent",
+          () => Effect.succeed<Seen>({ data: "null" }),
         ),
+        Effect.flatMap(install),
       );
+      if (cmd.action === "read") {
+        // Typed text can be read whatever happened to the rest.
+        const stored = yield* install();
+        return stored.draft ? yield* Effect.orElseSucceed(now, () => stored) : stored;
+      }
+      return yield* Effect.retry(now, { times: 3, while: (error) => error.code === "busy" });
     }),
   );
 }

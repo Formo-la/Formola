@@ -91,8 +91,8 @@ struct TrashWindow: View {
     }
 }
 
-/// Text someone wrote here about something another device deleted for good meanwhile. It
-/// can't go back where it was, so they choose what becomes of it.
+/// Text someone wrote here about something that was deleted for good meanwhile. It can't go
+/// back where it was, so they choose what becomes of it.
 private struct KeptCard: View {
     let workspace: WorkspaceModel
     let lost: KeptIssue
@@ -112,8 +112,8 @@ private struct KeptCard: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isHeader)
                 Note(text: lost.isHere
-                     ? "Another device deleted your comments here for good before your last changes got there. Only this Mac has them."
-                     : "Another device deleted it for good before what you wrote here got there. Only this Mac has it.")
+                     ? "Your comments here were deleted for good. Only this Mac has what you wrote last."
+                     : "It was deleted for good. Only this Mac has what you wrote here last.")
             }
             ForEach(Array(texts.enumerated()), id: \.offset) { _, text in
                 Text(text).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2).lineLimit(4)

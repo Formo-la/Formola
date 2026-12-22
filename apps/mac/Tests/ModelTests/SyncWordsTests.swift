@@ -138,14 +138,31 @@ final class SyncWordsTests: XCTestCase {
         let partly = try ended(.remove, .offline) { $0.removed = ["Bo's Mac", nil] }
         XCTAssertEqual(partly.title, "Removing didn't finish")
         XCTAssertTrue(partly.detail.hasPrefix("Bo's Mac and one device are out already. Formola couldn't reach the server."), partly.detail)
+        XCTAssertTrue(try ended(.remove, .unknown) { $0.removed = ["Bo's Mac"] }.detail.hasPrefix("Bo's Mac is out already. "))
         XCTAssertEqual(try ended(.newKey, .cancelled, ["keyLost": .bool(true)]).detail,
                        "Nobody can open the newest encrypted copy until you make a new key.")
+        XCTAssertEqual(try ended(.newKey, .cancelled, ["keyLost": .bool(true)]) { $0.savedKey = true }.detail,
+                       "Nobody can open the newest encrypted copy until you make a new key. The key you just saved isn't in use. Delete its file.")
         XCTAssertTrue(try ended(.turnOn, .cancelled).detail.hasPrefix("Your recovery key is saved, but the encrypted copy isn't complete"))
         XCTAssertEqual(try ended(.turnOn, .cancelled, nil).detail, "Nothing was sent. Core is only on this Mac.")
         XCTAssertEqual(try ended(.turnOn, .cancelled, ["retired": .bool(true)]).detail, "Nothing was sent, and sync stays off.")
         XCTAssertEqual(try ended(.end, .unknown).title, "Formola couldn't confirm this")
         XCTAssertEqual(try ended(.recover, nil, nil) { $0.late = true }.detail,
                        "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
+    }
+
+    /// This Mac can't read what it holds, so no sentence may guess.
+    func testWhatNobodyCanReadIsNotMadeUp() async throws {
+        for purpose in [SyncRun.Purpose.turnOn, .device(for: nil), .person("Bo"), .remove, .finish, .newKey, .end] {
+            for reason in [SyncFailure.Reason.cancelled, .offline, .locked, .unknown, .conflict] {
+                let ending = try ended(purpose, reason, nil) { $0.isUnclear = true; $0.savedKey = true; $0.removed = ["Bo's Mac"] }
+                XCTAssertEqual(ending.title, "Formola couldn't confirm this")
+                XCTAssertTrue(ending.detail.hasPrefix("Bo's Mac is out already. "), ending.detail)
+                XCTAssertTrue(ending.detail.hasSuffix("Formola can't tell yet how far this got. Keep the file of the key you just saved until it can."), ending.detail)
+                XCTAssertFalse(ending.detail.contains("Nothing changed"), ending.detail)
+            }
+        }
+        XCTAssertEqual(try ended(.end, .cancelled, nil) { $0.isUnclear = true }.detail, "Formola can't tell yet how far this got.")
     }
 
     func testAnAccountIsNamedOnlyWhereOneMatters() async throws {
@@ -193,8 +210,9 @@ final class SyncWordsTests: XCTestCase {
             (.unavailable, "This build can't sync, so there is no encrypted copy to open.", "Only this Mac."),
             (.off, "You save one when you turn on sync. It \(use)", "Only this Mac."),
             (.halted, "You save one when you turn on sync. It \(use)", "Only this Mac."),
-            (.on(try status(["publishedGeneration": .integer(0)])), "The key you saved \(use)", "Only this Mac."),
+            (.on(try status(["publishedGeneration": .integer(0)])), "You saved it, but there is no complete encrypted copy to open yet.", "Only this Mac."),
             (.on(try status()), "The key you saved \(use)", "Desk and Bo's Mac."),
+            (.on(try status(["rotationPending": .bool(true)])), "The new key you saved isn't in use yet. Keep both files until it is.", "Desk and Bo's Mac."),
             (.on(try status(["keyLost": .bool(true)])), "The file of the current key is lost. Make a new one.", "Desk and Bo's Mac."),
             (.on(try status(["owner": .bool(false)])), "Whoever turned on sync saved it, on Desk. It \(use)", "Desk and Bo's Mac."),
             (.on(try status(["retired": .bool(true)])), "You save one when you turn on sync. It \(use)",
@@ -221,11 +239,13 @@ final class SyncWordsTests: XCTestCase {
         for purpose in purposes {
             for reason in reasons.map(Optional.some) + [nil] {
                 for hosted in [true, false] {
-                    let ending = try ended(purpose, reason) { $0.hosted = hosted }
-                    XCTAssertFalse(ending.title.isEmpty || ending.title.hasSuffix("."), ending.title)
-                    XCTAssertTrue(ending.detail.hasSuffix("."), ending.detail)
-                    XCTAssertFalse(ending.detail.contains("  ") || ending.detail.contains(".."), ending.detail)
-                    XCTAssertFalse(ending.title.contains("\u{2014}") || ending.detail.contains("\u{2014}"), ending.detail)
+                    for saved in [true, false] {
+                        let ending = try ended(purpose, reason) { $0.hosted = hosted; $0.savedKey = saved }
+                        XCTAssertFalse(ending.title.isEmpty || ending.title.hasSuffix("."), ending.title)
+                        XCTAssertTrue(ending.detail.hasSuffix("."), ending.detail)
+                        XCTAssertFalse(ending.detail.contains("  ") || ending.detail.contains(".."), ending.detail)
+                        XCTAssertFalse(ending.title.contains("\u{2014}") || ending.detail.contains("\u{2014}"), ending.detail)
+                    }
                 }
             }
         }

@@ -77,15 +77,21 @@ public final class IssueDocument: Identifiable {
     /// workspace lets go of its documents when it stops, which ends the cycle.
     let workspace: WorkspaceModel
     private var generation: String?
-    /// The revision the engine's draft goes on from.
-    private var base: String?
-    /// The revision on screen when someone began to type in a field, until the engine has
-    /// the first of it. From then on the engine knows which text this one replaces.
-    private var seen: [DraftField: String] = [:]
+    /// Fields someone typed in that aren't saved yet.
+    private var dirty: Set<DraftField> = []
+    /// Of these, the ones whose last letters the engine doesn't have yet.
+    private var unstored: Set<DraftField> = []
+    /// Fields with text in the engine's draft. It knows what each of them replaces.
+    private var kept: Set<DraftField> = []
+    /// What the writer saw in a field, until the engine has the first of their text.
+    private var seen: [DraftField: DraftSeen] = [:]
+    /// Fields where something else stands by now than their writer saw. They choose.
+    public private(set) var staleFields: Set<DraftField> = []
+    /// Fields where an input method is still putting letters together.
+    private var composing: Set<DraftField> = []
     private var editing: String?
     private var inputTasks: [DraftField: Task<Void, Never>] = [:]
     private var pauseTasks: [DraftField: Task<Void, Never>] = [:]
-    private var dirty: Set<DraftField> = []
     private var lastEdit: [DraftField: UInt64] = [:]
     /// Draft calls run one at a time, each reading the newest generation when it starts.
     private let turns = Turns()
@@ -100,6 +106,10 @@ public final class IssueDocument: Identifiable {
 
     private var engine: Engine { workspace.engine }
     public var key: String { detail?.key ?? "" }
+    /// Another device can move it to Trash while it is open here.
+    public var isInTrash: Bool { detail.map { $0.life != "live" } ?? false }
+    /// It was even emptied from Trash.
+    private(set) var isGone = false
 
     // MARK: Loading
 
@@ -125,29 +135,47 @@ public final class IssueDocument: Identifiable {
     }
 
     /// Shows the text that waits in the engine, and in every other field what is stored now.
-    /// A field someone is typing in stays as it is.
+    /// A field with newer letters stays as it is.
     private func show(_ checkpoint: DraftCheckpoint) {
         adopt(checkpoint)
-        for field in DraftField.allCases where inputTasks[field] == nil {
-            guard let draft = checkpoint.draft, draft.unsaved.contains(field) else { restore(field); continue }
+        for field in DraftField.allCases where !unstored.contains(field) {
+            guard let draft = checkpoint.draft, kept.contains(field) else { restore(field); continue }
             dirty.insert(field)
             if field == .title { title = draft.title } else { body = draft.body }
         }
-        pendingOp = checkpoint.draft?.pending?["op"]?.string
         saveState = resting
     }
 
     /// How the text stands while nothing is being saved.
-    private var resting: SaveState { pendingOp != nil ? .uncertain : dirty.isEmpty ? .saved : .unsaved }
+    private var resting: SaveState {
+        if pendingOp != nil { return .uncertain }
+        return dirty.isEmpty ? .saved : staleFields.isEmpty ? .unsaved : .stale
+    }
 
     /// Re-reads after another change. Never replaces text the person is editing.
     public func refresh() async {
-        guard let fresh: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) else { return }
+        let fresh: IssueDetail
+        do {
+            fresh = try await engine.call("issue.get", ["issue": .string(id)])
+        } catch {
+            isGone = (error as? Failure)?.code == "absent"
+            return
+        }
+        let returns = isInTrash && fresh.life == "live"
         detail = fresh
         workspace.noticed(fresh)
         if !dirty.contains(.title) { title = fresh.title }
         if !dirty.contains(.body) { body = fresh.body }
+        // It is back, so what was typed meanwhile can be saved.
+        if returns { goOn() }
         await loadRelated()
+    }
+
+    /// Takes the issue out of Trash again, for everyone.
+    public func putBack() async {
+        guard let detail else { return }
+        _ = await workspace.restore(detail.row)
+        await refresh()
     }
 
     private func loadRelated() async {
@@ -254,9 +282,11 @@ public final class IssueDocument: Identifiable {
     public func edit(_ field: DraftField, composing: Bool = false) {
         guard workspace.canWrite else { return }
         let begins = dirty.insert(field).inserted
-        if begins { seen[field] = detail?.revision }
+        if begins { seen[field] = shown(field) }
+        unstored.insert(field)
+        if composing { self.composing.insert(field) } else { self.composing.remove(field) }
         lastEdit[field] = nowMilliseconds()
-        if saveState != .stale { saveState = .unsaved }
+        saveState = resting
         if editing == nil { editing = newID() }
         rest(field)
         inputTasks[field] = Task { [weak self] in
@@ -276,6 +306,11 @@ public final class IssueDocument: Identifiable {
         }
     }
 
+    /// Whatever isn't saved yet is, after a pause.
+    private func goOn() {
+        for field in dirty { edit(field, composing: composing.contains(field)) }
+    }
+
     /// Nothing of this field is stored or saved by itself any more, until someone types.
     private func rest(_ field: DraftField) {
         inputTasks.removeValue(forKey: field)?.cancel()
@@ -284,53 +319,79 @@ public final class IssueDocument: Identifiable {
 
     private func text(_ field: DraftField) -> String { field == .title ? title : body }
 
+    /// What stands in a field, as this window shows it to whoever isn't typing there.
+    private func shown(_ field: DraftField) -> DraftSeen {
+        let text = field == .title ? detail?.title : detail?.body
+        return DraftSeen(text ?? "", observed: detail?.observed?[field.rawValue])
+    }
+
     /// Shows the stored text of a field, and forgets what was typed there.
     private func restore(_ field: DraftField) {
         dirty.remove(field)
+        unstored.remove(field)
+        composing.remove(field)
         seen[field] = nil
         if field == .title { title = detail?.title ?? title } else { body = detail?.body ?? body }
     }
 
-    /// Takes the generation and base from every draft reply.
+    /// Takes in where the engine's draft stands, from every reply about it.
     private func adopt(_ checkpoint: DraftCheckpoint) {
+        let draft = checkpoint.draft
+        let waits = Set(draft?.unsaved ?? [])
+        // A text that no longer waits was saved. Letters typed since go on from it.
+        for field in kept.subtracting(waits) {
+            seen[field] = DraftSeen((field == .title ? draft?.title : draft?.body) ?? "")
+        }
         generation = checkpoint.generation
-        base = checkpoint.draft?.base
+        kept = waits
+        staleFields = Set(draft?.stale ?? [])
+        pendingOp = draft?.pending?["op"]?.string
     }
 
     private func checkpoint(_ field: DraftField, composing: Bool) async {
-        _ = await turns.take { await self.write(field, composing: composing) }
+        await turns.take {
+            if await self.write(field, composing: composing) { self.saveState = self.resting }
+        }
     }
 
-    /// Stores what was typed, on top of the issue as this window shows it. While a choice or
-    /// an answer is still open, the draft stays where it is and only keeps the text.
+    /// Stores what was typed. The engine takes it whatever happened to the issue meanwhile.
     private func write(_ field: DraftField, composing: Bool) async -> Bool {
-        guard dirty.contains(field), let detail else { return false }
-        let waits = saveState == .stale || pendingOp != nil
-        let from = seen[field] ?? (waits ? base : nil) ?? detail.revision
-        let action = DraftAction.input(generation: generation, base: from, field: field, text: text(field),
-                                       composing: composing, editedAt: lastEdit[field] ?? 1, session: editing)
-        let issue = id
-        do {
-            adopt(try await engine.run { try $0.draft(issue: issue, action) })
-            seen[field] = nil
-            return true
-        } catch {
-            await fail(error)
-            return false
-        }
+        guard detail != nil, dirty.contains(field) else { return false }
+        let (typed, known) = (text(field), staleFields)
+        let (at, session) = (lastEdit[field] ?? 1, editing)
+        guard await tell({ .input(generation: $0, over: self.seen[field], field: field, text: typed, composing: composing,
+                                  editedAt: at, session: session) }) else { return false }
+        seen[field] = nil
+        if text(field) == typed { unstored.remove(field) }
+        // Whoever has to choose sees what stands there now.
+        if !staleFields.isSubset(of: known) { await refresh() }
+        return true
     }
 
-    /// Takes this issue's draft out of the engine.
-    private func drop() async -> Bool {
-        guard let generation else { return true }
+    /// Forgets what the engine has of a field.
+    private func forget(_ field: DraftField) async -> Bool {
+        rest(field)
+        guard generation != nil else { return true }
+        return await tell { .escape(generation: $0 ?? "", field: field) }
+    }
+
+    /// Sends one draft command. Another window of this person or a lost answer can have moved
+    /// the draft on, so it is read once more then.
+    private func tell(_ action: (String?) -> DraftAction) async -> Bool {
         let issue = id
-        do {
-            adopt(try await engine.run { try $0.draft(issue: issue, .discard(generation: generation)) })
-            return true
-        } catch {
-            await fail(error)
-            return false
+        for last in [false, true] {
+            let next = action(generation)
+            do {
+                adopt(try await engine.run { try $0.draft(issue: issue, next) })
+                return true
+            } catch let failure as Failure where failure.code == "stale" && !last {
+                await reread()
+            } catch {
+                fail(error)
+                return false
+            }
         }
+        return false
     }
 
     /// Commits a field on blur, Return in the title, a pause or close.
@@ -341,21 +402,15 @@ public final class IssueDocument: Identifiable {
     private func commitNow(_ field: DraftField, _ trigger: DraftTrigger, tries: Int = 3) async {
         // What is saved now still belongs to this stretch of typing. The next one is new.
         defer { if trigger == .blur || trigger == .close { editing = nil } }
-        guard dirty.contains(field), saveState != .stale else { return }
-        let typed = inputTasks[field] != nil
+        guard dirty.contains(field) else { return }
         rest(field)
-        if typed || (pendingOp == nil && base != detail?.revision) {
+        // Whatever becomes of saving it, the engine has every letter first.
+        if unstored.contains(field) {
             guard await write(field, composing: false) else { return }
         }
         guard let generation else { return }
         if field == .title, title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             saveState = .failed(Words.blankTitle)
-            return
-        }
-        if let conflict = conflicts.first(where: { $0.field == field.rawValue }) {
-            // Other versions wait under this field. Text written over them settles it, but
-            // never because someone paused while typing.
-            if trigger != .pause { _ = await choose(conflict, field, text(field)) }
             return
         }
         saveState = .saving
@@ -366,66 +421,67 @@ public final class IssueDocument: Identifiable {
                 try $0.commitDraft(issue: issue, generation: generation, field: field, trigger: trigger, now: nowMilliseconds())
             }
             adopt(result)
-            pendingOp = result.draft?.pending?["op"]?.string
-            if pendingOp != nil {
-                saveState = .uncertain
-                return
+            if pendingOp == nil {
+                await refresh()
+                // The engine can decline a save: it came too early, or something else stands
+                // there than the writer saw.
+                if !kept.contains(field), text(field) == submitted { restore(field) }
+                workspace.signal()
             }
-            // What was typed meanwhile goes on from what was just saved.
-            seen[field] = base
-            await refresh()
-            // The engine can decline a commit, for example a pause that came too early.
-            if result.draft?.unsaved.contains(field) != true, text(field) == submitted { restore(field) }
             saveState = resting
-            workspace.signal()
         } catch let failure as Failure where failure.code == "stale" && tries > 1 {
-            // Something about the issue changed just now. Rust knows whether this text did.
+            // Something changed just now. The engine knows whether it matters to this text.
             await reread()
+            unstored.insert(field)
+            await commitNow(field, trigger, tries: tries - 1)
+        } catch let failure as Failure where failure.code == "conflict" {
+            // Several versions stand there, and the writer saw them. Text written over them
+            // settles it, but never because someone paused while typing.
+            await reread()
+            if trigger != .pause, !staleFields.contains(field), let shown = conflicts.first(where: { $0.field == field.rawValue }) {
+                _ = await choose(shown, field, submitted, over: submitted)
+            } else {
+                await refresh()
+                saveState = resting
+            }
+        } catch let failure as Failure where failure.code == "absent" {
+            // It is in Trash, or gone for good. The engine keeps the text either way.
             await refresh()
-            saveState = .unsaved
-            if await write(field, composing: false) { await commitNow(field, trigger, tries: tries - 1) }
+            if isInTrash { saveState = resting } else { fail(failure) }
         } catch {
-            await fail(error)
+            fail(error)
         }
     }
 
     /// Keeps `value` in a field that can also be typed in, on every device. What was typed
     /// there before gives way once that is saved. What is typed meanwhile goes on from it.
     func settle(_ conflict: Conflict, in field: DraftField, with value: String) async -> Bool {
-        await turns.take { await self.choose(conflict, field, value) }
+        let typed = text(field)
+        return await turns.take { await self.choose(conflict, field, value, over: typed) }
     }
 
-    private func choose(_ conflict: Conflict, _ field: DraftField, _ value: String) async -> Bool {
+    private func choose(_ conflict: Conflict, _ field: DraftField, _ value: String, over typed: String) async -> Bool {
         rest(field)
-        let (before, typed) = (saveState, text(field))
         saveState = .saving
         guard await decide(conflict, .string(value)) else {
-            saveState = before
-            if dirty.contains(field) { edit(field) }
+            saveState = resting
+            if !unstored.isEmpty { goOn() }
             return false
         }
+        // What the engine kept of this field is settled with that. What was typed since
+        // goes on from it.
+        _ = await forget(field)
+        seen[field] = DraftSeen(value)
         await refresh()
         if text(field) == typed { restore(field) }
-        // What the engine kept of this field is settled with that. The rest goes on from it.
-        if let generation {
-            let issue = id
-            let action = DraftAction.escape(generation: generation, field: field)
-            if let left = try? await engine.run({ try $0.draft(issue: issue, action) }) { adopt(left) }
-        }
         saveState = resting
-        for field in dirty { edit(field) }
+        goOn()
         return true
     }
 
-    /// A stale draft keeps its text: re-read the draft so further typing is checkpointed
-    /// on its own base, and offer Keep my text or Use latest.
-    private func fail(_ error: Error) async {
+    /// The text stays, and the engine has all of it that got there.
+    private func fail(_ error: Error) {
         switch error {
-        case let failure as Failure where failure.code == "stale":
-            saveState = .stale
-            seen = [:]
-            await reread()
-            await refresh()
         case ProcessFailure.unknown(let operation):
             pendingOp = operation ?? pendingOp
             saveState = .uncertain
@@ -452,51 +508,35 @@ public final class IssueDocument: Identifiable {
     /// Escape restores the uncommitted field to its last confirmed value.
     public func escape(_ field: DraftField) async {
         await turns.take {
-            guard self.dirty.contains(field) else { return }
-            self.rest(field)
-            // Escape before the first checkpoint reached the engine: nothing is stored there,
-            // so restoring the confirmed text here is the whole of it.
-            guard let generation = self.generation else {
-                self.restore(field)
-                self.saveState = self.resting
-                return
-            }
-            let issue = self.id
-            do {
-                self.adopt(try await self.engine.run { try $0.draft(issue: issue, .escape(generation: generation, field: field)) })
-                self.restore(field)
-                self.saveState = self.resting
-            } catch {
-                await self.fail(error)
-            }
+            guard self.dirty.contains(field), await self.forget(field) else { return }
+            self.restore(field)
+            self.saveState = self.resting
         }
     }
 
-    /// After a stale revision: put my text on top of the latest version and save it.
-    /// Rust never moves a draft over somebody else's text, so this takes a fresh one.
+    /// Puts my text over what this window shows as the latest, and saves it. The engine asks
+    /// again if that isn't the latest any more.
     public func keepDraft() async {
         await turns.take {
-            await self.refresh()
-            await self.reread()
-            guard await self.drop() else { return }
-            self.saveState = self.resting
-            for field in self.dirty {
-                self.rest(field)
-                guard await self.write(field, composing: false) else { return }
+            for field in self.staleFields {
+                self.seen[field] = self.shown(field)
+                self.unstored.insert(field)
             }
-            for field in self.dirty { await self.commitNow(field, .blur) }
+            for field in DraftField.allCases { await self.commitNow(field, .blur) }
         }
     }
 
-    /// After a stale revision: drop my text and show the latest version.
+    /// Drops my text wherever something else stands by now, and shows that.
     public func useLatest() async {
         await turns.take {
-            DraftField.allCases.forEach(self.rest)
-            await self.reread()
-            guard await self.drop() else { return }
+            let given = self.staleFields
+            for field in given {
+                guard await self.forget(field) else { return }
+            }
             await self.refresh()
-            DraftField.allCases.forEach(self.restore)
+            given.forEach(self.restore)
             self.saveState = self.resting
+            self.goOn()
         }
     }
 
@@ -511,7 +551,7 @@ public final class IssueDocument: Identifiable {
                 self.show(result)
                 self.retryable = self.pendingOp != nil
             } catch {
-                await self.fail(error)
+                self.fail(error)
             }
         }
     }
@@ -528,7 +568,7 @@ public final class IssueDocument: Identifiable {
                 self.retryable = false
                 self.workspace.signal()
             } catch {
-                await self.fail(error)
+                self.fail(error)
             }
         }
     }
@@ -550,7 +590,6 @@ public final class IssueDocument: Identifiable {
         return !hasUnsavedWork
     }
 
-    public var staleFields: Set<DraftField> { saveState == .stale ? dirty : [] }
     public var hasUnsavedWork: Bool { !dirty.isEmpty || saveState == .saving || saveState == .uncertain }
 
     // MARK: Plan

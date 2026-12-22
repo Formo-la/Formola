@@ -97,20 +97,25 @@ impl State {
         Ok(())
     }
 
-    /// The kept texts from one position on, as many as fit one reply.
-    pub(super) fn kept_page(&self, from: usize) -> Result<Value> {
+    /// The kept texts from one position on, and after them `more` that a host
+    /// holds elsewhere. As many as fit one reply, and at least one.
+    fn kept_page(&self, from: usize, more: &[Value]) -> Result<Value> {
+        let count = self.kept.len() + more.len();
+        if from > count {
+            return Err(RESET);
+        }
+        let own = self.kept.iter().map(|item| json!(item));
         let mut items = Vec::new();
         let mut bytes = 0;
-        for item in self.kept.get(from..).ok_or(RESET)? {
-            let row = json!(item);
+        for row in own.chain(more.iter().cloned()).skip(from) {
             bytes += row.to_string().len() + 1;
-            if bytes > 240 * 1024 {
+            if bytes > 240 * 1024 && !items.is_empty() {
                 break;
             }
             items.push(row);
         }
         let end = from + items.len();
-        Ok(json!({"items":items,"next":(end < self.kept.len()).then_some(end)}))
+        Ok(json!({"items":items,"next":(end < count).then_some(end)}))
     }
 
     /// The person copied the text of one issue elsewhere, or doesn't want it.
@@ -133,8 +138,8 @@ impl State {
 }
 
 impl Segment {
-    pub fn kept(&self, from: usize) -> Result<Value> {
-        self.0.kept_page(from)
+    pub fn kept(&self, from: usize, more: &[Value]) -> Result<Value> {
+        self.0.kept_page(from, more)
     }
     /// The one row to store. Nothing a cursor or a receipt refers to changes.
     pub fn discard_kept(&mut self, issue: &str) -> Result<StorageRow> {

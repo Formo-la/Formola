@@ -671,7 +671,8 @@ impl<B: Boundary> Hosted<B> {
         let (handle, slot) = self.initial_device(w, d)?;
         check(t.handle == handle && t.slot == slot)?;
         expires(self.boundary.now(), t.ticket.expires, 300)?;
-        d.publish(w, self.relay()?, Some(&t.ticket.ticket), None, cancel)
+        let now = self.boundary.now();
+        d.publish(w, self.relay()?, now, Some(&t.ticket.ticket), None, cancel)
     }
     /// Pairing consumes a single-use invitation. If delivery is uncertain,
     /// revoke the attempt and obtain a new invitation rather than replaying it.

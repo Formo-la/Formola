@@ -213,7 +213,7 @@ struct DocumentView: View {
                                onEdit: { document.edit(.title, composing: $0) },
                                onCommit: { trigger in Task { await document.commit(.title, trigger) } },
                                onEscape: { Task { await document.escape(.title) } })
-                    recovery(detail)
+                    if document.isInTrash { inTrash } else { recovery(detail) }
                     ForEach(document.conflicts) { conflict in
                         ConflictCard(conflict: conflict, enabled: workspace.canWrite) { await document.settle(conflict, with: $0) }
                     }
@@ -233,6 +233,31 @@ struct DocumentView: View {
             .frame(maxWidth: .infinity)
         }
         .focusedSceneValue(\.addingSubIssue, $addingSubIssue)
+        .onChange(of: notice) { if let notice { announce(notice) } }
+    }
+
+    /// The card that comes up beside what someone is typing, in a few words.
+    private var notice: String? {
+        if document.isInTrash { return Words.inTrash }
+        switch document.saveState {
+        case .stale, .uncertain, .failed: return document.saveState.words
+        case .saved, .unsaved, .saving: return document.conflicts.first.map(Words.conflictReason)
+        }
+    }
+
+    /// Someone moved it to Trash while it is open here.
+    private var inTrash: some View {
+        HStack(spacing: Gap.control) {
+            VStack(alignment: .leading, spacing: Gap.tight) {
+                Text(Words.inTrash).font(look.ui(TypeSize.item, .medium)).foregroundStyle(Palette.ink)
+                if document.hasUnsavedWork {
+                    Note(text: "Your text is kept, and saved once the issue is back.", color: Palette.ink3)
+                }
+            }
+            Spacer()
+            Button("Restore") { Task { await document.putBack() } }.buttonStyle(Secondary()).disabled(!workspace.canWrite)
+        }
+        .padding(12).slab(Palette.panel, radius: 10)
     }
 
     /// Stale, failed or uncertain saves keep the text and offer the next step.

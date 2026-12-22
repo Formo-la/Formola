@@ -134,6 +134,12 @@ extension HostedTests {
         XCTAssertTrue(found.contains(where: said), "Nothing says \(text)", file: file, line: line)
     }
 
+    /// Waits until someone who only hears the screen was told exactly this.
+    func hears(_ text: String, file: StaticString = #filePath, line: UInt = #line) async {
+        let told = await wait { heard.contains(text) }
+        XCTAssertTrue(told, "Nobody heard \(text). Last: \(heard.suffix(4))", file: file, line: line)
+    }
+
     /// Waits until the window no longer says something.
     func hides(_ window: NSWindow, _ text: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         func said(_ control: Control) -> Bool { control.name.contains(text) || control.value.contains(text) }

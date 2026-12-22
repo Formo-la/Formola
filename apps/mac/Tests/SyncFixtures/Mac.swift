@@ -129,6 +129,15 @@ final class Mac: @unchecked Sendable {
     let worker: SyncWorker
     private(set) var pid: Int32 = -1
 
+    /// Keeps its workspaces as a run that isn't over would. Whoever asks for that calls
+    /// what it returns to let go.
+    func occupy() throws -> () -> Void {
+        let files = FileManager.default.enumerator(at: home, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let held = try files.filter { $0.path.hasSuffix(".sync") }.map { try FileHandle(forUpdating: $0) }
+        guard !held.isEmpty, held.allSatisfy({ flock($0.fileDescriptor, LOCK_EX | LOCK_NB) == 0 }) else { throw CustodyFailure.unavailable }
+        return { for file in held { try? file.close() } }
+    }
+
     /// Nil without a worker and a server to test against.
     static var tools: (helper: String, worker: String, relay: String)? {
         let env = ProcessInfo.processInfo.environment

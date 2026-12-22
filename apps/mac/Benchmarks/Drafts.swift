@@ -21,13 +21,13 @@ enum Drafts {
             "incarnation": .string(record.incarnation), "issue": .string(issue),
             "fields": .object(["title": .string("Initial")])], as: Receipt.self)
         var generation: String?
-        var revision = initial.revision
+        var (revision, title) = (initial.revision, "Initial")
         func us() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
         print("input_us,commit_us,preview_us,read_us")
         for i in 0..<210 {
             let text = "Synthetic edit \(i)"
             let a = us()
-            let first = try session.draft(issue: issue, .input(generation: generation, base: revision,
+            let first = try session.draft(issue: issue, .input(generation: generation, over: DraftSeen(title),
                 field: .title, text: text, composing: false, editedAt: UInt64(i * 2 + 1)))
             let b = us()
             guard let next = first.generation else { throw ProcessFailure.invalid }
@@ -37,7 +37,7 @@ enum Drafts {
             guard let row = result.draft, row.settled, row.title == text, row.base != revision,
                   row.pending == nil, result.generation != next else { throw ProcessFailure.invalid }
             generation = result.generation
-            revision = row.base
+            (revision, title) = (row.base, text)
             let head = try session.status().head
             let d = us()
             let preview = try session.copyPreview(issue: issue, expected: revision, viewSequence: head)

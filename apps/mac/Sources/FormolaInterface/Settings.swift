@@ -161,7 +161,8 @@ struct WorkspacePane: View {
                                     Label { Text(Words.tone(tone)) } icon: { Image(nsImage: LabelSwatch.image(tone)) }.tag(tone)
                                 }
                             }
-                            .labelsHidden().fixedSize()
+                            // Its ideal width leaves out the swatch and cuts the name.
+                            .labelsHidden().frame(width: 116)
                         }
                         .disabled(!owner)
                     }

@@ -139,7 +139,7 @@ pub fn invite(
 fn admit(group: &mut Group<'_>, line: &mut dyn Line, mut p: Pairing) -> Result<()> {
     let done = welcome(group, line, &mut p).and_then(|()| {
         group.host.step(&json!({"step":"adding"}))?;
-        let done = group.cut(line.relay()?, p.admission()?.into());
+        let done = group.cut(line.relay()?, p.admission()?.into(), false);
         group.unless_stopped(line.relay()?, done)
     });
     // A prepared admission is finished by a later run, and the other device is
@@ -162,7 +162,8 @@ fn welcome(group: &mut Group<'_>, line: &mut dyn Line, p: &mut Pairing) -> Resul
     // Both people confirm one exact position. Take it now rather than when
     // the invitation was made, so edits in between do not spoil it.
     for last in [false, false, true] {
-        group.settle(line.relay()?)?;
+        let relay = line.relay()?;
+        group.patiently(|g| g.settle(relay))?;
         match group.d.refresh(&group.w, p) {
             Err(Error::Conflict) if !last => {}
             other => {

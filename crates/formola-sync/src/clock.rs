@@ -1,6 +1,7 @@
 //! Emptying Trash cannot be undone, so two clocks have to agree that its time
 //! is over: the one in this computer and the one the server puts on its
 //! answers. Either may be off by years. Alone it can only make Trash wait.
+//! Nothing else asks the server for the time, least of all what an owner signs.
 use super::device::Trash;
 
 /// How long a deleted issue can be restored. DATA-07.
@@ -14,11 +15,6 @@ pub(crate) struct Clock {
     pub server: Option<u64>,
 }
 impl Clock {
-    /// What to call now where only one time fits. The server's is the same
-    /// for every device that reads it.
-    pub fn now(&self) -> u64 {
-        self.server.unwrap_or(self.local)
-    }
     /// Start the wait of every deletion that has no date, or one neither clock
     /// has reached. The later clock counts. Returns whether anything changed.
     pub fn settle(&self, trash: &mut Trash) -> bool {

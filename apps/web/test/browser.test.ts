@@ -816,7 +816,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 encode({
                   ...prefix,
                   action: "input",
-                  base,
+                  over: "Latest",
                   generation: null,
                   text: "Original draft",
                   composing: false,
@@ -1021,7 +1021,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 encode({
                   ...prefix,
                   action: "input",
-                  base: commit.value.result.revision,
+                  over: "Synthetic",
                   generation: null,
                   text: "Only in this draft",
                   composing: false,
@@ -2057,7 +2057,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         const entry = {
           action: "input",
           generation: null,
-          base,
+          over: "Synthetic",
           field: "title",
           text: "編",
           editedAt: "0",
@@ -2209,7 +2209,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
             ...entry,
             session: crypto.randomUUID(),
             composing: false,
-            base: committed.draft?.base,
+            over: "Keep later input",
             text: "Retry once",
           }),
         );
@@ -2225,29 +2225,137 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
           ok: false,
           error: { code: "stale" },
         });
-        // Typing goes on from what another tab changed about the issue, but
-        // not over a text that the other tab wrote.
-        const change = (expected: string | undefined, patch: object) =>
-          Effect.map(
-            send(other, workspace, {
-              v: 2,
-              id: "c",
-              method: "issue.update",
-              params: { issue, incarnation, op: crypto.randomUUID(), expected, patch },
-            }),
-            (reply) => String(unwrap(reply).result.revision),
-          );
-        const typed = { ...entry, composing: false, text: "Typed on" };
-        const moved = yield* change(resumed.draft?.base, { status: "review" });
-        const advanced = unwrap(
-          yield* draft(page, { ...typed, generation: resumed.generation, base: moved }),
+      }),
+    90_000,
+  );
+
+  it.effect(
+    "typed text outlives what other tabs do to the issue and is saved only over the text its writer saw",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page, context } = yield* launch;
+        yield* visit(page, origin);
+        const other = yield* Effect.promise(() => context.newPage());
+        yield* visit(other, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Together" })),
+          ),
         );
-        expect(advanced.draft).toMatchObject({ base: moved, unsaved: ["title"] });
-        const renamed = yield* change(moved, { title: "Theirs" });
-        expect(
-          yield* draft(page, { ...typed, generation: advanced.generation, base: renamed }),
-        ).toMatchObject({ ok: false, error: { code: "stale" } });
-        expect(unwrap(yield* draft(page, read))).toEqual(advanced);
+        const call = (method: string, params: object) =>
+          Effect.map(send(other, workspace, { v: 2, id: "a", method, params }), unwrap);
+        const make = Effect.gen(function* () {
+          const create = createPayload(incarnation);
+          unwrap(yield* send(other, workspace, create));
+          return create.params.issue;
+        });
+        const issue = yield* make;
+        const look = Effect.map(call("issue.get", { issue }), (reply) => reply.result);
+        const change = (method: string, extra: object) =>
+          Effect.gen(function* () {
+            const { revision } = yield* look;
+            const params = { issue, incarnation, op: crypto.randomUUID(), expected: revision };
+            return (yield* call(method, { ...params, ...extra })).result.revision;
+          });
+        const draft = (command: object, about = issue) =>
+          Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, raw }) =>
+                window.adapter.editDraft(window.client, workspace, new TextEncoder().encode(raw)),
+              {
+                workspace,
+                raw: JSON.stringify({ v: 1, incarnation, issue: about, ...command }),
+              },
+            ),
+          );
+        const save = (generation: string | null, about = issue) =>
+          Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, options }) =>
+                window.adapter.commitDraft(window.client, workspace, options),
+              {
+                workspace,
+                options: {
+                  incarnation,
+                  issue: about,
+                  generation: generation ?? "",
+                  field: "title" as const,
+                  trigger: "blur" as const,
+                  now: "2200",
+                },
+              },
+            ),
+          );
+        const read = { action: "read" };
+        const typed = (text: string, generation: string | null, over?: string) => ({
+          action: "input",
+          field: "title",
+          text,
+          generation,
+          composing: false,
+          editedAt: "2000",
+          session: crypto.randomUUID(),
+          ...(over === undefined ? {} : { over }),
+        });
+        // Another status is in nobody's way, before the first letter or after it.
+        yield* change("issue.update", { patch: { status: "progress" } });
+        const first = unwrap(yield* draft(typed("Mine", null, "Synthetic")));
+        const moved = yield* change("issue.update", { patch: { status: "review" } });
+        expect(unwrap(yield* draft(read)).draft).toMatchObject({ base: moved, stale: [] });
+        const saved = unwrap(yield* save(first.generation));
+        expect(saved.draft).toMatchObject({ settled: true, title: "Mine" });
+        expect(yield* look).toMatchObject({ title: "Mine", status: "review" });
+
+        // Their title is: both stay until somebody chooses.
+        yield* change("issue.update", { patch: { title: "Theirs" } });
+        const over = unwrap(yield* draft(typed("Mine too", saved.generation, "Mine")));
+        expect(over.draft).toMatchObject({ title: "Mine too", stale: ["title"] });
+        const on = unwrap(yield* draft(typed("Mine too, longer", over.generation)));
+        const held = unwrap(yield* save(on.generation));
+        expect(held.draft).toMatchObject({ pending: null, stale: ["title"], unsaved: ["title"] });
+        expect((yield* look).title).toBe("Theirs");
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(read))).toEqual(held);
+        const kept = unwrap(yield* draft(typed("Mine too, longer", held.generation, "Theirs")));
+        expect(kept.draft?.stale).toEqual([]);
+        const chosen = unwrap(yield* save(kept.generation));
+        expect(chosen.draft).toMatchObject({ settled: true, title: "Mine too, longer" });
+
+        // It goes to Trash while somebody types, and comes back.
+        const scope = (action: string) =>
+          Effect.map(call("issue.deletePreview", { issue, action }), ({ result }) => ({
+            viewSequence: result.viewSequence,
+            scopeDigest: result.scopeDigest,
+          }));
+        yield* change("issue.delete", yield* scope("delete"));
+        const late = unwrap(
+          yield* draft(typed("Typed late", chosen.generation, "Mine too, longer")),
+        );
+        expect(yield* save(late.generation)).toMatchObject({
+          ok: false,
+          error: { code: "absent", outcome: "unchanged" },
+        });
+        expect(unwrap(yield* draft(read))).toEqual(late);
+        yield* change("issue.restore", yield* scope("restore"));
+        expect(unwrap(yield* save(late.generation)).draft).toMatchObject({ settled: true });
+        expect((yield* look).title).toBe("Typed late");
+
+        // Sixty-four issues can hold unsaved text. A finished one takes no place.
+        let next = yield* make;
+        for (let held = 1; held < 64; held++) {
+          unwrap(yield* draft(typed(`Unsaved ${held}`, null, "Synthetic"), next));
+          next = yield* make;
+        }
+        unwrap(yield* draft(typed("The last place", null, "Synthetic"), next));
+        const full = yield* make;
+        expect(yield* draft(typed("One too many", null, "Synthetic"), full)).toMatchObject({
+          ok: false,
+          error: { code: "limit", outcome: "unchanged" },
+        });
+        expect(unwrap(yield* draft(read)).draft).toBeNull();
+        const history = unwrap(yield* draft({ action: "history" })).history;
+        expect(history?.items.some((item) => "group" in item)).toBe(true);
+        expect(unwrap(yield* draft(read, next)).draft?.title).toBe("The last place");
       }),
     90_000,
   );

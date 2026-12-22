@@ -1277,6 +1277,165 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Quits, and opens the app and the issue again.
+    private func reopen(_ app: AppModel, _ issue: String) async throws -> (AppModel, WorkspaceModel, IssueDocument) {
+        await app.finish()
+        let again = await launch()
+        let workspace = try XCTUnwrap(again.workspace)
+        let document = workspace.open(issue)
+        await document.load()
+        return (again, workspace, document)
+    }
+
+    private func type(_ text: String, in document: IssueDocument) {
+        document.body = text
+        document.edit(.body)
+    }
+
+    /// Whatever someone else does to the issue while I type, every letter is there after
+    /// quitting right behind the last one. Only their own text for the same field needs a choice.
+    func testEveryLetterIsThereAfterQuitting() async throws {
+        var (app, workspace) = try await sample()
+        let theirs = "Their description"
+        let moments: [(String, String, (IssueDocument) async throws -> Void)] = [
+            ("COR-123", "it shows", { await $0.refresh() }),
+            ("COR-124", "it doesn't show yet", { _ in }),
+            ("COR-125", "the choice is open", {
+                await $0.commit(.body, .blur)
+                XCTAssertEqual($0.saveState, .stale)
+                XCTAssertEqual($0.detail?.body, theirs, "The card shows what stands there now")
+            })]
+        for (key, moment, wait) in moments {
+            let target = try row(workspace, key)
+            var document = workspace.open(target.issue)
+            await document.load()
+            type("Mine", in: document)
+            try await Task.sleep(for: .milliseconds(100))
+            try await change(target.issue, in: workspace, ["title": .string("Their title"), "body": .string(theirs)])
+            try await wait(document)
+            type("Mine, and more", in: document)
+            try await Task.sleep(for: .milliseconds(400))
+            type("Mine, and more, to the end", in: document)
+            (app, workspace, document) = try await reopen(app, target.issue)
+            XCTAssertEqual(document.body, "Mine, and more, to the end", moment)
+            XCTAssertEqual(document.saveState, .stale, moment)
+            XCTAssertEqual(document.staleFields, [.body], moment)
+            XCTAssertEqual(document.title, "Their title", moment)
+            XCTAssertEqual(document.detail?.body, theirs, moment)
+            await document.keepDraft()
+            XCTAssertEqual(document.saveState, .saved, moment)
+            XCTAssertEqual(document.detail?.body, "Mine, and more, to the end", moment)
+        }
+        // With another title only, quitting saves it.
+        let target = try row(workspace, "COR-127")
+        var document = workspace.open(target.issue)
+        await document.load()
+        type("Mine", in: document)
+        try await Task.sleep(for: .milliseconds(100))
+        try await change(target.issue, in: workspace, ["title": .string("Their title")])
+        type("Mine, and more", in: document)
+        (app, workspace, document) = try await reopen(app, target.issue)
+        XCTAssertEqual(document.detail?.title, "Their title")
+        XCTAssertEqual(document.detail?.body, "Mine, and more")
+        XCTAssertEqual(document.saveState, .saved)
+        await app.finish()
+    }
+
+    /// A status or a priority is in nobody's way, neither someone else's that isn't on screen
+    /// yet nor my own right before the first letter.
+    func testAnotherFieldNeverInterruptsTheFirstLetter() async throws {
+        let (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        let document = workspace.open(target.issue)
+        await document.load()
+        let moving = Task { await workspace.setStatus(.review, for: [target.issue]) }
+        await Task.yield()
+        type("Mine", in: document)
+        let moved = await moving.value
+        XCTAssertEqual(moved, 1)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(document.saveState, .unsaved)
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.status, "review")
+        try await change(target.issue, in: workspace, ["priority": .string("urgent")])
+        document.title = "My title"
+        document.edit(.title)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(document.saveState, .unsaved)
+        await document.commit(.title, .enter)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "My title")
+        XCTAssertEqual(document.detail?.body, "Mine")
+        XCTAssertEqual(document.detail?.priority, "urgent")
+        await app.finish()
+    }
+
+    /// Their text came just before my first letter, so I never saw it. It is still there
+    /// after I typed on, quit, came back and left the field.
+    func testMineNeverReplacesATextIDidNotSee() async throws {
+        var (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        var document = workspace.open(target.issue)
+        await document.load()
+        try await change(target.issue, in: workspace, ["body": .string("Their description")])
+        type("Mine", in: document)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(document.saveState, .stale)
+        XCTAssertEqual(document.detail?.body, "Their description")
+        type("Mine, and more", in: document)
+        (app, workspace, document) = try await reopen(app, target.issue)
+        XCTAssertEqual(document.body, "Mine, and more")
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .stale)
+        XCTAssertEqual(document.detail?.body, "Their description")
+        // Two fields: only the one with their text in it is given up.
+        document.title = "My title"
+        document.edit(.title)
+        await document.useLatest()
+        XCTAssertEqual(document.body, "Their description")
+        XCTAssertEqual(document.title, "My title")
+        await document.commit(.title, .enter)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "My title")
+        XCTAssertEqual(document.detail?.body, "Their description")
+        await app.finish()
+    }
+
+    /// Another device moves the issue to Trash while I type. My text outlives that and a
+    /// restart, and is saved as soon as the issue is back.
+    func testTypingGoesOnWhileTheIssueIsInTrash() async throws {
+        var (app, workspace) = try await sample()
+        let target = try row(workspace, "COR-123")
+        var document = workspace.open(target.issue)
+        await document.load()
+        type("Mine", in: document)
+        try await Task.sleep(for: .milliseconds(100))
+        let fresh = try await workspace.engine.call("issue.get", ["issue": .string(target.issue)], as: IssueDetail.self)
+        let preview: DeletePreview = try await workspace.engine.call("issue.deletePreview", [
+            "action": .string("delete"), "issue": .string(target.issue), "limit": .integer(100)])
+        let _: WriteReceipt = try await workspace.engine.call("issue.delete", workspace.engine.write([
+            "issue": .string(target.issue), "expected": .string(fresh.revision), "scopeDigest": .string(preview.scopeDigest),
+            "viewSequence": .string(preview.viewSequence)], op: newID()))
+        await document.commit(.body, .blur)
+        XCTAssertTrue(document.isInTrash)
+        XCTAssertEqual(document.saveState, .unsaved)
+        XCTAssertEqual(document.body, "Mine")
+        type("Mine, and more", in: document)
+        (app, workspace, document) = try await reopen(app, target.issue)
+        XCTAssertTrue(document.isInTrash)
+        XCTAssertEqual(document.body, "Mine, and more")
+        XCTAssertEqual(document.saveState, .unsaved)
+        await document.putBack()
+        XCTAssertFalse(document.isInTrash)
+        XCTAssertEqual(document.body, "Mine, and more")
+        let end = Date(timeIntervalSinceNow: 10)
+        while document.saveState != .saved, Date() < end { try await Task.sleep(for: .milliseconds(50)) }
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.body, "Mine, and more")
+        await app.finish()
+    }
+
     /// The app went away with half a description. Meanwhile someone else named the issue
     /// anew. That name isn't mine to put back.
     func testARestoredDraftHoldsOnlyWhatWasTyped() async throws {

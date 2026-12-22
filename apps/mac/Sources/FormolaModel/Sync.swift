@@ -48,6 +48,8 @@ package final class SyncModel {
     @ObservationIgnored private var schedule = SyncSchedule()
     /// Formola's own break. Unlike one the server asked for, a person's click ends it.
     @ObservationIgnored private var rest: UInt64 = 0
+    /// Something a person asked for interrupted the run by itself.
+    @ObservationIgnored private var interrupted = false
     /// When this Mac's own side last stood in the way.
     @ObservationIgnored private var refused: UInt64?
     @ObservationIgnored private var second: Task<Void, Never>?
@@ -129,7 +131,8 @@ package final class SyncModel {
         // Whatever went wrong, what this Mac holds now is the truth to show.
         case .failure(let failure) where action != .status:
             await refresh()
-            if let status { run.status = status }
+            run.status = status
+            if case .blocked = state { run.isUnclear = true }
             if run.hosted { await account?.explain(failure, to: run) }
         case .failure: break
         }
@@ -155,6 +158,8 @@ package final class SyncModel {
     private func block(_ failure: SyncFailure) {
         if failure.isOnThisMac { refused = now }
         state = .blocked(failure)
+        // An earlier run of this Mac ends within a minute.
+        if failure.reason == .busy, !closing { again(in: 5) }
     }
 
     private func take(_ status: SyncStatus) {
@@ -269,6 +274,9 @@ package final class SyncModel {
             current.end(nil)
             background = nil
             job = nil
+            // It goes on where it was as soon as what interrupted it is over.
+            if interrupted, (try? result.get())?.progress?.state != .current { schedule.signal(.reconnect, at: now) }
+            interrupted = false
             schedule.finish(at: now)
             // What came up meanwhile can't pass either while this stands in the way.
             if problem?.mayPass(at: .commit) == false { schedule.forget() }
@@ -288,7 +296,7 @@ package final class SyncModel {
             if status.progress?.state != .held || waiting == 0 {
                 second?.cancel()
                 second = nil
-            } else if second == nil { second = later(120) }
+            } else if second == nil { again(in: 120) }
         case .failure(let failure) where [.cancelled, .paused].contains(failure.reason): break
         case .failure(let failure):
             problem = failure
@@ -310,11 +318,12 @@ package final class SyncModel {
         }
     }
 
-    private func later(_ seconds: Double) -> Task<Void, Never> {
-        Task { [weak self] in
+    private func again(in seconds: Double) {
+        second?.cancel()
+        second = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
-            guard !Task.isCancelled else { return }
-            self?.signal(.reconnect)
+            guard !Task.isCancelled, let self else { return }
+            if case .blocked = state { await retry() } else { signal(.reconnect) }
         }
     }
 
@@ -406,6 +415,7 @@ package final class SyncModel {
         current.hosted = status?.hosted ?? false
         run = current
         timer?.cancel()
+        interrupted = background?.stopping == false
         background?.stop()
         errand = Task {
             await job?.value

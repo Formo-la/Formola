@@ -50,8 +50,9 @@ package final class SyncRun: Identifiable {
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
     package private(set) var invited = false
-    /// A recovery key is in a file of its own, wherever this run went from there.
-    package private(set) var savedKey = false
+    /// A recovery key is in a file of its own, wherever this run went from there and
+    /// whether or not anyone said that it is somewhere safe.
+    package internal(set) var savedKey = false
     /// Someone here said that the six words match.
     package private(set) var agreed = false
     /// Devices that are out of the group already, by the name each gave itself.
@@ -71,8 +72,10 @@ package final class SyncRun: Identifiable {
     /// Nobody waits for its last page, so it goes as soon as it is over.
     @ObservationIgnored var isDismissed = false
     package private(set) var outcome: Outcome?
-    /// What the server last confirmed to this run.
+    /// What this Mac holds since the last thing this run did. Nil while there is no group.
     package internal(set) var status: SyncStatus?
+    /// It failed, and this Mac can't read either what it holds now.
+    package internal(set) var isUnclear = false
     /// It asked Formola's service and not a server of one's own.
     package internal(set) var hosted = false
     /// Where Formola's relay is, for a run whose key says only on the way which server it needs.
@@ -102,7 +105,6 @@ package final class SyncRun: Identifiable {
         isAsking = false
         problem = nil
         if case .account(let account)? = question, case .yes = answer { self.account = account }
-        if case .saveKey(.some)? = question, case .yes = answer { savedKey = true }
         if case .words? = question, case .yes = answer { agreed = true }
         line.reply(answer)
     }
@@ -263,6 +265,7 @@ final class Line: SyncDialogue, @unchecked Sendable {
                 do {
                     saved = SyncRun.SavedKey(name: file.lastPathComponent, portable: try kit.save(to: file))
                     problem = nil
+                    main { $0.savedKey = true }
                 } catch { problem = error as? SyncFailure ?? SyncFailure(.storage) }
             case .yes where saved != nil: return true
             default: return false

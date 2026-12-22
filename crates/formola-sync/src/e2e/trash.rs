@@ -67,7 +67,7 @@ impl Two {
         self.owner
             .prepare(&mut self.a, &self.relay, Change::Refresh, seconds, false)?;
         self.owner
-            .publish(&mut self.a, &self.relay, None, None, &|| false)?;
+            .publish(&mut self.a, &self.relay, seconds, None, None, &|| false)?;
         Ok(self.owner.status(&self.a)?.published_generation)
     }
 }
@@ -221,6 +221,88 @@ fn an_edit_of_an_emptied_issue_never_blocks_the_others() -> Result<()> {
     t.guest.verify_accepted(&t.b)?;
     a_verifies(&mut t.a)?;
     a_verifies(&mut t.b)
+}
+
+/// Someone restores an issue with its sub-issue and goes offline before that
+/// is sent. An edit nobody had seen kept the issue itself, while the sub-issue
+/// is gone by now. The rest of the restore still goes out, so nothing is
+/// refused, and yet the text of the sub-issue must not go without a word.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_restore_that_loses_a_part_keeps_its_text() -> Result<()> {
+    let mut t = two()?;
+    let parent = new(&mut t.a, "Parent")?;
+    let child = new(&mut t.a, "Child")?;
+    let row = get(&mut t.a, &child)?;
+    t.a.call(
+        "plan.move",
+        &json!({"incarnation":t.a.incarnation(),"op":id(),"issue":child,"parent":parent,"rank":"0",
+            "expected":row["revision"],"viewSequence":t.a.sync_head()?.to_string()}),
+        &|| false,
+    )?;
+    t.owner_at(1000)?;
+    t.guest_at(1000)?;
+    edit(&mut t.b, &parent, "Edited offline")?;
+    life(&mut t.a, &parent, "delete")?;
+    t.owner_at(1000)?;
+    t.guest_at(1001)?;
+    life(&mut t.b, &parent, "restore")?;
+    for issue in [&parent, &child] {
+        assert_eq!(get(&mut t.b, issue)?["life"], "live");
+    }
+    t.owner_at(1001)?;
+    let g = t.cut(1000 + 31 * DAY)?;
+    assert!(get(&mut t.a, &child).is_err());
+
+    t.guest_at(1000 + 32 * DAY)?;
+    t.guest.adopt(&mut t.b, &t.relay, g, true, &|| false)?;
+    assert_eq!(get(&mut t.b, &parent)?["title"], "Edited offline");
+    assert!(get(&mut t.b, &child).is_err());
+    let texts = t.b.kept(&json!({"incarnation":t.b.incarnation()}))?;
+    let texts = texts["items"].as_array().unwrap();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(
+        (&texts[0]["issue"], &texts[0]["title"]),
+        (&json!(child), &json!("Child"))
+    );
+
+    t.guest_at(1000 + 32 * DAY)?;
+    assert_eq!(t.b.sync_pending()?, 0);
+    t.owner_at(1000 + 32 * DAY)?;
+    assert_eq!(get(&mut t.a, &parent)?["life"], "live");
+    t.owner.verify_accepted(&t.a)?;
+    t.guest.verify_accepted(&t.b)?;
+    a_verifies(&mut t.a)?;
+    a_verifies(&mut t.b)
+}
+
+/// The owner vouches for the date of a copy, so only the owner's own clock can
+/// set it. What the server says about the time would let it pass off an old
+/// copy as a new one.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn the_server_never_dates_what_the_owner_signs() -> Result<()> {
+    let mut t = two()?;
+    let year = 365 * DAY;
+    let now = 10 * year;
+    for (day, far) in [(0, year as i64), (1, -(year as i64))] {
+        let _clock = server_says(Skew::Ahead(far));
+        let now = now + day * DAY;
+        t.owner
+            .prepare(&mut t.a, &t.relay, Change::Refresh, now, false)?;
+        let receipt = (t.owner).publish(&mut t.a, &t.relay, now, None, None, &|| false)?;
+        t.kit.advance(&receipt)?;
+        assert_eq!(t.owner.status(&t.a)?.published_seconds, Some(now));
+        let ticket = t.server.ticket("recovery", &t.kit.handle());
+        assert_eq!(
+            t.kit.retrieve_view(&t.relay, &ticket, &|| false)?.seconds,
+            now
+        );
+        // Nor does it decide when the next one is due.
+        new(&mut t.a, "Later")?;
+        assert!(!t.owner_at(now + 60)?);
+    }
+    Ok(())
 }
 
 /// The value an offline edit replaced was replaced by someone else as well,

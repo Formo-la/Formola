@@ -9,10 +9,15 @@ fn id() -> String {
 }
 fn setup(db: &mut Workspace) -> (Value, Value) {
     let (issue, incarnation) = (id(), db.incarnation().to_owned());
-    let receipt=db.execute("issue.create",&json!({"op":id(),"incarnation":incarnation,"issue":issue,"fields":{"title":"Original"}}),&||false).unwrap();
+    db.execute(
+        "issue.create",
+        &json!({"op":id(),"incarnation":incarnation,"issue":issue,"fields":{"title":"Original"}}),
+        &|| false,
+    )
+    .unwrap();
     let read = json!({"v":1,"issue":issue,"incarnation":incarnation,"action":"read"});
     let mut input = read.clone();
-    input.as_object_mut().unwrap().extend(json!({"action":"input","generation":null,"base":receipt["revision"],
+    input.as_object_mut().unwrap().extend(json!({"action":"input","generation":null,"over":"Original",
         "session":id(),"field":"title","text":"Private pending input","composing":true,"editedAt":"41"}).as_object().unwrap().clone());
     (read, input)
 }
@@ -156,7 +161,7 @@ fn scoped_draft_survives_reopen_and_unknown_ack_with_newer_text() {
         .unwrap();
     assert_eq!(raw["items"].as_array().unwrap().len(), 3);
     input["generation"] = Value::Null;
-    input["base"] = confirmed["draft"]["base"].clone();
+    input["over"] = json!("Later");
     input["text"] = json!("New session");
     let opened = db.edit_draft(&input).unwrap();
     command["op"] = json!(id());
@@ -222,45 +227,151 @@ fn different_durable_intent_cannot_acknowledge_or_rebase_a_stale_draft() {
     reply["action"] = json!("rejected");
     view = db.edit_draft(&reply).unwrap();
     assert_eq!(view["draft"]["title"], input["text"]);
+    assert_eq!(view["draft"]["stale"], json!([]));
     command["op"] = json!(id());
     command["generation"] = view["generation"].clone();
     view = db.edit_draft(&command).unwrap();
-    assert_eq!(
-        db.execute("issue.update", &view["draft"]["pending"], &|| false)
-            .unwrap_err()
-            .code(),
-        "stale"
-    );
+    assert_eq!(view["draft"]["pending"], Value::Null);
+    assert_eq!(view["draft"]["stale"], json!(["title"]));
     assert_eq!(db.edit_draft(&read).unwrap(), view);
 }
 
-/// Someone else moves the issue, and the text being typed stays theirs to write.
+/// Someone else works on the same issue. Their other changes are in nobody's
+/// way, and where they wrote the same text, both stay until somebody chooses.
 #[test]
-fn typing_goes_on_after_another_writer_changed_something_else() {
+fn typing_goes_on_while_another_writer_changes_the_issue() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("local.db");
     let mut db = Workspace::create(&path, "First").unwrap();
-    let mut rival = Workspace::open(&path, db.workspace()).unwrap();
+    let workspace = db.workspace().to_owned();
+    let mut rival = Workspace::open(&path, &workspace).unwrap();
     let (read, mut input) = setup(&mut db);
-    input["composing"] = json!(false);
-    let mut view = db.edit_draft(&input).unwrap();
-    let mut change = |base: &Value, patch: Value| {
-        let update = json!({"op":id(),"incarnation":read["incarnation"],"issue":read["issue"],
-            "expected":base,"patch":patch});
-        let receipt = rival.execute("issue.update", &update, &|| false).unwrap();
+    let about = json!({"issue":read["issue"]});
+    let mut change = |method: &str, extra: Value| {
+        let row = rival.query("issue.get", &about, &|| false).unwrap();
+        let mut update = json!({"op":id(),"incarnation":read["incarnation"],"issue":read["issue"],
+            "expected":row["revision"]});
+        update
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let receipt = rival.execute(method, &update, &|| false).unwrap();
         receipt["revision"].clone()
     };
-    let moved = change(&input["base"], json!({"status":"review"}));
-    input["generation"] = view["generation"].clone();
-    input["base"] = moved.clone();
-    view = db.edit_draft(&input).unwrap();
-    assert_eq!(view["draft"]["base"], moved);
+    let submit = |view: &Value| {
+        with(
+            &read,
+            &view["generation"],
+            json!({"action":"submit","op":id(),"field":"title","trigger":"blur","now":"42"}),
+        )
+    };
+    let commit = |db: &mut Workspace, view: &Value| {
+        let sent = db.edit_draft(&submit(view)).unwrap();
+        let pending = sent["draft"]["pending"].clone();
+        if pending.is_null() {
+            return sent;
+        }
+        let parse = |v: &Value| v.as_str().unwrap().to_owned();
+        db.commit_pending(
+            &formola_core::IssueId::parse(&parse(&pending["issue"])).unwrap(),
+            &parse(&sent["generation"]),
+            &formola_core::OperationId::parse(&parse(&pending["op"])).unwrap(),
+            &|| false,
+        )
+        .unwrap()
+        .recovery
+        .unwrap()
+    };
+    // The status changed before the first letter, and again before the save.
+    change("issue.update", json!({"patch":{"status":"review"}}));
+    input["composing"] = json!(false);
+    let view = db.edit_draft(&input).unwrap();
+    assert_eq!(view["draft"]["stale"], json!([]));
+    change("issue.update", json!({"patch":{"status":"done"}}));
+    let view = commit(&mut db, &view);
+    assert_eq!(view["draft"]["settled"], true);
+    let row = db.query("issue.get", &about, &|| false).unwrap();
+    assert_eq!(row["title"], "Private pending input");
+    assert_eq!(row["status"], "done");
 
-    let renamed = change(&moved, json!({"title":"Theirs"}));
+    // They name it before the next letter arrives here.
+    let named = change("issue.update", json!({"patch":{"title":"Theirs"}}));
     input["generation"] = view["generation"].clone();
-    input["base"] = renamed;
-    assert_eq!(db.edit_draft(&input).unwrap_err().code(), "stale");
-    assert_eq!(db.edit_draft(&read).unwrap(), view, "The text stays");
+    input["over"] = json!("Private pending input");
+    input["text"] = json!("Private pending input, longer");
+    let view = db.edit_draft(&input).unwrap();
+    assert_eq!(view["draft"]["stale"], json!(["title"]));
+    assert_eq!(view["draft"]["base"], named);
+    drop(db);
+    let mut db = Workspace::open(&path, &workspace).unwrap();
+    let view = commit(&mut db, &view);
+    assert_eq!(view["draft"]["stale"], json!(["title"]), "Still to choose");
+    assert_eq!(view["draft"]["title"], input["text"]);
+    let row = db.query("issue.get", &about, &|| false).unwrap();
+    assert_eq!(row["title"], "Theirs");
+    // This writer has seen both now.
+    input["generation"] = view["generation"].clone();
+    input["over"] = json!("Theirs");
+    let view = db.edit_draft(&input).unwrap();
+    let view = commit(&mut db, &view);
+    assert_eq!(view["draft"]["settled"], true);
+    let row = db.query("issue.get", &about, &|| false).unwrap();
+    assert_eq!(row["title"], input["text"]);
+
+    // They move it to Trash. The text stays, and is saved once it is back.
+    let preview = |db: &mut Workspace, action: &str| {
+        let mut ask = about.clone();
+        ask["action"] = json!(action);
+        let seen = db.query("issue.deletePreview", &ask, &|| false).unwrap();
+        json!({"viewSequence":seen["viewSequence"],"scopeDigest":seen["scopeDigest"]})
+    };
+    let mut watcher = Workspace::open(&path, &workspace).unwrap();
+    change("issue.delete", preview(&mut watcher, "delete"));
+    input["generation"] = view["generation"].clone();
+    input["over"] = input["text"].clone();
+    input["text"] = json!("Typed while it went to Trash");
+    let view = db.edit_draft(&input).unwrap();
+    assert_eq!(db.edit_draft(&submit(&view)).unwrap_err().code(), "absent");
+    assert_eq!(db.edit_draft(&read).unwrap(), view);
+    change("issue.restore", preview(&mut watcher, "restore"));
+    let view = commit(&mut db, &view);
+    assert_eq!(view["draft"]["settled"], true);
+    let row = db.query("issue.get", &about, &|| false).unwrap();
+    assert_eq!(row["title"], "Typed while it went to Trash");
+}
+
+/// The answer to a save got lost, and the window shows what is saved by now.
+/// The writer takes back what they had typed, and starts anew on that.
+#[test]
+fn typing_anew_on_a_save_without_an_answer_asks_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("local.db");
+    let mut db = Workspace::create(&path, "First").unwrap();
+    let (read, mut input) = setup(&mut db);
+    input["composing"] = json!(false);
+    let view = db.edit_draft(&input).unwrap();
+    let op = id();
+    let submit = json!({"action":"submit","op":op,"field":"title","trigger":"blur","now":"42"});
+    let sent = db
+        .edit_draft(&with(&read, &view["generation"], submit))
+        .unwrap();
+    db.execute("issue.update", &sent["draft"]["pending"], &|| false)
+        .unwrap();
+    let escape = json!({"action":"escape","field":"title"});
+    let view = db
+        .edit_draft(&with(&read, &sent["generation"], escape))
+        .unwrap();
+    input["generation"] = view["generation"].clone();
+    input["over"] = input["text"].clone();
+    input["text"] = json!("Typed anew");
+    let view = db.edit_draft(&input).unwrap();
+    let reconcile = json!({"action":"acknowledge","op":op});
+    let view = db
+        .edit_draft(&with(&read, &view["generation"], reconcile))
+        .unwrap();
+    assert_eq!(view["draft"]["title"], "Typed anew");
+    assert_eq!(view["draft"]["stale"], json!([]));
+    assert_eq!(db.edit_draft(&read).unwrap(), view);
 }
 
 /// Sixty-four issues can hold unsaved text. An issue somebody has finished with
@@ -366,7 +477,7 @@ fn draft_history_proves_a_long_group_before_counting_visible_entries() {
             ))
             .unwrap();
         input["generation"] = confirmed["generation"].clone();
-        input["base"] = confirmed["draft"]["base"].clone();
+        input["over"] = input["text"].clone();
     }
     let before = db.generation().unwrap();
     let view = db.edit_draft(&history).unwrap();

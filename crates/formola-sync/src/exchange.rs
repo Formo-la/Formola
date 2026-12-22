@@ -668,8 +668,9 @@ impl Device {
             if s.head() != current {
                 return Err(formola_core::Error::stale());
             }
-            // What the person wrote there stays with them.
-            if !lost.is_empty() {
+            // What the person wrote there stays with them. An edit that goes
+            // out may still lose a part, such as a sub-issue it restored.
+            if !unsent.is_empty() {
                 s.salvage(&local, &unsent)?;
             }
             s.adopt(local, &id())?;

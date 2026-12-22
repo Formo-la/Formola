@@ -127,7 +127,7 @@ fn main() -> Result<()> {
         "stale"
     );
     let mut input = json!({"action":"input","v":1,"issue":q.issue_id().as_str(),"incarnation":incarnation.as_str(),
-        "generation":null,"base":db.read_issue(&q,&||false)?.revision().as_str(),"field":"title",
+        "generation":null,"over":db.read_issue(&q,&||false)?.title(),"field":"title",
         "text":"Review","composing":false,"editedAt":"1","session":reference(1,6)});
     let view = db.edit_draft(&input)?;
     let pending_id = OperationId::parse(&reference(1, 7))?;

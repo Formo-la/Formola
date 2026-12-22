@@ -239,12 +239,13 @@ impl App {
         assert_eq!(live["result"]["checkpointPending"], false);
         kit
     }
-    /// A change that comes with a new recovery key, and the file of it.
+    /// A change that comes with one new recovery key, and the file of it.
     fn rekey(&mut self, workspace: &str, action: Value) -> (Value, Vec<u8>) {
         let scope = self.scope(workspace);
         let mut kit = vec![];
         let done = self.run(&scope, None, action, |ask| match ask {
             Ask::Save(bytes) => {
+                assert!(kit.is_empty());
                 kit = bytes.clone();
                 bytes
             }
@@ -354,6 +355,26 @@ impl Operator {
             let _ = child.kill();
             let _ = child.wait();
         }
+    }
+    fn backup(&self) -> PathBuf {
+        let copy = self.db.with_extension("backup");
+        let mut tool = Command::new(&self.exe);
+        let done = tool.arg("backup").arg(&self.db).arg(&copy).status();
+        assert!(done.unwrap().success());
+        copy
+    }
+    /// Its disk is gone. It goes on with a copy of the database, or without.
+    fn lose_data(&mut self, copy: Option<PathBuf>) {
+        self.down();
+        for end in ["", "-wal", "-shm"] {
+            let mut file = self.db.clone().into_os_string();
+            file.push(end);
+            let _ = fs::remove_file(file);
+        }
+        if let Some(copy) = copy {
+            fs::copy(copy, &self.db).unwrap();
+        }
+        self.up();
     }
     fn origin(&self) -> String {
         format!("http://127.0.0.1:{}", self.shown)

@@ -3,9 +3,21 @@ import Foundation
 public enum DraftField: String, Decodable, Sendable, CaseIterable { case title, body }
 public enum DraftTrigger: String, Sendable { case pause, enter, blur, close }
 
+/// What stood in a field when its writer began. Rust keeps whatever is typed there, and
+/// never lets it replace anything else without a choice.
+public struct DraftSeen: Sendable, Equatable {
+    public let text: String
+    /// The digest `issue.get` gives of every version there. Nobody needs one for a text
+    /// they have just saved themselves.
+    public let observed: String?
+    public init(_ text: String, observed: String? = nil) {
+        self.text = text
+        self.observed = observed
+    }
+}
+
 /// Opaque generation is the local draft compare-and-set token. Base is the
-/// revision the draft goes on from. An input names the revision its writer saw.
-/// Rust moves the draft there unless someone else changed the same text.
+/// revision the draft goes on from.
 public struct DraftCheckpoint: Decodable, Sendable {
     public let generation: String?
     public let draft: Text?
@@ -22,6 +34,8 @@ public struct DraftCheckpoint: Decodable, Sendable {
         public let body: String
         /// The fields somebody typed in that nothing has confirmed yet.
         public let unsaved: [DraftField]
+        /// Of these, the ones written where something else stands by now.
+        public let stale: [DraftField]
         public let composing: [DraftField]
         public let pending: [String: Value]?
         public let settled: Bool
@@ -58,7 +72,8 @@ public struct DraftCheckpoint: Decodable, Sendable {
 public enum DraftAction: Sendable {
     case read
     case history(selected: String? = nil)
-    case input(generation: String?, base: String, field: DraftField, text: String,
+    /// `over` is needed unless text of theirs already waits in this field.
+    case input(generation: String?, over: DraftSeen?, field: DraftField, text: String,
                composing: Bool, editedAt: UInt64, session: String? = nil)
     case submit(generation: String, field: DraftField, trigger: DraftTrigger, now: UInt64, op: String)
     case acknowledge(generation: String, op: String)
@@ -76,11 +91,15 @@ public enum DraftAction: Sendable {
                 request["selected"] = .string(selected)
             }
             return request
-        case let .input(generation, base, field, text, composing, editedAt, session):
+        case let .input(generation, over, field, text, composing, editedAt, session):
             var input: [String: Value] = ["action": .string("input"),
-                "generation": generation.map(Value.string) ?? .null, "base": .string(base),
+                "generation": generation.map(Value.string) ?? .null,
                 "field": .string(field.rawValue), "text": .string(text), "composing": .bool(composing),
                 "editedAt": .string(String(editedAt))]
+            if let over {
+                input["over"] = .string(over.text)
+                if let observed = over.observed { input["observed"] = .string(observed) }
+            }
             if let session { input["session"] = .string(session) }
             return input
         case let .submit(generation, field, trigger, now, op):

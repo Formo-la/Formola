@@ -1,9 +1,9 @@
 import Foundation
 import FormolaProcess
 
-/// Text someone wrote on this Mac about an issue or a comment that another device deleted
-/// for good before the text got there. Only this Mac has it. It waits in Trash until
-/// they use it or throw it away.
+/// Text someone wrote on this Mac about an issue or a comment that was deleted for good
+/// before the text got there. Only this Mac has it. It waits in Trash until they use it or
+/// throw it away.
 public struct KeptIssue: Identifiable, Equatable, Sendable {
     public let issue, key, title: String
     /// What the description said, when the issue's own text was lost.
@@ -20,13 +20,13 @@ public struct KeptIssue: Identifiable, Equatable, Sendable {
 }
 
 extension WorkspaceModel {
-    /// Reads what waits, and says so when a run just added to it.
+    /// Reads what waits, and says so when something was just added to it.
     func loadKept(announcing: Bool = false) async {
         guard let rows = try? await engine.run({ try $0.kept() }) else { return }
-        let earlier = Set(kept.map(\.id))
+        let earlier = kept
         kept = await grouped(rows)
-        guard announcing, let lost = kept.first(where: { !earlier.contains($0.id) }) else { return }
-        show("\(lost.key) was deleted for good on another device. What you wrote there is in Trash.")
+        let new = kept.filter { one in !earlier.contains { $0.id == one.id && $0.text == one.text } }
+        if announcing, !new.isEmpty { show(Words.lost(new)) }
     }
 
     private func grouped(_ rows: [KeptText]) async -> [KeptIssue] {
@@ -82,5 +82,16 @@ extension WorkspaceModel {
             let left = try await engine.run { try $0.discardKept(issue: lost.issue) }
             kept = await grouped(left)
         } catch { show(Words.failure(error)) }
+    }
+}
+
+extension Words {
+    static func lost(_ issues: [KeptIssue]) -> String {
+        guard issues.count == 1, let one = issues.first else {
+            return "What you wrote in \(issues.count) issues was deleted for good. The last of it is in Trash."
+        }
+        guard one.isHere else { return "\(one.key) was deleted for good. What you wrote there last is in Trash." }
+        let what = one.comments.count == 1 ? "Your comment on \(one.key) was" : "Your comments on \(one.key) were"
+        return "\(what) deleted for good. What you wrote last is in Trash."
     }
 }

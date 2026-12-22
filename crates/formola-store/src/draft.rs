@@ -93,35 +93,12 @@ fn retire(directory: &Path, issue: &str, ranges: &[u8]) -> Result<()> {
 
 /// Whoever leaves an issue without discarding its finished entry leaves the
 /// entry here. A full folder lets go of these, and of nothing that anybody
-/// still has to save. An entry that can't be read stays where it is.
+/// still has to save.
 fn make_room(scope: &DraftScope) -> Result<bool> {
     let mut made = false;
-    for entry in fs::read_dir(&scope.directory)? {
-        let name = entry?.file_name();
-        let Some(issue) = name.to_str().filter(|name| valid_id(name)) else {
-            continue;
-        };
-        let Ok(Some(data)) = load(&scope.directory.join(issue)) else {
-            continue;
-        };
-        let ask = |request: &Value| {
-            let evidence = Evidence {
-                owner: &scope.owner,
-                issue: &Value::Null,
-                receipt: None,
-            };
-            draft::transition(request, Some(&data), &random(), evidence)
-        };
-        let mut request = json!({"v":1,"issue":issue,"incarnation":scope.owner["incarnation"],
-            "action":"read"});
-        let Ok((view, _)) = ask(&request) else {
-            continue;
-        };
-        if view["draft"]["settled"] == true {
-            request["action"] = json!("discard");
-            request["generation"] = view["generation"].clone();
-            let (_, ranges) = ask(&request)?;
-            retire(&scope.directory, issue, &ranges.unwrap_or_default())?;
+    for (issue, data) in scope.entries()? {
+        if let Ok(Some(index)) = draft::finished(&data, &scope.owner, &issue) {
+            retire(&scope.directory, &issue, &index)?;
             made = true;
         }
     }
@@ -145,10 +122,47 @@ impl std::fmt::Debug for DraftCommit {
     }
 }
 
-struct DraftScope {
+pub(super) struct DraftScope {
     owner: Value,
     directory: PathBuf,
     _lease: sql::Lease,
+}
+
+impl DraftScope {
+    /// Every active entry by its issue, in one order. An entry that can't be
+    /// read stays where it is.
+    fn entries(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&self.directory)? {
+            let name = entry?.file_name();
+            let Some(issue) = name.to_str().filter(|name| valid_id(name)) else {
+                continue;
+            };
+            if let Ok(Some(data)) = load(&self.directory.join(issue)) {
+                found.push((issue.to_owned(), data));
+            }
+        }
+        found.sort();
+        Ok(found)
+    }
+
+    /// Text that was typed into an issue which is gone for good by now. No
+    /// window shows it any more.
+    pub(super) fn stranded(&self, db: &Connection) -> Result<Vec<Value>> {
+        let mut found = Vec::new();
+        for (issue, data) in self.entries()? {
+            if let Some(marker) = pages::lookup(db, "retired", &issue)?
+                && let Ok(Some(text)) = draft::stranded(&data, &self.owner, &marker)
+            {
+                found.push(text);
+            }
+        }
+        Ok(found)
+    }
+
+    pub(super) fn discard(&self, issue: &str) -> Result<()> {
+        retire(&self.directory, issue, &[])
+    }
 }
 
 impl Workspace {
@@ -204,7 +218,7 @@ impl Workspace {
         self.locked_draft(&scope, issue, request)
     }
 
-    fn draft_scope(&self) -> Result<DraftScope> {
+    pub(super) fn draft_scope(&self) -> Result<DraftScope> {
         let owner = self.read(|_, s| {
             Ok(
                 json!({"workspace":s.workspace(),"incarnation":s.incarnation(),
@@ -265,12 +279,21 @@ impl Workspace {
             self.name = name;
             return Ok(result);
         }
-        // Serialize the first revision check and operation reconciliation
+        // Serialize the look at the issue and operation reconciliation
         // with workspace writers through durable checkpoint replacement.
         // The reservation never mutates authority or advances its floor.
-        let looks = draft::needs_issue(request, previous.as_deref());
+        let mut looks = draft::needs_issue(request);
         let op = request["op"].as_str().filter(|x| valid_id(x));
         let mut detail = Value::Null;
+        let about = json!({"issue":issue});
+        if request["action"] == "read" {
+            // Typed text can be read whatever happened to the rest.
+            looks = false;
+            if previous.is_some() {
+                let now = self.query("issue.get", &about, &|| false);
+                detail = now.unwrap_or_default();
+            }
+        }
         let reserved = if looks || op.is_some() {
             self.check_file()?;
             let tx = self
@@ -279,15 +302,19 @@ impl Workspace {
             self.identity.check(&tx)?;
             let header = pages::header(&tx)?;
             if looks {
-                detail = pages::query(
+                let now = pages::query(
                     &tx,
                     &header,
                     &Context::local("", 0),
                     "issue.get",
-                    &json!({"issue":issue}),
+                    &about,
                     &|| false,
                     &self.seek,
-                )?;
+                );
+                detail = match now {
+                    Err(e) if e.code() == "absent" => Value::Null,
+                    now => now?,
+                };
                 self.name = header.name().to_owned();
             }
             Some(tx)

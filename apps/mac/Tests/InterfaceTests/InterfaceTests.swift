@@ -931,7 +931,33 @@ final class InterfaceTests: HostedTests {
         await settle(0.5)
         try snapshot(window, "12b-issue-properties")
         UserDefaults.standard.set(false, forKey: "properties")
+        try await trash(document, in: workspace, window)
         await app.finish()
+    }
+
+    /// Someone else moves the open issue to Trash while I type. What I typed stays on screen
+    /// and is saved once the issue is back.
+    private func trash(_ document: IssueDocument, in workspace: WorkspaceModel, _ window: NSWindow) async throws {
+        let engine = workspace.engine
+        let now: IssueDetail = try await engine.call("issue.get", ["issue": .string(document.id)])
+        let preview: DeletePreview = try await engine.call("issue.deletePreview", [
+            "action": .string("delete"), "issue": .string(document.id), "limit": .integer(100)])
+        let _: WriteReceipt = try await engine.call("issue.delete", engine.write([
+            "issue": .string(document.id), "expected": .string(now.revision), "scopeDigest": .string(preview.scopeDigest),
+            "viewSequence": .string(preview.viewSequence)], op: newID()))
+        document.body = "Written while it was in Trash"
+        document.edit(.body)
+        await document.commit(.body, .blur)
+        try await says(window, "This issue is in Trash.")
+        await hears("This issue is in Trash.")
+        try await says(window, "Your text is kept, and saved once the issue is back.")
+        try await says(window, "Written while it was in Trash")
+        try snapshot(window, "143-issue-in-trash")
+        try await activate(window, "Restore")
+        let back = await wait { document.saveState == .saved && !document.isInTrash }
+        XCTAssertTrue(back)
+        XCTAssertEqual(document.detail?.body, "Written while it was in Trash")
+        try await hides(window, "This issue is in Trash.")
     }
 
     /// Option-Space registers only when turned on; typing in the panel creates an issue

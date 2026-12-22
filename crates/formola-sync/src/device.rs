@@ -92,7 +92,7 @@ impl Record {
     /// recovery finds only the last one and Trash is emptied with one. Each
     /// costs every other device a step, so once a month has to do for both.
     pub fn monthly(&self, w: &Workspace, clock: Clock) -> Result<bool> {
-        let now = clock.now();
+        let now = clock.local;
         // A copy from tomorrow was dated by a clock that has been set since.
         if now.saturating_sub(self.seconds) < 30 * 86400
             && self.seconds <= now.saturating_add(86400)

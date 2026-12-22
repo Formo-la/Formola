@@ -276,8 +276,9 @@ impl Workspace {
             .unwrap_or_default())
     }
 
-    /// Text of this person's edits whose issue a cut removed for good, one page
-    /// at a time. With `discard`, first let go of everything about one issue.
+    /// Text of this person's edits whose issue a cut removed for good, and what
+    /// they were still typing there, one page at a time. With `discard`, first
+    /// let go of everything about one issue.
     pub fn kept(&mut self, request: &Value) -> Result<Value> {
         let known = |map: &serde_json::Map<String, Value>| {
             map.keys()
@@ -294,8 +295,9 @@ impl Workspace {
             None => 0,
         };
         let from = usize::try_from(from).map_err(|_| Error::invalid())?;
+        let scope = self.draft_scope()?;
         let Some(issue) = request.get("discard") else {
-            return self.read(|_, h| Ok(h.kept(from)?));
+            return self.read(|db, h| Ok(h.kept(from, &scope.stranded(db)?)?));
         };
         let issue = issue
             .as_str()
@@ -307,13 +309,23 @@ impl Workspace {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let generation = self.identity.check(&tx)?;
         let mut header = pages::header(&tx)?;
-        let row = header.discard_kept(issue)?;
-        let page = header.kept(from)?;
-        let none = |_: &str| Err(Error::storage());
-        sql::save(&tx, header.head(), vec![row], none, true)?;
-        sql::commit(tx)?;
-        self.identity.floor.publish(generation + 1)?;
-        Ok(page)
+        let mut typed = scope.stranded(&tx)?;
+        let count = typed.len();
+        typed.retain(|text| text["issue"] != issue);
+        let typing = typed.len() < count;
+        match header.discard_kept(issue) {
+            Err(e) if typing && e.code() == "absent" => {}
+            row => {
+                let none = |_: &str| Err(Error::storage());
+                sql::save(&tx, header.head(), vec![row?], none, true)?;
+                sql::commit(tx)?;
+                self.identity.floor.publish(generation + 1)?;
+            }
+        }
+        if typing {
+            scope.discard(issue)?;
+        }
+        Ok(header.kept(from, &typed)?)
     }
 
     /// Exact size of the durable overlay, including entries beyond one page.
