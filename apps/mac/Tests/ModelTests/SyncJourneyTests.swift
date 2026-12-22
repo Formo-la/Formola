@@ -6,25 +6,7 @@ import XCTest
 
 /// Journeys through the app's own model with an independent server.
 @MainActor
-final class SyncJourneyTests: Journeys {
-    private var relay: Relay!
-    private var folder: URL!
-
-    override var server: SyncServer { relay.server }
-    override func operatorCode(_ mode: String, _ handle: String) throws -> String? { try relay.code(mode, handle) }
-
-    override func setUp() async throws {
-        guard let tools = Mac.tools else { throw XCTSkip("Set TEST_HELPER, TEST_SYNC_WORKER and TEST_SYNC_RELAY") }
-        folder = try privateFolder()
-        relay = try Relay(path: tools.relay, in: folder)
-    }
-
-    override func tearDown() async throws {
-        try await super.tearDown()
-        relay?.stop()
-        if let folder { try? FileManager.default.removeItem(at: folder) }
-    }
-
+final class SyncJourneyTests: OwnServer {
     func testSyncRunsBesideTheOpenWorkspace() async throws {
         let (desk, app) = try await mac("Desk")
         let sync = try await create(app)

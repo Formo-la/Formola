@@ -189,6 +189,6 @@ with tempfile.TemporaryDirectory() as tmp:
            "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
-    apart = "SyncTests|SyncJourneyTests"
+    apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
     subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
     subprocess.run([*swift, "--skip-build", "--skip", apart], env=env, check=True, cwd=ROOT)

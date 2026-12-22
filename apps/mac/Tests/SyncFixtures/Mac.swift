@@ -44,12 +44,15 @@ final class Slot: AnchorStore {
 /// A keychain nobody else can see. Locked as a whole, like the real one.
 final class MemoryVault: Vault, @unchecked Sendable {
     private(set) var entries: [String: Slot] = [:]
+    /// Hears about every entry that was written, before whoever wrote it goes on.
+    var onWrite: () -> Void = {}
     private let lock = NSLock()
 
     private func entry(_ key: String) -> Slot {
         lock.withLock {
             if let slot = entries[key] { return slot }
             let slot = Slot()
+            slot.afterWrite = { [weak self] in self?.onWrite() }
             entries[key] = slot
             return slot
         }
@@ -63,6 +66,11 @@ final class MemoryVault: Vault, @unchecked Sendable {
         entry("account/" + String(decoding: binding.material, as: UTF8.self))
     }
     var writes: Int { lock.withLock { entries.values.reduce(0) { $0 + $1.writes } } }
+
+    /// Nil opens it again.
+    func refuse(_ error: CustodyFailure?) { lock.withLock { entries.values.forEach { $0.error = error } } }
+    /// As after a reset of the whole keychain.
+    func empty() { lock.withLock { entries = [:] } }
 }
 
 struct FixtureIdentity: CustodyIdentity {

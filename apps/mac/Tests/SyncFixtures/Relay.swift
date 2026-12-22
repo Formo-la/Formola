@@ -1,10 +1,10 @@
 import Foundation
-@testable import FormolaProcess
 #if os(macOS)
 import Darwin
 #else
 import Glibc
 #endif
+@testable import FormolaProcess
 
 /// An independent server on this computer, with the person who runs it.
 final class Relay: @unchecked Sendable {
@@ -13,34 +13,12 @@ final class Relay: @unchecked Sendable {
     private let executable: URL
     private let db: URL
 
-    private static func loopback(_ port: UInt16, reserve: Bool) throws -> UInt16 {
-        #if os(macOS)
-        let kind = SOCK_STREAM
-        #else
-        let kind = Int32(SOCK_STREAM.rawValue)
-        #endif
-        let fd = socket(AF_INET, kind, 0)
-        guard fd >= 0 else { throw CustodyFailure.unavailable }
-        defer { _ = close(fd) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let ok = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                if reserve { return bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0 }
-                return connect(fd, $0, size) == 0
-            }
-        }
-        guard ok else { throw CustodyFailure.unavailable }
-        return UInt16(bigEndian: address.sin_port)
-    }
-
     init(path: String, in folder: URL) throws {
         executable = URL(fileURLWithPath: path)
         db = folder.appendingPathComponent("synthetic-relay.db")
-        port = try Self.loopback(0, reserve: true)
+        let free = try Loopback.reserve()
+        _ = close(free.fd)
+        port = free.port
         try start()
     }
 
@@ -55,7 +33,10 @@ final class Relay: @unchecked Sendable {
         try process.run()
         for _ in 0..<300 {
             guard process.isRunning else { break }
-            if (try? Self.loopback(port, reserve: false)) == port { return }
+            if let fd = try Loopback.reach(port) {
+                _ = close(fd)
+                return
+            }
             Thread.sleep(forTimeInterval: 0.02)
         }
         stop()

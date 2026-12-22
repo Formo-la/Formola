@@ -10,9 +10,9 @@ final class Desk {
     private let profile: URL
     private let service: SyncServer?
 
-    init(_ name: String, service: SyncServer? = nil) async throws {
+    init(_ name: String, service: SyncServer? = nil, helper: String? = nil) async throws {
         guard let tools = Mac.tools else { throw CustodyFailure.unavailable }
-        mac = try Mac(helper: tools.helper, worker: tools.worker)
+        mac = try Mac(helper: helper ?? tools.helper, worker: tools.worker)
         profile = try privateFolder()
         self.service = service
         app = AppModel(installation: mac.installation, profile: profile, computer: name, sync: mac.worker, service: service)

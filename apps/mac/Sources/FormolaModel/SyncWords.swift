@@ -192,11 +192,11 @@ extension SyncWords {
         case .failed(let failure):
             if let ending = halfDone(run) { return ending }
             guard failure.reason != .unknown else {
-                return Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure) + seen(run))
+                return Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure) + unused(run) + seen(run))
             }
             let why = (run.hosted ? declined(failure.reason, run) : nil)
                 ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
-            return Ending(title: undone(run.purpose), detail: out(run) + why + seen(run))
+            return Ending(title: undone(run.purpose), detail: out(run) + why + unused(run) + seen(run))
         }
     }
 
@@ -224,8 +224,15 @@ extension SyncWords {
     /// Devices go one at a time, so some can be out although the run failed.
     @MainActor private static func out(_ run: SyncRun) -> String {
         guard !run.removed.isEmpty else { return "" }
-        let names = run.removed.map { $0 ?? "One device" }
+        let names = run.removed.enumerated().map { $1 ?? ($0 == 0 ? "One device" : "one device") }
         return "\(list(names)) \(names.count == 1 ? "is" : "are") out already. "
+    }
+
+    /// Its file would only confuse someone later.
+    @MainActor private static func unused(_ run: SyncRun) -> String {
+        guard run.savedKey, [.newKey, .remove].contains(run.purpose), let status = run.status,
+              !status.rotationPending, !status.keyLost else { return "" }
+        return " The key you just saved isn't in use. Delete its file and keep the earlier one."
     }
 
     /// Both people agreed, so the owner's device may have let this one in all the same.
@@ -319,7 +326,7 @@ extension SyncWords {
         case (.recipients, .cancelled): "Nobody new gets them until you agree."
         case (.newKey, .cancelled) where run.status?.keyLost == true:
             "Nobody can open the newest encrypted copy until you make a new key."
-        case (.newKey, .cancelled): "Your key opens the encrypted copy as before. If you saved a new file just now, delete that one."
+        case (.newKey, .cancelled): "Your key opens the encrypted copy as before."
         case (.checkKey, .conflict): "The key fits, but a change to the group isn't finished. Sync first, then check again."
         case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain), (.checkKey, .unverified),
              (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain), (.updateKey, .unverified):

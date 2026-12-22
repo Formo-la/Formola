@@ -22,8 +22,8 @@ class Journeys: XCTestCase {
         desks = []
     }
 
-    func mac(_ name: String) async throws -> (Mac, AppModel) {
-        let desk = try await Desk(name, service: service)
+    func mac(_ name: String, helper: String? = nil) async throws -> (Mac, AppModel) {
+        let desk = try await Desk(name, service: service, helper: helper)
         desks.append(desk)
         return (desk.mac, desk.app)
     }
@@ -159,10 +159,36 @@ class Journeys: XCTestCase {
         return try XCTUnwrap(found, file: file, line: line)
     }
 
+    /// Sends and reads everything there is, in a run that starts now.
     func settled(_ app: AppModel, file: StaticString = #filePath, line: UInt = #line) async throws {
         let sync = try XCTUnwrap(app.workspace?.sync)
+        try await until("an earlier run is over", { sync.background == nil }, file: file, line: line)
+        let before = sync.checked
         sync.syncNow()
-        try await until("a run starts and ends", { sync.background == nil && sync.waiting == 0 && sync.justChecked },
+        try await until("a run starts and ends", { sync.background == nil && sync.waiting == 0 && sync.checked != before },
                         file: file, line: line)
+    }
+}
+
+/// People with a server of their own.
+@MainActor
+class OwnServer: Journeys {
+    private(set) var relay: Relay!
+    /// Gone after the test.
+    private(set) var folder: URL!
+
+    override var server: SyncServer { relay.server }
+    override func operatorCode(_ mode: String, _ handle: String) throws -> String? { try relay.code(mode, handle) }
+
+    override func setUp() async throws {
+        guard let tools = Mac.tools else { throw XCTSkip("Set TEST_HELPER, TEST_SYNC_WORKER and TEST_SYNC_RELAY") }
+        folder = try privateFolder()
+        relay = try Relay(path: tools.relay, in: folder)
+    }
+
+    override func tearDown() async throws {
+        try await super.tearDown()
+        relay?.stop()
+        if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 }

@@ -48,6 +48,8 @@ package final class SyncRun: Identifiable {
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
     package private(set) var invited = false
+    /// A recovery key is in a file of its own, wherever this run went from there.
+    package private(set) var savedKey = false
     /// Devices that are out of the group already, by the name each gave itself.
     package internal(set) var removed: [String?] = []
     /// It got done after all, but nobody waited for it. What arrived isn't open.
@@ -94,6 +96,7 @@ package final class SyncRun: Identifiable {
         isAsking = false
         problem = nil
         if case .account(let account)? = question, case .yes = answer { self.account = account }
+        if case .saveKey(.some)? = question, case .yes = answer { savedKey = true }
         line.reply(answer)
     }
 
