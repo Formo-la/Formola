@@ -28,6 +28,8 @@ pub enum Error {
     Incompatible,
     Invalid,
     Limit,
+    /// One encrypted copy cannot hold this workspace. Room on a server does not help.
+    Large,
     Storage,
     Continuity,
     Conflict,

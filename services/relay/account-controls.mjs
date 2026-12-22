@@ -87,7 +87,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  assert.deepEqual(await sessions(places[3]),full.map((s,i)=>({...s,current:i===3})))
  await send(accounts,"/v1/sessions",{unexpected:true},places[3].auth,400)
  // Neither the public name nor the stored digest is a credential.
- for(const guess of [places[0].name,places[0].stored]) await send(accounts,"/v1/sessions",{},{"x-formola-session":guess},403)
+ for(const guess of [places[0].name,places[0].stored]) await send(accounts,"/v1/sessions",{},{"x-formola-session":guess},401)
  const ninth=await identify(803)
  for(const replace of [undefined,secret(),places[0].stored,outsider.name]) assert.deepEqual(await ninth.confirm(replace,202),{sessions:full})
  await ninth.confirm("unnamed",400)
@@ -96,7 +96,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  await sessions(outsider)
  const last=places.pop()
  places.unshift(place(await ninth.confirm(last.name)))
- await send(accounts,"/v1/sessions",{},last.auth,403)
+ await send(accounts,"/v1/sessions",{},last.auth,401)
  assert.deepEqual((await sessions(places[0])).map(s=>s.id),places.map(p=>p.name))
  await ninth.confirm(places[7].name,403)
  // Two sign-ins name the same place. One takes it and the other has to choose again.
@@ -118,7 +118,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  // Ending a place needs no recent sign-in. Unknown and foreign names look the same.
  await age(current,86400)
  for(const session of [other.name,other.name,secret(),places[2].stored,outsider.name]) assert.deepEqual(await send(accounts,"/v1/revoke",{session},current.auth),{revoked:true})
- await send(accounts,"/v1/sessions",{},other.auth,403)
+ await send(accounts,"/v1/sessions",{},other.auth,401)
  assert.deepEqual(new Set((await sessions(current)).map(s=>s.id)),new Set(places.filter(p=>p!==other).map(p=>p.name)))
  await sessions(outsider)
  console.log("places listed newest first, replaced at eight without losing the sign-in, and ended by name passed")
@@ -162,10 +162,10 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
   space.gen++
   return cut
  }
- const invite=async(space,who)=>{
+ const invite=async(space,who,expected)=>{
   const ref=secret()
   const input={handle:space.handle,ref,recipient:who.account,owner:space.slot}
-  return {ref,...await send(accounts,"/v1/invite",input,{...space.auth,authorization:"Bearer "+space.bearer})}
+  return {ref,...await send(accounts,"/v1/invite",input,{...space.auth,authorization:"Bearer "+space.bearer},expected)}
  }
  const discover=who=>send(accounts,"/v1/discover",{},who.auth)
  const invited=async who=>(await discover(who)).invitations
@@ -187,6 +187,12 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  assert.deepEqual(await discover(member),{workspaces:[{handle:space.handle,alias:first.alias,slots:[{slot:device.slot,owner:false}]}],invitations:[]})
  // The hidden rows below still exist, so the reply has to filter them itself.
  const waiting=()=>rows("SELECT applied,expires FROM invites WHERE handle=? AND recipient=?",space.handle,guest.account)
+ // Eight workspaces are the most for one account. Waiting makes no room, so the reply is no throttle.
+ for(let i=0;i<8;i++) await rows("INSERT INTO links VALUES(?,?,?)",guest.account,`filler-${i}`,secret(16))
+ const crowded=await snapshot()
+ assert.equal((await invite(space,guest,413)).error,"capacity")
+ assert.deepEqual(await snapshot(),crowded)
+ await rows("DELETE FROM links WHERE handle LIKE 'filler-%'")
  const late=await invite(space,guest)
  assert.deepEqual(await invited(guest),[{handle:space.handle,expires:late.expires}])
  const passed=clock()
@@ -207,8 +213,9 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const laptop=await signIn(804)
  await head(laptop)
  await send(accounts,"/v1/revoke",{session:laptop.name},owner.auth)
- await send(accounts,"/v1/discover",{},laptop.auth,403)
- await head(laptop,403)
+ // Both say that the sign-in ended. Neither may look like a removed device.
+ await send(accounts,"/v1/discover",{},laptop.auth,401)
+ await head(laptop,401)
  await head(owner)
  console.log("an ended place loses the directory and the relay while the one that ended it keeps both passed")
 
@@ -221,7 +228,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const holds=async(who,...expected)=>assert.deepEqual(await held(who),new Set(expected.map(s=>s.handle)))
  const older=(space,by)=>rows("UPDATE spaces SET expires=expires-? WHERE handle=?",by,space.handle)
  const deadline=(at,...spaces)=>Promise.all(spaces.map(s=>rows("UPDATE spaces SET deadline=? WHERE handle=?",at,s.handle)))
- const refused=async(who,expected=429)=>{
+ const refused=async(who,expected=413)=>{
   const before=await snapshot()
   await reserve(who,expected)
   assert.deepEqual(await snapshot(),before)
@@ -261,8 +268,8 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  for(let i=0;i<4;i++) {
   const [idle]=await rows("SELECT handle FROM spaces WHERE owner=? AND handle!=?",stuck.account,a.handle)
   const outcome=await race(["/v1/reserve",registration(),stuck],["/v1/initialize",{handle:idle.handle,confirmed:true},stuck])
-  assert(["200,403","429,200"].includes(outcome.join()))
-  assert.equal((await held(stuck)).has(idle.handle),outcome[0]===429)
+  assert(["200,403","413,200"].includes(outcome.join()))
+  assert.equal((await held(stuck)).has(idle.handle),outcome[0]===413)
   await rows("UPDATE spaces SET deadline=? WHERE owner=?",clock()-60,stuck.account)
  }
  // Identical requests at the limit give up one reservation between them.
@@ -288,7 +295,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
   if(!i) for(let n=0;n<2;n++) await reserve(leaver)
   const requests=Array.from({length:6},()=>["/v1/reserve",registration(),leaver])
   const statuses=await race(...requests,["/v1/signout",{},leaver])
-  assert(statuses.every(status=>[200,403,429].includes(status)))
+  assert(statuses.every(status=>[200,401,413].includes(status)))
  }
  await rows("DROP TRIGGER signed_out")
  assert.deepEqual(await close(await signIn(808)),{closed:true})
@@ -334,8 +341,8 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  await forgotten(member.account,first.alias,joining.alias,proof(added.ref),proof(joining.ref))
  // The hourly sign-in allowance belongs to the GitHub number, so closing cannot reset it.
  assert.equal((await rows("SELECT * FROM login_rate WHERE github='805'")).length,1)
- for(const who of [member,phone]) await send(accounts,"/v1/discover",{},who.auth,403)
- await packet(space,"head",{gen:space.gen},undefined,{...seat,expected:403})
+ for(const who of [member,phone]) await send(accounts,"/v1/discover",{},who.auth,401)
+ await packet(space,"head",{gen:space.gen},undefined,{...seat,expected:401})
  // The owner's roster keeps the departed alias until the owner changes it.
  const roster=async()=>JSON.parse((await (await open(1,"Workspace",space.handle)).exec("SELECT CAST(value AS TEXT) value FROM records WHERE key='state'"))[0].value).roster.map(d=>d.alias)
  await sweep(accounts)
@@ -364,7 +371,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  await blocked(owner,{owned:1})
  await packet(second,"retire",{gen:second.gen})
  assert.deepEqual(await close(owner),{closed:true})
- await send(accounts,"/v1/discover",{},owner.auth,403)
+ await send(accounts,"/v1/discover",{},owner.auth,401)
  assert.equal(await count(),begun.length+2)
  const early=await identify(804)
  for(let i=0;i<2;i++) {

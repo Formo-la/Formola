@@ -6,10 +6,12 @@ import {
 	attempt,
 	body,
 	call,
+	day,
 	decode,
 	denied,
 	digest,
 	empty,
+	full,
 	id,
 	invalid,
 	json,
@@ -23,6 +25,7 @@ import {
 	slot,
 	stale,
 	token,
+	untilTomorrow,
 } from "../../boundary";
 import { acl } from "../../host-schema";
 import { type Settings, signIn } from "./auth";
@@ -68,8 +71,8 @@ function trim(sql: SqlStorage, t: number) {
 	sql.exec("DELETE FROM sessions WHERE expires<=?", t);
 	sql.exec("DELETE FROM invites WHERE expires<=?", t);
 	sql.exec("DELETE FROM mailbox WHERE ref NOT IN (SELECT ref FROM invites)");
-	sql.exec("DELETE FROM usage WHERE day<?", Math.floor(t / 86400));
-	sql.exec("DELETE FROM recovery_reads WHERE day<?", Math.floor(t / 86400));
+	sql.exec("DELETE FROM usage WHERE day<?", day(t));
+	sql.exec("DELETE FROM recovery_reads WHERE day<?", day(t));
 }
 function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: string) {
 	const { account, fresh } = login(sql, session, t);
@@ -148,7 +151,7 @@ function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 	});
 }
 function canLink(sql: SqlStorage, account: string) {
-	if (Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) >= 8) throw limit();
+	if (Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) >= 8) throw full();
 }
 function reconcile(storage: DurableObjectStorage, env: Env, t: number) {
 	return Effect.gen(function* () {
@@ -283,9 +286,10 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		if (url.pathname === "/sweep") return yield* reconcile(storage, env, started);
 		if (!url.pathname.startsWith("/v1/")) return yield* invalid();
 		yield* atomic(storage, (sql) => {
-			const day = Math.floor(started / 86400);
-			if (Number(one(sql, "SELECT n FROM usage WHERE day=?", day)?.n ?? 0) >= 9500) throw limit();
-			sql.exec("INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1", day);
+			const today = day(started);
+			if (Number(one(sql, "SELECT n FROM usage WHERE day=?", today)?.n ?? 0) >= 9500)
+				throw limit(untilTomorrow(started));
+			sql.exec("INSERT INTO usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET n=n+1", today);
 			if (op === "device" || op === "web") trim(sql, started);
 		});
 		if (["device", "web", "poll", "cancel", "confirm", "callback"].includes(op))
@@ -304,13 +308,13 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			// Authenticate before touching a workspace. A lost device cannot supply its bearer.
 			yield* atomic(storage, (sql) => {
 				recoveryOwner(sql, session, t, handle);
-				const day = Math.floor(t / 86400);
-				const reads = one(sql, "SELECT n FROM recovery_reads WHERE handle=? AND day=?", handle, day);
-				if (Number(reads?.n ?? 0) >= 24) throw limit();
+				const today = day(t);
+				const reads = one(sql, "SELECT n FROM recovery_reads WHERE handle=? AND day=?", handle, today);
+				if (Number(reads?.n ?? 0) >= 24) throw limit(untilTomorrow(t));
 				sql.exec(
 					"INSERT OR REPLACE INTO recovery_reads VALUES(?,?,?)",
 					handle,
-					day,
+					today,
 					Number(reads?.n ?? 0) + 1,
 				);
 			});
@@ -369,7 +373,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				!state.roster.some((d) => d.slot === state.owner && matchesDigest(d.digest, proof))
 			)
 				return yield* denied();
-			if (state.roster.length >= 8) return yield* limit();
+			if (state.roster.length >= 8) return yield* full();
 			const alias = yield* token(16);
 			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
@@ -452,8 +456,8 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 							?.alias,
 					});
 				}
-				if (!r.applied) throw denied();
 				if (input.kind === "send") {
+					if (!r.applied) throw denied();
 					if (
 						!Number.isInteger(input.seq) ||
 						input.seq < 0 ||

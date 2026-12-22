@@ -84,9 +84,9 @@ extension SyncModel {
                               "The encrypted copy isn't on \(server) yet, so nothing syncs. Your recovery key is saved.", .finishSetUp)
         }
         if status.unlinked {
-            return SyncGlance(.still, status.hosted ? "Signed out. Edits stay here." : "Disconnected. Edits stay here.",
-                              "This Mac no longer talks to \(server).\(edits) Other devices go on syncing.",
-                              status.hosted ? .signIn : .reconnect)
+            return needsSignIn ? signedOut(edits, name)
+                : SyncGlance(.still, "Disconnected. Edits stay here.",
+                             "This Mac no longer talks to \(server).\(edits) Other devices go on syncing.", .reconnect)
         }
         if background != nil {
             return waiting == 0
@@ -97,6 +97,7 @@ extension SyncModel {
             return SyncGlance(.still, waiting == 0 ? "Sync paused" : "Sync paused · \(waiting) waiting",
                               "Nothing sends or arrives while paused. Edits stay on this Mac.", .resume)
         }
+        if needsSignIn { return signedOut(edits, name) }
         if let problem { return summary(problem, status, server: server, edits: edits, name: name) }
         if needsRecipientReview {
             return SyncGlance(.attention, "Look at who gets your edits",
@@ -123,6 +124,16 @@ extension SyncModel {
                           "This Mac checked for changes then. Other devices may be offline.", .syncNow)
     }
 
+    private func signedOut(_ edits: String, _ name: String) -> SyncGlance {
+        if let otherAccount {
+            let login = otherAccount.login.map { "@\($0)" } ?? "the one signed in now"
+            return SyncGlance(.still, "Another account is signed in",
+                              "\(name) belongs to a different account than \(login), so nothing is sent.\(edits) Sign in with its own to go on.", .signIn)
+        }
+        return SyncGlance(.still, "Signed out. Edits stay here.",
+                          "This Mac isn't signed in to Formola's server any more.\(edits) Sign in with GitHub to go on.", .signIn)
+    }
+
     private func summary(_ problem: SyncFailure, _ status: SyncStatus, server: String, edits: String, name: String) -> SyncGlance {
         switch problem.reason {
         case .offline:
@@ -133,10 +144,16 @@ extension SyncModel {
                               "It was removed from the group. Everything on this Mac stays, sent or not. Keep it as a workspace of your own, or ask the owner for a new invitation.", .separate)
         case .authentication where status.hosted, .expired where status.hosted:
             return SyncGlance(.still, "Signed out. Edits stay here.",
-                              "Your sign-in on this Mac ended.\(edits) Sign in with GitHub to go on.", .signIn)
-        case .throttled, .limit:
+                              "\(server) didn't accept this Mac's sign-in.\(edits) Sign in with GitHub to go on.", .signIn)
+        case .throttled:
+            return SyncGlance(.still, "Sync paused. \(server) asked for a break.",
+                              "It takes changes again in about \(SyncWords.span(problem.seconds ?? 60)).\(edits) Formola tries again by itself.", .tryAgain)
+        case .limit:
             return SyncGlance(.still, "Sync paused. \(server) is full.",
-                              "It takes no more changes for now.\(edits) Formola tries again later.", .tryAgain)
+                              "It has no more room for \(name).\(edits) Formola tries again later.", .tryAgain)
+        case .large:
+            return SyncGlance(.attention, "Sync paused. \(name) is too large.",
+                              "One encrypted copy holds at most 32 MB.\(edits) Everything stays on this Mac.", .tryAgain)
         case .continuity, .crypto:
             return SyncGlance(.attention, "Sync paused. Could not verify these changes.",
                               SyncWords.failure(problem) + " Everything on this Mac stays.", .separate)

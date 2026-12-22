@@ -10,6 +10,10 @@ package final class AccountModel {
     package let server: SyncServer?
     /// Who is signed in, as this Mac keeps it.
     package private(set) var identity: AccountFacts.Identity?
+    /// The service doesn't accept that sign-in any more. Nothing else is lost.
+    package private(set) var hasEnded = false
+    /// Who can use the service from here now.
+    package var signedIn: AccountFacts.Identity? { hasEnded ? nil : identity }
     /// What the service said when someone last looked.
     package private(set) var facts: AccountFacts?
     package private(set) var run: SyncRun?
@@ -20,6 +24,8 @@ package final class AccountModel {
     @ObservationIgnored private let worker: SyncWorker?
     @ObservationIgnored private let queue = DispatchQueue(label: "la.formo.account")
     @ObservationIgnored private var errand: Task<Void, Never>?
+    /// Workspaces that waited for an account can go on.
+    @ObservationIgnored var arrived: @MainActor () -> Void = {}
 
     init(worker: SyncWorker?, server: SyncServer?) {
         self.worker = worker
@@ -31,19 +37,26 @@ package final class AccountModel {
         guard let worker, let server else { return nil }
         let result = await (run ?? SyncRun()).perform(on: queue) { try body(worker, server, $0) }
         problem = result.failure
+        // Refusing a new sign-in says nothing about the one this Mac has.
+        if run == nil, identity != nil, [.authentication, .expired].contains(problem?.reason) {
+            hasEnded = true
+            problem = nil
+        }
         return try? result.get()
     }
 
     private func take(_ found: AccountFacts?) {
         guard let found else { return }
         identity = found.account
+        hasEnded = identity.map { Date(timeIntervalSince1970: Double($0.expires)) <= Date() } ?? false
         if found.available != nil || found.workspaces != nil { facts = found }
     }
 
     /// From this Mac alone. Sends nothing.
     package func load() async { take(await ask { worker, _, line in try worker.account(.show(ask: false), with: line) }) }
 
-    /// Asks the service what this account can reach, only when someone looks.
+    /// Asks the service what this account can reach, only when someone looks or after it
+    /// refused something. The answer tells whether the sign-in is still good.
     package func refresh() async {
         take(await ask { try $0.account(.show(ask: true), server: $1, with: $2) })
     }
@@ -52,6 +65,7 @@ package final class AccountModel {
     package func signIn() -> SyncRun? {
         guard server != nil, run?.isOver ?? true else { return nil }
         let current = SyncRun(.signIn)
+        current.hosted = true
         run = current
         errand = Task {
             take(await ask(current) { try $0.account(.signIn, server: $1, with: $2) })
@@ -59,9 +73,17 @@ package final class AccountModel {
                 proposedName = current.account?.name
                 await refresh()
                 current.end(nil)
+                arrived()
             } else { current.end(problem) }
         }
         return current
+    }
+
+    /// After the service refused this run. It may be the sign-in, and not what was asked.
+    func explain(_ failure: SyncFailure, to run: SyncRun) async {
+        guard [.authentication, .expired].contains(failure.reason) else { return }
+        await refresh()
+        run.signedOut = signedIn == nil
     }
 
     package func dismiss(_ run: SyncRun) {
@@ -93,6 +115,7 @@ package final class AccountModel {
 
     private func forget() {
         identity = nil
+        hasEnded = false
         facts = nil
         proposedName = nil
     }

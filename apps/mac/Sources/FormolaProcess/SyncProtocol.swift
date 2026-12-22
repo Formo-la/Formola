@@ -166,7 +166,9 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
         package let generation, position: Int?
     }
     package let handle, origin: String
-    package let hosted, owner, paused, unlinked, retired: Bool
+    /// The account on Formola's service it was set up with. Nil on a server of one's own.
+    package let account: String?
+    package let owner, paused, unlinked, retired: Bool
     package let preparedAppend, checkpointPending, rotationPending: Bool
     package let members: [Member]
     package let deviceLimit, tailFrames: Int?
@@ -186,6 +188,8 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
     /// Only after comparing a saved recovery key: the newest copy it can vouch for by
     /// itself. A lower number than `publishedGeneration` calls for an updated file.
     package let verifiedKitFloor: Int?
+
+    package var hosted: Bool { account != nil }
 }
 
 package struct ServerCheck: Decodable, Equatable, Sendable {
@@ -246,6 +250,8 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         case limit, offline, paused, review, revoked, storage, throttled, unknown, untrusted
         /// A first set-up stopped before anything was stored or sent.
         case waiting
+        /// One encrypted copy can't hold the workspace, whatever server it is for.
+        case large
         /// This Mac's own side: the protected storage is locked, or the worker can't be verified or started.
         case locked, unavailable
         /// This Mac already has the workspace the invitation is for.

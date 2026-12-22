@@ -22,6 +22,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod hosted;
+
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
@@ -35,6 +37,7 @@ enum Ask {
     Ticket,
     Step(Value),
     Named(Value),
+    Choose(Value),
 }
 const YES: &[u8] = &[1];
 const STOP: &[u8] = &[];
@@ -145,6 +148,11 @@ impl App {
                     }
                     continue;
                 }
+                (3, 2 | 3) => {
+                    self.account = (kind == 2).then_some(body);
+                    send(&mut mine, 3, 0, &[]);
+                    continue;
+                }
                 (2, 1) => break value(),
                 (2, 2) => Ask::Save(body),
                 (2, 3) => Ask::Confirm(value()),
@@ -163,6 +171,7 @@ impl App {
                     }
                     Ask::Named(ids)
                 }
+                (2, 8) => Ask::Choose(value()),
                 _ => panic!("unknown frame {version} {kind}"),
             };
             send(&mut mine, 2, kind, &answer(ask));
@@ -186,12 +195,12 @@ impl App {
         assert_eq!(reply["result"]["pending"], 0);
     }
 
-    /// Set up sync on the person's own server, as far as saving the kit.
-    fn enroll(&mut self, workspace: &str, relay: &Operator, again: bool) -> (Value, Vec<u8>) {
+    /// Set up sync, as far as saving the kit.
+    fn enroll(&mut self, workspace: &str, server: Value, again: bool) -> (Value, Vec<u8>) {
         let scope = self.scope(workspace);
         let mut kit = vec![];
         let action = json!({"enroll":{"label":"Desk","again":again}});
-        let reply = self.run(&scope, Some(relay.own()), action, |ask| match ask {
+        let reply = self.run(&scope, Some(server), action, |ask| match ask {
             Ask::Save(bytes) => {
                 kit = bytes.clone();
                 bytes
@@ -215,7 +224,7 @@ impl App {
         })
     }
     fn started(&mut self, workspace: &str, relay: &Operator) -> Vec<u8> {
-        let (_, kit) = self.enroll(workspace, relay, false);
+        let (_, kit) = self.enroll(workspace, relay.own(), false);
         let live = self.activate(workspace, relay);
         assert_eq!(live["result"]["publishedGeneration"], 1, "{live}");
         assert_eq!(live["result"]["checkpointPending"], false);
@@ -336,6 +345,24 @@ fn rename(w: &mut Workspace, issue: &str, title: &str) {
     .unwrap();
 }
 
+/// Where two devices meet.
+trait Meeting {
+    fn server(&self) -> Value;
+    fn origin(&self) -> String;
+    /// The account that the invitation is for, if it isn't one's own.
+    fn recipient(&self) -> Option<&str> {
+        None
+    }
+}
+impl Meeting for Operator {
+    fn server(&self) -> Value {
+        self.own()
+    }
+    fn origin(&self) -> String {
+        Operator::origin(self)
+    }
+}
+
 /// How the two people behave while they compare the words.
 #[derive(Clone, Copy, PartialEq)]
 enum People {
@@ -352,7 +379,7 @@ struct Outcome {
 fn pair(
     (left, workspace): (&mut App, &str),
     right: &mut App,
-    relay: &Operator,
+    relay: &dyn Meeting,
     (person, name): (Option<&str>, &str),
     (typed, people): (bool, People),
 ) -> Outcome {
@@ -363,14 +390,18 @@ fn pair(
     let scope = left.scope(workspace);
     // The guest learns which workspace this is before anybody agrees.
     let shared = json!(workspace);
+    let recipient = relay.recipient().map(str::to_owned);
     std::thread::scope(|both| {
         let owner = both.spawn(move || {
             let sent = Cell::new(false);
-            let mut action = json!({"invite":{"name":name}});
+            let mut whom = json!({"name":name});
             if let Some(person) = person {
-                action["invite"]["person"] = person.into();
+                whom["person"] = person.into();
             }
-            left.run(&scope, None, action, |ask| match ask {
+            if let Some(recipient) = recipient {
+                whom["recipient"] = recipient.into();
+            }
+            left.run(&scope, None, json!({"invite":whom}), |ask| match ask {
                 Ask::Step(step) => {
                     if step["step"] == "invited" && !sent.replace(true) {
                         invite.send(step).unwrap();
@@ -392,7 +423,9 @@ fn pair(
                 other => panic!("{other:?}"),
             })
         });
-        let step = invited.recv_timeout(Duration::from_secs(20)).unwrap();
+        let Ok(step) = invited.recv_timeout(Duration::from_secs(20)) else {
+            panic!("no invitation: {}", owner.join().unwrap());
+        };
         let text = step[if typed { "code" } else { "invitation" }].clone();
         let known = right.run("setup", None, json!({"read":{"invitation":text}}), |ask| {
             panic!("{ask:?}")
@@ -401,7 +434,7 @@ fn pair(
         let named = if typed { &Value::Null } else { &origin };
         assert_eq!(&known["result"]["origin"], named);
         let action = json!({"join":{"slot":slot,"invitation":text,"label":"Laptop"}});
-        let guest = right.run("join", Some(relay.own()), action, |ask| match ask {
+        let guest = right.run("join", Some(relay.server()), action, |ask| match ask {
             Ask::Step(_) => YES.to_vec(),
             Ask::Confirm(view) => {
                 assert_eq!(view["origin"], origin);
@@ -460,7 +493,7 @@ fn a_first_set_up_that_stopped_halfway_starts_again() {
     drop(w);
     assert_eq!(start(&mut desk, false), json!({"error":"continuity"}));
     assert_eq!(desk.slots[&scope], orphan);
-    let (status, _) = desk.enroll(&workspace, &relay, true);
+    let (status, _) = desk.enroll(&workspace, relay.own(), true);
     assert_eq!(status["checkpointPending"], true);
     let live = desk.activate(&workspace, &relay);
     assert_eq!(live["result"]["publishedGeneration"], 1, "{live}");
@@ -502,7 +535,7 @@ fn two_devices_and_two_people_share_one_workspace() {
     assert_eq!(found["result"]["origin"], relay.origin());
 
     // The person sees the kit first. The server hears nothing until then.
-    let (prepared, _) = desk.enroll(&workspace, &relay, false);
+    let (prepared, _) = desk.enroll(&workspace, relay.own(), false);
     assert_eq!(prepared["checkpointPending"], true);
     assert_eq!(prepared["members"][0]["label"], "Desk");
     let unfinished = desk.sync(&workspace);
@@ -761,7 +794,7 @@ fn every_interruption_can_be_continued() {
     assert!(desk.slots.is_empty());
 
     // The server goes away in the middle. The same setup continues later.
-    let (prepared, _) = desk.enroll(&workspace, &relay, false);
+    let (prepared, _) = desk.enroll(&workspace, relay.own(), false);
     let handle = prepared["handle"].as_str().unwrap().to_owned();
     relay.down();
     let offline = desk.quiet(&workspace, json!("activate"));
@@ -831,7 +864,7 @@ fn every_interruption_can_be_continued() {
     let off = desk.quiet(&workspace, json!("retire"));
     assert_eq!(off["result"]["retired"], true);
     assert_eq!(laptop.sync(&workspace), json!({"error":"revoked"}));
-    let (fresh, _) = desk.enroll(&workspace, &relay, true);
+    let (fresh, _) = desk.enroll(&workspace, relay.own(), true);
     assert_ne!(fresh["handle"], json!(handle));
     assert_eq!(
         desk.activate(&workspace, &relay)["result"]["publishedGeneration"],

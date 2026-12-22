@@ -106,9 +106,9 @@ private struct SyncPages: View {
         app.account.dismiss(run)
         signIn = nil
         guard worked else { return }
-        if sync.status?.unlinked == true { Task { await sync.reconnect() } }
-        else if sync.isShared { sync.syncNow() }
-        else if sync.isUnfinished, !startingOver { turnOn(nil) }
+        if sync.isUnfinished, !startingOver { if !sync.needsSignIn { turnOn(nil) } }
+        // A workspace that syncs goes on by itself, unless someone disconnected it.
+        else if sync.isShared { if sync.status?.unlinked == true { Task { await sync.reconnect() } } }
         else if let server = app.account.server { turnOn(server) }
     }
 
@@ -119,7 +119,7 @@ private struct SyncPages: View {
             steps(ui.page == .server ? 2 : 1)
             if ui.page == .server || startingOver {
                 ServerPage(app: app, name: workspace.name, back: { back() }) { server in
-                    if case .hosted = server, app.account.identity == nil { startSignIn() } else { turnOn(server) }
+                    if case .hosted = server, app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
                 }
             } else {
                 BeforeSyncPage(app: app, name: workspace.name) { ui.page = .server }
@@ -141,12 +141,14 @@ private struct SyncPages: View {
     private func unfinished(_ status: SyncStatus) -> some View {
         FlowPage(title: "Finish turning on sync",
                  detail: "Your recovery key is saved, but the encrypted copy isn't on \(SyncWords.server(status.origin, hosted: status.hosted)) yet. Until it is, \(workspace.name) is only on this Mac.") {
+            if let other = sync.otherAccount {
+                Note(text: "You began with a different account than \(other.login.map { "@\($0)" } ?? "the one signed in now"). Sign in with that one, or start over.",
+                     color: Palette.progress)
+            }
             Note(text: "If you no longer have the key's file, start over with a new one. Nothing was shared, so nothing is lost.", color: Palette.ink3)
         } actions: {
             Button("Start over") { ui.page = .server; startingOver = true }.buttonStyle(Secondary())
-            Button("Continue") {
-                if status.hosted, app.account.identity == nil { startSignIn() } else { turnOn(nil) }
-            }
+            Button(sync.needsSignIn ? "Sign in with GitHub" : "Continue") { if sync.needsSignIn { startSignIn() } else { turnOn(nil) } }
             .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
         }
     }
@@ -289,7 +291,9 @@ struct ServerPage: View {
     @State private var server = ServerDraft()
     @Environment(\.look) private var look
 
-    private var usesOwn: Bool { own ?? (app.account.server == nil || app.introduction.values.server != nil) }
+    private var usesOwn: Bool { own ?? (app.account.server == nil || isFull || app.introduction.values.server != nil) }
+    /// Formola's service said it takes no new workspaces now.
+    private var isFull: Bool { app.account.facts?.available == false }
 
     var body: some View {
         FlowPage(title: "Choose where encrypted sync data is kept",
@@ -297,8 +301,9 @@ struct ServerPage: View {
             VStack(spacing: Gap.inset) {
                 ChoiceRow(title: "Formola's server",
                           detail: app.account.server == nil ? "It isn't running yet. Sync works with a server of your own meanwhile."
+                            : isFull ? "It has no room for more workspaces right now. Use your own server, or go on working on this Mac."
                             : "Free. You sign in with GitHub, so your devices can find each other.",
-                          on: !usesOwn, enabled: app.account.server != nil) { own = false }
+                          on: !usesOwn, enabled: app.account.server != nil && !isFull) { own = false }
                 ChoiceRow(title: "Your own server", detail: "A computer that runs formola-self-host. No account needed.",
                           on: usesOwn) { own = true }
             }
@@ -328,6 +333,8 @@ struct ServerPage: View {
             device = app.deviceName
             if server.address.isEmpty { server.address = app.introduction.values.server ?? "" }
         }
+        // Whether there is room at all comes before anyone signs in for it.
+        .task { await app.account.refresh() }
     }
 
     private func go() {
@@ -541,7 +548,7 @@ private struct ManagePage: View {
                     Button("Add a device") { if let me = workspace.me { ui.addDevice(for: me, to: sync) } }.buttonStyle(Secondary())
                     Button("Add a person") { ui.page = .person }.buttonStyle(Secondary())
                 }
-                .disabled(busy || full || status.unlinked)
+                .disabled(busy || full || !sync.isConnected)
                 if full {
                     Note(text: "This workspace has \(status.members.count) devices, which is its limit. Remove one before adding another.", color: Palette.ink3)
                 }
@@ -555,7 +562,7 @@ private struct ManagePage: View {
         DeviceRow(label: member.label, detail: describe(member)) {
             if status.owner, !member.owner {
                 Button { newKey = false; asking = .remove(member) } label: { Image(systemName: "trash").font(.system(size: 12)) }
-                    .buttonStyle(.plain).foregroundStyle(Palette.ink3).disabled(busy)
+                    .buttonStyle(.plain).foregroundStyle(Palette.ink3).disabled(busy || !sync.isConnected)
                     .help("Remove this device").accessibilityLabel("Remove \(member.label ?? "device")")
             }
         }
@@ -588,7 +595,7 @@ private struct ManagePage: View {
                 HStack(spacing: Gap.control) {
                     Button("Check a saved key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
                     Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
-                    Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(status.unlinked)
+                    Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
                 }
                 .disabled(busy)
             }
@@ -612,7 +619,7 @@ private struct ManagePage: View {
                 }
                 .toggleStyle(.switch).disabled(busy || status.unlinked)
                 if status.paused, !status.unlinked {
-                    Button("Sync once") { sync.syncNow() }.buttonStyle(Secondary()).disabled(busy)
+                    Button("Sync once") { sync.syncNow() }.buttonStyle(Secondary()).disabled(busy || !sync.isConnected)
                 }
                 fact("Server", status.hosted ? server : status.origin)
                 fact("Last checked", sync.checked.map { SyncWords.when($0) } ?? "Never")
@@ -639,7 +646,7 @@ private struct ManagePage: View {
                 Button("Disconnect this Mac…") { asking = .disconnect }.buttonStyle(Secondary())
             }
             if status.owner {
-                Button("Turn off sync…") { asking = .end }.buttonStyle(Secondary()).disabled(status.unlinked)
+                Button("Turn off sync…") { asking = .end }.buttonStyle(Secondary()).disabled(!sync.isConnected)
             } else {
                 Button("Leave with my own copy…") { asking = .leave }.buttonStyle(Secondary())
             }

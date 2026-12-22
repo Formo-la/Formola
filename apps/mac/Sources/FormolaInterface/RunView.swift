@@ -45,7 +45,7 @@ struct RunView: View {
         case .code(let url, let code, _): GitHubCodePage(run: run, url: url, code: code)
         default:
             FlowPage(title: title, detail: SyncWords.nature(run.purpose, name)) {
-                Working(text: run.stopping ? "Stopping at the next safe point" : SyncWords.step(run.step))
+                Working(text: run.stopping ? "Stopping at the next safe point" : SyncWords.step(of: run))
                 if let deadline = run.deadline { Countdown(end: deadline) }
             } actions: {
                 StopButton(run: run)
@@ -265,7 +265,7 @@ private struct GitHubCodePage: View {
                 .accessibilityLabel("Code")
                 .accessibilityValue(code.map(String.init).joined(separator: " "))
             if let deadline = run.deadline { Countdown(end: deadline) }
-            Working(text: SyncWords.step(run.step))
+            Working(text: SyncWords.step(of: run))
             Note(text: "Only enter a code you asked for yourself. Formola reads your public GitHub profile and keeps its account number. It gets no access to repositories and stores no email address.",
                  color: Palette.ink3)
         } actions: {
@@ -395,7 +395,7 @@ private struct InvitedPage: View {
                     .accessibilityLabel("Code")
                     .accessibilityValue(code.map(String.init).joined(separator: " "))
             }
-            Working(text: SyncWords.step(run.step))
+            Working(text: SyncWords.step(of: run))
         } actions: {
             StopButton(run: run, title: "Cancel invitation")
         }

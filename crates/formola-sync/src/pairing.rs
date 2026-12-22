@@ -571,6 +571,7 @@ impl<'a> Mailbox<'a> {
             handle,
             slot: auth.slot,
             bearer: auth.bearer,
+            account: auth.account,
         };
         let (_, found) = relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
         if let Some(handle) = found {

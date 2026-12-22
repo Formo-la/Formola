@@ -497,8 +497,8 @@ impl Device {
 pub struct LocalStatus {
     pub handle: String,
     pub origin: String,
-    /// Signed in through an account service, or admitted by an operator.
-    pub hosted: bool,
+    /// The account it was set up with. None where an operator admitted it.
+    pub account: Option<String>,
     pub owner: bool,
     pub members: Vec<Binding>,
     pub device_limit: usize,
@@ -564,7 +564,7 @@ impl Device {
         Ok(LocalStatus {
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
-            hosted: r.hosted(),
+            account: r.access.account.map(hex::encode),
             owner: r.signer.is_some(),
             members: r.bindings(r.active_roster()),
             device_limit: r.profile.devices(),
@@ -591,10 +591,11 @@ impl Device {
         let _lock = crate::SyncLease::take(w)?;
         Relay::at(&self.load(w)?.scope.origin)
     }
-    /// Whether an account service admits this device, rather than an operator.
-    pub fn hosted(&mut self, w: &Workspace) -> Result<bool> {
+    /// The account whose session this device needs. No other one is ever shown
+    /// to the service for this workspace.
+    pub fn account(&mut self, w: &Workspace) -> Result<Option<String>> {
         let _lock = crate::SyncLease::take(w)?;
-        Ok(self.load(w)?.hosted())
+        Ok(self.load(w)?.access.account.map(hex::encode))
     }
     /// Whether this owner may start a new group in place of this one.
     pub fn ended(&mut self, w: &Workspace) -> Result<()> {
@@ -654,11 +655,12 @@ impl DeviceRegistration {
         mut self,
         w: &Workspace,
         relay: &Relay,
-        handle: &str,
-        alias: &str,
+        account: &str,
+        (handle, alias): (&str, &str),
         seconds: u64,
         setup: Setup<'_>,
     ) -> Result<(Enrollment, RecoveryKit)> {
+        self.0.account = Some(wire::unhex(account)?);
         self.0.handle = wire::unhex(handle)?;
         Enrollment::prepare_group(
             w,
@@ -676,9 +678,10 @@ impl DeviceRegistration {
         mut self,
         code: &str,
         relay: &Relay,
-        handle: &str,
-        alias: &str,
+        account: &str,
+        (handle, alias): (&str, &str),
     ) -> Result<Pairing> {
+        self.0.account = Some(wire::unhex(account)?);
         self.0.handle = wire::unhex(handle)?;
         Pairing::with_access(code, relay, self.0, Some(wire::unhex(alias)?))
     }

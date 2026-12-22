@@ -312,22 +312,19 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 		const a = yield* S.decodeUnknownEffect(access)(reply).pipe(Effect.mapError(denied));
 		const profile = yield* identify(env, a.access_token, a.scope);
 		const done = yield* seconds;
-		const admitted = yield* atomic(storage, (sql) => {
+		const wait = yield* atomic(storage, (sql) => {
 			const same = load(sql, transaction, String(row.proof), done);
 			if (same.busy !== 1) throw denied();
 			// Sign-out and cancellation cannot replenish the hourly login allowance.
-			if (
-				Number(
-					one(
-						sql,
-						"SELECT COUNT(*) n FROM login_rate WHERE github=? AND at>?",
-						profile.account,
-						done - 3600,
-					)?.n,
-				) >= 5
-			) {
+			const recent = one(
+				sql,
+				"SELECT COUNT(*) n,MIN(at) first FROM login_rate WHERE github=? AND at>?",
+				profile.account,
+				done - 3600,
+			);
+			if (Number(recent?.n) >= 5) {
 				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
-				return false;
+				return Number(recent?.first) + 3600 - done;
 			}
 			sql.exec("INSERT INTO login_rate VALUES(?,?)", profile.account, done);
 			sql.exec(
@@ -336,9 +333,9 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				+profile.revoked,
 				transaction,
 			);
-			return true;
+			return 0;
 		});
-		if (!admitted) return yield* limit();
+		if (wait) return yield* limit(wait);
 		// Only the row above survives this reply, so later polls repeat the account alone.
 		if (!callback) return json(profile);
 		return new Response(null, {

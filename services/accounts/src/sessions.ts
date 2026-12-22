@@ -3,7 +3,18 @@
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as S from "effect/Schema";
-import { atomic, attempt, decode, denied, digest, id, json, one, seconds } from "../../boundary";
+import {
+	atomic,
+	attempt,
+	decode,
+	denied,
+	digest,
+	id,
+	json,
+	one,
+	seconds,
+	signedOut,
+} from "../../boundary";
 
 /** A session verified at `t`. Check it again in any transaction after a remote call. */
 export interface Caller {
@@ -23,7 +34,7 @@ export function login(sql: SqlStorage, session: string, t: number) {
 		session,
 		t,
 	);
-	if (!row) throw denied();
+	if (!row) throw signedOut();
 	return {
 		account: String(row.account),
 		expires: Number(row.expires),

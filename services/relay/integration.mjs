@@ -1,22 +1,18 @@
 // Run after all three staging builds. Every outbound subrequest has an in-memory fixture.
 import assert from "node:assert/strict"
 import { createHash,randomBytes } from "node:crypto"
-import { readFileSync, readdirSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Miniflare, Response as Result } from "miniflare"
+import { Response as Result } from "miniflare"
+import { accounts,pilot,proof,relay,secret,settings } from "./pilot.mjs"
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex")
-const secret = (n=32) => randomBytes(n).toString("hex")
-const proof = s => sha(Buffer.from(s,"hex"))
-const read = file => JSON.parse(readFileSync(file,"utf8"))
-const fixture=read(resolve(import.meta.dirname,"../../contracts/hosted/relay.json"))
-const services=resolve(import.meta.dirname,"..")
-const accounts="https://accounts.invalid", callback=accounts+"/v1/callback"
-const relay="https://relay.invalid",publish="https://publish.invalid",view="https://public.invalid"
+const fixture=JSON.parse(readFileSync(resolve(import.meta.dirname,"../../contracts/hosted/relay.json"),"utf8"))
+const publish="https://publish.invalid",view="https://public.invalid"
 const operator=secret()
 const smallPilot=process.argv[2]==="--publication-fixture"
-const configVars={PILOT_SLOTS:smallPilot?"1":"19",ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
+const configVars=settings(smallPilot?1:19,operator)
 let revoked=0,providerAccount=123,providerProfile={}
 const reply=x=>Result.json(x)
 async function provider(req) {
@@ -34,24 +30,9 @@ async function provider(req) {
  }
  throw new Error("outbound request refused")
 }
-function worker(service) {
- const root=resolve(services,service,".cloudflare/output/v1/workers/default")
- const config=read(resolve(root,"worker.config.json"))
- const bundle=resolve(root,"bundle")
- const modules={}
- for(const filename of readdirSync(bundle,{recursive:true})){
- if(filename.endsWith(".wasm"))modules[filename]={type:"wasm",contents:readFileSync(resolve(bundle,filename))}
- if(filename.endsWith(".js"))modules[filename]={type:"esm",contents:readFileSync(resolve(bundle,filename),"utf8")}
- }
- config.manifest={modules,mainModule:config.manifest.mainModule}
- for(const key of Object.keys(config.env))if(key in configVars)config.env[key]={type:"text",value:configVars[key]}
- const dev={outboundService:{type:"fetcher",handler:provider}}
- return {config,dev}
-}
 const measure=process.argv.includes("--measure")
 const startup=performance.now()
-const workers=["accounts","relay","publication"].map(worker)
-const mf=new Miniflare({workers,unsafeInspectDurableObjects:true,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
+const {mf,workers}=pilot(configVars,provider)
 async function run(){
  const clients=new Map()
  for(const [i,origin] of [accounts,relay,publish,view].entries()){
@@ -121,7 +102,7 @@ async function run(){
  await send(accounts,"/v1/reserve",{...enrollment,slot:secret(16)},headers,409)
  if(smallPilot) {
   for(const auth of [{},headers]) assert.deepEqual(await send(accounts,"/v1/capacity",{},auth),{available:false})
-  await send(accounts,"/v1/reserve",{op:secret(16),slot:secret(16),digest:proof(secret())},headers,429)
+  await send(accounts,"/v1/reserve",{op:secret(16),slot:secret(16),digest:proof(secret())},headers,413)
   assert.deepEqual(await send(accounts,"/v1/reserve",enrollment,headers),reservation)
   console.log("one-slot pilot closes new admission but preserves receipts and initialization")
  }
@@ -230,6 +211,11 @@ async function run(){
  await send(accounts,"/v1/pair",{ref:rejected.input.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
  await send(accounts,"/v1/invite",{...invitation,ref:secret()},device,409)
  const registration={ref:invitation.ref,slot:nextSlot,digest:proof(nextBearer)}
+ // The owner waits here for the invited device. Nobody writes before it has paired.
+ for(const auth of [headers,guestHeaders]){
+  assert.deepEqual(await send(accounts,"/v1/receive",{ref:invitation.ref},auth),{messages:[]})
+  await send(accounts,"/v1/send",{ref:invitation.ref,seq:0,payload:"0102"},auth,403)
+ }
  await send(accounts,"/v1/pair",registration,headers,403)
  await send(accounts,"/v1/pair",{...registration,slot},guestHeaders,403)
  await send(accounts,"/v1/pair",registration,guestHeaders)
@@ -291,7 +277,8 @@ async function run(){
  // Seven authenticated owner lookups above, including both unpublished states.
  if(Math.floor((Date.now()+120_000)/86_400_000)===firstDay){
  for(let i=7;i<24;i++)assert.deepEqual(await generation(),{gen:3})
- await generation(headers,429)
+ const {retryAfter}=await generation(headers,429)
+ assert(retryAfter>0 && Math.floor((Date.now()/1000+retryAfter+60)/86400)===firstDay+1)
  await generation(guestHeaders,403)
  }
  // Even an owner cannot reuse the original invitation to undo a removal.
@@ -309,7 +296,7 @@ async function run(){
  assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[],invitations:[]})
  assert.deepEqual(await send(accounts,"/v1/close",{},headers,202),{closed:false,owned:1,copies:false,fresh:true})
  assert.deepEqual(await send(accounts,"/v1/close",{},guestHeaders),{closed:true})
- await send(accounts,"/v1/discover",{},guestHeaders,403)
+ await send(accounts,"/v1/discover",{},guestHeaders,401)
  console.log("racing invite denial, mailbox, atomic add and removal, recovery filter and cut cleanup passed")
  const policy=secret(16)
  const fresh=(n=32)=>Math.floor(Date.now()/1000).toString(16).padStart(8,"0")+secret(n-4)
@@ -380,10 +367,10 @@ async function run(){
  console.log("eviction, expiry, row deletion on sweep and overdue suspension passed")
  const pending=await authorize("create",copy,0,fresh(16),fresh())
  await send(accounts,"/v1/signout",{},headers)
- await generation(headers,403)
+ await generation(headers,401)
  console.log("fresh owner generation pinning, staged and finalized cuts, member and signed-out denials passed")
  await write(pending,403)
- await transfer("read",binary,403)
+ await transfer("read",binary,401)
  console.log("publication allowlist, permits, editions, receipts, withdrawal, badges, abuse and session revocation passed")
  const web=secret(), origin=configVars.APP_ORIGIN
  const entry=await mf.dispatchFetch(accounts+"/v1/web",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({initiator:proof(web)})})
@@ -413,7 +400,8 @@ async function run(){
  }))
  await sleep(1150)
  for(const [index,{transaction,auth}] of starts.entries()){
-  await send(accounts,"/v1/poll",{transaction},auth,index===3?429:200)
+  const {retryAfter}=await send(accounts,"/v1/poll",{transaction},auth,index===3?429:200)
+  assert(index===3 ? retryAfter>3000 && retryAfter<=3600 : retryAfter===undefined)
   if(index<3)await send(accounts,"/v1/cancel",{transaction},auth)
  }
  console.log("hourly account allowance persists after cancellation and sign-out")
@@ -442,9 +430,9 @@ async function run(){
     for(let count=0;count<2;count++) await send(accounts,"/v1/reserve",reserve(),access)
    } else participants.push({auth:access,input:reserve()})
   }
-  const [last,blocked]=await compete("/v1/reserve",participants,429)
+  const [last,blocked]=await compete("/v1/reserve",participants,413)
   assert.deepEqual(await send(accounts,"/v1/reserve",last.input,last.auth),last.value)
-  await send(accounts,"/v1/reserve",blocked.input,blocked.auth,429)
+  await send(accounts,"/v1/reserve",blocked.input,blocked.auth,413)
   assert.deepEqual(await send(accounts,"/v1/capacity",{}),{available:false})
   for(const {auth} of participants) {
    assert.deepEqual((await send(accounts,"/v1/discover",{},auth)).workspaces,[])

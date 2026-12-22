@@ -13,16 +13,20 @@ pub enum Link {
 }
 impl Link {
     /// Exactly what this workspace pinned when it was set up. A session for
-    /// any other service, or a request that names one, is refused.
+    /// another service or account, or a request that names one, is refused
+    /// before anything is sent.
     pub fn of(host: &Host, req: &Request, w: &Workspace, d: &mut Device) -> Result<Self> {
         if req.server.is_some() {
             return Err(Error::Invalid);
         }
         let relay = d.relay(w)?;
-        if !d.hosted(w)? {
+        let Some(account) = d.account(w)? else {
             return Ok(Self::Own(relay));
+        };
+        match Self::signed_in(host, relay)? {
+            Self::Hosted(h) if h.grant().account() != account => Err(Error::Authentication),
+            link => Ok(link),
         }
-        Self::signed_in(host, relay)
     }
     /// The service a person just reviewed, for something new.
     pub fn reviewed(host: &Host, server: &Server) -> Result<Self> {

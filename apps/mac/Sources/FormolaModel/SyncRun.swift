@@ -46,6 +46,8 @@ package final class SyncRun: Identifiable {
     /// Someone follows this run and can answer. Others decline everything.
     package var attended: Bool { purpose != .automatic }
     package private(set) var step: SyncStep = .working
+    /// An invitation was on screen, so what went wrong afterwards is about that one.
+    package private(set) var invited = false
     /// When the invitation, code or comparison on screen ends.
     package private(set) var deadline: Date?
     package private(set) var question: Question?
@@ -57,6 +59,10 @@ package final class SyncRun: Identifiable {
     package private(set) var outcome: Outcome?
     /// What the server last confirmed to this run.
     package internal(set) var status: SyncStatus?
+    /// It asked Formola's service and not a server of one's own.
+    package internal(set) var hosted = false
+    /// That service no longer accepts this Mac's sign-in, so nothing was done.
+    package internal(set) var signedOut = false
     /// Who the person agreed to sign in as.
     package private(set) var account: SyncReview.Account?
 
@@ -69,6 +75,11 @@ package final class SyncRun: Identifiable {
     }
 
     package var isOver: Bool { outcome != nil }
+    /// Where the copy a recovery key opens is, once the key said so.
+    package var origin: String? {
+        if case .kit(_, let origin, _) = step { return origin }
+        return nil
+    }
 
     package func answer(_ answer: Answer) {
         guard isAsking, !stopping else { return }
@@ -110,6 +121,7 @@ package final class SyncRun: Identifiable {
     fileprivate func show(_ step: SyncStep, until end: Date?) {
         guard !isOver else { return }
         self.step = step
+        if case .invited = step { invited = true }
         deadline = end
     }
 

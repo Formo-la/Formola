@@ -158,7 +158,7 @@ impl Archive {
     }
     pub fn encrypt(mut self, signer: &Signer, data: &[u8]) -> Result<(Manifest, Vec<Frame>)> {
         if data.len() > ARCHIVE {
-            return Err(Error::Limit);
+            return Err(Error::Large);
         }
         let private = pq::Identity::generate();
         let recipients = [
@@ -186,7 +186,7 @@ impl Archive {
         let digest = hash(&payload);
         let descriptor = signer.sign(payload, ARCHIVE_CONTEXT)?;
         if descriptor.len() > FRAME || descriptor.len() + encrypted.len() > ARCHIVE {
-            return Err(Error::Limit);
+            return Err(Error::Large);
         }
         frames.insert(
             0,

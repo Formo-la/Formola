@@ -67,6 +67,7 @@ public final class AppModel {
         general = DevicePreference(general: profile)
         shortcuts = DevicePreference(shortcuts: profile)
         introduction = DevicePreference(profile: profile)
+        account.arrived = { [weak self] in self?.workspace?.sync.signedIn() }
     }
 
     /// Runs a blocking registry command off the main thread.
@@ -169,7 +170,7 @@ public final class AppModel {
             _ = try await registry { try $0.select(workspace: id) }
             guard let installation else { throw ProcessFailure.untrusted }
             let engine = try await Engine.open(installation, workspace: id, incarnation: registration.incarnation)
-            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile, worker: sync)
+            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile, worker: sync, account: account)
             workspace = model
             phase = .open
             await model.start()

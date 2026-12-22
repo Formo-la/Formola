@@ -9,9 +9,9 @@ import {
 	decode,
 	denied,
 	digest,
+	full,
 	id,
 	json,
-	limit,
 	one,
 	seconds,
 	slot,
@@ -115,11 +115,11 @@ export function reserve(
 			if (old) return json(old);
 			if (owned(sql, account).length >= ownedLimit) {
 				const oldest = idle(sql, account, t).find((candidate) => states.get(candidate) === null);
-				if (!oldest) throw limit();
+				if (!oldest) throw full();
 				discard(sql, oldest);
 			}
 			// Without room even now, throwing also restores the discarded reservation.
-			if (!hasSpace(env, sql, account)) throw limit();
+			if (!hasSpace(env, sql, account)) throw full();
 			sql.exec(
 				"INSERT INTO spaces(handle,owner,op,slot,digest,expires) VALUES(?,?,?,?,?,?)",
 				handle,

@@ -138,10 +138,19 @@ fn snapshot_state(r: &Record, base: &State) -> Result<Zeroizing<Vec<u8>>> {
         Profile::Packed => encode(&(3u8, &r.roster, r.serial, json, &r.trash))?,
         Profile::Team16 => encode(&(4u8, &r.roster, r.serial, json, &r.trash))?,
     });
-    if data.len() + FRAME * 3 > ARCHIVE {
-        return Err(Error::Limit);
-    }
+    fits(data.len())?;
     Ok(data)
+}
+fn fits(bytes: usize) -> Result<()> {
+    if bytes + FRAME * 3 > ARCHIVE {
+        return Err(Error::Large);
+    }
+    Ok(())
+}
+/// Ask before a server keeps a place for this workspace.
+pub(crate) fn publishable(w: &Workspace) -> Result<()> {
+    let state = serde_json::to_vec(&w.state()?.checkpoint()).map_err(|_| Error::Invalid)?;
+    fits(Zeroizing::new(state).len())
 }
 #[cfg(test)]
 thread_local! {
@@ -258,7 +267,7 @@ fn archive(r: &mut Record, data: Zeroizing<Vec<u8>>) -> Result<()> {
         frames.push(w.clone())
     }
     if frames.len() > 512 || frames.iter().map(|f| f.data.len()).sum::<usize>() > ARCHIVE {
-        return Err(Error::Limit);
+        return Err(Error::Large);
     }
     r.snapshot = session.save()?.into();
     let stage = r.stage.as_mut().ok_or(Error::Conflict)?;
@@ -964,6 +973,13 @@ impl Record {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_copy_holds_the_archive_with_its_own_frames() {
+        let most = ARCHIVE - FRAME * 3;
+        assert_eq!(fits(most), Ok(()));
+        assert_eq!(fits(most + 1), Err(Error::Large));
+    }
 
     #[test]
     fn only_short_explicit_throttles_can_resume_a_checkpoint_page() {

@@ -27,6 +27,11 @@ pub fn sign_in(host: &Host, req: &Request) -> Result<Value> {
         return Err(Error::Invalid);
     };
     let stop = || host.stopped();
+    // A locked store could not keep the new sign-in. Say so before GitHub.
+    let earlier = match host.account() {
+        Err(Error::Paused) => return Err(Error::Paused),
+        kept => kept.ok().flatten(),
+    };
     let mut flow = DeviceFlow::start(Service::at(accounts)?, Relay::at(relay)?, &stop)?;
     let (url, code, expires) = flow.challenge();
     let shown = json!({"step":"code","url":url,"code":code,"expires":expires});
@@ -51,13 +56,23 @@ pub fn sign_in(host: &Host, req: &Request) -> Result<Value> {
             Err(e) => return Err(e),
         }
     };
-    // Someone else can take the chosen place first, so this can ask again.
+    // The place this installation had makes way before anyone else's. Someone
+    // else can take the chosen one first, so this can ask again.
+    let mut own = earlier.as_ref().and_then(|grant| grant.place().ok());
     let mut replaced: Option<String> = None;
     let signed = loop {
         match flow.confirm(&reviewed, replaced.as_deref(), &stop)? {
             SignIn::Done(signed) => break signed,
             SignIn::Full(kept, taken) => {
                 flow = *kept;
+                let own = own.take();
+                if own
+                    .as_ref()
+                    .is_some_and(|id| taken.iter().any(|s| &s.id == id))
+                {
+                    replaced = own;
+                    continue;
+                }
                 match host.choose(&json!({"places":places(&taken)})) {
                     Ok(id) => replaced = Some(id),
                     Err(e) => {
@@ -72,6 +87,11 @@ pub fn sign_in(host: &Host, req: &Request) -> Result<Value> {
         // A session nobody can use again should not stay open.
         let _ = signed.sign_out(&|| false);
         return Err(e);
+    }
+    // Neither can the one it takes the place of.
+    if let Some(grant) = earlier.filter(|g| g.origins() == signed.grant().origins()) {
+        let _ = Hosted::resume(Service::at(accounts)?, Relay::at(relay)?, grant)
+            .and_then(|old| old.sign_out(&stop));
     }
     Ok(identity(Some(signed.grant())))
 }
@@ -141,7 +161,11 @@ pub fn revoke(host: &Host, req: &Request, id: &str) -> Result<Value> {
 /// has confirmed that it ended too.
 pub fn sign_out(host: &Host, req: &Request) -> Result<Value> {
     let ended = match hosted(host, req) {
-        Ok(signed) => signed.sign_out(&|| host.stopped()).is_ok(),
+        // Refusing the session says the same as ending it.
+        Ok(signed) => matches!(
+            signed.sign_out(&|| host.stopped()),
+            Ok(()) | Err(Error::Authentication)
+        ),
         Err(Error::Expired) => true,
         Err(Error::Authentication) => host.account()?.is_none(),
         Err(e) => return Err(e),

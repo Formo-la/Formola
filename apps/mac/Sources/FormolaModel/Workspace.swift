@@ -110,14 +110,14 @@ public final class WorkspaceModel {
     private let journal: Journal
     private let tabs: URL
 
-    init(engine: Engine, registration: Registration, profile: URL, worker: SyncWorker? = nil) {
+    init(engine: Engine, registration: Registration, profile: URL, worker: SyncWorker? = nil, account: AccountModel? = nil) {
         self.engine = engine
         registered = registration.name
         prefix = registration.prefix
         journal = Journal(directory: profile, workspace: registration.workspace)
         tabs = profile.appendingPathComponent("tabs-\(registration.workspace).json")
         views = ViewsModel(file: profile.appendingPathComponent("view-\(registration.workspace).json"))
-        sync = SyncModel(worker: worker, capabilities: engine.capabilities, profile: profile)
+        sync = SyncModel(worker: worker, account: account, capabilities: engine.capabilities, profile: profile)
         views.workspace = self
         sync.workspace = self
     }

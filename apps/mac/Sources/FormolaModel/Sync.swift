@@ -36,6 +36,7 @@ package final class SyncModel {
 
     @ObservationIgnored weak var workspace: WorkspaceModel?
     @ObservationIgnored private let worker: SyncWorker?
+    @ObservationIgnored private weak var account: AccountModel?
     @ObservationIgnored package let place: WorkspaceIdentity
     @ObservationIgnored private let queue: DispatchQueue
     @ObservationIgnored private let file: URL
@@ -51,8 +52,9 @@ package final class SyncModel {
     @ObservationIgnored private var errand: Task<Void, Never>?
     @ObservationIgnored private var closing = false
 
-    init(worker: SyncWorker?, capabilities: Capabilities, profile: URL) {
+    init(worker: SyncWorker?, account: AccountModel?, capabilities: Capabilities, profile: URL) {
         self.worker = worker
+        self.account = account
         place = WorkspaceIdentity(capabilities)
         queue = DispatchQueue(label: "la.formo.sync.\(capabilities.workspace)")
         file = SyncRecord.file(capabilities.workspace, in: profile)
@@ -66,6 +68,12 @@ package final class SyncModel {
     /// The first copy never reached the server, so nobody else can be added yet.
     package var isUnfinished: Bool { status.map { $0.publishedGeneration == 0 && !$0.retired } ?? false }
     package var isShared: Bool { status.map { !$0.retired && $0.publishedGeneration > 0 } ?? false }
+    /// Formola's service lets this workspace in only with the account it was set up with.
+    package var needsSignIn: Bool { status?.account.map { $0 != account?.signedIn?.id } ?? false }
+    /// Who is signed in instead of the account this workspace belongs to.
+    package var otherAccount: AccountFacts.Identity? { needsSignIn ? account?.signedIn : nil }
+    /// This Mac may talk to the server. Otherwise only what stays here is on offer.
+    package var isConnected: Bool { isShared && status?.unlinked == false && !needsSignIn }
     /// Someone new would get this Mac's unsent edits. A person decides that.
     package var needsRecipientReview: Bool {
         guard let status, !status.retired, !status.unlinked else { return false }
@@ -90,7 +98,9 @@ package final class SyncModel {
             run.status = status
             take(status)
         // Whatever went wrong, what this Mac holds now is the truth to show.
-        case .failure where action != .status: await refresh()
+        case .failure(let failure) where action != .status:
+            await refresh()
+            if run.hosted { await account?.explain(failure, to: run) }
         case .failure: break
         }
         return result
@@ -156,10 +166,26 @@ package final class SyncModel {
         if status != nil, background == nil, errand == nil { await refresh() }
     }
 
+    /// Someone signed in. A workspace that waited for that account goes on by itself.
+    func signedIn() {
+        guard status?.hosted == true, !needsSignIn else { return }
+        if [.authentication, .expired].contains(problem?.reason) { problem = nil }
+        signal(waiting > 0 ? .startWithWork : .focus)
+    }
+
+    /// Before this Mac's account signs out, so that nothing is on its way with it.
+    func settleDown() async {
+        guard status?.hosted == true || run?.hosted == true else { return }
+        background?.stop()
+        run?.stop()
+        await job?.value
+        await errand?.value
+    }
+
     // MARK: Runs by themselves
 
     private func signal(_ event: SyncSchedule.Event) {
-        guard isShared, !closing else { return }
+        guard isShared, !needsSignIn, !closing else { return }
         // Asking again by itself helps with some problems only. The rest wait for a person.
         if event != .syncNow, problem?.mayPass == false { return }
         schedule.signal(event, at: now)
@@ -184,6 +210,7 @@ package final class SyncModel {
         let once = approved
         approved = false
         let current = SyncRun()
+        current.hosted = status?.hosted ?? false
         background = current
         job = Task {
             var result: Result<SyncStatus, SyncFailure>
@@ -285,6 +312,7 @@ package final class SyncModel {
                         _ body: @escaping @MainActor (SyncRun) async -> SyncFailure?) -> SyncRun? {
         guard worker != nil, !closing, run?.isOver ?? true, errand == nil else { return nil }
         let current = SyncRun(purpose)
+        current.hosted = status?.hosted ?? false
         run = current
         timer?.cancel()
         background?.stop()
@@ -314,11 +342,12 @@ package final class SyncModel {
     /// has a saved key goes on from there, unless the person starts `again` with a new one.
     package func turnOn(_ server: SyncServer?, label: String, again: Bool = false) -> SyncRun? {
         attend(.turnOn) { run in
+            if case .hosted? = server { run.hosted = true }
             if again || !self.isUnfinished, let failure = await self.ask(.enroll(label: label), server: server, run).failure { return failure }
             while true {
                 guard let failure = await self.ask(.activate, run).failure else { break }
                 // A used, old or mistyped code. Ask for another one right away.
-                guard [.authentication, .revoked].contains(failure.reason), self.status?.hosted == false,
+                guard [.authentication, .revoked].contains(failure.reason), !run.hosted,
                       self.isUnfinished, !run.stopping else { return failure }
                 run.problem = SyncFailure(.authentication)
             }

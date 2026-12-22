@@ -116,14 +116,15 @@ struct AccountPane: View {
         if app.account.server == nil {
             SettingRow(icon: "person.crop.circle", title: "Not needed",
                        detail: "Formola's own service isn't running yet. Everything works on this Mac without an account, and sync works with a server of your own.")
-        } else if let identity = app.account.identity {
+        } else if let identity = app.account.signedIn {
             SettingRow(icon: "person.crop.circle", title: "Signed in with GitHub",
                        detail: identity.login.map { "@\($0)" } ?? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))") {
                 Button("Manage") { page = .service }.buttonStyle(Secondary()).accessibilityLabel("Manage account")
             }
         } else {
-            SettingRow(icon: "person.crop.circle", title: "Not signed in",
-                       detail: "An account lets your devices find each other through Formola's server. Signing in opens no workspace and sends no issues.") {
+            SettingRow(icon: "person.crop.circle", title: app.account.hasEnded ? "Your sign-in ended" : "Not signed in",
+                       detail: app.account.hasEnded ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
+                           : "An account lets your devices find each other through Formola's server. Signing in opens no workspace and sends no issues.") {
                 Button("Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())
             }
             if let problem = app.account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
@@ -242,7 +243,7 @@ private struct PeoplePage: View {
 
     private var sync: SyncModel { workspace.sync }
     private var status: SyncStatus? { sync.isShared ? sync.status : nil }
-    private var owner: Bool { status?.owner == true && status?.unlinked == false }
+    private var owner: Bool { status?.owner == true && sync.isConnected }
     private var busy: Bool { sync.run?.isOver == false }
 
     var body: some View {
@@ -339,7 +340,7 @@ private struct ServicePage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             BackLink(title: "Account", back: back)
-            if let identity = account.identity {
+            if let identity = account.signedIn {
                 PaneSection("Your account code",
                             footer: "Read it to someone who wants to add you to their workspace. It says which account may join, and opens nothing by itself.") {
                     CopyBox(label: "Account code", text: identity.id, shown: SyncWords.grouped(identity.id))
@@ -347,7 +348,9 @@ private struct ServicePage: View {
                 workspaces
                 sessions(identity)
                 leaving(identity)
-            } else if let note { Note(text: note) }
+            } else {
+                Note(text: note ?? "Your sign-in on this Mac ended. Sign in again under Account to see this.")
+            }
             if let problem = account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
         }
         .task { await account.refresh() }
@@ -396,7 +399,7 @@ private struct ServicePage: View {
                 Button("Close account…") { closing = true }.buttonStyle(Secondary())
             }
             .disabled(working)
-            Note(text: "Signing out stops sync with Formola's server on this Mac. Your issues stay here, and the server keeps its encrypted copy.", color: Palette.ink3)
+            Note(text: "Signing out stops sync with Formola's server on this Mac until you sign in again. Your issues stay here, and the server keeps its encrypted copy.", color: Palette.ink3)
             if let note { Note(text: note, color: Palette.progress) }
             if closing {
                 ConfirmCard(title: "Close your Formola account?",

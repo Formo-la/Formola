@@ -89,9 +89,16 @@ fn post(
     match reply.status {
         200 | 202 if reply.body.len() <= limit => Ok(reply),
         400 => Err(Error::Invalid),
-        401 | 403 => Err(Error::Authentication),
+        401 => Err(Error::Authentication),
+        // Signed in and still refused. Before that, this is the sign-in itself.
+        403 if matches!(credential, Some((SESSION, _))) => Err(Error::Revoked),
+        403 => Err(Error::Authentication),
         409 => Err(Error::Conflict),
-        429 => Err(Error::Throttled(60)),
+        413 => Err(Error::Limit),
+        429 => Err(match crate::wire::throttle(&reply.body) {
+            Error::Throttled(seconds) if seconds > 0 => Error::Throttled(seconds),
+            _ => Error::Throttled(60),
+        }),
         _ => Err(Error::Unknown),
     }
 }
@@ -182,6 +189,10 @@ impl Grant {
     }
     pub fn origins(&self) -> (&str, &str) {
         (&self.accounts, &self.relay)
+    }
+    /// The ID the service lists this session under. Useless as a credential.
+    pub fn place(&self) -> Result<String> {
+        Ok(hex::encode(hash(&hash(&unhex::<32>(&self.session)?))))
     }
     pub fn seal(&self) -> Result<Zeroizing<Vec<u8>>> {
         let bytes = Zeroizing::new(crate::encode(self)?);
@@ -585,6 +596,7 @@ impl<B: Boundary> Hosted<B> {
         if w.state()?.is_sample() {
             return Err(Error::Domain("denied"));
         }
+        crate::checkpoint::publishable(w)?;
         if self.reservation.is_none() {
             self.reservation = Some(Attempt {
                 op: hex::encode(random::<16>()?),
@@ -603,8 +615,8 @@ impl<B: Boundary> Hosted<B> {
         a.device.prepare_hosted(
             w,
             &self.relay,
-            &r.handle,
-            &r.alias,
+            &self.grant.account,
+            (&r.handle, &r.alias),
             self.boundary.now(),
             setup,
         )
@@ -685,7 +697,8 @@ impl<B: Boundary> Hosted<B> {
             cancel,
         )?;
         check(expected_handle.is_none_or(|h| p.handle == h))?;
-        let mut pairing = device.join_hosted(code, &self.relay, &p.handle, &p.alias)?;
+        let place = (p.handle.as_str(), p.alias.as_str());
+        let mut pairing = device.join_hosted(code, &self.relay, &self.grant.account, place)?;
         pairing.directory = Some(Binding::new(&self.grant.session, unhex(&p.alias)?));
         Ok(pairing)
     }

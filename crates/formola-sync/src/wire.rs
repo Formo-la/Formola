@@ -527,7 +527,7 @@ impl Relay {
 }
 // Only a complete v1 throttle can authorize a delayed resend. Distinguish
 // omitted retryAfter from an explicit zero, null or conflicting field.
-fn throttle(body: &[u8]) -> Error {
+pub(crate) fn throttle(body: &[u8]) -> Error {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Throttle {
@@ -554,6 +554,8 @@ pub(crate) struct Access {
     pub handle: Hash,
     pub slot: Id,
     pub bearer: Hash,
+    /// The account this slot belongs to. An independent server has none.
+    pub account: Option<Id>,
 }
 impl Access {
     pub fn fresh(handle: Hash) -> Result<Self> {
@@ -561,6 +563,7 @@ impl Access {
             handle,
             slot: random()?,
             bearer: random()?,
+            account: None,
         })
     }
 }

@@ -47,8 +47,8 @@ struct JoinWindow: View {
         } else if let run = app.arrival {
             if case .failed(let failure)? = run.outcome, failure.reason == .present, let here = failure.workspace {
                 alreadyHere(here, run)
-            } else if run.purpose == .recover, run.question == .ticket, let service, run.origin == service {
-                needsSignIn(run)
+            } else if needsSignIn(run) {
+                signInFirst(run)
             } else {
                 RunView(run: run, name: "this workspace", close: { close(run) },
                         again: { app.dismissArrival(run); if run.purpose == .recover { _ = app.recover() } })
@@ -82,18 +82,29 @@ struct JoinWindow: View {
             _ = app.join(invitation, at: .own(origin))
             return
         }
-        guard app.account.identity == nil else { _ = app.join(invitation, at: server); return }
+        guard app.account.signedIn == nil else { _ = app.join(invitation, at: server); return }
         next = { _ = app.join(invitation, at: server) }
         signIn = app.account.signIn()
     }
 
-    /// The copy a key opens is on Formola's service, which hands it only to its owner.
-    private func needsSignIn(_ run: SyncRun) -> some View {
-        FlowPage(title: "Sign in first",
-                 detail: "The encrypted copy is on Formola's server, which hands it out only to the account that owns it. Sign in with that one, then open your key again.") {
+    /// The copy a key opens is on Formola's service, which hands it only to its owner, and
+    /// only just after they proved who they are.
+    private func needsSignIn(_ run: SyncRun) -> Bool {
+        guard run.purpose == .recover, let service, run.origin == service else { return false }
+        if case .failed(let failure)? = run.outcome { return failure.reason == .expired || run.signedOut }
+        return run.question == .ticket
+    }
+
+    private func signInFirst(_ run: SyncRun) -> some View {
+        FlowPage(title: app.account.signedIn == nil ? "Sign in first" : "Sign in again",
+                 detail: "The encrypted copy is on Formola's server. It hands it out only to the account that owns it, within five minutes of signing in. Sign in with that account, then open your key again.") {
             EmptyView()
         } actions: {
-            Button("Cancel") { run.decline() }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+            Button("Cancel") {
+                run.decline()
+                app.dismissArrival(run)
+            }
+            .buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
             Button("Sign in with GitHub") {
                 run.decline()
                 app.dismissArrival(run)
@@ -132,14 +143,6 @@ struct JoinWindow: View {
             }
             .buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(working || registration == nil)
         }
-    }
-}
-
-private extension SyncRun {
-    /// Where the copy is, once the key said so.
-    var origin: String? {
-        if case .kit(_, let origin, _) = step { return origin }
-        return nil
     }
 }
 

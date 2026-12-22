@@ -630,7 +630,7 @@ fn a_typed_code_adds_a_named_device_at_the_current_position() -> Result<()> {
             names,
             [(Some("Desk Mac"), true), (Some("Travel Mac"), true)]
         );
-        assert!(!status.hosted);
+        assert_eq!(status.account, None);
     }
     // Names are the group's business alone.
     for path in [&server.db, &server.db.with_extension("db-wal")] {
@@ -797,10 +797,13 @@ fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
     let digest = registration.digest();
     let handle = hex::encode(random::<32>()?);
     let alias = hex::encode(random::<16>()?);
+    let account = hex::encode(random::<16>()?);
+    let place = (handle.as_str(), alias.as_str());
     let (enroll, kit) =
-        registration.prepare_hosted(&w, &relay, &handle, &alias, 100, Setup::default())?;
+        registration.prepare_hosted(&w, &relay, &account, place, 100, Setup::default())?;
     assert_eq!(enroll.handle(), handle);
     let mut owner = enroll.confirm(&mut w, &kit.export()?, guard())?;
+    assert_eq!(owner.account(&w)?, Some(account));
     let state = owner.load(&w)?;
     let member = &state.roster[0];
     assert_eq!(hex::encode(member.slot), slot);
@@ -826,7 +829,8 @@ fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
     let slot = registration.slot();
     let digest = registration.digest();
     let alias = hex::encode(random::<16>()?);
-    let mut join = registration.join_hosted(&code, &relay, &handle, &alias)?;
+    let account = hex::encode(random::<16>()?);
+    let mut join = registration.join_hosted(&code, &relay, &account, (&handle, &alias))?;
     let reply = invitation.exchange(&join.exchange(&[])?)?;
     let final_flight = join.exchange(&reply)?;
     join.exchange(&invitation.exchange(&final_flight)?)?;

@@ -28,17 +28,17 @@ extension AppModel {
     /// Brings a workspace from another device onto this Mac and opens it.
     package func join(_ invitation: String, at server: SyncServer) -> SyncRun? {
         let label = deviceName
-        return arrive(.join) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
+        return arrive(.join, server) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
     }
 
     /// Opens the encrypted copy a saved key fits as a new workspace. The one it came from
     /// stays as it is.
     package func recover() -> SyncRun? {
-        let service = account.identity == nil ? nil : account.server
-        return arrive(.recover) { try $0.recover(server: service, with: $1) }
+        let service = account.signedIn == nil ? nil : account.server
+        return arrive(.recover, service) { try $0.recover(server: service, with: $1) }
     }
 
-    private func arrive(_ purpose: SyncRun.Purpose,
+    private func arrive(_ purpose: SyncRun.Purpose, _ server: SyncServer?,
                         _ body: @escaping @Sendable (SyncWorker, Line) throws -> Registration) -> SyncRun? {
         guard let sync, arrival?.isOver ?? true else { return nil }
         let run = SyncRun(purpose)
@@ -49,7 +49,11 @@ extension AppModel {
                 await refreshRegistry()
                 // Formola is quitting. It is here, and opens next time.
                 run.end(run.stopping ? SyncFailure(.cancelled) : await open(registration) ? nil : SyncFailure(.storage))
-            case .failure(let failure): run.end(failure)
+            case .failure(let failure):
+                // A recovery key names its own server, whoever is signed in.
+                if case .hosted(_, let relay)? = server { run.hosted = purpose == .join || run.origin == relay }
+                if run.hosted { await account.explain(failure, to: run) }
+                run.end(failure)
             }
         }
         return run
@@ -123,10 +127,11 @@ extension AppModel {
         }
     }
 
-    /// Stops sync on this Mac for the account's workspaces, then ends the session. Issues
-    /// stay here. Returns whether the service confirmed the session ended.
+    /// Ends this Mac's session. Without it nothing here reaches Formola's server, and the
+    /// same account can go on later. Issues stay here. Returns whether the service
+    /// confirmed that the session ended.
     package func signOut() async -> Bool? {
-        if let sync = workspace?.sync, sync.status?.hosted == true { await sync.disconnect() }
+        await workspace?.sync.settleDown()
         return await account.signOut()
     }
 }

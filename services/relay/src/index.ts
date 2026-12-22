@@ -207,7 +207,10 @@ function consume(env: Env, storage: DurableObjectStorage, req: Request) {
 				op: "consume",
 				digest: "",
 				ticket: "",
-			}),
+			}).pipe(
+				// The publisher holds a permit and no session. This permit is over.
+				Effect.mapError((e) => (e.status === 401 ? denied() : e)),
+			),
 		);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {

@@ -52,25 +52,12 @@ struct Directory<'a, B> {
     transcript: &'a mut Vec<Hash>,
     cancel: Cancel<'a>,
 }
-impl<B: Boundary> Directory<'_, B> {
-    /// A refused call means this channel is closed. A changed transcript is
-    /// different: that ends the pairing.
-    fn call<T: serde::de::DeserializeOwned>(
-        &mut self,
-        path: &'static str,
-        body: impl Serialize,
-    ) -> Result<T> {
-        match self.hosted.call(path, body, self.cancel) {
-            Err(Error::Authentication) => Err(Error::Revoked),
-            other => other,
-        }
-    }
-}
 impl<B: Boundary> Post for Directory<'_, B> {
     fn put(&mut self, index: usize, flight: &[u8]) -> Result<()> {
-        let sent: Sent = self.call(
+        let sent: Sent = self.hosted.call(
             "/v1/send",
             json!({"ref":self.reference,"seq":index,"payload":hex::encode(flight)}),
+            self.cancel,
         )?;
         check(index == sent.seq && index == self.transcript.len())?;
         self.transcript.push(hash(flight));
@@ -78,7 +65,8 @@ impl<B: Boundary> Post for Directory<'_, B> {
     }
     fn get(&mut self, index: usize) -> Result<Vec<u8>> {
         check(index == self.transcript.len())?;
-        let reply: Messages = self.call("/v1/receive", json!({"ref":self.reference}))?;
+        let body = json!({"ref":self.reference});
+        let reply: Messages = self.hosted.call("/v1/receive", body, self.cancel)?;
         if reply.messages.len() > 24 {
             return Err(Error::Limit);
         }

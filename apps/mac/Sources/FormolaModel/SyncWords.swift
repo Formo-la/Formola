@@ -55,6 +55,7 @@ package enum SyncWords {
         case .incompatible: "The server speaks a different version of Formola's sync."
         case .invalid: "Formola can't use that. Check it for missing or extra characters."
         case .limit: "The server has no more room for this."
+        case .large: "This workspace is larger than the 32 MB that one encrypted copy can hold."
         case .offline: "Formola couldn't reach the server. Check the address and your connection."
         case .paused: "Sync is paused. Resume it first."
         case .review: "Look at who gets the edits waiting on this Mac first."
@@ -92,14 +93,19 @@ package enum SyncWords {
     }
 
     /// What a run is doing, while nothing is asked of the person.
-    package static func step(_ step: SyncStep) -> String {
-        switch step {
+    @MainActor package static func step(of run: SyncRun) -> String {
+        switch run.step {
         case .working: "Connecting"
-        case .adding: "Preparing the invitation"
+        case .adding: "Adding the device"
         case .invited: "Waiting for the other device. Six words to compare come next."
         case .arrived, .greeting: "The other device is here. Six words to compare come next."
-        case .answered: "Waiting for the owner to agree on the other screen"
-        case .admitting: "Adding the device"
+        case .answered:
+            switch run.purpose {
+            case .person(let person): "Waiting for \(person) to agree on their screen"
+            case .device: "Now agree on the other device too"
+            default: "Waiting for the owner to agree on their screen"
+            }
+        case .admitting: "The owner's device is adding this one"
         case .opening: "Opening the encrypted copy"
         case .sending: "Sending the encrypted copy"
         case .syncing: "Sending and reading changes"
@@ -152,7 +158,30 @@ extension SyncWords {
         case .failed(let failure) where failure.reason == .unknown:
             Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure))
         case .failed(let failure):
-            Ending(title: undone(run.purpose), detail: refusal(failure.reason, run.purpose, name) ?? Self.failure(failure))
+            Ending(title: undone(run.purpose),
+                   detail: (run.hosted ? declined(failure.reason, run) : nil)
+                       ?? refusal(failure.reason, run.purpose, name) ?? Self.failure(failure))
+        }
+    }
+
+    /// What Formola's service means. It knows accounts, and codes from nobody.
+    @MainActor private static func declined(_ reason: SyncFailure.Reason, _ run: SyncRun) -> String? {
+        if run.signedOut { return "Your sign-in on this Mac ended, so nothing was done. Sign in again, then go on." }
+        return switch (run.purpose, reason) {
+        case (.turnOn, .revoked): "Setting it up took too long, so its place on Formola's server ran out. Start over with a new key."
+        case (.turnOn, .limit):
+            "Formola's server has no free place. An account can have two workspaces there, and one you just turned off can take a day to make room. Go on working on this Mac, or use a server of your own."
+        case (.device, .revoked) where !run.invited, (.person, .revoked) where !run.invited:
+            "Formola's server doesn't know that account code. Have them sign in, then read you the code again."
+        case (.device, .limit) where !run.invited, (.person, .limit) where !run.invited:
+            "That account is in eight workspaces on Formola's server, which is the most. An owner has to remove them from one first."
+        case (.join, .revoked):
+            "The server refused this invitation. It may be used, stopped or too old, or made for another account. Ask for a new one."
+        case (.recover, .revoked): "This account doesn't own the workspace the key is for. Sign in with the one that does."
+        // Between two devices it is about them, and not about the account.
+        case (.device, .authentication), (.person, .authentication), (.join, .authentication), (.signIn, .authentication): nil
+        case (_, .authentication): "This belongs to a different account than the one signed in now. Sign in with that one, then try again."
+        default: nil
         }
     }
 
