@@ -782,9 +782,8 @@ final class InterfaceTests: XCTestCase {
     }
 
     func testZZProbe() async throws {
-        @Observable @MainActor final class Box { var height: CGFloat = 320 }
         struct Scoped: View {
-            let box: Box
+            fileprivate let box: Box
             var body: some View {
                 VStack(spacing: 0) {
                     ScrollView { Color.white.frame(height: 900) }
@@ -794,7 +793,7 @@ final class InterfaceTests: XCTestCase {
             }
         }
         struct Valued: View {
-            let box: Box
+            fileprivate let box: Box
             var body: some View {
                 VStack(spacing: 0) {
                     ScrollView { Color.white.frame(height: 900) }
@@ -1076,3 +1075,5 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 }
+
+@Observable @MainActor private final class Box { var height: CGFloat = 320 }
