@@ -45,7 +45,7 @@ pub enum Action {
         label: String,
     },
     Recover {
-        staging: String,
+        slot: String,
     },
     // One workspace of this installation.
     Status,
@@ -146,10 +146,10 @@ impl Request {
             Err(Error::Continuity)
         }
     }
-    /// The unused slot the app chose for a workspace from another device. Its
-    /// store cannot move later. The app registers it after this run.
-    pub fn vacant(&self, slot: &str) -> Result<PathBuf> {
-        self.only("join")?;
+    /// The unused slot the app chose for a workspace that comes from elsewhere.
+    /// Its store cannot move later. The app registers it after this run.
+    pub fn vacant(&self, scope: &str, slot: &str) -> Result<PathBuf> {
+        self.only(scope)?;
         if !valid_id(slot) {
             return Err(Error::Invalid);
         }
@@ -159,16 +159,6 @@ impl Request {
             Err(_) => Err(Error::Storage),
             Ok(_) => Err(Error::Conflict),
         }
-    }
-    /// The empty private folder the app prepared for a recovered copy.
-    pub fn staged(&self, staging: &str) -> Result<PathBuf> {
-        let (uid, suffix) = self.directory()?;
-        if suffix != "recovery" || !valid_id(staging) {
-            return Err(Error::Invalid);
-        }
-        let folder = self.home.join(format!(".recovery-{staging}"));
-        private(&folder, uid, true)?;
-        Ok(folder.join("workspace.sqlite"))
     }
     /// The person's own server, exactly as they reviewed it.
     pub fn own(&self) -> Result<Option<&str>> {

@@ -190,7 +190,7 @@ pub fn join(
     (vacant, invitation, label): (&str, &str, &str),
     slot: ChannelProtector,
 ) -> Result<Value> {
-    let path = req.vacant(vacant)?;
+    let path = req.vacant("join", vacant)?;
     let invitation = Invitation::read(invitation)?;
     let server = req.server.as_ref().ok_or(Error::Invalid)?;
     let link = Link::reviewed(host, server)?;
@@ -273,10 +273,7 @@ fn enter(
         &path,
         relay,
         |state| {
-            identity = json!({"workspace":state.workspace(),"incarnation":state.incarnation(),
-                "person":state.person(),"device":state.device(),
-                "name":state.name(),"prefix":state.prefix()});
-            host.joined(&identity)?;
+            identity = host.named(state)?;
             Ok(Box::new(slot))
         },
         &|| host.stopped(),

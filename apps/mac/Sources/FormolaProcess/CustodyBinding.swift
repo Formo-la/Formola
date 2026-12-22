@@ -18,8 +18,12 @@ struct CustodyBinding: Equatable {
         self.material = try Self.material(home: home, suffix: ids)
     }
 
-    static func recovery(home: URL) throws -> Data {
-        try material(home: home, suffix: ["recovery"])
+    /// A run that belongs to this installation rather than to one workspace. None
+    /// of them can name an existing slot.
+    enum Scope: String { case setup, join, recovery, account }
+
+    init(_ scope: Scope, home: URL) throws {
+        material = try Self.material(home: home, suffix: [scope.rawValue])
     }
 
     private static func material(home: URL, suffix: [String]) throws -> Data {
@@ -64,35 +68,9 @@ protocol CustodyIdentity {
     func verifyRunning(_ pid: Int32) throws
 }
 
-private final class InstalledAnchor: AnchorStore {
-    let store: any AnchorStore
-    var observed = false
-
-    init(_ store: any AnchorStore) { self.store = store }
-
-    func read() throws -> Anchor? {
-        guard let current = try store.read() else { throw CustodyFailure.continuity }
-        observed = true
-        return current
-    }
-
-    func replace(expected: UUID?, next: Anchor) throws {
-        guard observed, let expected else { throw CustodyFailure.continuity }
-        try store.replace(expected: expected, next: next)
-    }
-
-    func revoke(expected: UUID) throws { throw CustodyFailure.unavailable }
-}
-
 enum CustodyWorker {
-    static func run(identity: any CustodyIdentity, store: any AnchorStore) throws {
-        let installed = InstalledAnchor(store)
-        try invoke(identity: identity, store: installed, control: nil)
-        guard installed.observed else { throw CustodyFailure.unavailable }
-    }
-
     static func invoke(identity: any CustodyIdentity, store: any AnchorStore,
-                       control: WorkerControl?) throws {
+                       control: WorkerControl) throws {
         let child = Process()
         let exited = DispatchSemaphore(value: 0)
         child.terminationHandler = { _ in exited.signal() }
@@ -100,8 +78,11 @@ enum CustodyWorker {
         child.standardError = FileHandle.nullDevice
         child.arguments = []
         child.environment = [:]
+        var trusted = false
         defer {
-            if child.isRunning {
+            // The closed channel already tells a trusted worker to stop. Give it the
+            // time to finish a write it began, then end it.
+            if child.isRunning, !trusted || exited.wait(timeout: .now() + 10) != .success {
                 child.terminate()
                 if exited.wait(timeout: .now() + 1) != .success && child.isRunning {
                     _ = kill(child.processIdentifier, SIGKILL)
@@ -117,6 +98,7 @@ enum CustodyWorker {
             guard child.isRunning, child.processIdentifier > 0 else { throw CustodyFailure.unavailable }
             try identity.verifyRunning(child.processIdentifier)
             guard child.isRunning else { throw CustodyFailure.unavailable }
+            trusted = true
         }
         guard exited.wait(timeout: .now() + 5) == .success,
               child.terminationReason == .exit, child.terminationStatus == 0 else { throw CustodyFailure.unavailable }

@@ -1,6 +1,9 @@
 use super::*;
 use tempfile::tempdir;
 
+fn fork(path: &Path, w: &Workspace) -> Workspace {
+    Workspace::fork(path, &w.state().unwrap(), |_| Ok::<_, Error>(())).unwrap()
+}
 fn create(w: &Workspace) -> Value {
     json!({"op":random(),"incarnation":w.incarnation(),"issue":random(),
            "fields":{"title":"Offline issue","labels":["rust","draft"]}})
@@ -527,7 +530,7 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     assert_eq!(w.sync_outbox().unwrap()[0].op(), two["op"]);
     assert_eq!(w.sync_record().unwrap(), (2, b"next".to_vec()));
     assert_eq!(w.purge(0).unwrap_err().code(), "denied");
-    let mut fork = Workspace::fork(&d.path().join("fork"), &w.state().unwrap()).unwrap();
+    let mut fork = fork(&d.path().join("fork"), &w);
     assert_eq!(fork.sync_record().unwrap(), (0, vec![]));
     assert!(!fork.can_delegate().unwrap());
     assert!(fork.sync_outbox().unwrap().is_empty());
@@ -672,7 +675,7 @@ fn synthetic_fixture_matches_native_and_exercises_grouped_trash() {
         );
         w.verify().unwrap();
     }
-    let fork = Workspace::fork(&d.path().join("fork"), &w.state().unwrap()).unwrap();
+    let fork = fork(&d.path().join("fork"), &w);
     assert_eq!(fork.state().unwrap().imported_policies().len(), 1);
 }
 

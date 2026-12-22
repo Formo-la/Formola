@@ -330,10 +330,16 @@ impl Workspace {
 
     /// Recover portable records from an authenticated checkpoint as a new local
     /// workspace. Its person, who holds the recovery key, stays who they were.
-    pub fn fork(path: &Path, state: &State) -> Result<Self> {
-        let mut next = Self::validate_transfer(state.export_jsonl()?)?;
-        next.continue_as(state.person())?;
-        Self::install(path, next, None)
+    /// `named` learns the new identity before anything is written, and can stop.
+    pub fn fork<E: From<Error>>(
+        path: &Path,
+        state: &State,
+        named: impl FnOnce(&State) -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
+        let mut next = Self::validate_transfer(state.export_jsonl().map_err(Error::from)?)?;
+        next.continue_as(state.person()).map_err(Error::from)?;
+        named(&next)?;
+        Ok(Self::install(path, next, None)?)
     }
 
     pub(super) fn validate_transfer(bytes: Vec<u8>) -> Result<State> {

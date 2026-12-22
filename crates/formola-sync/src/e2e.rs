@@ -409,7 +409,7 @@ fn loopback_replication() -> Result<()> {
         ),
     );
     for (file, checkpoint) in [("fork.db", exported), ("direct.db", view)] {
-        let mut fork = checkpoint.fork(&dir.path().join(file))?;
+        let mut fork = checkpoint.fork(&dir.path().join(file), |_| Ok(()))?;
         assert_ne!(fork.workspace(), a.workspace());
         assert!(fork.sync_record()?.1.is_empty());
         assert_eq!(get(&mut fork, &issue2)?["title"], "Indivisible upload");
@@ -1252,7 +1252,7 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
     assert_eq!(get(&mut a, &offline)?["title"], "Member change");
     let ticket = server.ticket("recovery", &kit.handle());
     let view = kit.retrieve_view(&relay, &ticket, &|| false)?;
-    let mut fork = view.fork(&dir.path().join("fork.db"))?;
+    let mut fork = view.fork(&dir.path().join("fork.db"), |_| Ok(()))?;
     fork.verify()?;
     assert_eq!(get(&mut fork, &issue)?["title"], "First issue");
     assert!(get(&mut fork, &offline).is_err());

@@ -258,8 +258,9 @@ impl Recovery {
     pub fn name(&self) -> &str {
         self.state.name()
     }
-    pub fn fork(self, path: &Path) -> Result<Workspace> {
-        Ok(Workspace::fork(path, &self.state)?)
+    /// Keep it as a new local workspace. `named` learns its identity first.
+    pub fn fork(self, path: &Path, named: impl FnOnce(&State) -> Result<()>) -> Result<Workspace> {
+        Workspace::fork(path, &self.state, named)
     }
 }
 impl RecoveryKit {

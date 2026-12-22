@@ -7,8 +7,10 @@ var products: [Product] = [.library(name: "FormolaProcess", targets: ["FormolaPr
 var targets: [Target] = [
     .target(name: "FormolaProcess"),
     .target(name: "FormolaModel", dependencies: ["FormolaProcess"]),
-    .testTarget(name: "SessionTests", dependencies: ["FormolaProcess"]),
-    .testTarget(name: "ModelTests", dependencies: ["FormolaModel", "FormolaProcess"]),
+    // Two pretend Macs, their people and a local server. Only tests depend on it.
+    .target(name: "SyncFixtures", dependencies: ["FormolaProcess"], path: "Tests/SyncFixtures"),
+    .testTarget(name: "SessionTests", dependencies: ["FormolaProcess", "SyncFixtures"]),
+    .testTarget(name: "ModelTests", dependencies: ["FormolaModel", "FormolaProcess", "SyncFixtures"]),
 ]
 #if os(macOS)
 products.append(.executable(name: "Formola", targets: ["Formola"]))

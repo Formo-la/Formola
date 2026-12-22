@@ -34,7 +34,7 @@ enum Ask {
     Kit,
     Ticket,
     Step(Value),
-    Joined(Value),
+    Named(Value),
 }
 const YES: &[u8] = &[1];
 const STOP: &[u8] = &[];
@@ -153,11 +153,15 @@ impl App {
                 (2, 6) => Ask::Step(value()),
                 (2, 7) => {
                     let ids = value();
-                    slot = ["workspace", "incarnation", "person", "device"]
+                    let named = ["workspace", "incarnation", "person", "device"]
                         .map(|k| ids[k].as_str().unwrap().to_owned())
                         .join("/");
-                    assert!(!self.slots.contains_key(&slot));
-                    Ask::Joined(ids)
+                    assert!(!self.slots.contains_key(&named));
+                    // Only a join gets a protected slot. Recovery has no group.
+                    if scope == "join" {
+                        slot = named;
+                    }
+                    Ask::Named(ids)
                 }
                 _ => panic!("unknown frame {version} {kind}"),
             };
@@ -410,7 +414,7 @@ fn pair(
                 }
                 YES.to_vec()
             }
-            Ask::Joined(ids) => {
+            Ask::Named(ids) => {
                 assert_eq!(ids["name"], "Synthetic");
                 YES.to_vec()
             }
@@ -687,11 +691,10 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
     // Every device is gone. The key alone brings the synced copy back as a
     // separate workspace, after a look at what it holds.
     let mut fresh = App::new();
-    let staging = id();
-    let folder = fresh.home.join(format!(".recovery-{staging}"));
-    fs::DirBuilder::new().mode(0o700).create(&folder).unwrap();
+    let slot = id();
     let mut handle = String::new();
-    let action = json!({"recover":{"staging":staging}});
+    let mut named = Value::Null;
+    let action = json!({"recover":{"slot":slot}});
     let back = fresh.run("recovery", None, action, |ask| match ask {
         Ask::Kit => kit.clone(),
         Ask::Step(step) => {
@@ -707,10 +710,25 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
             assert_eq!(view["name"], "Synthetic");
             YES.to_vec()
         }
+        Ask::Named(ids) => {
+            named = ids;
+            YES.to_vec()
+        }
         other => panic!("{other:?}"),
     });
-    assert_eq!(back, json!({"result":{"forked":true}}));
-    assert!(folder.join("workspace.sqlite").is_file());
+    assert_eq!(back, json!({"result":{"recovered":true}}));
+    // It is still the person whose key it was, in a workspace of its own.
+    assert!(!fresh.slots.contains_key("recovery"));
+    let copy = fresh.adopt(&slot, &named);
+    assert_ne!(copy, workspace);
+    let mut copy = fresh.open(&copy);
+    assert_eq!(copy.person(), desk.open(&workspace).person());
+    assert_eq!(get(&mut copy, &kept)["title"], "Seen by both");
+    // The review said so: edits after that finished copy are not in it.
+    assert!(
+        copy.query("issue.get", &json!({"issue":later}), &|| false)
+            .is_err()
+    );
 }
 
 #[test]

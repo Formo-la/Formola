@@ -23,17 +23,24 @@ protocol AnchorStore {
     func revoke(expected: UUID) throws
 }
 
-// A control request is local to one invocation, bound to one selected
-// store. No endpoint, account, opaque slot id or command is published.
+// One run, local to one invocation and bound to one selected store. The worker
+// asks one thing at a time and waits for the answer. No endpoint, account,
+// opaque slot id or command is published.
 final class WorkerControl {
     let request: Data
+    /// Seconds the complete run may take, with every answer a person gives.
+    let limit: UInt64
     let exchange: (UInt8, Data) throws -> Data
+    /// This installation's account record, for a run that may use it.
+    let account: (any AnchorStore)?
     var dispatched = false
     var response: Data?
-    var asked = Set<UInt8>()
 
-    init(request: Data, exchange: @escaping (UInt8, Data) throws -> Data) {
+    init(request: Data, limit: UInt64 = 180, account: (any AnchorStore)? = nil,
+         exchange: @escaping (UInt8, Data) throws -> Data) {
         self.request = request
+        self.limit = limit
+        self.account = account
         self.exchange = exchange
     }
 }
@@ -45,6 +52,9 @@ struct CustodyChannel {
     }
 
     private enum ChannelFailure: Error { case disconnected }
+
+    /// Signing out leaves this in the account record, never a second identity.
+    private static let signedOut = Data([0])
 
     private let store: any AnchorStore
     private var selection = Selection.fresh
@@ -101,8 +111,7 @@ struct CustodyChannel {
 
     private func handle(_ control: WorkerControl, _ fd: Int32, _ kind: UInt8,
                         _ size: Int, _ deadline: UInt64) throws {
-        guard (1...5).contains(kind), control.asked.insert(kind).inserted,
-              kind == 1 || size <= 8192 else { throw CustodyFailure.unavailable }
+        guard (1...8).contains(kind), kind == 1 || size <= 8192 else { throw CustodyFailure.unavailable }
         var data = Data(count: size)
         defer { data.resetBytes(in: 0..<size) }
         if size > 0 { try transfer(fd, &data, receiving: true, deadline: deadline) }
@@ -115,10 +124,40 @@ struct CustodyChannel {
         try sendControl(fd, kind, &reply)
     }
 
-    // A verified invocation has a bounded lifetime, including terminal EOF.
+    // Only the worker reads inside this record. A refusal is an answer here, so
+    // the worker still finishes what it can without an account.
+    private func serveAccount(_ account: any AnchorStore, _ fd: Int32, _ kind: UInt8,
+                              _ size: Int, _ deadline: UInt64) throws {
+        guard (1...3).contains(kind), (kind == 2) == (size > 0), size <= Anchor.limit
+        else { throw CustodyFailure.unavailable }
+        var next = Data(count: size)
+        var kept = Data()
+        defer {
+            next.resetBytes(in: 0..<next.count)
+            kept.resetBytes(in: 0..<kept.count)
+        }
+        if size > 0 { try transfer(fd, &next, receiving: true, deadline: deadline) }
+        var status: UInt8 = 0
+        do {
+            let current = try account.read()
+            if kind == 1 {
+                if let current, current.bytes != Self.signedOut { kept = current.bytes } else { status = 1 }
+            } else if kind == 2 || current != nil {
+                try account.replace(expected: current?.revision,
+                                    next: Anchor(revision: UUID(), bytes: kind == 2 ? next : Self.signedOut))
+            }
+        } catch {
+            status = (error as? CustodyFailure ?? .unavailable).rawValue
+        }
+        try reply(fd, status, kept.count, deadline, version: 3)
+        if !kept.isEmpty { try transfer(fd, &kept, receiving: false, deadline: deadline) }
+    }
+
+    // A verified invocation has a bounded lifetime, including terminal EOF. A
+    // worker reports every few seconds whatever it does, so silence ends the run.
     // Once a frame starts, its complete transfer shares a five-second deadline.
     mutating func serve(_ fd: Int32, control: WorkerControl? = nil) throws {
-        let end = DispatchTime.now().uptimeNanoseconds + 180_000_000_000
+        let end = DispatchTime.now().uptimeNanoseconds + (control?.limit ?? 0) * 1_000_000_000
         if let control {
             var data = control.request
             try sendControl(fd, 0, &data)
@@ -126,12 +165,9 @@ struct CustodyChannel {
         }
         while true {
             if let control {
-                var ready = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let silence: UInt64 = control.response == nil ? 60_000_000_000 : 5_000_000_000
                 let now = DispatchTime.now().uptimeNanoseconds
-                guard now < end else { throw CustodyFailure.unavailable }
-                let remaining = Int32((end - now + 999_999) / 1_000_000)
-                guard poll(&ready, 1, control.response == nil ? remaining : min(remaining, 5000)) > 0
-                else { throw CustodyFailure.unavailable }
+                guard ready(fd, POLLIN, by: min(end, now + silence)) else { throw CustodyFailure.unavailable }
             }
             var version: UInt8 = 0
             let n = recv(fd, &version, 1, 0)
@@ -142,12 +178,18 @@ struct CustodyChannel {
             guard n == 1, control?.response == nil else { throw CustodyFailure.unavailable }
             let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
             do {
-                guard version == 1 || (version == 2 && control != nil) else { throw CustodyFailure.unavailable }
+                guard version == 1 || (2...3).contains(version) && control != nil
+                else { throw CustodyFailure.unavailable }
                 var header = Data(count: 3)
                 try transfer(fd, &header, receiving: true, deadline: deadline)
                 let size = Int(header[1]) * 256 + Int(header[2])
                 if version == 2, let control {
                     try handle(control, fd, header[0], size, deadline)
+                    continue
+                }
+                if version == 3 {
+                    guard let account = control?.account else { throw CustodyFailure.unavailable }
+                    try serveAccount(account, fd, header[0], size, deadline)
                     continue
                 }
                 switch (header[0], size) {
@@ -193,14 +235,25 @@ struct CustodyChannel {
         try transfer(fd, &item.bytes, receiving: false, deadline: deadline)
     }
 
-    private func reply(_ fd: Int32, _ status: UInt8, _ size: Int, _ deadline: UInt64) throws {
-        var frame = Data([1, status, UInt8(size >> 8), UInt8(size & 255)])
+    private func reply(_ fd: Int32, _ status: UInt8, _ size: Int, _ deadline: UInt64,
+                       version: UInt8 = 1) throws {
+        var frame = Data([version, status, UInt8(size >> 8), UInt8(size & 255)])
         try transfer(fd, &frame, receiving: false, deadline: deadline)
     }
 
+    // A signal in this process never ends a run.
+    private func ready(_ fd: Int32, _ event: Int32, by deadline: UInt64) -> Bool {
+        var item = pollfd(fd: fd, events: Int16(event), revents: 0)
+        while true {
+            let now = DispatchTime.now().uptimeNanoseconds
+            guard now < deadline else { return false }
+            let n = poll(&item, 1, Int32(min((deadline - now + 999_999) / 1_000_000, 60_000)))
+            if n > 0 { return true }
+            if n < 0, errno != EINTR { return false }
+        }
+    }
+
     private func transfer(_ fd: Int32, _ bytes: inout Data, receiving: Bool, deadline: UInt64) throws {
-        let event = Int16(receiving ? POLLIN : POLLOUT)
-        var ready = pollfd(fd: fd, events: event, revents: 0)
         #if os(macOS)
         let sendFlags = MSG_DONTWAIT
         #else
@@ -210,10 +263,7 @@ struct CustodyChannel {
             guard let start = raw.baseAddress else { throw ChannelFailure.disconnected }
             var offset = 0
             while offset < raw.count {
-                let now = DispatchTime.now().uptimeNanoseconds
-                guard now < deadline else { throw ChannelFailure.disconnected }
-                let remaining = Int32((deadline - now + 999_999) / 1_000_000)
-                guard poll(&ready, 1, remaining) > 0, ready.revents & event != 0
+                guard ready(fd, receiving ? POLLIN : POLLOUT, by: deadline)
                     else { throw ChannelFailure.disconnected }
                 let address = start.advanced(by: offset)
                 let n: Int

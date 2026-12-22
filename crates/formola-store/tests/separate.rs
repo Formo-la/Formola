@@ -1,7 +1,7 @@
 //! A copy that cannot follow its group any more stays usable, and this
 //! computer can join that group again.
 use formola_core::{Context, State};
-use formola_store::Workspace;
+use formola_store::{Error, Workspace};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 use uuid::Uuid;
@@ -221,8 +221,20 @@ fn only_a_shared_copy_can_be_separated_and_a_leftover_can_be_discarded() {
 fn a_recovered_copy_belongs_to_the_owner_and_an_imported_file_to_nobody_here() {
     let dir = tempfile::tempdir().unwrap();
     let (owner, mut w, issue) = group(&dir.path().join("member"));
-    let mut fork = Workspace::fork(&dir.path().join("fork"), &owner).unwrap();
+    // Whoever asked learns the new identity before a file exists, and may stop.
+    let path = dir.path().join("fork");
+    let stop = |_: &State| Err(Error::from(std::io::Error::other("stop")));
+    assert!(Workspace::fork(&path, &owner, stop).is_err());
+    assert!(!path.exists());
+    let mut named = None;
+    let mut fork = Workspace::fork(&path, &owner, |next| {
+        named = Some((next.workspace().to_owned(), next.incarnation().to_owned()));
+        Ok::<_, Error>(())
+    })
+    .unwrap();
     fork.verify().unwrap();
+    let made = (fork.workspace().to_owned(), fork.incarnation().to_owned());
+    assert_eq!(named, Some(made));
     assert_eq!(fork.person(), owner.person());
     assert_ne!(fork.device(), owner.device());
     assert_ne!(fork.workspace(), owner.workspace());

@@ -156,7 +156,7 @@ fn run() -> Result<()> {
     let bytes = hosted.retrieve(&kit, g, c)?;
     let recovered = kit.inspect(&bytes)?;
     require(recovered.generation == g && !recovered.gap)?;
-    let mut fork = recovered.fork(&dir.path().join("fork.db"))?;
+    let mut fork = recovered.fork(&dir.path().join("fork.db"), |_| Ok(()))?;
     require(fork.workspace() != w.workspace() && fork.sync_record()?.1.is_empty())?;
     require(fork.query("issue.get", &serde_json::json!({"issue":issue}), c)?["title"] == canary)?;
     if pairing {

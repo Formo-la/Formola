@@ -9,6 +9,7 @@ mod link;
 mod pair;
 
 use channel::Host;
+use formola_store::Workspace;
 use formola_sync::{ChannelProtector, Error, Invitation, RecoveryKit, Relay, Result};
 use group::Group;
 use home::{Action, Request, Server};
@@ -27,10 +28,10 @@ fn now() -> Result<u64> {
         .map_err(|_| Error::Invalid)
 }
 
-/// Read one finalized copy into an isolated new workspace. The app registers
-/// it as a separate one. The original group is neither joined nor changed.
-fn recover(host: &Host, req: &Request, staging: &str) -> Result<Value> {
-    let target = req.staged(staging)?;
+/// Read one finalized copy into an unused slot, as a new workspace of the person
+/// who holds its key. The original group is neither joined nor changed.
+fn recover(host: &Host, req: &Request, vacant: &str) -> Result<Value> {
+    let path = req.vacant("recovery", vacant)?;
     let kit = RecoveryKit::import(&host.kit()?)?;
     let relay = kit.relay()?;
     host.step(
@@ -56,9 +57,15 @@ fn recover(host: &Host, req: &Request, staging: &str) -> Result<Value> {
             "name":view.name(),"gap":view.gap,"handle":kit.handle(),"includesTail":false}),
         None,
     )?;
-    let mut fresh = view.fork(&target)?;
-    fresh.verify()?;
-    Ok(json!({"forked":true}))
+    let checked = view
+        .fork(&path, |state| host.named(state).map(drop))?
+        .verify();
+    if let Err(e) = checked {
+        // The app registers whatever this slot holds.
+        Workspace::discard(&path)?;
+        return Err(e.into());
+    }
+    Ok(json!({"recovered":true}))
 }
 
 fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
@@ -82,7 +89,7 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             invitation,
             label,
         } => return pair::join(host, req, (vacant, invitation, label), slot),
-        Action::Recover { staging } => return recover(host, req, staging),
+        Action::Recover { slot: vacant } => return recover(host, req, vacant),
         Action::SignIn
         | Action::Account { .. }
         | Action::RevokeSession { .. }

@@ -1,0 +1,265 @@
+import Foundation
+
+// What the app and its private worker say to each other. The worker owns every
+// rule. These types only name its questions, answers and results.
+
+/// The service that keeps encrypted copies: a person's own server, or Formola's
+/// relay together with the account service that admits people to it.
+package enum SyncServer: Equatable, Sendable {
+    case own(String)
+    case hosted(accounts: String, relay: String)
+
+    var body: Value {
+        switch self {
+        case .own(let origin): .object(["own": .string(origin)])
+        case .hosted(let accounts, let relay):
+            .object(["hosted": .object(["accounts": .string(accounts), "relay": .string(relay)])])
+        }
+    }
+}
+
+/// Everything one shared workspace can be asked to do on this device.
+package enum SyncAction: Equatable, Sendable {
+    case status, activate, finish, signOut, relink, retire
+    case enroll(label: String, team: Bool = false)
+    case sync(once: Bool)
+    case pause(Bool)
+    case adopt(generation: Int)
+    case confirmRecipients(generation: Int, head: Int)
+    case invite(person: String?, name: String, recipient: String? = nil)
+    case remove(device: String, rotate: Bool)
+    case rotateKit, checkKit, updateKit
+
+    /// `again` says this workspace already has a protected slot, from a group that
+    /// ended or from a set-up that stopped halfway.
+    func body(again: Bool = false) -> Value {
+        switch self {
+        case .status: .string("status")
+        case .activate: .string("activate")
+        case .finish: .string("finish")
+        case .signOut: .string("signOut")
+        case .relink: .string("relink")
+        case .retire: .string("retire")
+        case .rotateKit: .string("rotateKit")
+        case .checkKit: .string("checkKit")
+        case .updateKit: .string("updateKit")
+        case .enroll(let label, let team):
+            .object(["enroll": .object(["label": .string(label), "team": .bool(team), "again": .bool(again)])])
+        case .sync(let once): .object(["sync": .object(["once": .bool(once)])])
+        case .pause(let value): .object(["pause": .object(["value": .bool(value)])])
+        case .adopt(let generation): .object(["adopt": .object(["generation": .integer(Int64(generation))])])
+        case .confirmRecipients(let generation, let head):
+            .object(["confirmRecipients": .object(["generation": .integer(Int64(generation)),
+                                                   "head": .integer(Int64(head))])])
+        case .invite(let person, let name, let recipient):
+            .object(["invite": .object(["person": person.map(Value.string) ?? .null, "name": .string(name),
+                                        "recipient": recipient.map(Value.string) ?? .null])])
+        case .remove(let device, let rotate):
+            .object(["remove": .object(["device": .string(device), "rotate": .bool(rotate)])])
+        }
+    }
+}
+
+/// The optional account of this installation. None of these opens a workspace.
+package enum AccountAction: Equatable, Sendable {
+    case signIn
+    /// Without `ask`, only what this Mac keeps. Nothing is sent.
+    case show(ask: Bool)
+    case revokeSession(String)
+
+    var body: Value {
+        switch self {
+        case .signIn: .string("signIn")
+        case .show(let ask): .object(["account": .object(["ask": .bool(ask)])])
+        case .revokeSession(let id): .object(["revokeSession": .object(["id": .string(id)])])
+        }
+    }
+}
+
+/// What a run is doing now. `seconds` is how long the invitation still lasts.
+package enum SyncStep: Equatable, Sendable, Decodable {
+    case working, adding, admitting, opening, sending, syncing, finishing
+    case invited(invitation: String, code: String, seconds: Int)
+    case arrived(seconds: Int)
+    case greeting(seconds: Int)
+    case answered(seconds: Int)
+    case kit(handle: String, origin: String, generation: Int)
+    case code(url: String, code: String, expires: Int)
+
+    private enum Key: CodingKey { case step, invitation, code, seconds, handle, origin, generation, url, expires }
+
+    package init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        func text(_ key: Key) throws -> String { try fields.decode(String.self, forKey: key) }
+        func number(_ key: Key) throws -> Int { try fields.decode(Int.self, forKey: key) }
+        switch try text(.step) {
+        case "adding": self = .adding
+        case "admitting": self = .admitting
+        case "opening": self = .opening
+        case "sending": self = .sending
+        case "syncing": self = .syncing
+        case "finishing": self = .finishing
+        case "invited": self = try .invited(invitation: text(.invitation), code: text(.code), seconds: number(.seconds))
+        case "arrived": self = try .arrived(seconds: number(.seconds))
+        case "greeting": self = try .greeting(seconds: number(.seconds))
+        case "answered": self = try .answered(seconds: number(.seconds))
+        case "kit": self = try .kit(handle: text(.handle), origin: text(.origin), generation: number(.generation))
+        case "code": self = try .code(url: text(.url), code: text(.code), expires: number(.expires))
+        // A later worker may name something this build has no words for.
+        default: self = .working
+        }
+    }
+}
+
+/// Something only a person can agree to. No answer means no.
+package enum SyncReview: Equatable, Sendable, Decodable {
+    /// Six words both screens show, and who and what they admit.
+    package struct Words: Decodable, Equatable, Sendable {
+        package let words: [String]
+        package let workspace, label, name, handle, origin: String
+        package let person: String?
+        package let seconds: Int
+    }
+    /// Who receives this device's unsent work after the group changed.
+    package struct Recipients: Decodable, Equatable, Sendable {
+        package let generation, previous, seconds, localHead, unsent, acknowledged: Int
+        package let handle: String
+        package let members: [SyncStatus.Member]
+    }
+    /// The one finished copy a recovery key opens. Later edits are not in it.
+    package struct Recovery: Decodable, Equatable, Sendable {
+        package let name, handle: String
+        package let generation, seconds: Int
+        package let gap, includesTail: Bool
+    }
+    /// Who GitHub says is signing in. The name is a proposal and never stored.
+    package struct Account: Decodable, Equatable, Sendable {
+        package let account: String
+        package let login, name: String?
+        package let revoked: Bool
+    }
+    case words(Words), recipients(Recipients), recovery(Recovery), account(Account)
+
+    private enum Key: CodingKey { case review }
+    package init(from decoder: Decoder) throws {
+        switch try decoder.container(keyedBy: Key.self).decode(String.self, forKey: .review) {
+        case "words": self = try .words(Words(from: decoder))
+        case "recipients": self = try .recipients(Recipients(from: decoder))
+        case "recovery": self = try .recovery(Recovery(from: decoder))
+        case "account": self = try .account(Account(from: decoder))
+        default: throw CustodyFailure.continuity
+        }
+    }
+}
+
+/// One shared workspace as this device last verified it.
+package struct SyncStatus: Decodable, Equatable, Sendable {
+    package struct Member: Decodable, Equatable, Sendable, Identifiable {
+        package let device, person: String
+        package let label: String?
+        package let owner: Bool
+        package var id: String { device }
+    }
+    package struct Progress: Decodable, Equatable, Sendable {
+        package enum State: String, Decodable, Sendable { case current, more, review, unfinished }
+        package let state: State
+        package let generation, position: Int?
+    }
+    package let handle, origin: String
+    package let hosted, owner, paused, unlinked, retired: Bool
+    package let preparedAppend, checkpointPending, rotationPending: Bool
+    package let members: [Member]
+    package let deviceLimit, tailFrames: Int?
+    package let pending, eligibleTrash, publishedGeneration: Int
+    package let recipientReviewHead, publishedSeconds: Int?
+    package let progress: Progress?
+    /// Only after comparing a saved recovery key: the newest copy it can vouch for by
+    /// itself. A lower number than `publishedGeneration` calls for an updated file.
+    package let verifiedKitFloor: Int?
+}
+
+package struct ServerCheck: Decodable, Equatable, Sendable {
+    package let origin: String
+    /// Whether this server also takes sixteen devices.
+    package let team: Bool
+}
+
+package struct InvitationFacts: Decodable, Equatable, Sendable {
+    package let origin, handle: String?
+}
+
+package struct AccountSession: Decodable, Equatable, Sendable, Identifiable {
+    package let id: String
+    package let issued, expires: Int
+    package let current: Bool?
+}
+
+package struct AccountFacts: Decodable, Equatable, Sendable {
+    package struct Identity: Decodable, Equatable, Sendable {
+        package let id: String
+        package let login: String?
+        package let expires: Int
+        package let accounts, relay: String
+    }
+    package struct Workspace: Decodable, Equatable, Sendable, Identifiable {
+        package let handle: String
+        package let owner: Bool
+        package let devices: Int
+        package var id: String { handle }
+    }
+    package struct Invitation: Decodable, Equatable, Sendable, Identifiable {
+        package let handle: String
+        package let expires: Int
+        package var id: String { handle }
+    }
+    package let account: Identity?
+    /// The rest is there only after asking the service.
+    package let workspaces: [Workspace]?
+    package let invitations: [Invitation]?
+    package let sessions: [AccountSession]?
+    package let available: Bool?
+}
+
+/// What stands in the way of closing an account. Closing never deletes local work.
+package struct AccountClosure: Decodable, Equatable, Sendable {
+    package let closed: Bool
+    /// Synchronized workspaces this account still owns.
+    package let owned: Int
+    /// Whether published copies are still online, and whether the sign-in is recent enough.
+    package let copies, fresh: Bool
+}
+
+/// Why a run did not do what was asked. `unknown` means it may have.
+package struct SyncFailure: Error, Equatable, Sendable, Decodable {
+    package enum Reason: String, Sendable, Decodable {
+        case authentication, cancelled, conflict, continuity, crypto, domain, expired, incompatible, invalid
+        case limit, offline, paused, review, revoked, storage, throttled, unknown, untrusted
+        /// A first set-up stopped before anything was stored or sent.
+        case waiting
+        /// This Mac's own side: the protected storage is locked, or the worker can't be verified or started.
+        case locked, unavailable
+        /// This Mac already has the workspace the invitation is for.
+        case present
+        /// The chosen file isn't a recovery key, is already there, or is where others could change it.
+        case kit, kitExists, kitPlace
+    }
+    package let reason: Reason
+    package let seconds: Int?
+    /// Which workspace is already here, for `present`.
+    package let workspace: String?
+
+    package init(_ reason: Reason, seconds: Int? = nil, workspace: String? = nil) {
+        self.reason = reason
+        self.seconds = seconds
+        self.workspace = workspace
+    }
+
+    private enum Key: CodingKey { case error, seconds }
+    package init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: Key.self)
+        // Every reason comes from this build's own worker, so an unknown one is a mismatch.
+        reason = Reason(rawValue: try fields.decode(String.self, forKey: .error)) ?? .incompatible
+        seconds = try fields.decodeIfPresent(Int.self, forKey: .seconds)
+        workspace = nil
+    }
+}

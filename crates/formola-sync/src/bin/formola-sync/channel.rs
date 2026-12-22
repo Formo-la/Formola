@@ -1,4 +1,5 @@
 //! The private, half-duplex conversation with the app that started this run.
+use formola_core::State;
 use formola_sync::{Error, RecoveryKit, Result, accounts::Grant};
 use serde_json::{Value, json};
 use std::{
@@ -22,7 +23,7 @@ const CONFIRM: u8 = 3;
 const KIT: u8 = 4;
 const TICKET: u8 = 5;
 const STEP: u8 = 6;
-const JOINED: u8 = 7;
+const NAMED: u8 = 7;
 const CHOOSE: u8 = 8;
 const LIMIT: usize = 8192;
 const YES: [u8; 1] = [1];
@@ -138,9 +139,15 @@ impl Host {
             .map_err(|_| Error::Invalid)?
             .to_owned())
     }
-    /// The app reserves one protected slot for exactly this new identity.
-    pub fn joined(&self, identity: &Value) -> Result<()> {
-        self.agree(JOINED, identity, APP)
+    /// Which workspace is about to fill the vacant slot. The app notes it, so an
+    /// interrupted arrival can be finished, and a joined one gets its own
+    /// protected slot for exactly this identity.
+    pub fn named(&self, state: &State) -> Result<Value> {
+        let identity = json!({"workspace":state.workspace(),"incarnation":state.incarnation(),
+            "person":state.person(),"device":state.device(),
+            "name":state.name(),"prefix":state.prefix()});
+        self.agree(NAMED, &identity, APP)?;
+        Ok(identity)
     }
 
     /// Say what is happening. The answer is whether to go on.

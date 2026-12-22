@@ -66,10 +66,16 @@ Keep a separate, private, canonical per-profile configuration directory with mod
 
 A malformed snapshot falls back to defaults until explicit reset. A newer version disables all writes to that record. If storage fails, keep safe session values, leave issue work available and reload before retrying an uncertain outcome. Refresh on focus or a change signal. The shell owns platform accessibility constraints, shortcut registration and focus preservation. Linux tests cannot qualify any of those interactions.
 
-## Qualify private replica custody
+## Work with encrypted sync
 
-Keep `Session.replicaAvailability` disabled. The [worker, protected kit adapter
-and disposable test](../../docs/qualification/native-closure.md) exercise a
-separate installation boundary. The account, relay, kit and Keychain items
-have separate authority. The general helper and local protocol carry none of
-the replica secrets. No public API accepts a worker path or enables enrollment.
+`SyncWorker` runs one action of the private worker at a time and asks its
+`SyncDialogue` for everything only a person can decide. Each call holds its
+thread, so use a dedicated queue. Call `finishInterrupted` once at start.
+[The boundary](../../docs/qualification/native-closure.md) and
+[its custody](../../docs/qualification/custody.md) are separate from the
+general helper. Local protocol sessions carry none of the sync secrets. Run
+the joined journeys with `python3 tests/native.py` and the two executables
+named there. They use in-memory storage and a server on this computer.
+
+A signed release uses `SyncWorker(signed:)`. A preview build uses the
+development keychain item, for test workspaces only.
