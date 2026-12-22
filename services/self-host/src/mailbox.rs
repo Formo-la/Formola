@@ -2,6 +2,9 @@
 //! Only the operator-issued workspace's current owner can open a mailbox.
 use super::*;
 
+/// What a joining device sends instead of a workspace after typing a code.
+const UNNAMED: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 #[derive(Serialize, Deserialize)]
 struct Mail {
     digest: String,
@@ -16,6 +19,13 @@ pub struct Request {
     pub handle: String,
     slot: String,
     index: u32,
+}
+/// One mailbox call with the credentials that came beside it.
+pub struct Call<'a> {
+    pub op: &'a str,
+    pub bearer: &'a str,
+    pub ticket: &'a str,
+    pub now: u64,
 }
 pub fn parse_mail(raw: &[u8]) -> Result<(Request, &[u8])> {
     let n = u32::from_be_bytes(
@@ -33,19 +43,47 @@ pub fn parse_mail(raw: &[u8]) -> Result<(Request, &[u8])> {
     }
     Ok((r, &raw[n + 4..]))
 }
-pub fn clear(db: &dyn Records) -> Result<()> {
+/// `open` lists open mailboxes by the digest of their reference, so that a
+/// typed code is enough to find the one it belongs to.
+pub fn clear(db: &dyn Records, open: &dyn Records) -> Result<()> {
+    if let Some(m) = load::<Mail>(db, "mail/current")? {
+        open.delete(&m.digest)?;
+    }
     db.clean("mail/")?;
     Ok(())
 }
+/// Resolve a code that names no workspace. Knowing the reference already
+/// proves an invitation, and a wrong one says nothing about any workspace.
+pub fn find(open: &dyn Records, call: &Call<'_>, h: &mut Request) -> Result<bool> {
+    if h.handle != UNNAMED {
+        return Ok(false);
+    }
+    if call.op != "pair" {
+        return Err(Denied);
+    }
+    let digest = credential(call.ticket)?;
+    let (handle, until) = load::<(String, u64)>(open, &digest)?.ok_or(Denied)?;
+    if until <= call.now {
+        return Err(Denied);
+    }
+    h.handle = handle;
+    Ok(true)
+}
+/// `found` adds the resolved workspace to the reply.
 pub fn run(
     db: &dyn Records,
-    op: &str,
+    open: &dyn Records,
+    call: &Call<'_>,
     h: &Request,
     bytes: &[u8],
-    bearer: &str,
-    ticket: &str,
-    t: u64,
+    found: bool,
 ) -> Result<Vec<u8>> {
+    let Call {
+        op,
+        bearer,
+        ticket,
+        now: t,
+    } = *call;
     let mut state = load_state(db)?.ok_or(Denied)?;
     if state.retired || state.r#gen < 1 || state.pending.is_some() {
         return Err(Denied);
@@ -58,7 +96,7 @@ pub fn run(
             .any(|d| d.slot == h.slot && equal(&digest, &d.digest));
     let mut old = load::<Mail>(db, "mail/current")?;
     if old.as_ref().is_some_and(|b| b.until <= t) {
-        clear(db)?;
+        clear(db, open)?;
         old = None;
     }
     let mut m = match (op, old) {
@@ -107,18 +145,23 @@ pub fn run(
         }
         "receive" => db.get(&k)?.ok_or(Missing)?,
         "abort" => {
-            clear(db)?;
+            clear(db, open)?;
             vec![]
         }
-        "invite" | "pair" => vec![],
+        "invite" => {
+            save(open, &m.digest, &(&h.handle, m.until))?;
+            vec![]
+        }
+        "pair" => vec![],
         _ => return Err(Invalid),
     };
     if op != "abort" {
         save(db, "mail/current", &m)?
     }
     save(db, "state", &state)?;
-    response(
-        json!({"v":1,"index":h.index,"total":m.count,"expires":m.until}),
-        &result,
-    )
+    let mut reply = json!({"v":1,"index":h.index,"total":m.count,"expires":m.until});
+    if found {
+        reply["handle"] = json!(h.handle);
+    }
+    response(reply, &result)
 }

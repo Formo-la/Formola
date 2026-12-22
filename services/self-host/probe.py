@@ -105,6 +105,12 @@ def exercise(folder):
             if op == "receive":
                 assert body(raw) == bytes.fromhex(["aabbcc", "7e45"][case["header"]["index"]])
         assert transact(port, mailbox["requests"][3], base)[0] == 403
+        # A typed code finds the mailbox it opened. Any other code finds nothing.
+        typed, peer = mailbox["typed"], {**base, "authorization": "Bearer " + mailbox["bearer"]["peer"]}
+        assert transact(port, mailbox["requests"][0], {**base, "x-formola-ticket": mailbox["ticket"]})[0] == 200
+        assert transact(port, typed, {**peer, "x-formola-ticket": "00" * 32})[0] == 403
+        status, raw = transact(port, typed, {**peer, "x-formola-ticket": mailbox["ticket"]})
+        assert status == 200 and json.loads(raw[4:])["handle"] == typed["found"] == workspace
         # Distinct batches starting at one head must not both commit.
         append = cases["append"]
         def competitor(frame_id):

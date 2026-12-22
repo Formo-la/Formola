@@ -83,7 +83,9 @@ impl Front {
     }
     /// Accept this front's certificate on the current test thread.
     pub fn trust(&self) {
-        wire::ROOTS.set(Some(RootCerts::new_with_certs(&[self.root.clone()])));
+        wire::ROOTS.set(Some(RootCerts::new_with_certs(std::slice::from_ref(
+            &self.root,
+        ))));
     }
 }
 impl Drop for Front {

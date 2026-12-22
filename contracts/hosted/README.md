@@ -23,13 +23,15 @@ All common requests carry `{v:1,handle,slot,gen}` and exactly the operation fiel
 | stage | cut, index, frames | Zero-based part offset. Send manifest, descriptor, one or more archives, then Welcome only for additions |
 | publish | cut, total | Atomically expose every part and switch generation |
 | checkpoint | index | Read a page of parts, advance index by returned frame count |
-| recovery | index | Read only sealed descriptor and archives. Restart from zero if generation changed |
+| recovery | index | Read only sealed descriptor and archives. At index 0 `gen` may be any earlier generation, such as the one in an old kit, and the reply names the current one. Later pages must name that exact generation. Restart from zero if it changed |
 | cleanup | none | Delete up to 128 obsolete records |
 | retire | none | Set the owner retirement fence for the current generation or the accepted pending generation |
 
 A successful binary reply uses the same prefix. `{v,gen,head,prev,frames}` gives the accepted end cursor, inclusive final digest and frame descriptors. Read operations append raw frames. Checkpoint pages add `index,total`. Summary responses have empty frames and expose `pending,published,cleanup,cutRequested,retired`. Errors are JSON with `v,error`. HTTP 400 denotes invalid or incompatible input, 403 denied, 404 absent, 409 conflict, stale or paused, 413 capacity, 429 throttled and 503 unknown. Delay by `retryAfter` seconds if provided. On unknown outcome inspect status and resend the identical operation only where safe.
 
 Native mailbox routes add a separate packet family. Use `{v:1,handle,slot,index}`. The owner opens `invite` with a separate fresh high-entropy ticket. A prospective peer calls `pair` with that ticket and its own device credential. Then both can `send` or `receive` using only their own credential and one shared increasing index from 0 to 23. Send and receive carry at most 16 KiB raw bytes. Other operations use index zero. `abort` clears the exchange. The mailbox expires after five minutes. No mailbox operation changes membership.
+
+A person who types only the pairing code does not know the workspace. Their device sends `pair` with an all-zero `handle` and the usual ticket. The server finds the one open mailbox with that ticket digest and adds `handle` to that reply alone. The joining device uses it for the rest of the exchange, and the owner's pinned offer must name the same handle before anything is compared. A wrong, used or expired code gets the ordinary 403. No other operation accepts an all-zero handle.
 
 ## Hosted controls
 

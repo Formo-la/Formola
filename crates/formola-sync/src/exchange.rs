@@ -48,13 +48,15 @@ enum ReadAccess<'a> {
     OperatorTicket(&'a str),
     OwnerSession,
 }
+/// Generation and frames. Someone recovering knows only an old floor, so the
+/// first recovery page may name the current generation and pin it from there.
 fn download(
     relay: &Relay,
     access: &Access,
-    g: u32,
+    mut g: u32,
     proof: ReadAccess<'_>,
     cancel: &dyn Fn() -> bool,
-) -> Result<Vec<Frame>> {
+) -> Result<(u32, Vec<Frame>)> {
     let mut frames = vec![];
     let mut size = 0;
     let mut count = None;
@@ -76,6 +78,9 @@ fn download(
             )
         })?;
         let total = reply.total.ok_or(Error::Invalid)?;
+        if op == "recovery" && frames.is_empty() {
+            g = g.max(reply.at.r#gen);
+        }
         check(
             reply.at.r#gen == g
                 && reply.index == Some(frames.len())
@@ -96,7 +101,7 @@ fn download(
             if cancel() {
                 return Err(Error::Cancelled);
             }
-            return Ok(frames);
+            return Ok((g, frames));
         }
     }
 }
@@ -146,17 +151,14 @@ fn verify(
     })
 }
 impl Joiner {
-    /// Install only the approved Welcome and its matching published archive.
-    /// A missed Welcome needs a fresh invitation.
-    pub fn install(
-        self,
-        path: &Path,
-        relay: &Relay,
-        protector: Box<dyn Protector>,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<(Device, Workspace)> {
-        let scope = self.offer.scope;
-        check(scope.origin == relay.origin())?;
+    /// Download the approved Welcome and its matching archive. `Revoked` while
+    /// the server does not know this device and `Waiting` until the owner has
+    /// published them. Safe to repeat.
+    pub fn fetch(&mut self, relay: &Relay, cancel: &dyn Fn() -> bool) -> Result<()> {
+        if !self.frames.is_empty() {
+            return Ok(());
+        }
+        check(self.offer.scope.origin == relay.origin())?;
         if self.offer.profile == stream::Profile::Team16 {
             if cancel() {
                 return Err(Error::Cancelled);
@@ -164,7 +166,29 @@ impl Joiner {
             relay.require_team()?;
         }
         let g = self.offer.at.r#gen.checked_add(1).ok_or(Error::Limit)?;
-        let mut frames = download(relay, &self.access, g, ReadAccess::Device, cancel)?;
+        match download(relay, &self.access, g, ReadAccess::Device, cancel) {
+            Ok((_, frames)) => {
+                self.frames = frames;
+                Ok(())
+            }
+            Err(Error::Continuity | Error::Conflict) => Err(Error::Waiting),
+            Err(other) => Err(other),
+        }
+    }
+    /// Install only what this pairing approved. Show the verified identity
+    /// to the custodian first, which binds one protected slot to it. A
+    /// missed Welcome needs a fresh invitation.
+    pub fn install(
+        mut self,
+        path: &Path,
+        relay: &Relay,
+        custodian: impl FnOnce(&State) -> Result<Box<dyn Protector>>,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<(Device, Workspace)> {
+        self.fetch(relay, cancel)?;
+        let scope = self.offer.scope;
+        let g = self.offer.at.r#gen + 1;
+        let mut frames = self.frames;
         let welcome = frames.pop().ok_or(Error::Invalid)?;
         check(welcome.kind == Some(Kind::Welcome))?;
         let (keys, mut session) =
@@ -184,6 +208,7 @@ impl Joiner {
                 && m.alias == self.hello.alias
                 && m.person == self.offer.person
                 && m.digest == hash(&self.access.bearer)
+                && m.label == self.hello.label
                 && m.stamp.is_none()
         }))?;
         let mut r = Record {
@@ -214,7 +239,7 @@ impl Joiner {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        let mut d = Device::new(protector)?;
+        let mut d = Device::new(custodian(&v.base)?)?;
         let w = d.install(path, &mut r, v.base)?;
         Ok((d, w))
     }
@@ -240,17 +265,21 @@ impl RecoveryKit {
     pub fn handle(&self) -> String {
         hex::encode(self.scope.handle)
     }
-    /// Review a fixed self-hosted generation directly, without exporting a
-    /// portable archive. This does not fork the workspace or confer authority.
+    /// Review an independent server's current copy directly, without exporting
+    /// a portable archive. This does not fork the workspace or confer authority.
     pub fn retrieve_view(
         &self,
         relay: &Relay,
-        g: u32,
         ticket: &str,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Recovery> {
-        let records = self.read_archive(relay, g, ReadAccess::OperatorTicket(ticket), cancel)?;
+        let proof = ReadAccess::OperatorTicket(ticket);
+        let (g, records) = self.read_archive(relay, self.floor.r#gen, proof, cancel)?;
         self.inspect_frames(records, Some(g))
+    }
+    /// The one server that can hold this kit's copy.
+    pub fn relay(&self) -> Result<Relay> {
+        Relay::at(&self.scope.origin)
     }
     /// Retrieve only the finalized signed descriptor and archive at a fixed generation.
     pub fn retrieve(
@@ -276,7 +305,7 @@ impl RecoveryKit {
         g: u32,
         proof: ReadAccess<'_>,
         cancel: &dyn Fn() -> bool,
-    ) -> Result<Vec<Frame>> {
+    ) -> Result<(u32, Vec<Frame>)> {
         check(relay.origin() == self.scope.origin && g >= self.floor.r#gen)?;
         download(relay, &Access::fresh(self.scope.handle)?, g, proof, cancel)
     }
@@ -287,7 +316,7 @@ impl RecoveryKit {
         proof: ReadAccess<'_>,
         cancel: &dyn Fn() -> bool,
     ) -> Result<Vec<u8>> {
-        let records = self.read_archive(relay, g, proof, cancel)?;
+        let (_, records) = self.read_archive(relay, g, proof, cancel)?;
         let archive = encode(&records)?;
         if archive.len() > ARCHIVE + FRAME {
             return Err(Error::Limit);
@@ -329,7 +358,9 @@ impl Device {
     ) -> Result<Outcome> {
         let _lock = crate::SyncLease::take(w)?;
         let mut r = self.load(w)?;
-        match r.active(relay) {
+        // Work held for a recipient review stops only sending. Reading goes on,
+        // so an owner can still remove the device in question.
+        match r.maintenance_ready(relay) {
             Err(Error::Paused) if once => {}
             other => other?,
         }
@@ -402,6 +433,9 @@ impl Device {
                         || month
                         || r.eligible(now).next().is_some(),
                 });
+            }
+            if r.base.review {
+                return Err(Error::Review);
             }
             if r.pending.as_ref().is_none_or(|p| p.frames.is_empty()) {
                 r.reserve(&queue)?;
@@ -498,7 +532,7 @@ impl Device {
             )?;
             expected = Some((reply.at, cut))
         }
-        let mut frames = download(relay, &r.access, g, ReadAccess::Device, cancel)?;
+        let (_, mut frames) = download(relay, &r.access, g, ReadAccess::Device, cancel)?;
         if frames.last().is_some_and(|f| f.kind == Some(Kind::Welcome)) {
             frames.pop();
         }

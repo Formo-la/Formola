@@ -207,10 +207,16 @@ fn serialized_account_and_local_kit() -> Result<()> {
     let tmp = tempfile::tempdir().map_err(|_| Error::Storage)?;
     let mut w = Workspace::create(&tmp.path().join("test.db"), "Synthetic")?;
     let calls = h.boundary.calls;
-    assert!(matches!(h.reserve(&w, &|| true), Err(Error::Cancelled)));
+    assert!(matches!(
+        h.reserve(&w, Setup::default(), &|| true),
+        Err(Error::Cancelled)
+    ));
     assert_eq!(h.boundary.calls, calls);
-    assert!(matches!(h.reserve(&w, &|| false), Err(Error::Unknown)));
-    let (enrollment, kit) = h.reserve(&w, &|| false)?;
+    assert!(matches!(
+        h.reserve(&w, Setup::default(), &|| false),
+        Err(Error::Unknown)
+    ));
+    let (enrollment, kit) = h.reserve(&w, Setup::default(), &|| false)?;
     let mut d = enrollment.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
     let ticket = h.initialize(&w, &mut d, &|| false)?;
     let slot: Value = serde_json::from_slice(&h.boundary.body).unwrap();
@@ -227,7 +233,7 @@ fn serialized_account_and_local_kit() -> Result<()> {
     assert_eq!(h.recovery_info(&kit, &|| false), Err(Error::Authentication));
     let code = data_encoding::BASE32_NOPAD.encode(&[7; 32]);
     let reference = Pairing::reference(&code)?;
-    h.pair(&kit.handle(), &reference, &code, &|| false)?;
+    h.pair(Some(&kit.handle()), &reference, &code, &|| false)?;
     h.sign_out(&|| false)
 }
 #[test]
@@ -262,7 +268,7 @@ fn reject_ineligible_reservations_before_any_remote_call() -> Result<()> {
     let sample = Workspace::sample(&tmp.path().join("sample.db"))?;
     let calls = h.boundary.calls;
     assert!(matches!(
-        h.reserve(&sample, &|| false),
+        h.reserve(&sample, Setup::default(), &|| false),
         Err(Error::Domain("denied"))
     ));
     assert_eq!(h.boundary.calls, calls);
@@ -270,7 +276,10 @@ fn reject_ineligible_reservations_before_any_remote_call() -> Result<()> {
     let mut w = Workspace::create(&tmp.path().join("test.db"), "Synthetic")?;
     let (enroll, kit) = Enrollment::prepare(&w, h.relay()?, None, 10)?;
     let _device = enroll.confirm(&mut w, &kit.export()?, Box::new(MemoryProtector::default()))?;
-    assert!(matches!(h.reserve(&w, &|| false), Err(Error::Conflict)));
+    assert!(matches!(
+        h.reserve(&w, Setup::default(), &|| false),
+        Err(Error::Conflict)
+    ));
     assert_eq!(h.boundary.calls, calls);
     assert!(h.reservation.is_none());
     Ok(())
@@ -378,7 +387,7 @@ fn anonymous_capacity_and_changed_mailbox_prefix() -> Result<()> {
     let mut h = signed_in()?;
     let code = data_encoding::BASE32_NOPAD.encode(&[7; 32]);
     let mut p = h.pair(
-        &"ee".repeat(32),
+        Some(&"ee".repeat(32)),
         &Pairing::reference(&code)?,
         &code,
         &|| false,

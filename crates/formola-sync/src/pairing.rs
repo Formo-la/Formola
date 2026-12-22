@@ -96,7 +96,11 @@ pub(crate) struct Hello {
     pub device: String,
     pub digest: Hash,
     pub origin: String,
+    /// What the joining person calls this device. Compared with the words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
+#[derive(Clone)]
 pub struct Admission {
     pub(crate) offer: Offer,
     pub(crate) hello: Hello,
@@ -107,15 +111,19 @@ pub struct Joiner {
     pub(crate) access: Access,
     pub(crate) hello: Hello,
     pub(crate) candidate: mls::Candidate,
+    /// The approved checkpoint, once the owner has published it.
+    pub(crate) frames: Vec<wire::Frame>,
 }
 
 /// Display on both trusted devices. The words alone are never an identity or a transport credential.
 pub struct Comparison {
     pub words: [&'static str; 6],
+    pub label: Option<String>,
     pub device: String,
     pub person: String,
     pub name: String,
     pub origin: String,
+    pub handle: String,
     pub owner_alias: Id,
     pub member_alias: Id,
 }
@@ -200,6 +208,31 @@ impl Pairing {
     pub fn code(&self) -> String {
         BASE32_NOPAD.encode(&self.pin)
     }
+    /// The code with its server and workspace, for a message to that person.
+    pub fn invitation(&self) -> Result<String> {
+        check(self.join.is_none())?;
+        let scope = &self.offer.as_ref().ok_or(Error::Invalid)?.scope;
+        Ok(Invitation::write(&scope.origin, &scope.handle, &self.pin))
+    }
+    /// Name the joining device before the two devices first speak.
+    pub fn name_device(&mut self, label: &str) -> Result<()> {
+        readable(label)?;
+        check(!self.sent && self.join.is_some())?;
+        self.hello.as_mut().ok_or(Error::Invalid)?.label = Some(label.into());
+        Ok(())
+    }
+    /// Whether the other device has spoken. Nothing about the workspace has
+    /// been sent to it yet.
+    pub fn arrived(&self) -> bool {
+        self.count > 0
+    }
+    pub(crate) fn move_to(&mut self, scope: &Scope, at: Head) -> Result<()> {
+        self.live()?;
+        let offer = self.offer.as_mut().ok_or(Error::Invalid)?;
+        check(!self.sent && self.join.is_none() && offer.scope == *scope)?;
+        offer.at = at;
+        Ok(())
+    }
     pub fn mailbox(&self) -> Hash {
         hash(&self.pin[..16])
     }
@@ -251,6 +284,7 @@ impl Pairing {
             alias: alias.unwrap_or(access.slot),
             digest: hash(&access.bearer),
             origin: relay.origin().into(),
+            label: None,
         });
         side.join = Some((access, candidate));
         Ok(side)
@@ -351,7 +385,8 @@ impl Pairing {
     }
     /// Read at most one flight and write at most one. A connection problem
     /// keeps the exact flight for another try before the invitation expires.
-    /// Any other failure ends this pairing for good.
+    /// `Revoked` means the service closed this channel. Any other failure ends
+    /// this pairing for good.
     pub(crate) fn advance(&mut self, post: &mut impl Post) -> Result<()> {
         self.live()?;
         let result = self.step(post);
@@ -362,7 +397,8 @@ impl Pairing {
                     | Error::Offline
                     | Error::Unknown
                     | Error::Throttled(_)
-                    | Error::Cancelled)
+                    | Error::Cancelled
+                    | Error::Revoked)
         ) {
             self.failed = true;
         }
@@ -416,6 +452,9 @@ impl Pairing {
             .zip(self.hello.as_ref())
             .ok_or(Error::Review)?;
         check(offer.scope.origin == hello.origin && hello.slot != offer.slot)?;
+        if let Some(label) = &hello.label {
+            readable(label)?;
+        }
         if let Some((auth, _)) = &self.join {
             check(auth.handle == [0; 32] || auth.handle == offer.scope.handle)?;
         }
@@ -442,9 +481,11 @@ impl Pairing {
         Ok(Comparison {
             words,
             origin: hello.origin.clone(),
+            handle: hex::encode(offer.scope.handle),
             person: offer.person.clone(),
             name: offer.name.clone(),
             device: hello.device.clone(),
+            label: hello.label.clone(),
             owner_alias: offer.alias,
             member_alias: hello.alias,
         })
@@ -461,25 +502,29 @@ impl Pairing {
     }
     fn ready(&self) -> Result<()> {
         self.live()?;
-        check(
-            self.confirmed
-                && self.other
-                && self.read.is_empty()
-                && self.out.is_empty()
-                && !self.tls.wants_write(),
-        )
+        check(self.confirmed && self.other && self.delivered())
     }
-    pub fn admission(self) -> Result<Admission> {
+    /// This person answered and that answer reached the service.
+    pub fn answered(&self) -> bool {
+        !self.failed && self.confirmed && self.delivered()
+    }
+    fn delivered(&self) -> bool {
+        self.read.is_empty() && self.out.is_empty() && !self.tls.wants_write()
+    }
+    pub fn admission(&self) -> Result<Admission> {
         self.ready()?;
         check(self.join.is_none())?;
         Ok(Admission {
-            offer: self.offer.ok_or(Error::Invalid)?,
-            hello: self.hello.ok_or(Error::Invalid)?,
+            offer: self.offer.clone().ok_or(Error::Invalid)?,
+            hello: self.hello.clone().ok_or(Error::Invalid)?,
             deadline: self.deadline,
         })
     }
+    /// The joining device is done once its own answer was delivered. The
+    /// pinned owner signs its admission only after both people answered, and
+    /// that closes this channel, often before the last message is read here.
     pub fn finish(self) -> Result<Joiner> {
-        self.ready()?;
+        check(self.answered())?;
         let (mut access, candidate) = self.join.ok_or(Error::Invalid)?;
         let offer = self.offer.ok_or(Error::Invalid)?;
         access.handle = offer.scope.handle;
@@ -488,6 +533,7 @@ impl Pairing {
             access,
             candidate,
             hello: self.hello.ok_or(Error::Invalid)?,
+            frames: vec![],
         })
     }
 }
@@ -504,18 +550,23 @@ impl Post for Mailbox<'_> {
         Ok(())
     }
     fn get(&mut self, index: usize) -> Result<Vec<u8>> {
-        self.relay
-            .mail(&self.access, "receive", index as u8, None, &[])
+        let (flight, _) = self
+            .relay
+            .mail(&self.access, "receive", index as u8, None, &[])?;
+        Ok(flight)
     }
 }
 impl<'a> Mailbox<'a> {
     fn open(relay: &'a Relay, auth: &Access, handle: Hash, p: &Pairing, op: &str) -> Result<Self> {
-        let access = Access {
+        let mut access = Access {
             handle,
             slot: auth.slot,
             bearer: auth.bearer,
         };
-        relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
+        let (_, found) = relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
+        if let Some(handle) = found {
+            access.handle = handle;
+        }
         Ok(Self { relay, access })
     }
     /// Advance at most one incoming and one outgoing flight. Call after each
@@ -549,8 +600,14 @@ impl Device {
     }
 }
 impl Pairing {
-    /// Open the recipient's mailbox using the separately transferred opaque handle.
-    pub fn mailbox_join<'a>(&mut self, relay: &'a Relay, handle: &str) -> Result<Mailbox<'a>> {
+    /// Open the recipient's mailbox. A copied invitation names the workspace.
+    /// For a typed code this server says which one it opened, and the owner's
+    /// pinned offer must agree before anything is compared.
+    pub fn mailbox_join<'a>(
+        &mut self,
+        relay: &'a Relay,
+        handle: Option<&str>,
+    ) -> Result<Mailbox<'a>> {
         self.live()?;
         check(
             !self.opened
@@ -562,9 +619,15 @@ impl Pairing {
         self.opened = true;
         let (auth, _) = self.join.as_mut().ok_or(Error::Invalid)?;
         check(auth.handle == [0; 32])?;
-        auth.handle = wire::unhex(handle)?;
+        if let Some(handle) = handle {
+            auth.handle = wire::unhex(handle)?;
+            check(auth.handle != [0; 32])?;
+        }
         let (auth, _) = self.join.as_ref().ok_or(Error::Invalid)?;
-        Mailbox::open(relay, auth, auth.handle, self, "pair")
+        let mail = Mailbox::open(relay, auth, auth.handle, self, "pair")?;
+        let (auth, _) = self.join.as_mut().ok_or(Error::Invalid)?;
+        auth.handle = mail.access.handle;
+        Ok(mail)
     }
 }
 

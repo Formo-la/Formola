@@ -85,6 +85,12 @@ fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Which waiting local edits a control update settles.
+enum Queue<'a> {
+    Prefix(&'a [String]),
+    All,
+}
+
 fn version(tx: &Connection) -> Result<u64> {
     Ok(tx
         .query_row("SELECT version FROM sync_record WHERE id=1", [], |r| {
@@ -492,11 +498,37 @@ impl Workspace {
         pages: &SyncPages,
         apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
     ) -> Result<u64> {
-        check_sealed(sealed)?;
-        self.check_file()?;
         if acked.len() > 64 {
             return Err(Error::limit());
         }
+        self.apply_inner(expected, sealed, Queue::Prefix(acked), pages, apply)
+    }
+
+    /// Replace an ended group with a new one whose first checkpoint already
+    /// holds every local edit, so nothing waits in the queue afterwards.
+    pub fn sync_restart_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        if expected == 0 {
+            return Err(Error::stale());
+        }
+        self.apply_inner(expected, sealed, Queue::All, pages, apply)
+    }
+
+    fn apply_inner(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        queue: Queue<'_>,
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        check_sealed(sealed)?;
+        self.check_file()?;
         let next = expected
             .checked_add(1)
             .filter(|n| *n <= i64::MAX as u64)
@@ -527,7 +559,12 @@ impl Workspace {
             return Err(Error::stale());
         }
         sql::consistent(&tx)?;
-        remove_prefix(&tx, acked)?;
+        match queue {
+            Queue::Prefix(acked) => remove_prefix(&tx, acked)?,
+            Queue::All => {
+                tx.execute("DELETE FROM outbox", [])?;
+            }
+        }
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
         pages.apply(&tx)?;

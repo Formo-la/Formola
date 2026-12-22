@@ -391,3 +391,104 @@ fn team_activation_requires_distinct_operator_capability_and_ticket() {
     );
     assert!(send(&mut db, "head", json!({"gen":1}), &[], 5).is_ok());
 }
+fn mail(handle: &str, slot: &str, index: u32, d: &[u8]) -> Vec<u8> {
+    let h = json!({"v":1,"handle":handle,"slot":slot,"index":index}).to_string();
+    [(h.len() as u32).to_be_bytes().as_slice(), h.as_bytes(), d].concat()
+}
+#[test]
+fn a_typed_code_finds_only_its_own_open_mailbox() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let (code, unnamed, peer) = ("90".repeat(32), "00".repeat(32), "88".repeat(32));
+    let slot = "03".repeat(16);
+    let find = |db: &mut Connection, code: &str, t| {
+        request(db, "pair", &mail(&unnamed, &slot, 0, &[]), &peer, code, t)
+    };
+    // Nothing is open yet, and a refusal looks the same as a wrong code.
+    assert_eq!(find(&mut db, &code, 5), Err(Fault::Denied));
+    let invite = mail(&workspace(), OWNER, 0, &[]);
+    let opened = request(&mut db, "invite", &invite, &bearer(), &code, 10).unwrap();
+    assert!(unpack(&opened).0.get("handle").is_none());
+    assert_eq!(find(&mut db, &"91".repeat(32), 11), Err(Fault::Denied));
+    for op in ["send", "receive", "abort", "invite"] {
+        let body = mail(&unnamed, &slot, 0, if op == "send" { b"x" } else { &[] });
+        assert_eq!(
+            request(&mut db, op, &body, &peer, &code, 11),
+            Err(Fault::Denied),
+            "{op}"
+        );
+    }
+    assert_eq!(find(&mut db, &code, 310), Err(Fault::Denied));
+    let reply = unpack(&find(&mut db, &code, 12).unwrap()).0;
+    assert_eq!(
+        reply,
+        json!({"v":1,"index":0,"total":0,"expires":310,"handle":workspace()})
+    );
+    // One device per invitation. From here on it names the workspace.
+    assert_eq!(find(&mut db, &code, 13), Err(Fault::Denied));
+    let body = mail(&workspace(), &slot, 0, b"x");
+    let sent = request(&mut db, "send", &body, &peer, "", 13).unwrap();
+    assert!(unpack(&sent).0.get("handle").is_none());
+
+    // An ended invitation leaves nothing to find.
+    let next = "92".repeat(32);
+    request(&mut db, "abort", &invite, &bearer(), "", 14).unwrap();
+    assert_eq!(find(&mut db, &code, 15), Err(Fault::Denied));
+    request(&mut db, "invite", &invite, &bearer(), &next, 16).unwrap();
+    let rows = |db: &Connection| -> u32 {
+        db.query_row(
+            "SELECT count(*) FROM records WHERE handle='invitations'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(rows(&db), 1);
+    // Expiry, then a fresh one, replaces the row instead of collecting them.
+    request(&mut db, "invite", &invite, &bearer(), &code, 316).unwrap();
+    assert_eq!(rows(&db), 1);
+    assert_eq!(find(&mut db, &next, 317), Err(Fault::Denied));
+    // A membership change closes the mailbox and its entry together.
+    send(&mut db, "retire", json!({"gen":1}), &[], 318).unwrap();
+    assert_eq!(rows(&db), 0);
+}
+#[test]
+fn an_old_kit_reads_the_current_generation_only_from_its_start() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let cut = "ab".repeat(16);
+    let prev = send(&mut db, "head", json!({"gen":1}), &[], 5).unwrap()["prev"].clone();
+    let mut h = json!({"gen":1,"head":0,"prev":prev,"cut":cut});
+    send(&mut db, "pause", h.clone(), &[], 10).unwrap();
+    h["roster"] = json!([{"slot":OWNER,"alias":OWNER,"digest":credential(&bearer()).unwrap()}]);
+    h["frames"] = json!([{"id":cut,"size":1,"digest":hash(b"x")}]);
+    send(&mut db, "transition", h, b"x", 12).unwrap();
+    let stage = input("stage");
+    let (mut hdr, d) = unpack(&stage);
+    hdr["gen"] = 2.into();
+    hdr["cut"] = cut.clone().into();
+    send(&mut db, "stage", hdr, d, 14).unwrap();
+    let publish = json!({"gen":2,"cut":cut,"total":3});
+    send(&mut db, "publish", publish, &[], 15).unwrap();
+
+    let key = issue(&mut db, &workspace(), "recovery", 20).unwrap();
+    let mut read = |generation: u32, index: u32, key: &str| {
+        let body = pack(
+            json!({"gen":generation,"index":index,"slot":"cd".repeat(16)}),
+            &[],
+        );
+        request(&mut db, "recovery", &body, "", key, 21).map(|b| unpack(&b).0)
+    };
+    for generation in [1, 2] {
+        let page = read(generation, 0, &key).unwrap();
+        assert_eq!((&page["gen"], &page["index"]), (&json!(2), &json!(0)));
+    }
+    assert_eq!(read(1, 1, &key), Err(Fault::Stale));
+    assert_eq!(read(3, 0, &key), Err(Fault::Stale));
+    assert_eq!(read(1, 0, &"ee".repeat(32)), Err(Fault::Denied));
+    // A device has to know its generation. This rule is for recovery alone.
+    assert_eq!(
+        send(&mut db, "checkpoint", json!({"gen":1,"index":0}), &[], 22),
+        Err(Fault::Stale)
+    );
+}

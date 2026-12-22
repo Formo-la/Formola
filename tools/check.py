@@ -255,7 +255,7 @@ def verify(args):
     remote = select(["services/relay/src/index.ts"])
     require(select(["integrations/publication/src/https.rs"]) == remote, "missing publication client")
     for joined in ["crates/formola-sync/src/accounts.rs","crates/formola-sync/src/exchange.rs",
-                   "crates/formola-sync/src/bin/formola-sync.rs","services/self-host/src/main.rs",
+                   "crates/formola-sync/src/bin/formola-sync/main.rs","services/self-host/src/main.rs",
                    "contracts/hosted/relay.json"]:
         require(select([joined]) == remote | {"mac"}, "missing private worker or Worker exchange")
     from lane import placement

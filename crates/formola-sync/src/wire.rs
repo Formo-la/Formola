@@ -387,7 +387,7 @@ impl Relay {
         ));
         Ok(true)
     }
-    pub(crate) fn require_team(&self) -> Result<()> {
+    pub fn require_team(&self) -> Result<()> {
         self.verify()?;
         if self.team_capability.get() != Some(true) {
             return Err(Error::Incompatible);
@@ -436,7 +436,7 @@ impl Relay {
         index: u8,
         ticket: Option<&str>,
         raw: &[u8],
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Option<Hash>)> {
         if index >= 24 || raw.len() > 16384 {
             return Err(Error::Limit);
         }
@@ -452,6 +452,9 @@ impl Relay {
             index: u8,
             total: u8,
             expires: u64,
+            // Only for a typed code, which names no workspace by itself.
+            #[serde(default)]
+            handle: Option<String>,
         }
         let m: Ack = serde_json::from_slice(h).map_err(|_| Error::Invalid)?;
         check(
@@ -460,9 +463,10 @@ impl Relay {
                 && m.total <= 24
                 && m.expires > 0
                 && body.len() <= 16384
-                && (op == "receive") != body.is_empty(),
+                && (op == "receive") != body.is_empty()
+                && m.handle.is_some() == (auth.handle == [0; 32]),
         )?;
-        Ok(body.to_vec())
+        Ok((body.to_vec(), m.handle.as_deref().map(unhex).transpose()?))
     }
     fn post(&self, auth: &Access, op: &str, body: &[u8], ticket: Option<&str>) -> Result<Vec<u8>> {
         if op == "recovery" && self.session.is_some() == ticket.is_some() {
@@ -669,5 +673,15 @@ mod tests {
             assert!(opaque.len() <= 16384);
             assert!(case["header"]["index"].as_u64().unwrap() < 24);
         }
+        // A typed code differs from a copied invitation in the handle alone.
+        let mut typed = fixture["typed"].clone();
+        let bytes = hex::decode(typed["hex"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(split(&bytes).unwrap().0).unwrap(),
+            typed["header"]
+        );
+        assert_eq!(typed["header"]["handle"], hex::encode([0; 32]));
+        typed["header"]["handle"] = typed["found"].take();
+        assert_eq!(typed["header"], fixture["requests"][1]["header"]);
     }
 }

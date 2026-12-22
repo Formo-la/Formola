@@ -1,0 +1,360 @@
+//! One enrolled workspace: ordinary runs, and the owner's changes to who is in
+//! it. Each action leaves something a later run can finish.
+use crate::{channel::Host, home::Request, link::Link, now};
+use formola_core::valid_id;
+use formola_store::Workspace;
+use formola_sync::{
+    AdoptionReview, Binding, Change, ChannelProtector, Device, Enrollment, Error, LocalStatus,
+    Outcome, RecoveryKit, Relay, Result, Setup,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, time::Duration};
+
+pub struct Group<'a> {
+    pub host: &'a Host,
+    pub w: Workspace,
+    pub d: Device,
+}
+
+/// What a run leaves for the app to do next.
+pub enum Progress {
+    Current {
+        generation: u32,
+        position: u32,
+    },
+    /// More known work than one run carries.
+    More,
+    /// Someone new would receive this device's unsent work.
+    Review {
+        generation: u32,
+    },
+    /// The group never started, or a change still needs its new recovery key.
+    Unfinished,
+}
+impl Progress {
+    fn view(&self) -> Value {
+        match self {
+            Self::Current {
+                generation,
+                position,
+            } => json!({"state":"current","generation":generation,"position":position}),
+            Self::More => json!({"state":"more"}),
+            Self::Review { generation } => json!({"state":"review","generation":generation}),
+            Self::Unfinished => json!({"state":"unfinished"}),
+        }
+    }
+}
+
+fn members(all: &[Binding]) -> Vec<Value> {
+    all.iter()
+        .map(|m| json!({"device":m.device,"person":m.person,"label":m.label,"owner":m.owner}))
+        .collect()
+}
+fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
+    json!({"handle":s.handle,"origin":s.origin,"hosted":s.hosted,"owner":s.owner,
+        "members":members(&s.members),"deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
+        "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
+        "recipientReviewHead":s.recipient_review_head,
+        "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
+        "rotationPending":s.rotation_pending,
+        "publishedGeneration":s.published_generation,"publishedSeconds":s.published_seconds,
+        "eligibleTrash":s.eligible_trash,"progress":progress.map(Progress::view)})
+}
+
+impl<'a> Group<'a> {
+    pub fn open(host: &'a Host, w: Workspace, slot: ChannelProtector) -> Result<Self> {
+        let d = Device::resume(&w, Box::new(slot))?;
+        Ok(Self { host, w, d })
+    }
+    /// Prepare, have the kit saved, and only then keep the group. Nothing has
+    /// been sent to an own server yet. Its operator admits the shown handle.
+    pub fn enroll(
+        host: &'a Host,
+        link: &mut Link,
+        mut w: Workspace,
+        slot: ChannelProtector,
+        (label, team, again): (&str, bool, bool),
+    ) -> Result<Self> {
+        let mut earlier = None;
+        let mut fresh = None;
+        if again {
+            earlier = Some(Device::resume(&w, Box::new(slot))?);
+        } else {
+            fresh = Some(slot);
+        }
+        let setup = Setup {
+            label: Some(label),
+            team,
+            previous: earlier.as_mut(),
+        };
+        let (enrollment, kit) = match link {
+            Link::Own(relay) => {
+                relay.verify()?;
+                Enrollment::prepare_with(&w, relay, now()?, setup)?
+            }
+            Link::Hosted(hosted) => hosted.reserve(&w, setup, &|| host.stopped())?,
+        };
+        let saved = host.save(&kit)?;
+        let d = match (earlier, fresh) {
+            (Some(mut d), _) => {
+                enrollment.replace(&mut w, &saved, &mut d)?;
+                d
+            }
+            (None, Some(slot)) => enrollment.confirm(&mut w, &saved, Box::new(slot))?,
+            (None, None) => return Err(Error::Invalid),
+        };
+        Ok(Self { host, w, d })
+    }
+    pub fn link(&mut self, req: &Request) -> Result<Link> {
+        Link::of(self.host, req, &self.w, &mut self.d)
+    }
+    pub fn status(&mut self) -> Result<LocalStatus> {
+        self.d.status(&self.w, now()?)
+    }
+    /// The effect already happened. A failed read here must not deny that.
+    pub fn done(&mut self, progress: Option<&Progress>) -> Result<Value> {
+        let status = self.status().map_err(|_| Error::Unknown)?;
+        Ok(view(&status, progress))
+    }
+
+    /// First contact. The server admits this one device, then takes the
+    /// encrypted copy. Safe to repeat until it has.
+    pub fn activate(&mut self, link: &mut Link) -> Result<()> {
+        self.host.step(&json!({"step":"sending"}))?;
+        let host = self.host;
+        match link {
+            Link::Own(relay) => match self.publish(relay, None, None) {
+                // The operator admits a new group once, with a code that lasts
+                // minutes. A lost reply needs no second one.
+                Err(Error::Authentication) => {
+                    let ticket = host.ticket()?;
+                    self.publish(relay, Some(&ticket), None)
+                }
+                other => other,
+            },
+            Link::Hosted(hosted) => {
+                let pass = hosted.initialize(&self.w, &mut self.d, &|| host.stopped())?;
+                hosted.activate(&mut self.w, &mut self.d, pass, &|| host.stopped())?;
+                Ok(())
+            }
+        }
+    }
+
+    /// One bounded run. Pull, reconcile, send, and do what the group asks of
+    /// this device in between. Only a new recipient needs a person.
+    pub fn sync(&mut self, relay: &Relay, once: bool) -> Result<Progress> {
+        let before = self.status()?;
+        if before.checkpoint_pending {
+            // A run nobody watches never asks for a file.
+            if before.published_generation == 0 || before.rotation_pending {
+                return Ok(Progress::Unfinished);
+            }
+            self.finish(relay)?;
+        }
+        let mut upkeep = true;
+        loop {
+            let host = self.host;
+            let stop = || host.stopped();
+            let outcome = match self.d.sync(&mut self.w, relay, now()?, once, &stop) {
+                // Everything was read. Only this device's own work waits.
+                Err(Error::Review) => {
+                    let generation = self.status()?.published_generation;
+                    return Ok(Progress::Review { generation });
+                }
+                other => other?,
+            };
+            match outcome {
+                Outcome::More => return Ok(Progress::More),
+                Outcome::Checkpoint { generation } if upkeep => {
+                    let known = devices(&before.members);
+                    let reviewed = self.adopt(relay, generation, |view| {
+                        let same = devices(&view.members).is_subset(&known);
+                        if view.unsent == 0 || same {
+                            Ok(())
+                        } else {
+                            Err(Error::Review)
+                        }
+                    });
+                    match reviewed {
+                        Err(Error::Review) => return Ok(Progress::Review { generation }),
+                        other => other?,
+                    }
+                }
+                Outcome::Current {
+                    owner_cut_requested: true,
+                    ..
+                } if upkeep && before.owner && !before.paused => {
+                    match self.cut(relay, Change::Refresh) {
+                        // Another device wrote first. Read that, then stop.
+                        Err(Error::Conflict) => {}
+                        other => other?,
+                    }
+                }
+                Outcome::Checkpoint { .. } => return Ok(Progress::More),
+                Outcome::Current {
+                    generation,
+                    position,
+                    ..
+                } => {
+                    return Ok(Progress::Current {
+                        generation,
+                        position,
+                    });
+                }
+            }
+            upkeep = false;
+        }
+    }
+    /// Read everything known, however many runs and pauses that takes.
+    fn catch_up(&mut self, relay: &Relay) -> Result<Progress> {
+        for _ in 0..64 {
+            match self.sync(relay, false) {
+                Ok(Progress::More) => self.host.step(&json!({"step":"syncing"}))?,
+                Err(Error::Throttled(n)) if (1..=60).contains(&n) => {
+                    self.host
+                        .wait(Duration::from_secs(n), &json!({"step":"syncing"}))?;
+                }
+                other => return other,
+            }
+        }
+        Err(Error::Limit)
+    }
+    /// Everything sent and received, for an invitation that starts from there.
+    pub fn settle(&mut self, relay: &Relay) -> Result<()> {
+        match self.catch_up(relay)? {
+            Progress::Current { .. } => Ok(()),
+            Progress::Review { .. } => Err(Error::Review),
+            _ => Err(Error::Conflict),
+        }
+    }
+
+    /// Follow the owner into the next generation.
+    fn adopt(
+        &mut self,
+        relay: &Relay,
+        generation: u32,
+        approve: impl FnOnce(&AdoptionReview) -> Result<()>,
+    ) -> Result<()> {
+        let host = self.host;
+        let stop = || host.stopped();
+        self.d
+            .adopt_checked(&mut self.w, relay, generation, &stop, approve)
+    }
+    /// The same, with the person looking at who receives their unsent work.
+    pub fn adopt_reviewed(&mut self, relay: &Relay, generation: u32) -> Result<()> {
+        let host = self.host;
+        self.adopt(relay, generation, |v| {
+            host.confirm(
+                &json!({"review":"recipients","generation":v.generation,"previous":v.previous,
+                    "seconds":v.seconds,"handle":v.handle,"localHead":v.local_head,
+                    "unsent":v.unsent,"acknowledged":v.acknowledged,"members":members(&v.members)}),
+                None,
+            )
+        })
+    }
+
+    /// Publish what is staged. The stage is durable and names its own result,
+    /// so asking again after a lost reply repeats nothing.
+    fn publish(
+        &mut self,
+        relay: &Relay,
+        ticket: Option<&str>,
+        rotated: Option<&[u8]>,
+    ) -> Result<()> {
+        let host = self.host;
+        let mut tries = 0;
+        loop {
+            let wait = match self
+                .d
+                .publish(&mut self.w, relay, ticket, rotated, &|| host.stopped())
+            {
+                Ok(_) => return Ok(()),
+                Err(Error::Offline | Error::Unknown) if tries < 2 => 2,
+                Err(Error::Throttled(n)) if tries < 2 && (1..=60).contains(&n) => n,
+                Err(e) => return Err(e),
+            };
+            tries += 1;
+            host.wait(Duration::from_secs(wait), &json!({"step":"sending"}))?;
+        }
+    }
+    pub fn cut(&mut self, relay: &Relay, change: Change) -> Result<()> {
+        self.d.prepare(&mut self.w, relay, change, now()?, false)?;
+        self.publish(relay, None, None)
+    }
+    /// The same cut with a new recovery key. The person saves the key before
+    /// anything depends on it.
+    pub fn cut_and_rotate(&mut self, relay: &Relay, change: Change) -> Result<()> {
+        let host = self.host;
+        let mut saved = None;
+        self.d
+            .prepare_checked(&mut self.w, relay, change, now()?, true, |kit| {
+                saved = Some(host.save(kit)?);
+                Ok(())
+            })?;
+        self.publish(relay, None, saved.as_ref().map(|b| b.as_slice()))
+    }
+    /// Complete a cut an earlier run could not. A new recovery key has to be
+    /// read back from where the person saved it.
+    pub fn finish(&mut self, relay: &Relay) -> Result<()> {
+        let status = self.status()?;
+        if !status.checkpoint_pending || status.published_generation == 0 {
+            return Ok(());
+        }
+        self.host.step(&json!({"step":"finishing"}))?;
+        let saved = if status.rotation_pending {
+            Some(self.host.kit()?)
+        } else {
+            None
+        };
+        match self.publish(relay, None, saved.as_ref().map(|b| b.as_slice())) {
+            // The group moved before this cut did. It is withdrawn, not lost.
+            Err(Error::Conflict) if !self.status()?.checkpoint_pending => Ok(()),
+            other => other,
+        }
+    }
+    pub fn remove(&mut self, relay: &Relay, device: &str, rotate: bool) -> Result<()> {
+        if !valid_id(device) {
+            return Err(Error::Invalid);
+        }
+        for last in [false, false, true] {
+            // Held work stays held. It must not keep a recipient in the group.
+            if matches!(self.catch_up(relay)?, Progress::Unfinished) {
+                return Err(Error::Conflict);
+            }
+            let change = Change::Remove(device.into());
+            let done = if rotate {
+                self.cut_and_rotate(relay, change)
+            } else {
+                self.cut(relay, change)
+            };
+            match done {
+                // Someone wrote in between. A saved key cannot be reused.
+                Err(Error::Conflict) if !last && !rotate => {}
+                other => return other,
+            }
+        }
+        Err(Error::Conflict)
+    }
+
+    /// Compare a saved key with this owner without contacting anyone.
+    pub fn check_kit(&mut self) -> Result<Value> {
+        let mut kit = RecoveryKit::import(&self.host.kit()?)?;
+        let floor = kit.floor();
+        self.d.check_kit(&self.w, &mut kit)?;
+        let facts = self.status()?;
+        if facts.published_generation != kit.floor() || facts.checkpoint_pending || facts.retired {
+            return Err(Error::Conflict);
+        }
+        let mut result = view(&facts, None);
+        result["verifiedKitFloor"] = json!(floor);
+        Ok(result)
+    }
+    pub fn update_kit(&mut self) -> Result<()> {
+        let mut kit = RecoveryKit::import(&self.host.kit()?)?;
+        self.d.check_kit(&self.w, &mut kit)?;
+        self.host.save(&kit).map(drop)
+    }
+}
+fn devices(all: &[Binding]) -> BTreeSet<&str> {
+    all.iter().map(|m| m.device.as_str()).collect()
+}

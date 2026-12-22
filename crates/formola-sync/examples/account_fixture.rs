@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use formola_store::Workspace;
 use formola_sync::{
-    Error, MemoryProtector, Relay, Result,
+    Error, MemoryProtector, Relay, Result, Setup,
     accounts::{Boundary, DeviceFlow, Request, Response, SignIn},
 };
 use serde::Serialize;
@@ -113,8 +113,11 @@ fn run() -> Result<()> {
         return Err(Error::Limit);
     };
     require(hosted.discover(c)?.workspaces.is_empty())?;
-    require(matches!(hosted.reserve(&w, c), Err(Error::Unknown)))?;
-    let (enrollment, mut kit) = hosted.reserve(&w, c)?;
+    require(matches!(
+        hosted.reserve(&w, Setup::default(), c),
+        Err(Error::Unknown)
+    ))?;
+    let (enrollment, mut kit) = hosted.reserve(&w, Setup::default(), c)?;
     require(matches!(
         hosted.recovery_info(&kit, c),
         Err(Error::Authentication)
@@ -165,7 +168,7 @@ fn run() -> Result<()> {
         let code = invitation.code();
         let reference = formola_sync::Pairing::reference(&code)?;
         let mut owner = hosted.invite(&w, &mut d, &recipient, invitation, c)?;
-        let mut guest = hosted.pair(&kit.handle(), &reference, &code, c)?;
+        let mut guest = hosted.pair(Some(&kit.handle()), &reference, &code, c)?;
         for _ in 0..2 {
             hosted.advance_pairing(&mut guest, c)?;
             hosted.advance_pairing(&mut owner, c)?;

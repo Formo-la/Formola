@@ -134,6 +134,21 @@ impl State {
         self.dirty.insert(("person".into(), person.into()));
         Ok(())
     }
+    /// Start over with this owner's own device after the earlier group ended or
+    /// never began. People, issues and key history stay. Every other device
+    /// needs a new invitation. Returns the first writer number never used.
+    pub fn regroup(&mut self) -> Result<u64> {
+        if !self.shared || self.owner != self.device {
+            return Err(DENIED);
+        }
+        let owner = &self.owner;
+        self.bindings.retain(|device, _| device == owner);
+        self.ordinals
+            .keys()
+            .next_back()
+            .and_then(|writer| writer.checked_add(1))
+            .ok_or(LIMIT)
+    }
     /// Remove a member after an authorized transition. Never recycle its writer.
     pub fn revoke(&mut self, device: &str) -> Result<()> {
         if self.owner != self.device || device == self.owner {

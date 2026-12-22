@@ -718,7 +718,11 @@ fn consume(
         }
         _ => s.r#gen,
     };
-    if h.r#gen != r#gen {
+    // Someone recovering holds only an older kit. Their first authorized read
+    // may start below the current generation, and the reply names it. Every
+    // later page has to name that generation exactly.
+    let behind = op == "recovery" && h.index == Some(0) && h.r#gen < r#gen;
+    if h.r#gen != r#gen && !behind {
         return Err(Stale);
     }
     if s.r#gen == 0 && !matches!(op, "retire" | "head" | "stage" | "publish" | "activate") {

@@ -98,7 +98,7 @@ pub(crate) struct Stage {
     commit: Option<Frame>,
     welcome: Option<Frame>,
     accepted: bool,
-    rotated: bool,
+    pub rotated: bool,
     frames: Vec<Frame>,
     digest: Option<Hash>,
 }
@@ -281,10 +281,21 @@ fn check_saved(r: &Record, kit: &RecoveryKit, w: Option<&Workspace>) -> Result<(
     )
 }
 
+/// What a new group starts with beyond its server.
+#[derive(Default)]
+pub struct Setup<'a> {
+    /// How other devices name this one. Encrypted, never a server value.
+    pub label: Option<&'a str>,
+    /// Up to sixteen devices, on an independent server that offers it.
+    pub team: bool,
+    /// This owner's earlier group, after it was retired or never began.
+    pub previous: Option<&'a mut Device>,
+}
 /// Initial no-traffic preparation. Keep this object local until the kit has been
 /// independently saved. Never initialize from a local sample or an existing slot.
 pub struct Enrollment {
     record: Record,
+    again: bool,
 }
 impl Enrollment {
     pub fn prepare(
@@ -293,46 +304,50 @@ impl Enrollment {
         alias: Option<Id>,
         seconds: u64,
     ) -> Result<(Self, RecoveryKit)> {
-        Self::with_access(w, relay, Access::fresh(random()?)?, alias, seconds)
+        let access = Access::fresh(random()?)?;
+        Self::prepare_group(w, relay, access, alias, seconds, Setup::default())
     }
-    /// Opt-in for a new operator-hosted group. Check the relay without
-    /// disclosing any membership or allocating local enrollment state.
-    pub fn prepare_team(w: &Workspace, relay: &Relay, seconds: u64) -> Result<(Self, RecoveryKit)> {
-        relay.require_team()?;
-        Self::prepare_group(
-            w,
-            relay,
-            Access::fresh(random()?)?,
-            None,
-            seconds,
-            Profile::Team16,
-        )
+    /// A new group on an independent server. For the larger group check the
+    /// server first, without disclosing any membership or allocating state.
+    pub fn prepare_with(
+        w: &Workspace,
+        relay: &Relay,
+        seconds: u64,
+        setup: Setup<'_>,
+    ) -> Result<(Self, RecoveryKit)> {
+        let access = Access::fresh(random()?)?;
+        Self::prepare_group(w, relay, access, None, seconds, setup)
     }
-    pub(crate) fn with_access(
+    pub(crate) fn prepare_group(
         w: &Workspace,
         relay: &Relay,
         access: Access,
         alias: Option<Id>,
         seconds: u64,
+        setup: Setup<'_>,
     ) -> Result<(Self, RecoveryKit)> {
-        Self::prepare_group(w, relay, access, alias, seconds, Profile::Packed)
-    }
-    fn prepare_group(
-        w: &Workspace,
-        relay: &Relay,
-        access: Access,
-        alias: Option<Id>,
-        seconds: u64,
-        profile: Profile,
-    ) -> Result<(Self, RecoveryKit)> {
+        let profile = if setup.team {
+            relay.require_team()?;
+            Profile::Team16
+        } else {
+            Profile::Packed
+        };
+        setup.label.map_or(Ok(()), readable)?;
         let _lock = crate::SyncLease::take(w)?;
-        if w.sync_record()?.0 != 0 {
-            return Err(Error::Conflict);
-        }
         let mut base = w.state()?;
         let person = base.person().to_string();
         let device = base.device().to_string();
-        base.bind(&person, &device, "Owner", 0)?;
+        let again = setup.previous.is_some();
+        let serial = if let Some(old) = setup.previous {
+            old.load(w)?.ended()?;
+            base.regroup()?
+        } else {
+            if w.sync_record()?.0 != 0 {
+                return Err(Error::Conflict);
+            }
+            base.bind(&person, &device, "Owner", 0)?;
+            1
+        };
         let keys = Keys::generate()?;
         let (signer, secret) = Signer::new()?;
         let scope = Scope {
@@ -351,6 +366,7 @@ impl Enrollment {
             alias: alias.unwrap_or(access.slot),
             digest: hash(&access.bearer),
             stamp: None,
+            label: setup.label.map(str::to_owned),
         };
         let mut trash = Trash::new();
         observe(&mut trash, &base, seconds);
@@ -368,7 +384,7 @@ impl Enrollment {
                 digest: [0; 32],
             },
             roster: vec![owner],
-            serial: 1,
+            serial,
             seconds,
             base: Accepted::default(),
             pending: None,
@@ -391,7 +407,7 @@ impl Enrollment {
             .and_then(|s| s.digest)
             .ok_or(Error::Invalid)?;
         let kit = RecoveryKit::new(record.scope.clone(), Floor { r#gen: 1, digest }, 1, secret);
-        Ok((Self { record }, kit))
+        Ok((Self { record, again }, kit))
     }
     pub fn handle(&self) -> String {
         hex::encode(self.record.scope.handle)
@@ -404,18 +420,10 @@ impl Enrollment {
         protector: Box<dyn Protector>,
     ) -> Result<Device> {
         let _lock = crate::SyncLease::take(w)?;
+        check(!self.again)?;
         let mut r = self.record;
-        check_saved(&r, &RecoveryKit::import(saved)?, None)?;
-        let h = r.base.header()?;
-        check(
-            w.incarnation() == h.incarnation()
-                && w.device() == h.device()
-                && w.workspace() == h.workspace(),
-        )?;
-        // Saving a kit can take minutes. Reject a stale preview before
-        // occupying a fresh protector slot. The transaction still fences
-        // concurrent edits after this preflight.
-        if w.sync_record()?.0 != 0 || w.sync_head()? != h.head() {
+        let h = Self::saved(w, &r, saved)?;
+        if w.sync_record()?.0 != 0 {
             return Err(Error::Conflict);
         }
         let mut d = Device::new(protector)?;
@@ -426,6 +434,31 @@ impl Enrollment {
             s.bind(h.person(), h.device(), "Owner", 0)
         })?;
         Ok(d)
+    }
+    /// As [Self::confirm], in the protected slot of the group that ended.
+    /// Until this commits the earlier record stays exactly as it was.
+    pub fn replace(self, w: &mut Workspace, saved: &[u8], device: &mut Device) -> Result<()> {
+        let _lock = crate::SyncLease::take(w)?;
+        check(self.again)?;
+        let mut r = self.record;
+        let head = Self::saved(w, &r, saved)?.head();
+        device.load(w)?.ended()?;
+        device.restart(w, &mut r, head)
+    }
+    // Saving a kit can take minutes. Reject a stale preview before touching
+    // the protector. The transaction still fences edits after this preflight.
+    fn saved(w: &Workspace, r: &Record, saved: &[u8]) -> Result<formola_core::Segment> {
+        check_saved(r, &RecoveryKit::import(saved)?, None)?;
+        let h = r.base.header()?;
+        check(
+            w.incarnation() == h.incarnation()
+                && w.device() == h.device()
+                && w.workspace() == h.workspace(),
+        )?;
+        if w.sync_head()? != h.head() {
+            return Err(Error::Conflict);
+        }
+        Ok(h)
     }
 }
 
@@ -484,8 +517,9 @@ fn proposal(
                     && offer.alias == r.roster[0].alias
                     && hello.origin == r.scope.origin,
             )?;
+            hello.label.as_deref().map_or(Ok(()), readable)?;
             let pin = mls::package_pin(&hello.package)?;
-            let hosted = r.roster[0].slot != r.roster[0].alias;
+            let hosted = r.hosted();
             for m in &r.roster {
                 check(
                     m.pin != pin
@@ -506,6 +540,7 @@ fn proposal(
                 alias: hello.alias,
                 digest: hello.digest,
                 stamp: None,
+                label: hello.label.clone(),
             });
             r.serial = r.serial.checked_add(1).ok_or(Error::Limit)?;
             stage.edit = Edit::Bind {
@@ -982,6 +1017,7 @@ mod tests {
             device: id(),
             writer: 1,
             stamp: None,
+            label: Some("Second Mac".into()),
         };
         let mut base = r.base.state(None)?;
         base.bind(&guest.person, &guest.device, "Test", 1)?;

@@ -22,7 +22,7 @@ db=/var/lib/formola/relay.db
 "$relay" serve "$db" 127.0.0.1:9090
 ```
 
-Deliver the secret once and remove the temporary file immediately. It expires in 300 seconds. Activation consumes the ticket atomically with owner registration. If the response is lost, inspect the head with the device credential before retrying. Issuing a fresh ticket invalidates an earlier unused ticket. The operator can run `recovery "$db" "$handle"` only after separately verifying the original owner. This credential authorizes reads of finalized sealed recovery pages for five minutes. It cannot grant current membership, return a device secret or unwrap those pages.
+Deliver the secret once and remove the temporary file immediately. It expires in 300 seconds. Activation consumes the ticket atomically with owner registration. If the response is lost, inspect the head with the device credential before retrying. Issuing a fresh ticket invalidates an earlier unused ticket. The operator can run `recovery "$db" "$handle"` only after separately verifying the original owner. This credential authorizes reads of finalized sealed recovery pages for five minutes. It cannot grant current membership, return a device secret or unwrap those pages. The person recovering needs only their saved kit. A kit from an earlier generation starts the read, and the server answers with the current one.
 
 ## TLS and capacity
 

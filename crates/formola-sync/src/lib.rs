@@ -5,6 +5,7 @@
 mod custody;
 #[cfg(unix)]
 pub use custody::ChannelProtector;
+mod invitation;
 mod mls;
 mod origin;
 mod pairing;
@@ -93,6 +94,16 @@ fn decode<T: serde::de::DeserializeOwned>(mut b: &[u8]) -> Result<T> {
     }
     Ok(v)
 }
+/// A name one person reads on another's screen. Never a server value.
+fn readable(name: &str) -> Result<()> {
+    if name.trim() != name
+        || !(1..=80).contains(&name.chars().count())
+        || name.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
 fn check(ok: bool) -> Result<()> {
     if !ok {
         return Err(Error::Authentication);
@@ -102,6 +113,7 @@ fn check(ok: bool) -> Result<()> {
 const FRAME: usize = 128 * 1024;
 const PAGE: usize = 4 * FRAME;
 const ARCHIVE: usize = 32 * 1024 * 1024;
+pub use invitation::Invitation;
 pub use origin::normalize;
 pub use pairing::{Admission, Comparison, Joiner, Mailbox, Pairing};
 pub use recovery::RecoveryKit;
@@ -115,7 +127,7 @@ mod schedule;
 mod stream;
 #[cfg(test)]
 mod tests;
-pub use checkpoint::{Change, Enrollment};
+pub use checkpoint::{Change, Enrollment, Setup};
 pub use device::{Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector};
 pub use exchange::{AdoptionReview, Outcome, Recovery};
 pub use schedule::{Trigger, Triggers};

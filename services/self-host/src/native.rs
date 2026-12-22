@@ -45,6 +45,9 @@ impl Records for Sql<'_> {
         self.0.execute("DELETE FROM records WHERE handle=?1 AND key IN (SELECT key FROM records WHERE handle=?1 AND key>=?2 AND key<?3 LIMIT 128)",(self.1,prefix,format!("{prefix}~"))).map(|n|n as u32).map_err(|_|Storage)
     }
 }
+/// Rows that belong to no single workspace. A handle is always 64 digits.
+const OPEN: &str = "invitations";
+
 fn random() -> Result<String> {
     let mut b = [0; 32];
     getrandom::fill(&mut b).map_err(|_| Storage)?;
@@ -65,6 +68,7 @@ pub fn issue(db: &mut Connection, workspace: &str, mode: &str, now: u64) -> Resu
         }) {
             return Err(Denied);
         }
+        mailbox::clear(&records, &Sql(&tx, OPEN))?;
         tx.execute("DELETE FROM records WHERE handle=?", [workspace])
             .map_err(|_| Storage)?;
         tx.commit().map_err(|_| Storage)?;
@@ -90,11 +94,19 @@ pub fn request(
         return capabilities(false);
     }
     if matches!(op, "invite" | "pair" | "send" | "receive" | "abort") {
-        let (h, bytes) = mailbox::parse_mail(body)?;
+        let (mut h, bytes) = mailbox::parse_mail(body)?;
+        let call = mailbox::Call {
+            op,
+            bearer,
+            ticket,
+            now,
+        };
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| Storage)?;
-        let result = mailbox::run(&Sql(&tx, &h.handle), op, &h, bytes, bearer, ticket, now)?;
+        let open = Sql(&tx, OPEN);
+        let found = mailbox::find(&open, &call, &mut h)?;
+        let result = mailbox::run(&Sql(&tx, &h.handle), &open, &call, &h, bytes, found)?;
         tx.commit().map_err(|_| Storage)?;
         return Ok(result);
     }
@@ -141,7 +153,7 @@ pub fn request(
         team,
     )?;
     if matches!(op, "transition" | "retire") {
-        mailbox::clear(&records)?;
+        mailbox::clear(&records, &Sql(&tx, OPEN))?;
     }
     tx.commit().map_err(|_| Storage)?;
     Ok(result)

@@ -698,6 +698,7 @@ mod tests {
                 alias: random()?,
                 digest: random()?,
                 stamp: None,
+                label: None,
             },
             Member {
                 pin: keys.fingerprint(),
@@ -708,6 +709,7 @@ mod tests {
                 alias: access.slot,
                 digest: hash(&access.bearer),
                 stamp: None,
+                label: None,
             },
         ];
         let mut r = Record {

@@ -29,7 +29,7 @@ import commands, retaining fresh identity and path checks.
 The [host](../../apps/mac/Sources/FormolaProcess/Replica.swift) takes a fresh
 workspace status and writable session, binds the device, and revalidates the
 [worker signature](../../apps/mac/Sources/FormolaProcess/Keychain.swift)
-before releasing any control frame. The [worker](../../crates/formola-sync/src/bin/formola-sync.rs)
+before releasing any control frame. The [worker](../../crates/formola-sync/src/bin/formola-sync/main.rs)
 accepts one request over an unnamed connected Unix socket on stdin. It
 checks directory identity, reads one bounded CLI manifest, checks private
 file ownership, resolves the registered store, and checks workspace,

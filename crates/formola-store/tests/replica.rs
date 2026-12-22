@@ -1,5 +1,5 @@
 use formola_core::{Context, DomainEvent, State};
-use formola_store::Workspace;
+use formola_store::{SyncPages, Workspace};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -355,4 +355,63 @@ fn owner_views_follow_events_and_checkpoints_personal_views_stay_local() {
     }
     peer.verify().unwrap();
     owner.verify().unwrap();
+}
+
+#[test]
+fn a_new_group_keeps_the_people_and_work_but_no_other_device() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = Workspace::create(&dir.path().join("db"), "Replica").unwrap();
+    let (me, device) = (w.person().to_owned(), w.device().to_owned());
+    let none = SyncPages::default();
+    assert_eq!(
+        w.sync_restart_pages(0, b"first", &none, |_| Ok(()))
+            .unwrap_err()
+            .code(),
+        "stale",
+        "nothing ended yet"
+    );
+    let (person, peer) = (id(), id());
+    w.sync_apply(0, b"first", &[], |s| {
+        s.bind(&me, &device, "Owner", 0)?;
+        s.bind(&person, &peer, "Peer", 1)
+    })
+    .unwrap();
+    let issue = id();
+    let request = json!({"issue":issue,"op":id(),"incarnation":w.incarnation(),
+        "fields":{"title":"Unsent","assignee":person}});
+    w.execute("issue.create", &request, &|| false).unwrap();
+    let before = w.query("issue.get", &json!({"issue":issue}), &|| false);
+
+    // A refused change keeps the old group and everything that waits.
+    let refused = w.sync_restart_pages(1, b"second", &none, |s| {
+        s.regroup()?;
+        s.bind(&me, &device, "Owner", 0)
+    });
+    assert_eq!(refused.unwrap_err().code(), "invalid");
+    assert_eq!(w.sync_pending().unwrap(), 1);
+    assert_eq!(w.sync_record().unwrap(), (1, b"first".to_vec()));
+
+    let next = std::cell::Cell::new(0);
+    let version = w.sync_restart_pages(1, b"second", &none, |s| {
+        next.set(s.regroup()?);
+        Ok(())
+    });
+    assert_eq!(version.unwrap(), 2);
+    assert_eq!(w.sync_record().unwrap(), (2, b"second".to_vec()));
+    assert_eq!((w.sync_pending().unwrap(), next.get()), (0, 2));
+    let after = w.query("issue.get", &json!({"issue":issue}), &|| false);
+    assert_eq!(after.unwrap(), before.unwrap());
+    let people = w.query("people.list", &json!({}), &|| false).unwrap();
+    let rows = people["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["active"], row["person"] == me.as_str(), "{row}");
+    }
+
+    // The same device can come back only as a newcomer with a fresh number.
+    let used = w.sync_apply(2, b"third", &[], |s| s.bind(&person, &peer, "Peer", 1));
+    assert_eq!(used.unwrap_err().code(), "invalid");
+    w.sync_apply(2, b"third", &[], |s| s.bind(&person, &peer, "Peer", 2))
+        .unwrap();
+    w.verify().unwrap();
 }

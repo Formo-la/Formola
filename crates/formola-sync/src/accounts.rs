@@ -2,8 +2,8 @@
 //! It never joins a group, decrypts a workspace or uploads one by itself.
 //! No provider calls, cookie handling or web sign-in.
 use crate::{
-    Device, DeviceRegistration, Enrollment, Error, Pairing, RecoveryKit, Relay, Result, check,
-    hash, random, wire::unhex,
+    Device, DeviceRegistration, Enrollment, Error, Pairing, RecoveryKit, Relay, Result, Setup,
+    check, hash, random, wire::unhex,
 };
 use formola_store::Workspace;
 use serde::{Deserialize, Serialize};
@@ -576,13 +576,17 @@ impl<B: Boundary> Hosted<B> {
     pub fn reserve(
         &mut self,
         w: &Workspace,
+        mut setup: Setup<'_>,
         cancel: Cancel<'_>,
     ) -> Result<(Enrollment, RecoveryKit)> {
         if cancel() {
             return Err(Error::Cancelled);
         }
-        if w.sync_record()?.0 != 0 {
-            return Err(Error::Conflict);
+        // Check this before a reservation uses up one of the account's places.
+        match &mut setup.previous {
+            Some(earlier) => earlier.ended(w)?,
+            None if w.sync_record()?.0 != 0 => return Err(Error::Conflict),
+            None => {}
         }
         if w.state()?.is_sample() {
             return Err(Error::Domain("denied"));
@@ -602,8 +606,14 @@ impl<B: Boundary> Hosted<B> {
         unhex::<32>(&r.handle)?;
         unhex::<16>(&r.alias)?;
         let a = self.reservation.take().ok_or(Error::Invalid)?;
-        a.device
-            .prepare_hosted(w, &self.relay, &r.handle, &r.alias, self.boundary.now())
+        a.device.prepare_hosted(
+            w,
+            &self.relay,
+            &r.handle,
+            &r.alias,
+            self.boundary.now(),
+            setup,
+        )
     }
     /// Request a ticket only after Enrollment::confirm has verified the saved kit.
     /// A replacement ticket supersedes an earlier one before activation.
@@ -652,9 +662,11 @@ impl<B: Boundary> Hosted<B> {
     }
     /// Pairing consumes a single-use invitation. If delivery is uncertain,
     /// revoke the attempt and obtain a new invitation rather than replaying it.
+    /// A copied invitation names the workspace. For a typed code the service
+    /// does, and the owner's pinned offer has to agree with it later.
     pub fn pair(
         &mut self,
-        expected_handle: &str,
+        expected_handle: Option<&str>,
         reference: &str,
         code: &str,
         cancel: Cancel<'_>,
@@ -665,7 +677,7 @@ impl<B: Boundary> Hosted<B> {
             slot: String,
             digest: String,
         }
-        unhex::<32>(expected_handle)?;
+        expected_handle.map(unhex::<32>).transpose()?;
         unhex::<32>(reference)?;
         check(Pairing::reference(code)? == reference)?;
         let device = DeviceRegistration::fresh()?;
@@ -678,7 +690,7 @@ impl<B: Boundary> Hosted<B> {
             },
             cancel,
         )?;
-        check(p.handle == expected_handle)?;
+        check(expected_handle.is_none_or(|h| p.handle == h))?;
         let mut pairing = device.join_hosted(code, &self.relay, &p.handle, &p.alias)?;
         pairing.directory = Some(Binding::new(&self.grant.session, unhex(&p.alias)?));
         Ok(pairing)

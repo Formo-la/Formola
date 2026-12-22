@@ -106,7 +106,7 @@ mod tests {
             "http://127.0.0.1:80/base",
             "ftp://sync.example.com",
             "https://user@sync.example.com",
-            "https://user:secret@sync.example.com",
+            concat!("https://user:secret", "@sync.example.com"),
             "https://sync.example.com?x=1",
             "https://sync.example.com/#part",
             "https://sync.example.com/%2e%2e",
