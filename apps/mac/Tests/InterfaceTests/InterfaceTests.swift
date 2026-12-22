@@ -151,12 +151,12 @@ final class InterfaceTests: XCTestCase {
 
     /// A left click at a point measured from the window's top left. The mouse-up is queued
     /// first so a control that tracks the mouse finds it, and is sent if nothing took it.
-    private func click(_ window: NSWindow, x: CGFloat, y: CGFloat) {
+    private func click(_ window: NSWindow, x: CGFloat, y: CGFloat, count: Int = 1) {
         guard let view = window.contentView else { return }
         let point = view.convert(NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y), to: nil)
         func event(_ type: NSEvent.EventType) -> NSEvent? {
             NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count,
                                pressure: type == .leftMouseDown ? 1 : 0)
         }
         guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
@@ -165,6 +165,11 @@ final class InterfaceTests: XCTestCase {
         if let queued = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
             NSApp.sendEvent(queued)
         }
+    }
+
+    private func doubleClick(_ window: NSWindow, x: CGFloat, y: CGFloat) {
+        click(window, x: x, y: y)
+        click(window, x: x, y: y, count: 2)
     }
 
     /// Opening and first layout through the real helper, for the gate R record. These are
@@ -538,6 +543,222 @@ final class InterfaceTests: XCTestCase {
         await workspace.views.edit { $0.add(Clause(.match(field: "label", values: [.string("Sync")]))) }
         try await show(ClauseEditor(workspace: workspace, index: 0) {}, CGSize(width: 260, height: 300), "53-condition-editor")
         try snapshot(window, "54-filter-line")
+        await app.finish()
+    }
+
+    /// dev.49: a pinned view's name is whole, and a double-click on its tab edits it there.
+    /// Return and a click elsewhere save it; Escape doesn't.
+    func testTabNamesAreWholeAndEditedInPlace() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        for name in ["Low In Progress", "Waiting for me"] {
+            await workspace.select(.builtin(.all))
+            await views.edit { $0.grouping = .priority }
+            let saved = await views.saveNew(name: name, scope: .personal)
+            XCTAssertEqual(saved, .saved)
+            views.pin(views.selected)
+        }
+        let (first, second) = (views.pinned[0], views.pinned[1])
+        await workspace.select(.builtin(.all))
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "64-pinned-tabs")
+        window.setContentSize(NSSize(width: 620, height: 680))
+        await settle(0.4)
+        try snapshot(window, "65-pinned-tabs-wide")
+        window.setContentSize(NSSize(width: 380, height: 680))
+        await workspace.select(first)
+        await settle(0.6)
+
+        // The view shown is the last tab, just before ⌄.
+        doubleClick(window, x: 310, y: 91)
+        let editing = await wait(2) { ui.renaming == first && window.firstResponder is NSTextView }
+        XCTAssertTrue(editing, "A double-click edits the name in the tab")
+        await settle(0.3)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        XCTAssertEqual(editor.string, "Low In Progress")
+        XCTAssertEqual(editor.selectedRange().length, editor.string.utf16.count, "Typing replaces the name")
+        try snapshot(window, "66-rename-in-tab")
+        await type(window, "Low now")
+        await press(window, "\r", code: 36)
+        let renamed = await wait(3) { views.name(first) == "Low now" && ui.renaming == nil }
+        XCTAssertTrue(renamed, "Return saves the name, got \(views.name(first))")
+
+        await settle(0.6)
+        doubleClick(window, x: 310, y: 91)
+        _ = await wait(2) { ui.renaming == first && window.firstResponder is NSTextView }
+        await settle(0.3)
+        await type(window, "Not this")
+        await press(window, "\u{1b}", code: 53)
+        let left = await wait(2) { ui.renaming == nil }
+        XCTAssertTrue(left, "Escape leaves the name")
+        XCTAssertEqual(views.name(first), "Low now")
+        // The list has the keys back.
+        await press(window, "n", code: 45)
+        let capturing = await wait(2) { ui.capturing }
+        XCTAssertTrue(capturing, "N starts an issue again after naming")
+        await press(window, "\u{1b}", code: 53)
+
+        // The menus and ⌘K name in place too; a click on another tab keeps what was typed.
+        ui.rename(second, in: workspace)
+        let naming = await wait(3) { views.selected == second && window.firstResponder is NSTextView }
+        XCTAssertTrue(naming)
+        await settle(0.3)
+        await type(window, "Mine next")
+        click(window, x: 40, y: 91)
+        let kept = await wait(3) { views.name(second) == "Mine next" && ui.renaming == nil }
+        XCTAssertTrue(kept, "A click elsewhere keeps the typed name, got \(views.name(second))")
+
+        // A preset has no name to edit.
+        await settle(0.6)
+        doubleClick(window, x: 40, y: 91)
+        await settle(0.3)
+        XCTAssertNil(ui.renaming)
+        await app.finish()
+    }
+
+    /// dev.49: the unsaved row is one short line for a new view and for an edited one.
+    func testUnsavedRowIsOneLine() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        let ui = ListUI()
+        func height() -> CGFloat {
+            let host = NSHostingView(rootView: ViewFormula(workspace: workspace, ui: ui)
+                .environment(\.look, Look()).frame(width: 380))
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+        await views.startNew()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "67-unsaved-new")
+        XCTAssertLessThan(height(), 80, "The filter line and one line below it")
+        await views.edit { $0.add(Clause(.match(field: "status", values: [.string("progress")]))) }
+        await settle(0.4)
+        try snapshot(window, "68-unsaved-new-filtered")
+        views.setName("In flight")
+        await views.saveFresh(scope: .personal)
+        await views.edit { $0.grouping = .priority }
+        await settle(0.4)
+        try snapshot(window, "69-unsaved-changes")
+        XCTAssertLessThan(height(), 80)
+        XCTAssertEqual(Words.unsaved(new: true, savable: true), "Unsaved")
+        XCTAssertEqual(Words.unsaved(new: false, savable: true), "Unsaved changes")
+        await app.finish()
+    }
+
+    /// dev.49: everything the view controls do is in the View menu, dimmed when it can't apply.
+    func testViewMenuHasEveryViewControl() async throws {
+        guard #available(macOS 14.4, *) else { throw XCTSkip("NSHostingMenu needs macOS 14.4") }
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let views = workspace.views
+        let ui = ListUI()
+        var revealed = 0
+        func menu(_ workspace: WorkspaceModel?) -> NSMenu {
+            let menu = NSHostingMenu(rootView: ViewCommands(workspace: workspace, ui: ui) { revealed += 1 })
+            menu.update()
+            return menu
+        }
+        func item(_ title: String) throws -> NSMenuItem {
+            let items = menu(workspace).items
+            return try XCTUnwrap(items.first { $0.title == title }, "\(title) in \(items.map(\.title))")
+        }
+        func choose(_ title: String, under parent: String? = nil) throws {
+            var from = menu(workspace)
+            if let parent {
+                from = try XCTUnwrap(from.items.first { $0.title == parent }?.submenu, parent)
+                from.update()
+            }
+            let index = try XCTUnwrap(from.items.firstIndex { $0.title == title }, "\(title) in \(from.items.map(\.title))")
+            from.performActionForItem(at: index)
+        }
+
+        // On All: everything is listed, and what needs a saved or edited view is dimmed.
+        let titles = menu(workspace).items.filter { !$0.isSeparatorItem }.map(\.title)
+        XCTAssertEqual(titles, ["All", "Mine", "Urgent", "Saved Views", "Filter…", "Group By", "Layout", "Show Done", "Display…",
+                                "New View", "Save View", "Save as New View", "Revert View",
+                                "Pin to Tabs", "Rename", "Duplicate", "Share with \(workspace.name)", "Delete…"])
+        XCTAssertEqual(try item("All").state, .on)
+        XCTAssertEqual(try item("Urgent").keyEquivalent, "3")
+        for title in ["Save View", "Save as New View", "Revert View", "Pin to Tabs", "Rename", "Duplicate", "Delete…"] {
+            XCTAssertFalse(try item(title).isEnabled, "\(title) needs a saved or edited view")
+        }
+
+        try choose("Priority", under: "Group By")
+        let grouped = await wait(3) { views.current?.grouping == .priority && views.isEdited }
+        XCTAssertTrue(grouped)
+        XCTAssertTrue(try item("Save View").isEnabled)
+        try choose("Revert View")
+        let reverted = await wait(3) { !views.isEdited }
+        XCTAssertTrue(reverted)
+
+        try choose("Show Done")
+        let done = await wait(3) { workspace.showsClosed }
+        XCTAssertTrue(done)
+        try choose("Hide Done")
+        let hidden = await wait(3) { !workspace.showsClosed }
+        XCTAssertTrue(hidden)
+
+        // A saved view: ⌘4, pin, rename in its tab, delete.
+        await views.edit { $0.grouping = .priority }
+        let saved = await views.saveNew(name: "By weight", scope: .personal)
+        XCTAssertEqual(saved, .saved)
+        XCTAssertEqual(try item("By weight").keyEquivalent, "4")
+        try choose("Pin to Tabs")
+        XCTAssertTrue(views.isPinned(views.selected))
+        XCTAssertTrue(try item("Unpin from Tabs").isEnabled)
+        try choose("Rename")
+        XCTAssertEqual(ui.renaming, views.selected)
+        ui.renaming = nil
+        try choose("Delete…")
+        XCTAssertEqual(ui.viewSheet?.id, "delete" + views.selected.id)
+        XCTAssertGreaterThan(revealed, 0, "The list window comes forward")
+        try choose("Mine")
+        let mine = await wait(3) { views.selected == .builtin(.mine) }
+        XCTAssertTrue(mine)
+        await app.finish()
+    }
+
+    /// dev.49: ⌘K is as tall as what it found, and eases there in one direction.
+    func testCommandsFitTheirResults() async throws {
+        XCTAssertEqual(CommandField.height(issues: 0, actions: 0), 52)
+        XCTAssertEqual(CommandField.height(issues: 1, actions: 0), 67)
+        XCTAssertEqual(CommandField.height(issues: 20, actions: 20), CommandField.tallest)
+
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let ui = ListUI()
+        let window = try await show(RootView(app: app, ui: ui), WindowSize.list, "70-list-before-commands")
+        let title = "sync"
+        ui.commands = true
+        await settle(0.5)
+        await type(window, title)
+        await settle(0.8)
+        try snapshot(window, "71-commands-few-results")
+        ui.commands = false
+
+        var heights: [CGFloat] = []
+        let probe = VStack(spacing: 0) {
+            CommandField(app: app, workspace: workspace, ui: ui) { _ in }
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.append($0) }
+            Spacer(minLength: 0)
+        }
+        let panel = try await show(probe, CGSize(width: 360, height: 420), "72-commands-panel")
+        XCTAssertEqual(heights.last, 41 + CommandField.tallest)
+        XCTAssertEqual(Set(heights).count, 1, "It opens at its height")
+        let row = try XCTUnwrap(workspace.rows.first { $0.key == "COR-124" })
+        heights = []
+        await type(panel, row.title)
+        await settle(0.8)
+        try snapshot(panel, "73-commands-one-result")
+        let found = await workspace.find(row.title).count
+        XCTAssertEqual(found, 1)
+        XCTAssertEqual(heights.last, 41 + CommandField.height(issues: found, actions: 0))
+        XCTAssertGreaterThan(heights.count, 2, "It eases rather than jumps: \(heights)")
+        await type(panel, " zzz")
+        await settle(0.8)
+        try snapshot(panel, "74-commands-nothing")
+        XCTAssertEqual(heights.last, 41 + CommandField.height(issues: 0, actions: 0))
         await app.finish()
     }
 

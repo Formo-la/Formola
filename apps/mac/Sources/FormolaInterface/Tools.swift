@@ -353,48 +353,84 @@ struct RowMenu: View {
     let open: (String) -> Void
     @Environment(\.openWindow) private var openWindow
 
-    private var targets: [String] {
-        workspace.selection.contains(row.issue) ? Array(workspace.selection) : [row.issue]
+    private var targets: [IssueRow] {
+        workspace.selection.contains(row.issue) ? workspace.selectedRows : [row]
     }
 
     var body: some View {
         Button("Open") { open(row.issue) }
         Button("Open in New Window") { openWindow(id: WindowID.single, value: row.issue) }
         Divider()
-        Menu("Status") {
-            ForEach(IssueStatus.allCases, id: \.self) { status in
-                Button(Words.status(status.rawValue)) { Task { await workspace.mark(status, for: targets) } }
-            }
-        }
-        Menu("Priority") {
-            ForEach(Priority.allCases, id: \.self) { priority in
-                Button(Words.priority(priority.rawValue)) { Task { await workspace.setPriority(priority, for: targets) } }
-            }
-        }
+        IssueFields(workspace: workspace, ui: ui, rows: targets)
+        Divider()
         Button("Start work…") { ui.sheet = .startWork(row) }.disabled(targets.count > 1)
         Button("Agent availability…") { ui.sheet = .agent(row) }.disabled(targets.count > 1)
         Button("Share…") { ui.sheet = .share(row) }.disabled(targets.count > 1)
         Divider()
-        Menu("Assignee") {
-            if let me = workspace.me { Button("Assign to me") { Task { await workspace.assign(me, for: targets) } } }
-            ForEach(workspace.people.filter { !$0.me }) { person in
-                Button(person.name) { Task { await workspace.assign(person, for: targets) } }
-            }
-            Button("Unassigned") { Task { await workspace.assign(nil, for: targets) } }
-        }
-        Button("Due…") { ui.sheet = .pickDue(targets) }
-        if workspace.settings?.cycles.enabled == true {
-            Menu("Cycle") { CycleItems(workspace: workspace, ids: targets, current: row.cycle) }
-        }
         if workspace.views.supported { FilterMenu(workspace: workspace, row: row) }
-        Divider()
-        Button("Copy key") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(row.key, forType: .string)
-        }
+        Button("Copy key") { Pasteboard.copy(row.key) }
         Divider()
         Button("Delete…", role: .destructive) { Task { await confirmDelete(row, workspace: workspace, ui: ui) } }
             .disabled(targets.count > 1 || !workspace.canWrite)
+    }
+}
+
+/// Status, priority, person, due date, label and cycle, the same in a row's menu and the
+/// menu bar. A check marks the value every issue in `rows` has.
+struct IssueFields: View {
+    let workspace: WorkspaceModel
+    let ui: ListUI
+    let rows: [IssueRow]
+
+    var body: some View {
+        let ids = rows.map(\.issue)
+        Menu("Status") {
+            ForEach(IssueStatus.allCases, id: \.self) { status in
+                item(Words.status(status.rawValue), { $0.state == status }) { await workspace.mark(status, for: ids) }
+            }
+        }
+        Menu("Priority") {
+            ForEach(Priority.allCases, id: \.self) { priority in
+                item(Words.priority(priority.rawValue), { $0.level == priority }) { await workspace.setPriority(priority, for: ids) }
+            }
+        }
+        Menu("Assignee") {
+            if let me = workspace.me {
+                item("Assign to me", { $0.assignee == me.person }) { await workspace.assign(me, for: ids) }
+            }
+            ForEach(workspace.people.filter { !$0.me }) { person in
+                item(person.name, { $0.assignee == person.person }) { await workspace.assign(person, for: ids) }
+            }
+            item("Unassigned", { $0.assignee == nil }) { await workspace.assign(nil, for: ids) }
+        }
+        Button("Due…") { ui.sheet = .pickDue(ids) }
+        Menu("Label") {
+            if let row = rows.first, rows.count == 1 {
+                ForEach(workspace.labels, id: \.self) { label in
+                    item(label, { $0.labels.contains(label) }) { await workspace.toggleLabel(label, for: row) }
+                }
+                Divider()
+                Button("New Label…") { ui.sheet = .newLabel(row) }
+            }
+        }
+        .disabled(rows.count != 1)
+        if workspace.settings?.cycles.enabled == true {
+            Menu("Cycle") {
+                CycleItems(workspace: workspace, ids: ids, current: Set(rows.map(\.cycle)).count == 1 ? rows[0].cycle : nil)
+            }
+        }
+    }
+
+    private func item(_ title: String, _ has: (IssueRow) -> Bool, _ choose: @escaping @MainActor () async -> Void) -> some View {
+        let on = !rows.isEmpty && rows.allSatisfy(has)
+        return Toggle(title, isOn: Binding(get: { on }, set: { _ in Task { await choose() } }))
+    }
+}
+
+enum Pasteboard {
+    @MainActor static func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 }
 

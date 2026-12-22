@@ -10,6 +10,11 @@ extension Words {
     public static let noViewsYet = "Views you save show here. Change a filter or grouping, then choose Save View."
     public static let viewsMeaning = "Only you, on this Mac."
 
+    /// The unsaved row: short enough to stay on one line beside its buttons.
+    public static func unsaved(new: Bool, savable: Bool) -> String {
+        savable ? new ? "Unsaved" : "Unsaved changes" : "Read-only, can't save changes"
+    }
+
     public static func viewsShareRefused(_ workspace: String) -> String {
         "Only the workspace owner can share views in \(workspace)."
     }

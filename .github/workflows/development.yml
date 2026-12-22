@@ -76,6 +76,8 @@ jobs:
           open "$app"
           sleep 10
           screencapture -x "$evidence/screen-macos15.png" || echo "screen capture unavailable"
+          osascript -e 'tell application "System Events" to tell (first process whose name starts with "Formola") to get name of every menu item of menu 1 of every menu bar item of menu bar 1' \
+            > "$evidence/menu-bar.txt" || echo "menu names unavailable"
           osascript -e 'quit app "Formola Development"' || true
       - name: Refuse a swapped helper
         run: |

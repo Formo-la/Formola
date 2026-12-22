@@ -91,7 +91,12 @@ struct ListWindow: View {
         .onChange(of: ui.capturing) { _, capturing in
             if capturing { captureFocused = true } else { listFocused = true }
         }
-        .onChange(of: ui.commands) { _, showing in if !showing { listFocused = true } }
+        .onChange(of: ui.commands) { _, showing in if !showing, ui.renaming == nil { listFocused = true } }
+        // Naming a view is done: keys go back to the list, unless something else took over.
+        .onChange(of: ui.renaming) { _, ref in
+            if ref == nil, !ui.capturing, !ui.commands, !ui.adding { listFocused = true }
+        }
+        .onChange(of: workspace.views.selected) { ui.audience = .personal }
         .onChange(of: ui.menu) { _, _ in if !ui.commands, !ui.capturing { listFocused = true } }
         .onChange(of: workspace.visibleRows.map(\.issue)) { old, _ in keepFocus(previous: old) }
     }

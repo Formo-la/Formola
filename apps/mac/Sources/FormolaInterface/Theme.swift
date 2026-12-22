@@ -50,6 +50,13 @@ struct Look {
             : Typeface.font(Faces.mono, size: size, weight: weight)
     }
 
+    /// How wide one line of interface text draws, for giving a name the room it needs.
+    func width(_ text: String, _ size: CGFloat, _ weight: Font.Weight = .regular) -> CGFloat {
+        let native = NSFont.systemFont(ofSize: size, weight: Typeface.nsWeight(weight))
+        let font = systemFace ? native : Typeface.resolve(Faces.ui, size: size, weight: Typeface.nsWeight(weight)) ?? native
+        return ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width)
+    }
+
     /// The wordmark always uses the brand serif; it is identity, not body text.
     func wordmark(_ size: CGFloat) -> Font { Typeface.font(Faces.wordmark, size: size, weight: .regular) }
 
@@ -95,7 +102,7 @@ enum Typeface {
         return font
     }
 
-    private static func nsWeight(_ weight: Font.Weight) -> NSFont.Weight {
+    static func nsWeight(_ weight: Font.Weight) -> NSFont.Weight {
         switch weight {
         case .medium: .medium
         case .semibold: .semibold
