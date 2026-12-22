@@ -451,17 +451,18 @@ impl Totals {
         Ok(())
     }
     pub(super) fn project(&self, group: Grouping) -> Result<Value> {
+        fn tally(names: &[&str], counts: &[usize]) -> Value {
+            let mut out = json!({});
+            for (name, n) in names.iter().zip(counts) {
+                out[*name] = json!(n);
+            }
+            out
+        }
         let mut result = json!({"total":self.total(),"open":self.status[..4].iter().sum::<usize>(),
-            "byStatus":STATUS.into_iter().zip(self.status).collect::<BTreeMap<_, _>>()});
+            "byStatus":tally(&STATUS, &self.status)});
         if group == Grouping::Priority {
             check(self.total() == self.priority.iter().sum::<usize>())?;
-            result["byPriority"] = Value::Object(
-                PRIORITY
-                    .iter()
-                    .zip(self.priority)
-                    .map(|(key, n)| ((*key).into(), Value::from(n)))
-                    .collect(),
-            );
+            result["byPriority"] = tally(&PRIORITY, &self.priority);
         }
         Ok(result)
     }

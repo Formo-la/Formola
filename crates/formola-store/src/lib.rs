@@ -361,7 +361,7 @@ impl Workspace {
             return Err(Error::invalid());
         }
         check_cancel(cancel)?;
-        let c = Context::local("", 0);
+        let c = Context::local("", clock()?);
         let (mut value, name) = self.read(|db, h| {
             if let Some(required) = generation
                 && view::generation(db)? != required

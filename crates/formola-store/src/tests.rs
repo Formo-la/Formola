@@ -971,6 +971,34 @@ fn bundled_sqlite_options() -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// A long-running schedule still offers today's cycle, so reads carry the trusted clock.
+#[test]
+fn settings_offer_the_cycle_of_the_trusted_clock() {
+    let dir = tempdir().unwrap();
+    let mut w = Workspace::create(&dir.path().join("cycles"), "Core").unwrap();
+    let cycles = json!({"enabled":true,"anchor":"2020-01-06","length":7});
+    let revision = w
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap()["revision"]
+        .clone();
+    w.execute(
+        "workspace.update",
+        &json!({"op":random(),"incarnation":w.incarnation(),"expected":revision,
+            "patch":{"cycles":cycles}}),
+        &|| false,
+    )
+    .unwrap();
+    let expected = || formola_core::cycle_windows(&cycles, clock().unwrap()).unwrap();
+    let before = expected();
+    let settings = w
+        .query("workspace.settings", &json!({}), &|| false)
+        .unwrap();
+    let windows = settings["cycleWindows"].as_array().unwrap();
+    // Midnight may pass between the calls.
+    assert!(windows == &before || windows == &expected());
+    assert!(windows[0]["cycle"].as_u64().unwrap() > 300);
+}
+
 #[test]
 fn sqlite_matches_domain_across_windows_and_external_writes() {
     let dir = tempdir().unwrap();

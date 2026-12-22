@@ -31,8 +31,8 @@ pub fn edit_draft(
     receipt: Option<Vec<u8>>,
 ) -> Result<DraftReply> {
     let request = protocol::decode(command).map_err(|e| e.code())?;
-    let owner = serde_json::from_str(owner).map_err(|_| "storage")?;
-    let issue = serde_json::from_str(issue).map_err(|_| "storage")?;
+    let owner = serde_json::from_slice(owner.as_bytes()).map_err(|_| "storage")?;
+    let issue = serde_json::from_slice(issue.as_bytes()).map_err(|_| "storage")?;
     let evidence = Evidence {
         owner: &owner,
         issue: &issue,

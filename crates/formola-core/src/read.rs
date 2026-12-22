@@ -96,10 +96,8 @@ fn details(r: &Record, v: &mut Value) {
     for (field, tags) in &r.fields {
         v["observed"][field] = json!(r.digest(field));
         let variants = if r.disputed(field) {
-            tags.values()
-                .map(Value::to_string)
-                .collect::<BTreeSet<_>>()
-                .len()
+            let mut seen = BTreeSet::new();
+            tags.values().filter(|v| seen.insert(v.to_string())).count()
         } else {
             1
         };
@@ -119,7 +117,7 @@ impl State {
     }
     /// Recover the greatest operation edge of each cycle and detach just that
     /// edge in the projection. No write or candidate removal is performed.
-    fn hidden_edges(&self) -> BTreeSet<&str> {
+    fn hidden_edges(&self) -> BTreeSet<String> {
         let mut hidden = BTreeSet::new();
         let mut visited = BTreeSet::new();
         for r in self.issues.values().filter(|r| placement(r).is_some()) {
@@ -127,31 +125,31 @@ impl State {
                 continue;
             }
             let mut path = Vec::<&Record>::new();
-            let mut index = BTreeMap::new();
             let mut cur = r;
             while let Some(parent) = placement(cur) {
-                if let Some(&start) = index.get(&cur.id) {
-                    if let Some(winner) = path.iter().skip(start).max_by_key(|item| {
-                        (
-                            item.fields
-                                .get("placement")
-                                .and_then(|o| o.keys().next_back()),
-                            &item.id,
-                        )
-                    }) {
-                        hidden.insert(winner.id.as_str());
+                if !visited.insert(cur.id.as_str()) {
+                    // Only a return to this same path closes a cycle.
+                    if let Some(winner) =
+                        path.iter()
+                            .skip_while(|i| i.id != cur.id)
+                            .max_by_key(|item| {
+                                (
+                                    item.fields
+                                        .get("placement")
+                                        .and_then(|o| o.keys().next_back()),
+                                    &item.id,
+                                )
+                            })
+                    {
+                        hidden.insert(winner.id.clone());
                     }
                     break;
                 }
-                if !visited.insert(cur.id.as_str()) {
-                    break;
-                }
-                index.insert(&cur.id, path.len());
                 path.push(cur);
                 if let Some(next) = self.issues.get(parent).filter(|n| n.live()) {
                     cur = next
                 } else {
-                    hidden.insert(cur.id.as_str());
+                    hidden.insert(cur.id.clone());
                     break;
                 }
             }
@@ -161,7 +159,7 @@ impl State {
     fn plan_index(&self) -> &PlanIndex {
         self.plans.get_or_init(|| {
             let mut result = PlanIndex {
-                detached: self.hidden_edges().into_iter().map(str::to_owned).collect(),
+                detached: self.hidden_edges(),
                 ..Default::default()
             };
             for child in self.issues.values() {
@@ -708,13 +706,8 @@ impl State {
                 }
                 details(&self.settings, &mut v);
                 // Additive: the numbered windows clients offer and label, from the trusted clock.
-                // The browser build omits it until a renderer there needs it: its Wasm sits at the
-                // PERF-01 limit, and clients already treat an absent projection as unknown.
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    v["cycleWindows"] =
-                        Value::Array(values::cycle_windows(self.settings.value("cycles"), c.now));
-                }
+                v["cycleWindows"] =
+                    json!(values::cycle_windows(self.settings.value("cycles"), c.now)?);
                 v
             }
             "operation.get" => {

@@ -141,7 +141,9 @@ struct Receipt {
 }
 impl Receipt {
     fn response(&self) -> Value {
-        Value::Object(self.value.iter().cloned().collect())
+        let mut value = serde_json::Map::new();
+        value.extend(self.value.iter().cloned());
+        Value::Object(value)
     }
 }
 
@@ -411,9 +413,8 @@ impl State {
         incarnation: &str,
     ) -> Result<Self> {
         let ids = [workspace, person, device, incarnation];
-        if ids.iter().any(|s| !valid_id(s)) || ids.into_iter().collect::<BTreeSet<_>>().len() != 4 {
-            return Err(INVALID);
-        }
+        let mut seen = BTreeSet::new();
+        check(ids.into_iter().all(|s| valid_id(s) && seen.insert(s)))?;
         title(name, 240)?;
         let mut prefix = name
             .chars()
