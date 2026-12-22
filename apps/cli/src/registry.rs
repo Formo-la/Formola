@@ -164,6 +164,35 @@ impl Registry {
         Ok(summary(&store))
     }
 
+    /// Show a complete store that another trusted program of this installation
+    /// left in an unused slot, such as a workspace joined from another device.
+    /// Asking again changes nothing. A store without an entry stays invisible.
+    pub fn register(&self, id: &str, slot: &str) -> Result<Value> {
+        if !formola_core::valid_id(id) || !formola_core::valid_id(slot) {
+            return Err(invalid());
+        }
+        let _lease = self.lock()?;
+        let mut data = self.manifest()?;
+        let stores = data["stores"].as_object().ok_or_else(invalid)?;
+        match stores.get(id) {
+            Some(current) if current == slot => return Ok(summary(&self.registered(&data, id)?)),
+            Some(_) => return Err(Fault::new("conflict")),
+            None if stores.values().any(|taken| taken == slot) => {
+                return Err(Fault::new("denied"));
+            }
+            None => {}
+        }
+        let path = self.0.join(format!("{slot}.sqlite"));
+        if !path.try_exists()? {
+            return Err(Fault::new("absent"));
+        }
+        owned(&path, false)?;
+        let store = Workspace::open(&path, id)?;
+        data["stores"][id] = slot.into();
+        self.save(data)?;
+        Ok(summary(&store))
+    }
+
     // The registry replacement is the visibility boundary. A tiny private
     // intent file permits explicit retry after a crash between unregistering
     // the sample and unlinking its checked content. Never auto-delete on open.
@@ -374,6 +403,38 @@ mod tests {
         );
         assert!(!target.exists());
         registry.workspace(None).unwrap().verify().unwrap();
+    }
+
+    #[test]
+    fn a_store_from_another_device_appears_once_and_keeps_its_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let registry = Registry(home.path().into());
+        let mine = registry.setup("create", "Mine").unwrap();
+        let slot = new_id();
+        let path = home.path().join(format!("{slot}.sqlite"));
+        let store = Workspace::create(&path, "Theirs").unwrap();
+        let (id, person, device) = (
+            store.workspace().to_owned(),
+            store.person().to_owned(),
+            store.device().to_owned(),
+        );
+        drop(store);
+        let code = |id: &str, slot: &str| registry.register(id, slot).unwrap_err().code;
+        assert_eq!(registry.list(10, None).unwrap()["items"][1], Value::Null);
+        assert_eq!(code(&id, "../outside"), "invalid");
+        assert_eq!(code(&id, &new_id()), "absent");
+        // The slot holds a different workspace than the one that was named.
+        assert_eq!(code(&new_id(), &slot), "denied");
+
+        let shown = registry.register(&id, &slot).unwrap();
+        assert_eq!(shown["name"], "Theirs");
+        assert_eq!(registry.register(&id, &slot).unwrap(), shown);
+        let open = registry.workspace(Some(&id)).unwrap();
+        assert_eq!((open.person(), open.device()), (&*person, &*device));
+        assert_eq!(code(&id, &new_id()), "conflict");
+        let first = mine["workspace"].as_str().unwrap();
+        assert_eq!(code(first, &slot), "conflict");
+        assert_eq!(code(&new_id(), &slot), "denied");
     }
 
     #[test]

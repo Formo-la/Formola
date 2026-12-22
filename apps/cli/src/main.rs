@@ -176,6 +176,9 @@ fn one(machine: bool, mut args: Vec<String>, id: &mut Value, cancel: &AtomicBool
             }
             return registry.remove_sample(workspace, &input);
         }
+        ["workspace", "register", slot] if machine => {
+            return registry.register(selected.as_deref().ok_or_else(invalid)?, slot);
+        }
         ["workspace", "select", workspace] if selected.is_none() => {
             return registry.select(workspace);
         }
@@ -356,7 +359,7 @@ fn main() -> ExitCode {
     }
     if args.is_empty() || args == ["--help"] {
         println!(
-            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace evaluate github|linear [--confirm DIGEST --archive ABSOLUTE_PATH] --json\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema [views]\nformola view list|put|run|count --workspace UUID --json\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
+            "formola workspace create|list|select|verify|upgrade|backup|export|import|restore|remove-sample\nformola workspace register SLOT --workspace UUID --json\nformola workspace evaluate github|linear [--confirm DIGEST --archive ABSOLUTE_PATH] --json\nformola workspace export-archive PATH --workspace UUID | workspace import-archive PATH\nformola capabilities | issue list | issue get KEY | request | schema [views]\nformola view list|put|run|count --workspace UUID --json\nformola draft|copy-preview|prepare-undo --workspace UUID --json\nformola serve --stdio\nformola access capabilities --json\nUse --json for machine output and --workspace UUID for a registered workspace."
         );
         #[cfg(all(feature = "powers", unix))]
         println!(
