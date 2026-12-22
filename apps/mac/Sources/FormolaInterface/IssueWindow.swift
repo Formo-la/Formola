@@ -214,6 +214,9 @@ struct DocumentView: View {
                                onCommit: { trigger in Task { await document.commit(.title, trigger) } },
                                onEscape: { Task { await document.escape(.title) } })
                     recovery(detail)
+                    ForEach(document.conflicts) { conflict in
+                        ConflictCard(conflict: conflict, enabled: workspace.canWrite) { await document.settle(conflict, with: $0) }
+                    }
                     NativeText(text: $document.body, font: look.nsFont(TypeSize.body), color: NSColor(Palette.ink2),
                                placeholder: "Add a description", label: "Description", editable: workspace.canWrite,
                                onEdit: { document.edit(.body, composing: $0) },
@@ -473,6 +476,11 @@ struct DocumentView: View {
                                     editable: workspace.canWrite && document.mine(comment),
                                     save: { body in await document.edit(comment, body: body) },
                                     delete: { Task { await document.delete(comment) } })
+                        if let conflict = document.commentConflicts[comment.comment] {
+                            ConflictCard(conflict: conflict, enabled: workspace.canWrite && document.mine(comment)) {
+                                await document.settle(comment, conflict, with: $0)
+                            }
+                        }
                     case let .changes(actor, events): ChangeLine(events: events, actor: workspace.person(actor))
                     }
                 }
@@ -610,7 +618,7 @@ struct CommentCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.control) {
             HStack(spacing: Gap.control) {
-                Avatar(person: author, size: 20)
+                Avatar(person: author, size: 20, assigned: false)
                 Text(author?.name ?? "Someone").font(look.ui(TypeSize.control, .semibold)).foregroundStyle(Palette.ink)
                 if comment.source != "person" { Text(comment.source).font(look.ui(TypeSize.label)).foregroundStyle(Palette.agent) }
                 Spacer()

@@ -428,9 +428,15 @@ struct IssueFields: View {
 }
 
 enum Pasteboard {
-    @MainActor static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    /// `secret` asks clipboard managers not to keep it, by the convention they follow.
+    @MainActor static func copy(_ text: String, secret: Bool = false) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+        guard secret else { return }
+        for kind in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
+            board.setString("", forType: NSPasteboard.PasteboardType(kind))
+        }
     }
 }
 

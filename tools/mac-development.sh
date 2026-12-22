@@ -16,7 +16,7 @@ app="$out/Formola Development.app"
 flags=(-c release --package-path "$root/apps/mac" --product Formola -Xswiftc -enable-testing -Xswiftc -DFORMOLA_DEVELOPMENT)
 
 cd "$root"
-cargo build --locked --release -p formola-cli
+cargo build --locked --release -p formola-cli -p formola-sync --bin formola --bin formola-sync
 python3 tools/fonts.py
 swift build "${flags[@]}"
 bin=$(swift build "${flags[@]}" --show-bin-path)
@@ -27,12 +27,13 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources/
 "${PYTHON:-python3}" tools/icon.py "$out/icon" --variant development
 iconutil -c icns "$out/icon/development.iconset" -o "$app/Contents/Resources/AppIcon.icns"
 cp "$bin/Formola" "$app/Contents/MacOS/Formola"
-cp target/release/formola "$app/Contents/Helpers/formola"
+cp target/release/formola target/release/formola-sync "$app/Contents/Helpers/"
 cp apps/mac/Sources/FormolaInterface/Fonts/*.ttf apps/mac/Sources/FormolaInterface/Fonts/OFL-*.txt \
    "$app/Contents/Resources/Fonts/"
-# Sign the helper first: signing rewrites the binary, and the app records the final bytes.
-codesign --force --sign - "$app/Contents/Helpers/formola"
+# Sign the helpers first: signing rewrites a binary, and the app records the final bytes.
+codesign --force --sign - "$app/Contents/Helpers/formola" "$app/Contents/Helpers/formola-sync"
 helper_sha=$(shasum -a 256 "$app/Contents/Helpers/formola" | cut -d' ' -f1)
+sync_sha=$(shasum -a 256 "$app/Contents/Helpers/formola-sync" | cut -d' ' -f1)
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -54,6 +55,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>FormolaBuildChannel</key><string>development</string>
   <key>FormolaCommit</key><string>${commit}</string>
   <key>FormolaHelperSHA256</key><string>${helper_sha}</string>
+  <key>FormolaSyncSHA256</key><string>${sync_sha}</string>
 </dict>
 </plist>
 PLIST
@@ -66,6 +68,10 @@ This is an unsigned development build, not a release. It is ad-hoc signed and no
 notarized, so macOS asks before opening it the first time. It keeps its data in
 ~/Library/Application Support/Formola Development, separate from any release.
 Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
+
+Sync is a preview for test workspaces. Nobody independent has reviewed its encryption
+yet. It works with a server you run yourself (services/self-host in the source). Its
+keys are one item in your login keychain. Every new build asks once before reading it.
 TEXT
 
 # Ad-hoc signatures only. They let macOS run the arm64 code; they are not an identity.

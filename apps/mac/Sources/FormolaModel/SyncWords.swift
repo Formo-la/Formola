@@ -73,6 +73,16 @@ package enum SyncWords {
         }
     }
 
+    /// What closing an account came to, or what has to happen first.
+    package static func closure(_ answer: AccountClosure) -> String {
+        if answer.closed { return "Your account is closed. Everything on this Mac stays. You can sign up again in about a day." }
+        if answer.owned > 0 {
+            return "You still own \(answer.owned == 1 ? "a workspace" : "\(answer.owned) workspaces") on Formola's server. Turn off sync there first. Every device keeps its copy."
+        }
+        if answer.copies { return "Published copies of your issues are still online. Unpublish them first." }
+        return "Formola needs a fresh sign-in for this. Sign out, sign in again, then close it within 5 minutes."
+    }
+
     package static func span(_ seconds: Int) -> String {
         switch seconds {
         case ..<90: seconds == 1 ? "1 second" : "\(max(seconds, 1)) seconds"
@@ -100,146 +110,138 @@ package enum SyncWords {
     }
 }
 
-/// Where this workspace's changes are, in one line, with what a person can do about it.
-package struct SyncGlance: Equatable {
-    package enum Tone { case quiet, waiting, working, good, attention }
-    package enum Action: Equatable {
-        case turnOn, finishSetUp, signIn, reconnect, resume, syncNow, tryAgain, stop
-        case reviewRecipients, finishChange, separate, open(String)
+// MARK: What a run is about
 
-        package var title: String {
-            switch self {
-            case .turnOn: "Turn on sync"
-            case .finishSetUp: "Finish"
-            case .signIn: "Sign in"
-            case .reconnect: "Reconnect"
-            case .resume: "Resume sync"
-            case .syncNow: "Sync now"
-            case .tryAgain: "Try again"
-            case .stop: "Stop"
-            case .reviewRecipients: "Look at who gets them"
-            case .finishChange: "Finish"
-            case .separate: "Keep as my own"
-            case .open: "Review conflict"
-            }
+extension SyncWords {
+    /// What this does and doesn't do, while it is at work.
+    package static func nature(_ purpose: SyncRun.Purpose, _ name: String) -> String {
+        switch purpose {
+        case .turnOn: "\(name) is encrypted on this Mac before anything leaves it."
+        case .device, .person: "Nothing is shared until both screens show the same six words."
+        case .remove: "Their devices get nothing that is written from now on."
+        case .recipients, .finish: "Everything stays on this Mac meanwhile."
+        case .newKey: "The encrypted copy is made again so that only the new key opens it."
+        case .checkKey, .updateKey: "This happens on this Mac alone."
+        case .end: "Every device keeps its own full copy."
+        case .join: "The workspace arrives encrypted and opens only on this Mac."
+        case .recover: "The encrypted copy opens on this Mac alone. The server never sees your key."
+        case .signIn: "GitHub proves who you are. No workspace opens and no issues are sent."
+        case .automatic, .quiet: ""
         }
     }
 
-    package let tone: Tone
-    package let text: String
-    package let detail: String
-    package var action: Action?
-    /// Who keeps the copy. Nil while there is none.
-    package var server: String?
-
-    init(_ tone: Tone, _ text: String, _ detail: String, _ action: Action? = nil) {
-        self.tone = tone
-        self.text = text
-        self.detail = detail
-        self.action = action
+    /// What the operator of a server runs to admit a workspace, or to let its owner read
+    /// the encrypted copy back.
+    package static func operatorCommand(_ purpose: SyncRun.Purpose, handle: String) -> String {
+        "formola-self-host \(purpose == .recover ? "recovery" : "ticket") DATABASE \(handle)"
     }
 }
 
-extension SyncModel {
-    package var server: String? { status.map { SyncWords.server($0.origin, hosted: $0.hosted) } }
+// MARK: How a run ended
 
-    package var glance: SyncGlance {
-        var glance = summary
-        if let status, !status.retired { glance.server = server }
-        return glance
+extension SyncWords {
+    package struct Ending: Equatable {
+        package let title, detail: String
     }
 
-    private var summary: SyncGlance {
-        let home = workspace?.savedOnce == true ? "Saved on this Mac" : "On this Mac"
-        let name = workspace?.name ?? "This workspace"
-        switch state {
-        case .unavailable:
-            return SyncGlance(.quiet, home, "\(name) lives only on this Mac. This build can't sync.")
-        case .reading: return SyncGlance(.quiet, home, "\(name) is on this Mac.")
-        case .off where workspace?.settings?.sample == true:
-            return SyncGlance(.quiet, home, "The sample stays on this Mac. Create your own workspace to use it on more devices.")
-        case .off:
-            return SyncGlance(.quiet, home, "\(name) lives only on this Mac. Turn on sync to use it on your other devices.", .turnOn)
-        case .halted:
-            return SyncGlance(.attention, "Finish turning on sync",
-                              "Setting it up stopped before anything was sent. \(name) is only on this Mac.", .finishSetUp)
-        case .blocked(let failure):
-            return SyncGlance(.attention, "Sync paused", SyncWords.failure(failure) + " Your issues stay on this Mac.",
-                              failure.reason == .continuity || failure.reason == .revoked ? .separate : .tryAgain)
-        case .on(let status): return summary(status, home: home, name: name)
+    /// What is true now that a run is over. `name` is the workspace it was about.
+    @MainActor package static func ending(of run: SyncRun, in name: String) -> Ending? {
+        switch run.outcome {
+        case nil: nil
+        case .done: done(run.purpose, run.status, name)
+        case .failed(let failure) where failure.reason == .unknown:
+            Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure))
+        case .failed(let failure):
+            Ending(title: undone(run.purpose), detail: refusal(failure.reason, run.purpose, name) ?? Self.failure(failure))
         }
     }
 
-    private func summary(_ status: SyncStatus, home: String, name: String) -> SyncGlance {
-        let server = server ?? "the server"
-        let edits = waiting == 0 ? "" : " \(SyncWords.changes(waiting)) \(waiting == 1 ? "waits" : "wait") here."
-        if status.retired {
-            return SyncGlance(.quiet, home, "Sync was turned off for \(name). Every device keeps its own copy.",
-                              status.owner ? .turnOn : .separate)
+    private static func undone(_ purpose: SyncRun.Purpose) -> String {
+        switch purpose {
+        case .turnOn: "Sync isn't on yet"
+        case .device: "No device was added"
+        case .person(let person): "\(person) was not added"
+        case .remove: "Removing didn't finish"
+        case .recipients: "Your edits still wait here"
+        case .finish: "The change isn't finished"
+        case .newKey: "The new key isn't in use"
+        case .checkKey: "This key wasn't confirmed"
+        case .updateKey: "No new file was saved"
+        case .end: "Sync is still on"
+        case .join: "This Mac didn't join"
+        case .recover: "Nothing was recovered"
+        case .signIn: "You're not signed in"
+        case .automatic, .quiet: "That didn't work"
         }
-        if status.publishedGeneration == 0 {
-            return SyncGlance(.attention, "Finish turning on sync",
-                              "The encrypted copy isn't on \(server) yet, so nothing syncs. Your recovery key is saved.", .finishSetUp)
-        }
-        if status.unlinked {
-            return SyncGlance(.waiting, status.hosted ? "Signed out. Edits stay here." : "Disconnected. Edits stay here.",
-                              "This Mac no longer talks to \(server).\(edits) Other devices go on syncing.",
-                              status.hosted ? .signIn : .reconnect)
-        }
-        if background != nil {
-            return waiting == 0
-                ? SyncGlance(.working, "Checking changes", "Reading changes from your other devices before calling it synced.", .stop)
-                : SyncGlance(.working, "Sending \(SyncWords.changes(waiting))", "Sending this Mac's changes and checking for new ones.", .stop)
-        }
-        if status.paused {
-            return SyncGlance(.waiting, waiting == 0 ? "Sync paused" : "Sync paused · \(waiting) waiting",
-                              "Nothing sends or arrives while paused. Edits stay on this Mac.", .resume)
-        }
-        if let problem { return summary(problem, status, server: server, edits: edits, name: name) }
-        if needsRecipientReview {
-            return SyncGlance(.attention, "Look at who gets your edits",
-                              "Someone new can read \(name). \(SyncWords.changes(waiting)) made here \(waiting == 1 ? "waits" : "wait") until you've looked.",
-                              .reviewRecipients)
-        }
-        if status.rotationPending {
-            return SyncGlance(.attention, "Finish changing the recovery key",
-                              "The new key is saved, but \(server) doesn't have the matching copy yet.", .finishChange)
-        }
-        if waiting > 0 {
-            return SyncGlance(.waiting, "Pending sync · \(waiting)",
-                              "\(SyncWords.changes(waiting)) \(waiting == 1 ? "is" : "are") saved on this Mac and \(waiting == 1 ? "hasn't" : "haven't") reached \(server) yet.", .syncNow)
-        }
-        if let conflicts, let first = conflicts.first.first {
-            return SyncGlance(.attention, conflicts.total == 1 ? "Synced · 1 conflict to review" : "Synced · \(conflicts.total) conflicts to review",
-                              "\(first.key) has two versions from two devices. Choose one on the issue. Everything else is synced.",
-                              .open(first.issue))
-        }
-        guard let checked else {
-            return SyncGlance(.waiting, "Not checked yet", "This Mac hasn't compared \(name) with \(server) yet.", .syncNow)
-        }
-        return SyncGlance(.good, justChecked ? "Synced · just now" : "Synced · \(SyncWords.when(checked))",
-                          "This Mac checked for changes then. Other devices may be offline.", .syncNow)
     }
 
-    private func summary(_ problem: SyncFailure, _ status: SyncStatus, server: String, edits: String, name: String) -> SyncGlance {
-        switch problem.reason {
-        case .offline:
-            return SyncGlance(.waiting, "Connection lost. Edits stay here.",
-                              "Couldn't reach \(server).\(edits) They send when the connection returns.", .tryAgain)
-        case .revoked:
-            return SyncGlance(.attention, "This Mac can't sync \(name) any more",
-                              "It was removed from the group. Everything on this Mac stays, sent or not. Keep it as a workspace of your own, or ask the owner for a new invitation.", .separate)
-        case .authentication where status.hosted, .expired where status.hosted:
-            return SyncGlance(.waiting, "Signed out. Edits stay here.",
-                              "Your sign-in on this Mac ended.\(edits) Sign in with GitHub to go on.", .signIn)
-        case .throttled, .limit:
-            return SyncGlance(.waiting, "Sync paused. \(server) is full.",
-                              "It takes no more changes for now.\(edits) Formola tries again later.", .tryAgain)
-        case .continuity, .crypto:
-            return SyncGlance(.attention, "Sync paused. Could not verify these changes.",
-                              SyncWords.failure(problem) + " Everything on this Mac stays.", .separate)
-        default:
-            return SyncGlance(.waiting, "Sync paused", SyncWords.failure(problem) + edits, .tryAgain)
+    /// One refusal means different things when joining, recovering or inviting.
+    private static func refusal(_ reason: SyncFailure.Reason, _ purpose: SyncRun.Purpose, _ name: String) -> String? {
+        switch (purpose, reason) {
+        case (.turnOn, .cancelled): "Nothing was sent. \(name) is only on this Mac."
+        case (.turnOn, .conflict): "\(name) changed while you saved the key, so that key doesn't fit. Delete it and start again."
+        case (.turnOn, .limit): "This server has no room for another workspace. Go on working on this Mac, or choose another server."
+        case (.turnOn, .expired): "Setting it up took too long, so its place on the server ran out. Start again and save the new key."
+
+        case (.device, .cancelled), (.person, .cancelled): "Nothing was shared. Start again for a new invitation."
+        case (.device, .expired), (.person, .expired): "Nobody joined in time, so nothing was shared. Start again for a new invitation."
+        case (.device, .revoked), (.person, .revoked): "The other side stopped, so nothing was shared. Start again for a new invitation."
+        case (.device, .authentication), (.person, .authentication):
+            "The other device couldn't prove it's the invited one, so nothing was shared."
+        case (.device, .conflict), (.person, .conflict): "\(name) changed while the other device joined. Start again for a new invitation."
+        case (.device, .limit), (.person, .limit): "This workspace has no room for another device. Remove one first."
+
+        case (.join, .cancelled): "This Mac was not added and got no issues."
+        case (.join, .expired): "The invitation ran out. Ask for a new one."
+        case (.join, .revoked): "The server refused this invitation. It may be used, stopped or too old. Ask for a new one."
+        case (.join, .continuity): "This server doesn't know the invitation. Check the address, or ask for a new one."
+        case (.join, .authentication): "The two devices couldn't verify each other, so nothing was shared. Ask for a new invitation."
+        case (.join, .limit): "The workspace has no room for another device. Its owner can remove one first."
+
+        case (.recover, .cancelled): "The encrypted copy stays as it is, and nothing changed on this Mac."
+        case (.recover, .revoked), (.recover, .authentication):
+            "The server refused. Codes work once and for 5 minutes. Get a new one, then try again."
+        case (.recover, .continuity), (.recover, .crypto): "The copy on the server doesn't fit this key."
+
+        case (.signIn, .cancelled): "Nothing changed. Formola works without an account."
+        case (.signIn, .expired): "The code ran out. Start again for a new one."
+        case (.signIn, .conflict): "This account is being closed. That can take a day. Sign in again after that."
+        case (.signIn, .limit): "Formola's service has no room for new accounts right now. Go on working on this Mac."
+
+        case (.recipients, .cancelled): "Nobody new gets them until you agree."
+        case (.checkKey, .conflict): "The key fits, but a change to the group isn't finished. Sync first, then check again."
+        case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain),
+             (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain): failure(SyncFailure(.kit))
+        default: nil
+        }
+    }
+
+    private static func done(_ purpose: SyncRun.Purpose, _ status: SyncStatus?, _ name: String) -> Ending {
+        switch purpose {
+        case .turnOn: Ending(title: "\(name) is syncing", detail: "This Mac is the only device so far. Add one when you need it.")
+        case .device: Ending(title: "The device was added", detail: "It has everything in \(name) now and stays up to date by itself.")
+        case .person(let person):
+            Ending(title: "\(person) was added",
+                   detail: "They can see and change every issue in \(name). Remove people in Settings, under Account.")
+        case .remove:
+            Ending(title: "Removed", detail: "It can't read what is written from now on. The copy it already has stays there until someone deletes it.")
+        case .recipients: Ending(title: "Sent", detail: "Everyone in \(name) gets your edits.")
+        case .finish: Ending(title: "Finished", detail: "\(name) syncs as usual.")
+        case .newKey: Ending(title: "The new recovery key is in use", detail: "The old one opens only copies made before now. Delete it.")
+        case .checkKey:
+            if let status, let floor = status.verifiedKitFloor, floor < status.publishedGeneration {
+                Ending(title: "The key is right, its file is older",
+                       detail: "It opens \(name). Save an updated file so it also recognizes the newest encrypted copy.")
+            } else {
+                Ending(title: "The key is right", detail: "It opens the newest encrypted copy of \(name)"
+                       + (status?.publishedSeconds.map { ", from \(when(Date(timeIntervalSince1970: Double($0))))." } ?? "."))
+            }
+        case .updateKey: Ending(title: "Saved", detail: "Use this file from now on. The key in it is the same.")
+        case .end: Ending(title: "Sync is off", detail: "Every device keeps its own full copy of \(name).")
+        case .join: Ending(title: "You're in", detail: "Everything is on this Mac now and stays up to date by itself.")
+        case .recover: Ending(title: "Recovered", detail: "It is a workspace of its own now. Turn on sync to use it on more devices.")
+        case .signIn: Ending(title: "Signed in", detail: "Signing in opened no workspace and sent no issues.")
+        case .automatic, .quiet: Ending(title: "Done", detail: "")
         }
     }
 }

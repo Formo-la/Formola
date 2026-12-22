@@ -28,12 +28,23 @@ package final class SyncRun: Identifiable {
         case sessions([AccountSession])
     }
 
+    /// What someone asked for. One refusal means different things in different places.
+    package enum Purpose: Equatable, Sendable {
+        /// By itself, with nobody to ask.
+        case automatic
+        /// A switch that shows its own result, such as pausing.
+        case quiet
+        case turnOn, device(String), person(String), remove, recipients, finish, newKey, checkKey, updateKey, end
+        case join, recover, signIn
+    }
+
     package enum Answer: Sendable { case yes, file(URL), text(String) }
     package enum Outcome: Equatable { case done, failed(SyncFailure) }
 
     package let id = UUID()
+    package let purpose: Purpose
     /// Someone follows this run and can answer. Others decline everything.
-    package let attended: Bool
+    package var attended: Bool { purpose != .automatic }
     package private(set) var step: SyncStep = .working
     /// When the invitation, code or comparison on screen ends.
     package private(set) var deadline: Date?
@@ -51,9 +62,9 @@ package final class SyncRun: Identifiable {
 
     @ObservationIgnored nonisolated let line: Line
 
-    init(attended: Bool) {
-        self.attended = attended
-        line = Line(attended: attended)
+    init(_ purpose: Purpose = .automatic) {
+        self.purpose = purpose
+        line = Line(attended: purpose != .automatic)
         line.run = self
     }
 

@@ -1,0 +1,229 @@
+import FormolaModel
+import FormolaProcess
+import SwiftUI
+
+/// Brings a workspace onto this Mac: from someone's invitation, from another device of
+/// one's own, or from the encrypted copy a recovery key opens.
+struct JoinWindow: View {
+    let app: AppModel
+    @State private var signIn: SyncRun?
+    /// What to go on with once someone is signed in.
+    @State private var next: (@MainActor () -> Void)?
+    @State private var problem: String?
+    @State private var working = false
+    @State private var draft = JoinDraft()
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    private var service: String? {
+        if case .hosted(_, let relay)? = app.account.server { return relay }
+        return nil
+    }
+
+    var body: some View {
+        content
+            .workspaceFrame(WindowSize.join, minimumHeight: 420)
+            .background(Palette.floor)
+            .navigationTitle("Join a workspace")
+            .onDisappear {
+                if let run = app.arrival { app.dismissArrival(run) }
+                if let signIn { app.account.dismiss(signIn) }
+                signIn = nil
+                draft = JoinDraft()
+            }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let signIn {
+            RunView(run: signIn, name: "") {
+                let worked = signIn.outcome == .done
+                app.account.dismiss(signIn)
+                self.signIn = nil
+                if worked { next?() }
+                next = nil
+            }
+        } else if let run = app.arrival {
+            if case .failed(let failure)? = run.outcome, failure.reason == .present, let here = failure.workspace {
+                alreadyHere(here, run)
+            } else if run.purpose == .recover, run.question == .ticket, let service, run.origin == service {
+                needsSignIn(run)
+            } else {
+                RunView(run: run, name: "this workspace", close: { close(run) },
+                        again: { app.dismissArrival(run); if run.purpose == .recover { _ = app.recover() } })
+            }
+        } else if !app.canSync {
+            FlowPage(title: "This build can't sync", detail: "Joining and recovering need a build that includes sync.") { EmptyView() } actions: { EmptyView() }
+        } else {
+            JoinPage(app: app, draft: draft, service: service, join: join) { _ = app.recover() }
+        }
+    }
+
+    private func close(_ run: SyncRun) {
+        let worked = run.outcome == .done
+        app.dismissArrival(run)
+        guard worked else { return }
+        openWindow(id: WindowID.list)
+        dismissWindow(id: WindowID.join)
+    }
+
+    /// The person saw the server's address before this Mac talks to it.
+    private func join(_ invitation: String, _ origin: String) {
+        guard origin == service, let server = app.account.server else {
+            _ = app.join(invitation, at: .own(origin))
+            return
+        }
+        guard app.account.identity == nil else { _ = app.join(invitation, at: server); return }
+        next = { _ = app.join(invitation, at: server) }
+        signIn = app.account.signIn()
+    }
+
+    /// The copy a key opens is on Formola's service, which hands it only to its owner.
+    private func needsSignIn(_ run: SyncRun) -> some View {
+        FlowPage(title: "Sign in first",
+                 detail: "The encrypted copy is on Formola's server, which hands it out only to the account that owns it. Sign in with that one, then open your key again.") {
+            EmptyView()
+        } actions: {
+            Button("Cancel") { run.decline() }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+            Button("Sign in with GitHub") {
+                run.decline()
+                app.dismissArrival(run)
+                next = { _ = app.recover() }
+                signIn = app.account.signIn()
+            }
+            .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+        }
+    }
+
+    private func alreadyHere(_ workspace: String, _ run: SyncRun) -> some View {
+        let registration = app.registrations.first { $0.workspace == workspace }
+        let name = registration?.name ?? "This workspace"
+        return FlowPage(title: "\(name) is already on this Mac",
+                        detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed from the group, keep the copy here as a workspace of your own, then use a new invitation.") {
+            if let problem { Note(text: problem, color: Palette.signal) }
+            if working { Working(text: "Making the copy its own workspace") }
+        } actions: {
+            Button("Keep the copy as my own") {
+                working = true
+                Task {
+                    problem = await app.separate(workspace)
+                    working = false
+                    if problem == nil { app.dismissArrival(run) }
+                }
+            }
+            .buttonStyle(Secondary()).disabled(working)
+            Button("Open \(name)") {
+                app.dismissArrival(run)
+                guard let registration else { return }
+                Task {
+                    await app.open(registration)
+                    openWindow(id: WindowID.list)
+                    dismissWindow(id: WindowID.join)
+                }
+            }
+            .buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(working || registration == nil)
+        }
+    }
+}
+
+private extension SyncRun {
+    /// Where the copy is, once the key said so.
+    var origin: String? {
+        if case .kit(_, let origin, _) = step { return origin }
+        return nil
+    }
+}
+
+/// What someone pasted or typed, and what it names. Read on this Mac alone.
+@MainActor @Observable
+final class JoinDraft {
+    var text = "" { didSet { if text != oldValue { facts = nil; problem = nil } } }
+    var device = ""
+    let server = ServerDraft()
+    private(set) var facts: InvitationFacts?
+    private(set) var problem: SyncFailure?
+    private(set) var reading = false
+
+    var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The invitation's own server, or the one typed beside a typed code.
+    var origin: String? { facts.flatMap { $0.origin ?? server.origin } }
+
+    func read(_ app: AppModel) async {
+        guard !reading, !trimmed.isEmpty else { return }
+        reading = true
+        let asked = text
+        let answer = await app.read(invitation: trimmed)
+        reading = false
+        guard text == asked else { return }
+        switch answer {
+        case .success(let found): facts = found
+        case .failure(let failure): problem = failure
+        }
+    }
+}
+
+private struct JoinPage: View {
+    let app: AppModel
+    @Bindable var draft: JoinDraft
+    let service: String?
+    let join: (String, String) -> Void
+    let recover: () -> Void
+    @Environment(\.look) private var look
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        FlowPage(title: "Join a workspace",
+                 detail: "On the device that has it, choose Add a device or Add a person. Then paste the invitation here, or type its code.") {
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Text("Invitation or code").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                TextField("", text: $draft.text, prompt: Text("Paste it here").foregroundStyle(Palette.ink3), axis: .vertical)
+                    .textFieldStyle(.plain).lineLimit(2...5)
+                    .font(look.mono(TypeSize.item)).foregroundStyle(Palette.ink)
+                    .padding(10)
+                    .slab(Palette.floor, radius: 9)
+                    .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
+                    .focused($focused)
+                    .accessibilityLabel("Invitation or code")
+                if let problem = draft.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+            }
+            if draft.facts != nil, draft.facts?.origin == nil { ServerField(app: app, draft: draft.server) }
+            if let origin = draft.origin {
+                VStack(alignment: .leading, spacing: Gap.inset) {
+                    Text("Server").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                    Text(origin == service ? "Formola's server" : origin).font(look.mono(TypeSize.item)).foregroundStyle(Palette.ink)
+                        .textSelection(.enabled)
+                    Note(text: "This Mac talks to it when you continue. If you didn't expect this address, ask whoever invited you.", color: Palette.ink3)
+                }
+                VStack(alignment: .leading, spacing: Gap.inset) {
+                    Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                    Field(label: "Name of this Mac", text: $draft.device, prompt: app.deviceName)
+                    Note(text: "Everyone in the workspace sees it.", color: Palette.ink3)
+                }
+                PreviewNote()
+            }
+            Button(action: recover) {
+                Text("Lost every device? Recover with your recovery key").underline()
+                    .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
+            }
+            .buttonStyle(.plain)
+        } actions: {
+            Button("Continue") { go() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                .disabled(draft.trimmed.isEmpty || draft.reading || draft.server.checking || (needsAddress && !draft.server.canCheck))
+        }
+        .onAppear {
+            focused = true
+            draft.device = app.deviceName
+            if draft.server.address.isEmpty { draft.server.address = app.introduction.values.server ?? "" }
+        }
+    }
+
+    /// A typed code names no server.
+    private var needsAddress: Bool { draft.facts != nil && draft.origin == nil }
+
+    private func go() {
+        if let origin = draft.origin {
+            app.setDeviceName(draft.device)
+            return join(draft.trimmed, origin)
+        }
+        Task { if needsAddress { await draft.server.check(app) } else { await draft.read(app) } }
+    }
+}

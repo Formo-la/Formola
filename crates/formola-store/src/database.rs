@@ -3,7 +3,7 @@ use super::*;
 use formola_core::StorageRow;
 use rusqlite::{OpenFlags, limits::Limit, params};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::path::PathBuf;
 
 const BASE: &str = include_str!("../migrations/001.sql");
@@ -47,7 +47,7 @@ fn local_directory(path: &Path) -> Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
         let kind = mounts
             .lines()
             .filter_map(|line| {

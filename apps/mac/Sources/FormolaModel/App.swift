@@ -28,6 +28,7 @@ public final class AppModel {
     package let account: AccountModel
     /// A workspace on its way here, from another device or from a recovery key.
     package internal(set) var arrival: SyncRun?
+    @ObservationIgnored var arriving: Task<Void, Never>?
     let computer: String
 
     /// Nil when this build carries no sync component.
@@ -81,6 +82,7 @@ public final class AppModel {
         introduction.load()
         if let refusal { return phase = .failed(refusal) }
         await finishInterrupted()
+        await account.load()
         do {
             let page = try await registry { try $0.list(limit: 100) }
             absorb(page)
@@ -221,10 +223,13 @@ public final class AppModel {
     }
 
     /// Commits every open draft before the app quits, and stops what still talks to a server.
+    /// What is on its way to a safe point gets a few seconds to reach it.
     public func finish() async {
         arrival?.stop()
-        account.stop()
+        async let signedOff: Void = account.stop()
+        async let arrived: Void? = arriving?.value
         await close()
+        _ = await (signedOff, arrived)
     }
 }
 

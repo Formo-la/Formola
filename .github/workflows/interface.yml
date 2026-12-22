@@ -32,20 +32,24 @@ jobs:
           sw_vers
           swift --version
           xcodebuild -version
-      - name: Build the helper
-        run: cargo build --locked -p formola-cli
+      - name: Build the helper, the sync component and a server for its tests
+        run: |
+          cargo build --locked -p formola-cli
+          cargo build --locked -p formola-sync -p formola-self-host --bins
       - name: Fetch and verify the pinned fonts
         run: python3 tools/fonts.py
       - name: Build the app
         run: swift build --package-path apps/mac --product Formola
-      - name: Build a release app, which cannot contain the development helper path
+      - name: Build a release app, which cannot contain a development helper or its keychain
         run: |
           swift build -c release --package-path apps/mac --product Formola
           ls -l apps/mac/.build/release/Formola
-          if strings apps/mac/.build/release/Formola | grep -q FORMOLA_DEVELOPMENT_HELPER; then exit 1; fi
-      - name: Run model and interface journeys on the real helper
+          if strings apps/mac/.build/release/Formola | grep -E 'FORMOLA_DEVELOPMENT|formola\.development'; then exit 1; fi
+      - name: Run model and interface journeys on the real helpers
         env:
           TEST_HELPER: ${{ github.workspace }}/target/debug/formola
+          TEST_SYNC_WORKER: ${{ github.workspace }}/target/debug/formola-sync
+          TEST_SYNC_RELAY: ${{ github.workspace }}/target/debug/formola-self-host
           TEST_EVIDENCE: ${{ github.workspace }}/.local/evidence/mac-ui
         run: swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'
       - if: always()

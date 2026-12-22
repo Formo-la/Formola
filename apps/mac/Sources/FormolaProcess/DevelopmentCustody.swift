@@ -40,7 +40,9 @@ final class DevelopmentVault: Vault {
     // Read once, so a long run never waits for a second question from macOS.
     private var known: (label: Data, records: [String: Record])?
 
-    init(service: String = "la.formo.formola.development.sync") {
+    static let service = "la.formo.formola.development.sync"
+
+    init(service: String = DevelopmentVault.service) {
         query = [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "sync"]
     }
 
@@ -151,9 +153,10 @@ struct DevelopmentWorker: CustodyIdentity {
 }
 
 extension SyncWorker {
-    /// For test workspaces in a preview build only.
-    convenience init(development installation: Installation, worker: URL, digest: String?) {
-        self.init(installation, identity: DevelopmentWorker(file: worker, digest: digest), vault: DevelopmentVault())
+    /// For test workspaces in a preview build only. Tests keep their entries elsewhere.
+    convenience init(development installation: Installation, worker: URL, digest: String?,
+                     service: String = DevelopmentVault.service) {
+        self.init(installation, identity: DevelopmentWorker(file: worker, digest: digest), vault: DevelopmentVault(service: service))
     }
 }
 #endif

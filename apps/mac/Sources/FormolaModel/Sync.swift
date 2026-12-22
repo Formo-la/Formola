@@ -36,7 +36,7 @@ package final class SyncModel {
 
     @ObservationIgnored weak var workspace: WorkspaceModel?
     @ObservationIgnored private let worker: SyncWorker?
-    @ObservationIgnored let place: WorkspaceIdentity
+    @ObservationIgnored package let place: WorkspaceIdentity
     @ObservationIgnored private let queue: DispatchQueue
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let clock = ContinuousClock.now
@@ -100,12 +100,12 @@ package final class SyncModel {
     private func refresh() async {
         guard let worker else { return }
         let place = place
-        switch await SyncRun(attended: false).perform(on: queue, { _ in try worker.isEnrolled(place) }) {
+        switch await SyncRun().perform(on: queue, { _ in try worker.isEnrolled(place) }) {
         case .success(true): break
         case .success(false): return state = .off
         case .failure(let failure): return state = .blocked(failure)
         }
-        if case .failure(let failure) = await ask(.status, SyncRun(attended: false)) {
+        if case .failure(let failure) = await ask(.status, SyncRun()) {
             state = failure.reason == .waiting ? .halted : .blocked(failure)
         }
     }
@@ -183,7 +183,7 @@ package final class SyncModel {
         guard !closing, background == nil, schedule.begin(at: now) else { return arm() }
         let once = approved
         approved = false
-        let current = SyncRun(attended: false)
+        let current = SyncRun()
         background = current
         job = Task {
             var result: Result<SyncStatus, SyncFailure>
@@ -247,6 +247,19 @@ package final class SyncModel {
         return page.items
     }
 
+    /// The actions a glance offers that need no page of their own. The rest open one.
+    package func perform(_ action: SyncGlance.Action) -> Bool {
+        switch action {
+        case .syncNow: syncNow()
+        case .stop: stopSyncing()
+        case .resume: Task { await setPaused(false) }
+        case .reconnect: Task { await reconnect() }
+        case .tryAgain: if case .blocked = state { Task { await retry() } } else { syncNow() }
+        case .turnOn, .finishSetUp, .signIn, .reviewRecipients, .finishChange, .separate, .open: return false
+        }
+        return true
+    }
+
     /// Someone looks at Formola again.
     package func focused() { signal(.focus) }
     /// The network is back.
@@ -268,9 +281,10 @@ package final class SyncModel {
 
     /// Runs by themselves give way, and wait until this is over. Nil while something else
     /// the person asked for is still open.
-    private func attend(_ body: @escaping @MainActor (SyncRun) async -> SyncFailure?) -> SyncRun? {
+    private func attend(_ purpose: SyncRun.Purpose,
+                        _ body: @escaping @MainActor (SyncRun) async -> SyncFailure?) -> SyncRun? {
         guard worker != nil, !closing, run?.isOver ?? true, errand == nil else { return nil }
-        let current = SyncRun(attended: true)
+        let current = SyncRun(purpose)
         run = current
         timer?.cancel()
         background?.stop()
@@ -286,7 +300,9 @@ package final class SyncModel {
         return current
     }
 
-    private func attend(_ action: SyncAction) -> SyncRun? { attend { await self.ask(action, $0).failure } }
+    private func attend(_ purpose: SyncRun.Purpose, _ action: SyncAction) -> SyncRun? {
+        attend(purpose) { await self.ask(action, $0).failure }
+    }
 
     /// Forgets a finished run once its sheet is closed, and stops an open one.
     package func dismiss(_ run: SyncRun) {
@@ -297,7 +313,7 @@ package final class SyncModel {
     /// Prepares an encrypted copy, has its key saved, and sends it. A set-up that already
     /// has a saved key goes on from there, unless the person starts `again` with a new one.
     package func turnOn(_ server: SyncServer?, label: String, again: Bool = false) -> SyncRun? {
-        attend { run in
+        attend(.turnOn) { run in
             if again || !self.isUnfinished, let failure = await self.ask(.enroll(label: label), server: server, run).failure { return failure }
             while true {
                 guard let failure = await self.ask(.activate, run).failure else { break }
@@ -316,13 +332,16 @@ package final class SyncModel {
     /// Lets one more device in. `person` is nil for someone new. An account code is what
     /// they read out when Formola's service admits people.
     package func add(person: String?, name: String, account: String? = nil) -> SyncRun? {
-        attend(.invite(person: person, name: name.trimmingCharacters(in: .whitespacesAndNewlines), recipient: account))
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // People read it out in groups.
+        let account = account.map { $0.filter { !$0.isWhitespace }.lowercased() }
+        return attend(person == nil ? .person(name) : .device(name), .invite(person: person, name: name, recipient: account))
     }
 
     /// Each device leaves in a step of its own. A new key goes with the last one, so
     /// nobody who left can open what is written afterwards.
     package func remove(_ devices: [String], newKey: Bool) -> SyncRun? {
-        attend { run in
+        attend(.remove) { run in
             for device in devices {
                 let last = device == devices.last
                 if let failure = await self.ask(.remove(device: device, rotate: newKey && last), run).failure { return failure }
@@ -333,7 +352,7 @@ package final class SyncModel {
 
     /// Shows who would get the edits held back on this Mac, and sends them after a yes.
     package func reviewRecipients() -> SyncRun? {
-        attend { run in
+        attend(.recipients) { run in
             guard let status = self.status else { return SyncFailure(.conflict) }
             guard let head = status.recipientReviewHead else {
                 guard let generation = status.progress?.generation else { return nil }
@@ -346,18 +365,18 @@ package final class SyncModel {
     }
 
     /// Completes a change to the group that an earlier run couldn't.
-    package func finish() -> SyncRun? { attend(.finish) }
-    package func newKey() -> SyncRun? { attend(.rotateKit) }
+    package func finish() -> SyncRun? { attend(.finish, .finish) }
+    package func newKey() -> SyncRun? { attend(.newKey, .rotateKit) }
     /// Compares a saved key with this workspace. Contacts nobody.
-    package func checkKey() -> SyncRun? { attend(.checkKit) }
+    package func checkKey() -> SyncRun? { attend(.checkKey, .checkKit) }
     /// Writes the same key to a new file that also vouches for the newest copy.
-    package func updateKey() -> SyncRun? { attend(.updateKit) }
+    package func updateKey() -> SyncRun? { attend(.updateKey, .updateKit) }
     /// Ends sync for every device. Each keeps its own full copy.
-    package func end() -> SyncRun? { attend(.retire) }
+    package func end() -> SyncRun? { attend(.end, .retire) }
 
     /// Local, except that connecting again asks the server for proof of this device's place.
     private func quietly(_ action: SyncAction) async {
-        guard let quiet = attend(action) else { return }
+        guard let quiet = attend(.quiet, action) else { return }
         await errand?.value
         if case .failed(let failure)? = quiet.outcome, failure.reason != .cancelled { problem = failure }
         if run === quiet { run = nil }

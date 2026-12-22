@@ -15,10 +15,11 @@ package final class AccountModel {
     package private(set) var run: SyncRun?
     package private(set) var problem: SyncFailure?
     /// The public name GitHub gave at this sign-in. Offered for a workspace, stored nowhere.
-    package internal(set) var proposedName: String?
+    package private(set) var proposedName: String?
 
     @ObservationIgnored private let worker: SyncWorker?
     @ObservationIgnored private let queue = DispatchQueue(label: "la.formo.account")
+    @ObservationIgnored private var errand: Task<Void, Never>?
 
     init(worker: SyncWorker?, server: SyncServer?) {
         self.worker = worker
@@ -28,7 +29,7 @@ package final class AccountModel {
     private func ask<T: Sendable>(_ run: SyncRun? = nil,
                                   _ body: @escaping @Sendable (SyncWorker, SyncServer, Line) throws -> T) async -> T? {
         guard let worker, let server else { return nil }
-        let result = await (run ?? SyncRun(attended: false)).perform(on: queue) { try body(worker, server, $0) }
+        let result = await (run ?? SyncRun()).perform(on: queue) { try body(worker, server, $0) }
         problem = result.failure
         return try? result.get()
     }
@@ -50,9 +51,9 @@ package final class AccountModel {
     /// GitHub proves who is asking. The person checks that name before this Mac keeps anything.
     package func signIn() -> SyncRun? {
         guard server != nil, run?.isOver ?? true else { return nil }
-        let current = SyncRun(attended: true)
+        let current = SyncRun(.signIn)
         run = current
-        Task {
+        errand = Task {
             take(await ask(current) { try $0.account(.signIn, server: $1, with: $2) })
             if problem == nil {
                 proposedName = current.account?.name
@@ -87,11 +88,18 @@ package final class AccountModel {
         return answer
     }
 
+    /// The person used the name GitHub gave, or doesn't want it.
+    package func forgetProposal() { proposedName = nil }
+
     private func forget() {
         identity = nil
         facts = nil
         proposedName = nil
     }
 
-    func stop() { run?.stop() }
+    /// Before Formola quits. A sign-in stops at its next safe point.
+    func stop() async {
+        run?.stop()
+        await errand?.value
+    }
 }

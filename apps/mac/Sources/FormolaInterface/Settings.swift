@@ -16,48 +16,8 @@ struct SettingsView: View {
             PowersPane(app: app).tabItem { Label("Powers", systemImage: "bolt") }
             AccountPane(app: app).tabItem { Label("Account", systemImage: "person.crop.circle") }
         }
-        .frame(width: 480)
+        .frame(width: 520)
         .padding(.vertical, 8)
-    }
-}
-
-/// A settings page in the canvas style: quiet headings over flat panels.
-private struct Pane<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) { content() }
-                .padding(20)
-        }
-        .frame(minHeight: 320)
-        .background(Palette.floor)
-    }
-}
-
-private struct Section<Content: View>: View {
-    @Environment(\.look) private var look
-    let title: String
-    var footer: String?
-    @ViewBuilder let content: () -> Content
-
-    init(_ title: String, footer: String? = nil, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.footer = footer
-        self.content = content
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Gap.control) {
-            Text(title.uppercased()).font(look.ui(TypeSize.caption, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
-                .accessibilityAddTraits(.isHeader)
-            VStack(alignment: .leading, spacing: Gap.section) { content() }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .slab(Palette.panel, radius: 12)
-            if let footer { Text(footer).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3) }
-        }
-        .font(look.ui(TypeSize.control))
-        .foregroundStyle(Palette.ink)
     }
 }
 
@@ -86,7 +46,7 @@ struct AppearancePane: View {
 
     var body: some View {
         Pane {
-            Section("Appearance") {
+            PaneSection("Appearance") {
                 Picker("Density", selection: Binding(get: { appearance.values.density ?? .standard },
                                                      set: { value in appearance.update { $0.density = value } })) {
                     Text("Default").tag(Appearance.Density.standard)
@@ -107,21 +67,21 @@ struct AppearancePane: View {
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
             }
-            Section("Sound") {
+            PaneSection("Sound") {
                 Toggle("Play a sound when an issue is done", isOn: $doneSound)
                 Text(Feedback.systemInterfaceSounds
                      ? "One short sound, only for Done. Nothing else in Formola makes a sound."
                      : "Off while macOS interface sound effects are off, in Sound settings.")
                     .foregroundStyle(Palette.ink3)
             }
-            Section("This build") {
+            PaneSection("This build") {
                 Text(build.label)
                 if build.isDevelopment {
                     Text("Unsigned and not notarized. Development builds keep their data in their own folder, separate from a release.")
                         .foregroundStyle(Palette.ink3)
                 }
             }
-            Section("Quick capture") {
+            PaneSection("Quick capture") {
                 Toggle("Open capture from any app", isOn: Binding(
                     get: { app.general.quickCapture },
                     set: { on in
@@ -154,7 +114,7 @@ struct WorkspacePane: View {
     var body: some View {
         Pane {
             if let workspace = app.workspace {
-                Section("Workspace") {
+                PaneSection("Workspace") {
                     LabeledContent("Name") {
                         TextField("", text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
                             .onSubmit { Task { await workspace.rename(name) } }
@@ -185,7 +145,7 @@ struct WorkspacePane: View {
                         Text("Plan in recurring cycles. The list shows the current one.").foregroundStyle(Palette.ink3)
                     }
                 }
-                Section("Labels") {
+                PaneSection("Labels") {
                     if workspace.labels.isEmpty {
                         Text("Labels you add to issues show here.").foregroundStyle(Palette.ink3)
                     }
@@ -210,7 +170,7 @@ struct WorkspacePane: View {
                         Text(Words.labelColorOwnerOnly).foregroundStyle(Palette.ink3)
                     }
                 }
-                Section("Your data") {
+                PaneSection("Your data") {
                     Button("Export a copy…") { export() }.buttonStyle(Secondary())
                     Text("The copy is plain text. Anyone with the file can read your issues.").foregroundStyle(Palette.ink2)
                     if let message { Text(message).foregroundStyle(Palette.ink2) }
@@ -236,33 +196,9 @@ struct PowersPane: View {
 
     var body: some View {
         Pane {
-            Section("Powers", footer: "Powers are optional. Turning one off never changes your issues.") {
+            PaneSection("Powers", footer: "Powers are optional. Turning one off never changes your issues.") {
                 Unavailable(title: "GitHub", reason: "Link pull requests to issues. Connecting GitHub isn't available in this build yet.")
                 Unavailable(title: "Agents", reason: "Send an agent to an issue. Agents aren't available in this build yet.")
-            }
-        }
-    }
-}
-
-struct AccountPane: View {
-    let app: AppModel
-
-    var body: some View {
-        Pane {
-            if let workspace = app.workspace {
-                Section("People in \(workspace.name)") {
-                    ForEach(workspace.people) { person in
-                        HStack(spacing: Gap.panel) {
-                            Avatar(person: person, size: 22)
-                            Text(person.name)
-                            if person.me { Text("You").foregroundStyle(Palette.ink3) }
-                        }
-                    }
-                    Unavailable(title: "Add a person", reason: "Inviting people needs sync, which isn't available in this build yet.")
-                }
-                Section("Sync") {
-                    Unavailable(title: "Sync", reason: "Issues are saved on this Mac. Sync between devices isn't available in this build yet.")
-                }
             }
         }
     }

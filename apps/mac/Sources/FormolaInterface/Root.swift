@@ -1,6 +1,7 @@
 import AppKit
 import FormolaModel
 import FormolaProcess
+import Network
 import SwiftUI
 
 /// Compact defaults. Keep the controls usable at the minimum width.
@@ -9,6 +10,8 @@ enum WindowSize {
     static let issue = CGSize(width: 720, height: 640)
     static let single = CGSize(width: 640, height: 600)
     static let trash = CGSize(width: 460, height: 520)
+    static let sync = CGSize(width: 480, height: 620)
+    static let join = CGSize(width: 460, height: 520)
 }
 
 extension View {
@@ -23,6 +26,8 @@ enum WindowID {
     static let issue = "issue"
     static let single = "issue-window"
     static let trash = "trash"
+    static let sync = "sync"
+    static let join = "join"
 }
 
 /// Interface state the menu bar and the list window share.
@@ -95,6 +100,7 @@ public struct FormolaScenes: Scene {
     let build: BuildInfo
     @State private var ui = ListUI()
     @State private var issueUI = ListUI()
+    @State private var syncUI = SyncUI()
 
     @MainActor public init(app: AppModel, delegate: Delegate, build: BuildInfo) {
         self.app = app
@@ -105,12 +111,12 @@ public struct FormolaScenes: Scene {
 
     public var body: some Scene {
         Window("Formola", id: WindowID.list) {
-            RootView(app: app, ui: ui).environment(\.build, build)
+            RootView(app: app, ui: ui).environment(\.build, build).environment(syncUI)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: WindowSize.list.width, height: WindowSize.list.height)
         .windowResizability(.contentMinSize)
-        .commands { FormolaCommands(app: app, ui: ui) }
+        .commands { FormolaCommands(app: app, ui: ui, syncUI: syncUI) }
 
         Window("Issue", id: WindowID.issue) {
             Themed(app: app) { IssueWindow(app: app, ui: issueUI) }.environment(\.build, build)
@@ -132,8 +138,20 @@ public struct FormolaScenes: Scene {
         .defaultSize(width: WindowSize.trash.width, height: WindowSize.trash.height)
         .windowResizability(.contentMinSize)
 
+        Window("Sync", id: WindowID.sync) {
+            Themed(app: app, titled: true) { SyncWindow(app: app, ui: syncUI) }
+        }
+        .defaultSize(width: WindowSize.sync.width, height: WindowSize.sync.height)
+        .windowResizability(.contentMinSize)
+
+        Window("Join a workspace", id: WindowID.join) {
+            Themed(app: app, titled: true) { JoinWindow(app: app) }
+        }
+        .defaultSize(width: WindowSize.join.width, height: WindowSize.join.height)
+        .windowResizability(.contentMinSize)
+
         Settings {
-            Themed(app: app) { SettingsView(app: app) }.environment(\.build, build)
+            Themed(app: app) { SettingsView(app: app) }.environment(\.build, build).environment(syncUI)
         }
     }
 }
@@ -141,6 +159,8 @@ public struct FormolaScenes: Scene {
 /// Applies device appearance and native window chrome to any window's content.
 struct Themed<Content: View>: View {
     let app: AppModel
+    /// Windows that are about one thing say so in their title bar.
+    var titled = false
     @ViewBuilder let content: () -> Content
     @Environment(\.accessibilityReduceMotion) private var systemReduce
 
@@ -150,7 +170,7 @@ struct Themed<Content: View>: View {
                                       reduceMotion: systemReduce || app.appearance.reduceMotion))
             .preferredColorScheme(app.appearance.values.scheme == .dark ? .dark : nil)
             .tint(Palette.ink)
-            .background(WindowChrome())
+            .background(WindowChrome(titled: titled))
     }
 }
 
@@ -211,6 +231,7 @@ struct Quiet: View {
 struct FirstRunView: View {
     let app: AppModel
     @Environment(\.look) private var look
+    @Environment(\.openWindow) private var openWindow
     @State private var name = ""
     @FocusState private var focused: Bool
 
@@ -271,8 +292,13 @@ struct FirstRunView: View {
             .accessibilityHint("Choose a Formola export or archive. It opens as a new workspace and the file stays unchanged.")
             .disabled(app.busy)
             if app.busy { ProgressView("Opening workspace").controlSize(.small) }
-            Text("Joining another device needs sync, which isn't available in this build yet.")
-                .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
+            if app.canSync {
+                Button { openWindow(id: WindowID.join) } label: {
+                    Text("Join a workspace from another device").underline()
+                        .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
+                }
+                .buttonStyle(.plain)
+            }
             ForEach(app.registrations, id: \.workspace) { registration in
                 Button("Open \(registration.name)") { Task { await app.open(registration) } }
                     .buttonStyle(.plain).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
@@ -334,11 +360,20 @@ struct Secondary: ButtonStyle {
 
 /// Borderless title bar with native traffic lights and drag regions.
 struct WindowChrome: NSViewRepresentable {
-    func makeNSView(context: Context) -> ChromeView { ChromeView() }
+    var titled = false
+
+    func makeNSView(context: Context) -> ChromeView {
+        let view = ChromeView()
+        view.titled = titled
+        return view
+    }
+
     func updateNSView(_ view: ChromeView, context: Context) { view.configure() }
 }
 
 final class ChromeView: NSView {
+    var titled = false
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         configure()
@@ -348,7 +383,7 @@ final class ChromeView: NSView {
         guard let window else { return }
         window.backgroundColor = NSColor(Palette.floor)
         window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
+        window.titleVisibility = titled ? .visible : .hidden
     }
 }
 
@@ -356,6 +391,22 @@ final class ChromeView: NSView {
 @MainActor
 public final class Delegate: NSObject, NSApplicationDelegate {
     public var app: AppModel?
+    private let network = NWPathMonitor()
+    private var online = true
+
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        network.pathUpdateHandler = { path in
+            let online = path.status == .satisfied
+            Task { @MainActor [weak self] in self?.connected(online) }
+        }
+        network.start(queue: DispatchQueue(label: "la.formo.network"))
+    }
+
+    /// Edits that waited for a connection go out when it returns. Nothing polls.
+    private func connected(_ online: Bool) {
+        if online, !self.online { app?.workspace?.sync.reconnected() }
+        self.online = online
+    }
 
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let app else { return .terminateNow }
@@ -374,6 +425,7 @@ public final class Delegate: NSObject, NSApplicationDelegate {
 
     public func applicationDidBecomeActive(_ notification: Notification) {
         app?.workspace?.signal()
+        app?.workspace?.sync.focused()
     }
 }
 

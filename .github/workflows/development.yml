@@ -56,11 +56,11 @@ jobs:
           echo "PYTHON=$RUNNER_TEMP/icon/bin/python" >> "$GITHUB_ENV"
       - name: Build the development app bundle
         run: bash tools/mac-development.sh "${{ steps.version.outputs.version }}" "${{ github.sha }}"
-      - name: Open the sample through the bundled helper
+      - name: Open the sample and start sync through the bundled helpers
         run: |
           app=".local/development/Formola Development.app"
           "$app/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/smoke" | tee smoke.json
-          grep -q '"smoke":"passed"' smoke.json
+          grep -q '"smoke":"passed".*"sync":true' smoke.json
       - name: Check the bundle carries the development icon
         run: |
           app=".local/development/Formola Development.app"
@@ -84,11 +84,13 @@ jobs:
           osascript -e 'quit app "Formola Development"' || true
       - name: Refuse a swapped helper
         run: |
-          copy="$RUNNER_TEMP/Swapped.app"
-          cp -R ".local/development/Formola Development.app" "$copy"
-          printf '\n' >> "$copy/Contents/Helpers/formola"
-          if "$copy/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/swapped" > swapped.json; then exit 1; fi
-          grep -q '"smoke":"failed"' swapped.json
+          for helper in formola formola-sync; do
+            copy="$RUNNER_TEMP/swapped-$helper.app"
+            cp -R ".local/development/Formola Development.app" "$copy"
+            printf '\n' >> "$copy/Contents/Helpers/$helper"
+            if "$copy/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/swapped-$helper" > swapped.json; then exit 1; fi
+            grep -q '"smoke":"failed"' swapped.json
+          done
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

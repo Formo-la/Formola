@@ -19,7 +19,7 @@ extension AppModel {
 
     private func setup<T: Sendable>(_ body: @escaping @Sendable (SyncWorker, Line) throws -> T) async -> Result<T, SyncFailure> {
         guard let sync else { return .failure(SyncFailure(.unavailable)) }
-        return await SyncRun(attended: false).perform(on: Self.setups) { try body(sync, $0) }
+        return await SyncRun().perform(on: Self.setups) { try body(sync, $0) }
     }
 
     private static let setups = DispatchQueue(label: "la.formo.setup")
@@ -28,25 +28,27 @@ extension AppModel {
     /// Brings a workspace from another device onto this Mac and opens it.
     package func join(_ invitation: String, at server: SyncServer) -> SyncRun? {
         let label = deviceName
-        return arrive { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
+        return arrive(.join) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
     }
 
     /// Opens the encrypted copy a saved key fits as a new workspace. The one it came from
     /// stays as it is.
     package func recover() -> SyncRun? {
         let service = account.identity == nil ? nil : account.server
-        return arrive { try $0.recover(server: service, with: $1) }
+        return arrive(.recover) { try $0.recover(server: service, with: $1) }
     }
 
-    private func arrive(_ body: @escaping @Sendable (SyncWorker, Line) throws -> Registration) -> SyncRun? {
+    private func arrive(_ purpose: SyncRun.Purpose,
+                        _ body: @escaping @Sendable (SyncWorker, Line) throws -> Registration) -> SyncRun? {
         guard let sync, arrival?.isOver ?? true else { return nil }
-        let run = SyncRun(attended: true)
+        let run = SyncRun(purpose)
         arrival = run
-        Task {
+        arriving = Task {
             switch await run.perform(on: Self.arrivals, { try body(sync, $0) }) {
             case .success(let registration):
                 await refreshRegistry()
-                run.end(await open(registration) ? nil : SyncFailure(.storage))
+                // Formola is quitting. It is here, and opens next time.
+                run.end(run.stopping ? SyncFailure(.cancelled) : await open(registration) ? nil : SyncFailure(.storage))
             case .failure(let failure): run.end(failure)
             }
         }
