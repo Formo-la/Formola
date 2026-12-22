@@ -22,7 +22,7 @@ jobs:
       - run: sw_vers && swift --version && swift build --build-tests
       - name: Each way in its own process
         run: |
-          for t in testReads testReadsInOneBreath testWorksTheWindow testSheetAndSecondWindow testAsBefore; do
+          for t in testOutside testReads testReadsInOneBreath testWorksTheWindow testSheetAndSecondWindow; do
             echo "=== $t"
             perl -e 'alarm 75; exec @ARGV' swift test --skip-build --filter "ProbeTests/$t" 2>&1 | grep -v "^\[" || true
           done

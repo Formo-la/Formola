@@ -69,6 +69,20 @@ struct Control {
     func focus() -> AXError { AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, true as CFTypeRef) }
 }
 
+@MainActor final class Answer<T> { var value: T? }
+
+/// Runs a question as an ordinary turn of the main queue, outside any task.
+@MainActor func outside<T>(_ question: @escaping @MainActor () -> T) async -> T {
+    let answer = Answer<T>()
+    await withCheckedContinuation { done in
+        DispatchQueue.main.async {
+            answer.value = question()
+            done.resume()
+        }
+    }
+    return answer.value!
+}
+
 @MainActor
 final class ProbeTests: XCTestCase {
     private static let launched: Void = { _ = NSApplication.shared; NSApp.setActivationPolicy(.regular); NSApp.finishLaunching() }()
@@ -106,6 +120,48 @@ final class ProbeTests: XCTestCase {
     }
 
     private func named(_ window: NSWindow, _ name: String) -> Control? { controls(window).first { $0.name == name } }
+
+    private func send(_ window: NSWindow, _ characters: String, _ code: UInt16) {
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            guard let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: window.windowNumber, context: nil, characters: characters,
+                                               charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { continue }
+            NSApp.sendEvent(event)
+        }
+    }
+
+    /// Everything the real tests do, each question asked outside a task.
+    func testOutside() async {
+        let window = open("first")
+        let second = open("second")
+        await settle(0.6)
+        await outside { self.tell(window, "first look") }
+        await settle(0.4)
+        await outside { self.tell(window, "second look") }
+        say("press \(await outside { self.named(window, "Press me")?.press().rawValue ?? 1 })")
+        await settle(0.3)
+        say("check \(await outside { self.named(window, "I saved it")?.press().rawValue ?? 1 })")
+        await settle(0.3)
+        say("focus \(await outside { self.named(window, "Your name")?.focus().rawValue ?? 1 })")
+        await settle(0.2)
+        say("responder \(String(describing: window.firstResponder.map { Swift.type(of: $0) }))")
+        (window.firstResponder as? NSTextView)?.insertText("Ada", replacementRange: NSRange(location: NSNotFound, length: 0))
+        await settle(0.3)
+        await outside { self.tell(window, "after pressing, checking and typing") }
+        window.makeKeyAndOrderFront(nil)
+        await settle(0.1)
+        send(window, "\r", 36)
+        await settle(0.4)
+        await outside { self.tell(window, "after Return in the field") }
+        say("remove \(await outside { self.named(window, "Remove it")?.press().rawValue ?? 1 })")
+        await settle(1)
+        await outside { self.tell(window, "with a sheet \(window.attachedSheet != nil)") }
+        if let sheet = window.attachedSheet { sheet.makeKeyAndOrderFront(nil); await settle(0.1); send(sheet, "\r", 36) }
+        await settle(1)
+        await outside { self.tell(window, "after Return in the sheet \(window.attachedSheet != nil)") }
+        await outside { self.tell(second, "second") }
+        say("done")
+    }
 
     func testReads() async {
         let window = open()
