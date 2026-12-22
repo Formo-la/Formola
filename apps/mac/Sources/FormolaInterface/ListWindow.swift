@@ -31,13 +31,15 @@ struct ListWindow: View {
             header
             // Views filter issues; with none yet, the window shows only how to make one.
             if !workspace.hasNoIssues { ViewSegments(workspace: workspace, ui: ui) }
-            if ViewFormula.shows(workspace, ui) { ViewFormula(workspace: workspace, ui: ui) }
-            if ui.capturing && !captureInPlace { capture }
+            if ViewFormula.shows(workspace, ui) {
+                ViewFormula(workspace: workspace, ui: ui).transition(.opacity.combined(with: .offset(y: -6)))
+            }
+            if ui.capturing && !captureInPlace { capture.transition(.opacity.combined(with: .offset(y: -6))) }
             list
                 .overlayPreferenceValue(StatusAnchors.self) { anchors in
                     GeometryReader { geometry in menu(anchors, geometry) }
-                        .animation(look.animation(MotionMs.focus), value: ui.menu)
-                        .animation(look.animation(MotionMs.focus), value: ui.menuAnchor)
+                        .animation(look.move(MoveMs.control), value: ui.menu)
+                        .animation(look.move(MoveMs.control), value: ui.menuAnchor)
                 }
             if !workspace.selection.isEmpty {
                 SelectionTools(workspace: workspace, ui: ui, open: open)
@@ -46,24 +48,29 @@ struct ListWindow: View {
             footer
         }
         .ignoresSafeArea(edges: .top)
-        .animation(look.animation(MotionMs.selection), value: workspace.selection.isEmpty)
-        .animation(look.animation(MotionMs.feedback), value: ui.capturing)
+        .animation(look.move(MoveMs.panel), value: workspace.selection.isEmpty)
+        .animation(look.move(MoveMs.control), value: ui.capturing)
+        // Chips and the unsaved row take room from the list, so the list glides with them.
+        .animation(look.move(MoveMs.control), value: ViewFormula.parts(workspace, ui))
         .overlay(alignment: .bottom) {
             ZStack(alignment: .bottom) { toast }
-                .animation(look.animation(MotionMs.feedback), value: visibleToast?.id)
+                .animation(look.move(MoveMs.control), value: visibleToast?.id)
         }
         .overlay(alignment: .top) {
-            if ui.commands {
-                ZStack(alignment: .top) {
+            ZStack(alignment: .top) {
+                if ui.commands {
                     // A click anywhere outside the panel closes it, as Escape does.
                     Button { ui.commands = false } label: { Palette.floor.opacity(0.35).contentShape(Rectangle()) }
                         .buttonStyle(Bare())
                         .accessibilityLabel("Close Find and commands")
+                        .transition(.opacity)
                     CommandField(app: app, workspace: workspace, ui: ui, open: open)
                         .padding(.top, 34)
                         .padding(.horizontal, 10)
+                        .transition(.opacity)
                 }
             }
+            .animation(look.fade(FadeMs.focus), value: ui.commands)
         }
         // N starts a new issue from anywhere in the window but a text field or ⌘K.
         .onKeyPress(characters: .letters, phases: .down) { press in
@@ -199,7 +206,6 @@ struct ListWindow: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
-        .transition(.opacity)
         .onChange(of: workspace.views.selected) { dropped = [] }
     }
 
@@ -326,7 +332,7 @@ struct ListWindow: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.bottom, 10)
-                        .animation(look.animation(MotionMs.expand), value: lines.map(\.id))
+                        .animation(look.move(MoveMs.panel), value: lines.map(\.id))
                         emptyState
                     }
                     // Empty space behind the rows takes the clicks the rows don't, to clear the
@@ -781,8 +787,8 @@ struct IssueRowView: View {
                     .strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
             }
         }
-        .animation(look.animation(MotionMs.focus), value: selected)
-        .animation(look.animation(MotionMs.focus), value: ring)
+        .animation(look.fade(FadeMs.focus), value: selected)
+        .animation(look.fade(FadeMs.focus), value: ring)
         .task(id: working) {
             slow = false
             guard working else { return }

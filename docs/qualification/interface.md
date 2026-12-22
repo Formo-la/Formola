@@ -253,6 +253,17 @@ Found while checking: tabs kept their wide size when the window narrowed and pus
 
 The tab arithmetic is `TabLayout`, a presentation helper with its own model test, `testTabsKeepWholeNames`. Mac tests `testTabNamesAreWholeAndEditedInPlace` (real clicks and keys), `testUnsavedRowIsOneLine`, `testViewMenuHasEveryViewControl` (reads and presses the hosted menu) and `testCommandsFitTheirResults` (records the heights the panel passes through), pictures 64 to 74. The development build lists its real menu bar beside the icon evidence. ⌘1 to ⌘9 on hardware and a VoiceOver pass over naming a tab are still owed.
 
+## Owner review of dev.57, 22 December 2026
+
+The owner tested `0.1.0-dev.57` and reported two problems. Decision 52. Branch `interface/starter-tabs-and-motion`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · Mine and Urgent couldn't be taken out of the tabs | Unpin from Tabs in the tab's own menu, ⌄, the View menu and ⌘K takes either one out, and Pin to Tabs puts it back in its own place after All. The view itself stays in ⌄, the View menu and ⌘K under Starter Views. Reset Tabs, last in ⌄ and the View menu and in ⌘K, puts both back and leaves your pins where they are. All stays, with Unpin dimmed and the reason in its help text. No tab that shows ever offers Pin |
+| 2 · Motion felt abrupt | Movement and size use one spring without a bounce, 300 to 360 ms, and changes in place fade for 150 to 200 ms. The tab highlight slides to the next tab, tabs close or open the gap, filter chips and the unsaved row slide in and the list follows, ⌘K fades in, board columns unfold, and both windows' toasts glide. Reduce Motion is unchanged: final states at once |
+
+Tabs share the line as Safari's do: equal when the names fit, otherwise each as wide as its name and an equal part of the rest. Model tests `testStarterTabsComeOutAndBack`, `testEarlierTabsStillOpen` (tabs saved by earlier builds) and `testTabsKeepWholeNames`. Mac tests `testViewMenuHasEveryViewControl` and `testTabHighlightGlides`, which reads where the highlight is drawn as it moves. How it feels still needs a person at a real display.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.

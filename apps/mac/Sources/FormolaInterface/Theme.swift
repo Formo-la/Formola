@@ -60,8 +60,15 @@ struct Look {
     /// The wordmark always uses the brand serif; it is identity, not body text.
     func wordmark(_ size: CGFloat) -> Font { Typeface.font(Faces.wordmark, size: size, weight: .regular) }
 
-    func animation(_ milliseconds: Double) -> Animation? {
+    /// A change of color or opacity in place.
+    func fade(_ milliseconds: Double) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: milliseconds / 1000)
+    }
+
+    /// Anything that moves or changes size: a spring that settles without a bounce, and
+    /// goes on from where it is when it is sent somewhere else midway.
+    func move(_ milliseconds: Double) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: milliseconds / 1000)
     }
 }
 

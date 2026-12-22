@@ -41,10 +41,10 @@ extension ListUI {
 
 // MARK: Segment
 
-/// All, Mine and Urgent, then pinned views, new ones and the view shown; ⌘1 to ⌘9 follow
-/// this order. A view's name is always whole: pinned views that don't fit wait at the top
-/// of ⌄. A dot marks unsaved changes, as on an edited document. A new view is named right
-/// in its tab, and a double-click names a saved one there too.
+/// All, then Mine and Urgent until they are taken out, pinned views, new ones and the view
+/// shown; ⌘1 to ⌘9 follow this order. A view's name is always whole: tabs that don't fit
+/// wait at the top of ⌄. A dot marks unsaved changes, as on an edited document. A new view
+/// is named right in its tab, and a double-click names a saved one there too.
 struct ViewSegments: View {
     let workspace: WorkspaceModel
     let ui: ListUI
@@ -71,8 +71,11 @@ struct ViewSegments: View {
         let tabs = self.tabs
         HStack(spacing: Gap.tight) {
             HStack(spacing: 0) {
-                ForEach(tabs, id: \.ref) { tab in slot(tab.ref, width: tab.width) }
+                ForEach(tabs, id: \.ref) { tab in slot(tab.ref, width: tab.width).transition(.opacity) }
             }
+            .background(alignment: .leading) { highlight(tabs) }
+            .animation(look.move(MoveMs.control), value: Row(tabs: tabs.map(\.ref), selected: views.selected,
+                                                             edited: Set(slots.filter(views.isEdited))))
             .padding(2)
             .slab(Palette.panel, radius: 9)
             .overlay {
@@ -137,6 +140,23 @@ struct ViewSegments: View {
 
     // MARK: Tabs
 
+    /// What makes the row move. The room isn't here, so tabs follow the window's edge at
+    /// once while it is dragged.
+    private struct Row: Equatable {
+        let tabs: [ViewRef]
+        let selected: ViewRef
+        let edited: Set<ViewRef>
+    }
+
+    /// One plate behind the tab shown. It slides to the next tab instead of blinking there.
+    @ViewBuilder private func highlight(_ tabs: [TabLayout.Tab]) -> some View {
+        if let index = tabs.firstIndex(where: { $0.ref == views.selected }) {
+            Color.clear.slab(Palette.raised, radius: 7)
+                .frame(width: tabs[index].width, height: 28)
+                .offset(x: tabs[..<index].reduce(0) { $0 + $1.width })
+        }
+    }
+
     @ViewBuilder private func slot(_ ref: ViewRef, width: CGFloat) -> some View {
         if ui.renaming == ref {
             field($name, ref, label: "View name", width: width)
@@ -184,7 +204,6 @@ struct ViewSegments: View {
             .foregroundStyle(selected ? Palette.ink : Palette.ink3)
             .padding(.horizontal, 8)
             .frame(width: width, height: 28)
-            .background { if selected { Color.clear.slab(Palette.raised, radius: 7) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -194,6 +213,8 @@ struct ViewSegments: View {
                 Button("Discard New View") { Task { await workspace.select(ref); await views.discardFresh() } }
             } else if ref.scope != .builtin {
                 ViewActions(workspace: workspace, ui: ui, ref: ref)
+            } else if ViewsModel.starters.contains(ref) {
+                PinChoice(views: views, ref: ref)
             }
         }
         .accessibilityLabel(edited ? "\(title), edited" : title)
@@ -240,8 +261,8 @@ struct ViewSegments: View {
     }
 }
 
-/// ⌄: tabs that didn't fit, recent views, then yours and shared, each with the engine's
-/// count; then New View and Display.
+/// ⌄: tabs that didn't fit, recent views, the starters, then yours and shared with the
+/// engine's counts; then New View and Display, what the view shown can do, and Reset Tabs.
 struct ViewMenu: View {
     let workspace: WorkspaceModel
     let ui: ListUI
@@ -272,7 +293,12 @@ struct ViewMenu: View {
             if views.selected.scope != .builtin, !views.isFresh(views.selected) {
                 Divider()
                 ViewActions(workspace: workspace, ui: ui, ref: views.selected)
+            } else if ViewsModel.starters.contains(views.selected) {
+                Divider()
+                PinChoice(views: views, ref: views.selected)
             }
+            Divider()
+            ResetTabs(views: views)
         } label: {
             Image(systemName: "chevron.down")
                 .font(.system(size: 10, weight: .semibold))
@@ -292,7 +318,7 @@ struct ViewMenu: View {
     }
 }
 
-/// Your views, then the shared ones, as in ⌄ and the menu bar.
+/// Mine and Urgent, your views, then the shared ones, as in ⌄ and the menu bar.
 struct SavedViews: View {
     let workspace: WorkspaceModel
     var reveal: @MainActor () -> Void = {}
@@ -300,6 +326,9 @@ struct SavedViews: View {
     var body: some View {
         let mine = workspace.views.catalog?.sorted(.personal) ?? []
         let shared = workspace.views.catalog?.sorted(.shared) ?? []
+        Section("Starter Views") {
+            ForEach(ViewsModel.starters, id: \.self) { ViewChoice(workspace: workspace, ref: $0, reveal: reveal) }
+        }
         Section("Yours") {
             if mine.isEmpty { Text(Words.noViewsYet) }
             ForEach(mine, id: \.ref) { ViewChoice(workspace: workspace, ref: $0.ref, reveal: reveal) }
@@ -328,6 +357,37 @@ struct ViewChoice: View {
     }
 }
 
+/// In the tabs or not. Only a view that can join them offers Pin; All never leaves.
+struct PinChoice: View {
+    let views: ViewsModel
+    let ref: ViewRef
+
+    var body: some View {
+        if views.isPinned(ref) {
+            Button("Unpin from Tabs") { Task { await views.unpin(ref) } }
+                .disabled(!views.canUnpin(ref))
+                .help(views.canUnpin(ref) ? "" : "All always stays in the tabs")
+        } else {
+            Button("Pin to Tabs") { views.pin(ref) }
+                .disabled(views.isFresh(ref))
+                .help(views.isFresh(ref) ? "Save this view first"
+                      : ref.scope != .builtin && views.pinned.count >= ViewsModel.pinLimit
+                      ? "Up to \(ViewsModel.pinLimit) of your own; the oldest pin makes room" : "")
+        }
+    }
+}
+
+/// Mine and Urgent back in the tabs, dimmed while both are there.
+struct ResetTabs: View {
+    let views: ViewsModel
+
+    var body: some View {
+        Button("Reset Tabs") { views.resetTabs() }
+            .disabled(!views.canResetTabs)
+            .help(views.canResetTabs ? "Mine and Urgent back in the tabs" : "Mine and Urgent are in the tabs")
+    }
+}
+
 /// What can be done to one view, in its tab, ⌄ and the menu bar. What doesn't apply stays
 /// visible and dimmed, with the reason where there is one.
 struct ViewActions: View {
@@ -342,12 +402,7 @@ struct ViewActions: View {
     var body: some View {
         let saved = ref.scope != .builtin && !views.isFresh(ref)
         let writable = saved && views.canWrite(ref)
-        if views.isPinned(ref) {
-            Button("Unpin from Tabs") { views.unpin(ref) }
-        } else {
-            Button("Pin to Tabs") { views.pin(ref) }.disabled(!saved)
-                .help(views.pinned.count >= ViewsModel.pinLimit ? "Up to \(ViewsModel.pinLimit) tabs; the oldest pin makes room" : "")
-        }
+        PinChoice(views: views, ref: ref)
         Button("Rename") { reveal(); ui.rename(ref, in: workspace) }.disabled(!writable)
         Button("Duplicate") { reveal(); Task { await views.copy(ref, to: .personal) } }.disabled(!saved || !views.canSave)
         Button("Share with \(workspace.name)") { reveal(); Task { await views.copy(ref, to: .shared) } }

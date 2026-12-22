@@ -68,10 +68,13 @@ enum Gap {
     static let section: CGFloat = 12
 }
 
-enum MotionMs {
-    static let focus: Double = 100
-    static let feedback: Double = 120
-    static let reorder: Double = 140
-    static let selection: Double = 160
-    static let expand: Double = 180
+enum FadeMs {
+    static let focus: Double = 150
+    static let feedback: Double = 200
+}
+
+enum MoveMs {
+    static let control: Double = 300
+    static let reorder: Double = 320
+    static let panel: Double = 360
 }

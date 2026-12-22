@@ -48,7 +48,10 @@ struct IssueWindow: View {
                     titleBar(document, workspace)
                     DocumentView(document: document, workspace: workspace, properties: $properties)
                         .id(document.id)
-                        .overlay(alignment: .bottom) { toast(workspace) }
+                        .overlay(alignment: .bottom) {
+                            ZStack(alignment: .bottom) { toast(workspace) }
+                                .animation(look.move(MoveMs.control), value: workspace.toast?.id)
+                        }
                     TabBar(workspace: workspace, active: document)
                 }
                 .inspector(isPresented: $properties) {
@@ -58,7 +61,7 @@ struct IssueWindow: View {
                 }
                 .navigationTitle(document.key)
                 .focusedSceneValue(\.issueTarget, IssueTarget(issue: document.id, ui: ui))
-                .focusedSceneValue(\.propertiesShown, $properties)
+                .focusedSceneValue(\.propertiesShown, $properties.animation(look.move(MoveMs.panel)))
                 .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
                     ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
                 }
@@ -93,6 +96,7 @@ struct IssueWindow: View {
             ToastView(toast: toast, workspace: workspace, open: { workspace.open($0) })
                 .frame(maxWidth: 420)
                 .padding(.bottom, 12)
+                .transition(.opacity.combined(with: .offset(y: 8)))
                 .id(toast.id)
         }
     }
@@ -136,7 +140,7 @@ struct IssueWindow: View {
                     .foregroundStyle(Palette.ink2)
                     .help("Share  ⌘L")
                 }
-                Button { withAnimation(look.animation(MotionMs.expand)) { properties.toggle() } } label: {
+                Button { withAnimation(look.move(MoveMs.panel)) { properties.toggle() } } label: {
                     Label("Properties", systemImage: "sidebar.right").font(look.ui(TypeSize.label, .medium))
                 }
                 .buttonStyle(.plain)
@@ -318,7 +322,7 @@ struct DocumentView: View {
                     }
                 }
                 if planCollapses {
-                    Button { withAnimation(look.animation(MotionMs.expand)) { planExpanded.toggle() } } label: {
+                    Button { withAnimation(look.move(MoveMs.panel)) { planExpanded.toggle() } } label: {
                         Label(planExpanded ? "Show fewer" : "Show all \(document.plan.count)",
                               systemImage: planExpanded ? "chevron.up" : "chevron.down")
                             .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
@@ -349,7 +353,7 @@ struct DocumentView: View {
             }
             .coordinateSpace(.named("plan"))
             .onPreferenceChange(PlanFrames.self) { rowFrames = $0 }
-            .animation(look.animation(MotionMs.reorder), value: drag?.to)
+            .animation(look.move(MoveMs.reorder), value: drag?.to)
         }
     }
 
@@ -419,7 +423,7 @@ struct DocumentView: View {
     }
 
     private func toggle(_ issue: String) {
-        withAnimation(look.animation(MotionMs.expand)) {
+        withAnimation(look.move(MoveMs.panel)) {
             if openItems.contains(issue) { openItems.remove(issue) } else { openItems.insert(issue) }
         }
     }
@@ -505,7 +509,7 @@ struct FormulaLine: View {
 
     var body: some View {
         HStack(spacing: Gap.inset) {
-            Button { withAnimation(look.animation(MotionMs.expand)) { properties.toggle() } } label: { FMark(size: 13, color: Palette.ink3) }
+            Button { withAnimation(look.move(MoveMs.panel)) { properties.toggle() } } label: { FMark(size: 13, color: Palette.ink3) }
                 .buttonStyle(.plain)
                 .help("Properties")
                 .accessibilityLabel("Properties")
@@ -696,7 +700,7 @@ struct ChangeLine: View {
             EventLine(text: Words.change(events[0].changed), actor: actor)
         } else {
             VStack(alignment: .leading, spacing: Gap.inset) {
-                Button { withAnimation(look.animation(MotionMs.feedback)) { expanded.toggle() } } label: {
+                Button { withAnimation(look.move(MoveMs.control)) { expanded.toggle() } } label: {
                     HStack(spacing: Gap.control) {
                         Circle().fill(Palette.line3).frame(width: 6, height: 6).padding(.horizontal, 7)
                         Text("\(actor?.name ?? "Someone") \(Words.changes(events))")
@@ -883,7 +887,7 @@ struct NestedPlan: View {
     }
 
     private func toggle(_ issue: String) {
-        withAnimation(look.animation(MotionMs.expand)) {
+        withAnimation(look.move(MoveMs.panel)) {
             if open.contains(issue) { open.remove(issue) } else { open.insert(issue) }
         }
     }

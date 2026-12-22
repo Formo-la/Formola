@@ -30,7 +30,7 @@ struct FMark: View {
 }
 
 /// Status is the app icon's squircle filling from the bottom as work moves. A change
-/// fills or drains over 160 ms (the status token); reduced motion shows the new mark at once.
+/// fills or drains (the status token); reduced motion shows the new mark at once.
 struct StatusMark: View {
     let status: IssueStatus?
     var size: CGFloat = 14
@@ -57,7 +57,7 @@ struct StatusMark: View {
                 .opacity(status == .canceled || status == nil ? 1 : 0)
         }
         .frame(width: size, height: size)
-        .animation(look.animation(MotionMs.selection), value: status)
+        .animation(look.move(MoveMs.control), value: status)
         .accessibilityHidden(true)
     }
 

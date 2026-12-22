@@ -261,8 +261,11 @@ final class InterfaceTests: XCTestCase {
         let standard = Look()
         XCTAssertEqual(standard.rowHeight, RowHeight.standard)
         XCTAssertEqual(Look(compact: true).rowHeight, RowHeight.compact)
-        XCTAssertNil(Look(reduceMotion: true).animation(MotionMs.expand))
-        XCTAssertNotNil(standard.animation(MotionMs.expand))
+        // Movement springs into place, a change in place fades, and reduced motion has neither.
+        XCTAssertEqual(standard.move(MoveMs.panel), .smooth(duration: MoveMs.panel / 1000))
+        XCTAssertEqual(standard.fade(FadeMs.focus), .easeOut(duration: FadeMs.focus / 1000))
+        XCTAssertNil(Look(reduceMotion: true).move(MoveMs.panel))
+        XCTAssertNil(Look(reduceMotion: true).fade(FadeMs.focus))
         XCTAssertEqual(standard.nsFont(TypeSize.body).pointSize, TypeSize.body)
         XCTAssertEqual(Look(systemFace: true).nsFont(TypeSize.control), NSFont.systemFont(ofSize: TypeSize.control, weight: .regular))
         XCTAssertEqual(Palette.status(.progress), Palette.progress)
@@ -695,12 +698,32 @@ final class InterfaceTests: XCTestCase {
         let titles = menu(workspace).items.filter { !$0.isSeparatorItem }.map(\.title)
         XCTAssertEqual(titles, ["All", "Mine", "Urgent", "Saved Views", "Filter…", "Group By", "Layout", "Show Done", "Display…",
                                 "New View", "Save View", "Save as New View", "Revert View",
-                                "Pin to Tabs", "Rename", "Duplicate", "Share with \(workspace.name)", "Delete…"])
+                                "Unpin from Tabs", "Rename", "Duplicate", "Share with \(workspace.name)", "Delete…", "Reset Tabs"])
         XCTAssertEqual(try item("All").state, .on)
         XCTAssertEqual(try item("Urgent").keyEquivalent, "3")
-        for title in ["Save View", "Save as New View", "Revert View", "Pin to Tabs", "Rename", "Duplicate", "Delete…"] {
-            XCTAssertFalse(try item(title).isEnabled, "\(title) needs a saved or edited view")
+        for title in ["Save View", "Save as New View", "Revert View", "Unpin from Tabs", "Rename", "Duplicate", "Delete…", "Reset Tabs"] {
+            XCTAssertFalse(try item(title).isEnabled, "\(title) has nothing to act on")
         }
+
+        // dev.57: Mine comes out of the tabs, stays among the views and goes back.
+        try choose("Mine")
+        let onMine = await wait(3) { views.selected == .builtin(.mine) }
+        XCTAssertTrue(onMine)
+        XCTAssertFalse(menu(workspace).items.contains { $0.title == "Pin to Tabs" }, "A tab that shows never offers Pin")
+        try choose("Unpin from Tabs")
+        let out = await wait(3) { views.tabs == [.builtin(.all), .builtin(.urgent)] && views.selected == .builtin(.all) }
+        XCTAssertTrue(out, "\(views.tabs)")
+        XCTAssertEqual(try item("Urgent").keyEquivalent, "2", "⌘ numbers follow the tabs shown")
+        try choose("Mine", under: "Saved Views")
+        let back = await wait(3) { views.selected == .builtin(.mine) }
+        XCTAssertTrue(back)
+        try choose("Pin to Tabs")
+        XCTAssertTrue(views.isPinned(.builtin(.mine)))
+        try choose("Unpin from Tabs")
+        let again = await wait(3) { views.canResetTabs && views.selected == .builtin(.all) }
+        XCTAssertTrue(again)
+        try choose("Reset Tabs")
+        XCTAssertEqual(views.tabs, [.builtin(.all), .builtin(.mine), .builtin(.urgent)])
 
         try choose("Priority", under: "Group By")
         let grouped = await wait(3) { views.current?.grouping == .priority && views.isEdited }
@@ -734,6 +757,37 @@ final class InterfaceTests: XCTestCase {
         try choose("Mine")
         let mine = await wait(3) { views.selected == .builtin(.mine) }
         XCTAssertTrue(mine)
+        await app.finish()
+    }
+
+    /// dev.57: the highlight slides to the next tab and settles there without passing it.
+    func testTabHighlightGlides() async throws {
+        let app = try await sample()
+        let workspace = try XCTUnwrap(app.workspace)
+        let window = try await show(VStack(spacing: 0) {
+            ViewSegments(workspace: workspace, ui: ListUI())
+            Spacer(minLength: 0)
+        }.ignoresSafeArea(), CGSize(width: 380, height: 48), "75-tab-highlight")
+        /// The left edge of the raised plate, read just under its top edge, above the names.
+        func edge() throws -> Int? {
+            let rep = try picture(window)
+            return (15..<340).first { color(rep, CGFloat($0), 6, width: 380).r >= 0x11 }
+        }
+        let start = try XCTUnwrap(edge())
+        var edges: [Int] = []
+        let watch = Task { @MainActor in
+            while !Task.isCancelled {
+                if let now = try? edge(), edges.last != now { edges.append(now) }
+                try? await Task.sleep(for: .milliseconds(4))
+            }
+        }
+        await workspace.select(.builtin(.urgent))
+        await settle(0.8)
+        watch.cancel()
+        try snapshot(window, "76-tab-highlight-moved")
+        XCTAssertGreaterThan(edges.last ?? 0, start + 180, "\(edges)")
+        XCTAssertGreaterThan(edges.count, 4, "It slides rather than blinks: \(edges)")
+        XCTAssertEqual(edges, edges.sorted(), "It never overshoots")
         await app.finish()
     }
 

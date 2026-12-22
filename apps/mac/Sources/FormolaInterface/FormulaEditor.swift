@@ -23,6 +23,13 @@ struct ViewFormula: View {
             && (workspace.views.selected.scope != .builtin || workspace.views.isEdited || ui.adding)
     }
 
+    /// Which chips and rows the line has now. A change of any of them glides.
+    static func parts(_ workspace: WorkspaceModel, _ ui: ListUI) -> [String] {
+        guard shows(workspace, ui) else { return [] }
+        let line = ViewFormula(workspace: workspace, ui: ui)
+        return ["line"] + line.tokens.map(\.id) + (workspace.views.isEdited ? ["unsaved"] : [])
+    }
+
     private enum Token: Identifiable {
         case clause(Int, Clause)
         case text(String)
@@ -69,14 +76,15 @@ struct ViewFormula: View {
                 ForEach(Array(tokens.enumerated()), id: \.element.id) { index, token in
                     if index > 0, token.condition, tokens[index - 1].condition {
                         Text("and").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).frame(height: 24)
+                            .transition(.opacity)
                             .accessibilityHidden(true)
                     }
-                    tokenView(token, index: index)
+                    tokenView(token, index: index).transition(.opacity.combined(with: .scale(scale: 0.96)))
                 }
                 AddCondition(workspace: workspace, ui: ui, highlighted: focused && highlighted == tokens.count,
                              worded: tokens.isEmpty)
             }
-            if views.isEdited { unsaved }
+            if views.isEdited { unsaved.transition(.opacity.combined(with: .offset(y: -6))) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
@@ -219,6 +227,7 @@ struct Small: ButtonStyle {
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(primary ? Palette.ink : Palette.raised))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.45)
+            .animation(look.fade(FadeMs.focus), value: configuration.isPressed)
             .contentShape(Rectangle())
     }
 }

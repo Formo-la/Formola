@@ -88,8 +88,12 @@ public final class ViewsModel {
     public private(set) var generation = 0
     /// New views not saved yet: named in place, kept in the tabs until saved or discarded.
     public private(set) var fresh: [ViewRef] = []
-    /// Views kept in the tabs after All, Mine and Urgent, and the ones opened lately.
-    /// Identities only, on this Mac.
+    /// Mine and Urgent start in the tabs. Each can be taken out like any pinned view, and
+    /// pinned back to its own place after All.
+    public static let starters: [ViewRef] = [.builtin(.mine), .builtin(.urgent)]
+    /// Starter views taken out of the tabs, saved views pinned after them, and the ones
+    /// opened lately. Identities only, on this Mac.
+    public private(set) var unpinnedStarters: [ViewRef] = []
     public private(set) var pinned: [ViewRef] = []
     public private(set) var recent: [ViewRef] = []
     public static let pinLimit = 4
@@ -174,10 +178,10 @@ public final class ViewsModel {
 
     public func isFresh(_ ref: ViewRef) -> Bool { fresh.contains(ref) }
 
-    /// The tabs in order: All, Mine, Urgent, pinned views, new ones, then the view shown.
-    /// ⌘1 to ⌘9 follow this order.
+    /// The tabs in order: All, the starters still in, pinned views, new ones, then the
+    /// view shown. ⌘1 to ⌘9 follow this order.
     public var tabs: [ViewRef] {
-        var refs = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
+        var refs = [ViewRef.builtin(.all)] + Self.starters.filter(isPinned)
         refs += pinned.filter { catalog?.definition($0) != nil }
         refs += fresh.filter { !refs.contains($0) }
         if !refs.contains(selected) { refs.append(selected) }
@@ -261,26 +265,30 @@ public final class ViewsModel {
         remember()
     }
 
-    /// What this Mac remembers: the last view shown, pinned tabs and recent views, by
+    /// What this Mac remembers: the last view shown, the tabs and recent views, by
     /// identity only. No names or filters.
     private struct Memory: Codable {
         var selected: ViewRef
-        var pinned: [ViewRef]
-        var recent: [ViewRef]
+        var pinned: [ViewRef] = []
+        var recent: [ViewRef] = []
+        /// Missing in what earlier builds wrote, when both starters were always in the tabs.
+        var unpinnedStarters: [ViewRef]?
     }
 
     private func remember() {
-        let shown = fresh.contains(selected) ? previous : selected
-        guard let data = try? JSONEncoder().encode(Memory(selected: shown, pinned: pinned, recent: recent)) else { return }
+        let memory = Memory(selected: fresh.contains(selected) ? previous : selected, pinned: pinned, recent: recent,
+                            unpinnedStarters: unpinnedStarters)
+        guard let data = try? JSONEncoder().encode(memory) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
     func restore() {
         guard let data = try? Data(contentsOf: file) else { return }
         let memory = (try? JSONDecoder().decode(Memory.self, from: data))
-            ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0, pinned: [], recent: []) }
+            ?? (try? JSONDecoder().decode(ViewRef.self, from: data)).map { Memory(selected: $0) }
         guard let memory else { return }
-        pinned = Array(memory.pinned.prefix(Self.pinLimit))
+        unpinnedStarters = Self.starters.filter { memory.unpinnedStarters?.contains($0) == true }
+        pinned = Array(memory.pinned.filter { $0.scope != .builtin }.prefix(Self.pinLimit))
         recent = Array(memory.recent.prefix(Self.recentLimit))
         guard memory.selected.segment != nil || catalog?.definition(memory.selected) != nil else { return }
         selected = memory.selected
@@ -288,19 +296,40 @@ public final class ViewsModel {
         generation += 1
     }
 
-    /// Keeps a saved view in the tabs, up to four.
+    /// Keeps a view in the tabs: a starter back in its own place, or up to four saved views.
     public func pin(_ ref: ViewRef) {
-        guard ref.scope != .builtin, !pinned.contains(ref), catalog?.definition(ref) != nil else { return }
-        pinned = Array((pinned + [ref]).suffix(Self.pinLimit))
+        guard !isPinned(ref) else { return }
+        if ref.scope == .builtin {
+            unpinnedStarters.removeAll { $0 == ref }
+        } else if catalog?.definition(ref) != nil {
+            pinned = Array((pinned + [ref]).suffix(Self.pinLimit))
+        }
         remember()
     }
 
-    public func unpin(_ ref: ViewRef) {
-        pinned.removeAll { $0 == ref }
+    /// Takes a view out of the tabs; the view itself stays in ⌄, the View menu and ⌘K.
+    /// The one shown leaves too, for All, unless it has unsaved changes to settle first.
+    public func unpin(_ ref: ViewRef) async {
+        guard canUnpin(ref) else { return }
+        if ref.scope == .builtin { unpinnedStarters.append(ref) } else { pinned.removeAll { $0 == ref } }
         remember()
+        if ref == selected, !isEdited(ref) { await workspace?.select(.builtin(.all)) }
     }
 
-    public func isPinned(_ ref: ViewRef) -> Bool { pinned.contains(ref) }
+    /// All is always in the tabs: the list returns to it when the view shown goes away.
+    public func isPinned(_ ref: ViewRef) -> Bool {
+        ref.scope == .builtin ? !unpinnedStarters.contains(ref) : pinned.contains(ref)
+    }
+
+    public func canUnpin(_ ref: ViewRef) -> Bool { ref != .builtin(.all) && isPinned(ref) }
+
+    /// Mine and Urgent back at the start of the tabs. Pinned views stay where they are.
+    public var canResetTabs: Bool { !unpinnedStarters.isEmpty }
+
+    public func resetTabs() {
+        unpinnedStarters = []
+        remember()
+    }
 
     // MARK: New views
 
