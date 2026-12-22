@@ -371,6 +371,51 @@ final class SyncInterfaceTests: WindowJourneys {
         try await says(window, "Synced")
     }
 
+    /// A new key waits for the server, which later loses everything it had. The window says
+    /// so each time, and shows the way on.
+    func testANewKeyThatWaitsAndAServerThatForgotEverything() async throws {
+        let way = try Way(to: relay.port)
+        let owner = try await desk("Desk")
+        let sync = try await turnOn(owner, at: way.server)
+        _ = try await issue(owner.app, "Here to stay")
+        let window = try await manage(owner, "166-sync-one-device")
+        let next = owner.mac.drawer.appendingPathComponent("Next.key")
+        way.set { $0 == "transition" ? .refuse(429, #"{"v":1,"error":"throttled"}"#) : .pass }
+        try await activate(window, "Replace the recovery key")
+        let replacing = try XCTUnwrap(sync.run)
+        await isAsked(replacing, isKey)
+        replacing.answer(.file(next))
+        await isAsked(replacing) { !isKey($0) }
+        replacing.answer(.yes)
+        try await says(window, "The new key isn't in use yet")
+        try await take(window, "167-new-key-waits")
+        await proceed(window)
+        try await says(window, "The new key you saved isn't in use yet. Keep both files until it is.")
+        try await take(window, "168-finish-key")
+
+        way.clear()
+        try await activate(window, "Finish changing the recovery key")
+        let finishing = try XCTUnwrap(sync.run)
+        await isAsked(finishing) { $0 == .findKey }
+        try await take(window, "169-find-key")
+        finishing.answer(.file(next))
+        try await says(window, "The new recovery key is in use")
+        await proceed(window)
+
+        try relay.loseData()
+        sync.syncNow()
+        try await says(window, "127.0.0.1 doesn't know Core any more")
+        try await activate(window, "Turn off sync")
+        try await take(window, "170-server-forgot")
+        await escape(window)
+        try await hides(window, "Turn off sync for every device?")
+        for _ in 0..<2 { try await activate(window, "Turn off sync") }
+        try await says(window, "Sync is off")
+        await proceed(window)
+        try await says(window, "Turn on sync again")
+        XCTAssertEqual(owner.app.workspace?.rows.map(\.title), ["Here to stay"])
+    }
+
     /// Edits that waited on a Mac while someone else came in.
     func testLookingAtWhoGetsWaitingEdits() async throws {
         let owner = try await desk("Desk"), laptop = try await desk("Laptop"), guest = try await desk("Bo's Mac")

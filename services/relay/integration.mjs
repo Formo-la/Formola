@@ -152,7 +152,7 @@ async function run(){
  await mf.unsafeEvictDurableObject(workers[1].config.name,"Workspace",{name:handle})
  const a=await transfer("append")
  const b=await transfer("read")
- assert.deepEqual(a.header,b.header)
+ assert.deepEqual({...a.header,after:fixture.cases.append.header.prev},b.header)
  assert(Buffer.from(raw("append"),"latin1").subarray(-b.data.length).equals(b.data))
  await transfer("read",{...binary,authorization:"Bearer "+secret()},403)
  const found=await send(accounts,"/v1/discover",{},headers)

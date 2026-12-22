@@ -79,6 +79,12 @@ fn download(
                 &[],
                 ticket,
             )
+        })
+        .map_err(|e| match e {
+            // The first page may name any later copy, so this server has only
+            // an older one than the kit vouches for.
+            Error::Conflict if op == "recovery" && frames.is_empty() => Error::Continuity,
+            other => other,
         })?;
         let total = reply.total.ok_or(Error::Invalid)?;
         if op == "recovery" && frames.is_empty() {
@@ -236,6 +242,7 @@ impl Joiner {
             stage: None,
             owed: None,
             asked: false,
+            stopped: false,
             lost: false,
             skipped: 0,
             skipped_handshakes: 0,
@@ -393,6 +400,9 @@ impl Device {
                 let h = relay.send(&r.access, "head", json!({"gen":g}), &[], None)?;
                 clock = relay.clock(now);
                 calls += 1;
+                if h.at.lacks(&r.at) {
+                    return Err(Error::Continuity);
+                }
                 if h.pending.is_some() {
                     return Ok(Outcome::Held);
                 }
@@ -404,9 +414,6 @@ impl Device {
                     return Ok(Outcome::Checkpoint {
                         generation: h.at.r#gen,
                     });
-                }
-                if h.at.r#gen != g || h.at.head < r.at.head {
-                    return Err(Error::Continuity);
                 }
                 if clock.settle(&mut r.trash) {
                     self.flush(w, &mut r)?;
@@ -420,9 +427,6 @@ impl Device {
                 self.pull(w, &mut r, relay, at, clock)?;
                 calls += 1;
                 continue;
-            }
-            if at != r.at {
-                return Err(Error::Continuity);
             }
             let queue = w.sync_outbox()?;
             if queue.is_empty() {
@@ -491,8 +495,10 @@ impl Device {
         reviewed: bool,
         cancel: &dyn Fn() -> bool,
     ) -> Result<()> {
+        // A review before the download says nothing about later edits.
+        let seen = w.sync_head()?;
         self.adopt_checked(w, relay, g, cancel, |review| {
-            if reviewed || review.unsent == 0 {
+            if reviewed && review.local_head == seen || review.unsent == 0 {
                 Ok(())
             } else {
                 Err(Error::Review)
@@ -511,9 +517,6 @@ impl Device {
         approve: impl FnOnce(&AdoptionReview) -> Result<()>,
     ) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
-        // Bind review to the last local revision before any network I/O.
-        // A racing writer during download needs a fresh recipient review.
-        let current = w.sync_head()?;
         let mut r = self.load(w)?;
         r.active(relay)?;
         let old = r.at.r#gen;
@@ -532,10 +535,7 @@ impl Device {
                 return Err(Error::Invalid);
             };
             check(frame.id == cut && frame.kind.is_none() && reply.at.r#gen == epoch)?;
-            if epoch == old
-                && (reply.at.head < r.at.head
-                    || reply.at.head == r.at.head && reply.at.prev != r.at.prev)
-            {
+            if epoch == old && reply.at.lacks(&r.at) {
                 return Err(Error::Continuity);
             }
             session.advance(
@@ -574,13 +574,19 @@ impl Device {
                         && next.person == old.person
                         && next.writer == old.writer
                         && next.alias == old.alias
-                        && next.digest == old.digest
-                        && stream::monotone(&old.stamp, &next.stamp),
+                        && next.digest == old.digest,
                 )?;
+                // Something this device read or sent is missing in that copy.
+                if !stream::monotone(&old.stamp, &next.stamp) {
+                    return Err(Error::Continuity);
+                }
             } else {
                 check(next.writer >= r.serial)?;
             }
         }
+        // Everything has arrived. Bind the review to what stands here now.
+        // Later edits need a fresh one.
+        let current = w.sync_head()?;
         let me = r.member(r.keys.fingerprint())?;
         let next = v
             .members

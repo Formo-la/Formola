@@ -10,6 +10,8 @@ final class SyncUI {
         case overview, server
         /// Going on alone with everything this Mac has.
         case leave
+        /// Turning sync off for every device.
+        case end
         case person
         /// Another device for someone who is already here.
         case device(String)
@@ -177,7 +179,7 @@ struct SyncPopover: View {
             return open(issue)
         }
         guard !sync.perform(action) else { return }
-        show(action == .separate ? .leave : .overview)
+        show(action == .separate ? .leave : action == .turnOff ? .end : .overview)
         switch action {
         case .reviewRecipients: _ = sync.reviewRecipients()
         case .finishChange: _ = sync.finish()

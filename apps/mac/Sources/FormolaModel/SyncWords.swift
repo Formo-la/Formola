@@ -39,8 +39,16 @@ package enum SyncWords {
         return "\(change.key ?? "An issue") · \(what)"
     }
 
-    /// A device by the name it gave itself, at the start of a sentence too.
+    /// A device by the name it gave itself, at the start of a sentence and inside one.
     package static func device(_ member: SyncStatus.Member) -> String { member.label ?? "That device" }
+    private static func inside(_ member: SyncStatus.Member) -> String { member.label ?? "that device" }
+
+    /// What the group is doing about a device just now.
+    package static func underway(_ member: SyncStatus.Member, _ status: SyncStatus) -> String? {
+        if status.isComing(member.device) { return status.stopped ? "Adding stopped" : "Being added" }
+        if status.isLeaving(member.device) { return status.stopped ? "Removal stopped" : "Removal pending" }
+        return nil
+    }
 
     /// Several of them in one sentence.
     private static func list(_ names: [String]) -> String {
@@ -48,17 +56,47 @@ package enum SyncWords {
         return names.dropLast().joined(separator: ", ") + " and " + last
     }
 
-    /// How a change to the group ended that an earlier run had left open.
-    package static func settled(_ change: SyncStatus.Change, _ status: SyncStatus) -> String? {
-        guard !status.retired else { return nil }
-        switch change {
-        case .adds(let member):
-            let here = status.members.contains { $0.device == member.device }
-            return here ? "\(device(member)) was added." : "\(device(member)) wasn't added. Invite it again."
-        case .removes(let member):
-            let here = status.members.contains { $0.device == member.device }
-            return here ? "\(device(member)) wasn't removed. Remove it again." : "\(device(member)) was removed."
+    /// How a change to the group ended that an earlier run had left open. Nil when none
+    /// did, or when it was a plain new copy, which nobody waits for.
+    package static func settled(_ earlier: SyncStatus, _ status: SyncStatus) -> String? {
+        guard earlier.checkpointPending, !status.checkpointPending, !status.retired else { return nil }
+        let isIn = { (member: SyncStatus.Member) in status.members.contains { $0.device == member.device } }
+        // Someone who stopped it wants to know whether that came in time.
+        let late = " after all. The server had that already."
+        let what: String? = switch (earlier.change, earlier.stopped) {
+        case (.adds(let member)?, true): isIn(member) ? "\(device(member)) was added\(late)" : "\(device(member)) wasn't added."
+        case (.adds(let member)?, false): isIn(member) ? "\(device(member)) was added." : "\(device(member)) wasn't added. Invite it again."
+        case (.removes(let member)?, true): isIn(member) ? "\(device(member)) stays in the group." : "\(device(member)) was removed\(late)"
+        case (.removes(let member)?, false): isIn(member) ? "\(device(member)) wasn't removed. Remove it again." : "\(device(member)) was removed."
+        case (nil, _): nil
         }
+        let news = [what, dropped(earlier, status) ? "The new recovery key you saved opens nothing. Delete its file." : nil].compactMap { $0 }
+        return news.isEmpty ? nil : news.joined(separator: " ")
+    }
+
+    /// A new key was saved, and the change it was for never came through.
+    private static func dropped(_ earlier: SyncStatus?, _ status: SyncStatus?) -> Bool {
+        guard let earlier, let status, earlier.rotationPending, !status.rotationPending else { return false }
+        return earlier.keyVersion == status.keyVersion
+    }
+
+    /// What becomes of a change that someone stopped before the server had answered.
+    package static func takingBack(_ status: SyncStatus, _ server: String) -> String {
+        let what = switch status.change {
+        case .adds(let member)?: "stops adding \(inside(member))"
+        case .removes(let member)?: "stops removing \(inside(member))"
+        case nil: status.rotationPending ? "drops the new recovery key" : "takes it back"
+        }
+        return "Formola \(what) as soon as \(server) answers. If the server has the change already, "
+            + (status.rotationPending ? "it needs the new key you saved, so keep that file until then." : "Formola finishes it and tells you.")
+    }
+
+    /// Why the owner's Mac can't go on with a server that lost something, and the way on.
+    package static func lost(_ reason: SyncFailure.Reason, _ name: String, _ server: String) -> String {
+        (reason == .revoked
+            ? "\(server) lost its data, or sync was turned off there and its answer never arrived here."
+            : "\(server) is missing something that this Mac already read there, so it probably came back from a backup.")
+            + " Everything on this Mac stays. Turn off sync here, then turn it on again and invite your other devices."
     }
 
     /// A click can't end a break the server asked for.
@@ -245,9 +283,9 @@ extension SyncWords {
         case .done where run.late:
             return Ending(title: run.purpose == .recover ? "Recovered" : "You're in",
                           detail: "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
-        case .done: return done(run.purpose, run.status, name)
+        case .done: return run.purpose == .finish ? finished(run, name) : done(run.purpose, run.status, name)
         case .failed(let failure):
-            if let ending = halfDone(run) { return ending }
+            if let ending = halfDone(run) ?? notBegun(run, failure) { return ending }
             if run.purpose == .updateKey, run.savedKey {
                 return Ending(title: "The updated file was saved", detail: "Formola stopped after that. The key in it is the same, so you can keep it or delete it.")
             }
@@ -278,22 +316,51 @@ extension SyncWords {
     /// The server has part of it, or gets it without anyone asking again. Saying that
     /// nothing changed would be wrong.
     @MainActor private static func halfDone(_ run: SyncRun) -> Ending? {
-        guard let status = run.status else { return nil }
+        guard let status = run.status, run.isHalfDone else { return nil }
         let server = server(status.origin, hosted: status.hosted)
-        switch (run.purpose, status.change) {
-        case (.device, .adds(let member)?) where run.invited, (.person, .adds(let member)?) where run.invited:
+        if status.stopped { return Ending(title: "Stopped", detail: out(run) + takingBack(status, server)) }
+        switch status.change {
+        case .adds(let member)?:
             return Ending(title: "Not finished yet",
                           detail: "\(device(member)) is still being added. Formola goes on with that the next time it syncs, and tells you if it doesn't work out. If you changed your mind, remove it afterwards.")
-        case (.remove, .removes(let member)?), (.finish, .removes(let member)?), (.newKey, .removes(let member)?):
+        case .removes(let member)?:
             return Ending(title: "Removal pending", detail: out(run) + (status.rotationPending
-                ? "Until you choose Finish, \(device(member)) may still read new changes. The new key is saved, so keep its file."
+                ? "Until you choose Finish, \(inside(member)) may still read new changes. The new key is saved, so keep its file."
                 : "\(device(member)) may still read new changes until Formola finishes this with \(server)."))
-        case (.newKey, _) where status.rotationPending, (.finish, _) where status.rotationPending,
-             (.remove, _) where status.rotationPending:
+        case nil where status.rotationPending:
             return Ending(title: "The new key isn't in use yet",
                           detail: out(run) + "It's saved, but \(server) doesn't have the copy it opens yet. Keep both files, then choose Finish.")
+        case nil: return nil
+        }
+    }
+
+    /// Only one change to the group goes on at a time, and an earlier one still does. What
+    /// was asked for now has to wait, and nobody does it later by itself.
+    @MainActor private static func notBegun(_ run: SyncRun, _ failure: SyncFailure) -> Ending? {
+        guard let status = run.status, status.checkpointPending, !run.isHalfDone, !run.isUnclear, !run.signedOut else { return nil }
+        let title: String
+        switch run.purpose {
+        case .remove:
+            let names = status.members.filter { run.targets.contains($0.device) }.map(device)
+            title = names.count == 1 ? "\(names[0]) wasn't removed" : "\(names.count) devices weren't removed"
+        case .newKey: title = "No new key was made"
+        case .device, .person: title = undone(run.purpose)
         default: return nil
         }
+        return Ending(title: title, detail: out(run) + ahead(status, failure))
+    }
+
+    /// The change that stands in front of what someone asked for, and what they can do.
+    private static func ahead(_ status: SyncStatus, _ failure: SyncFailure) -> String {
+        let change = switch status.change {
+        case _ where status.stopped: "\(server(status.origin, hosted: status.hosted)) hasn't said yet whether it had the change you stopped."
+        case .adds(let member)?: "Formola is still adding \(inside(member))."
+        case .removes(let member)?: "Formola is still removing \(inside(member))."
+        case nil: status.rotationPending ? "The new recovery key you saved isn't in use yet." : "Formola is still sending a new encrypted copy."
+        }
+        let why = [.conflict, .cancelled, .unknown].contains(failure.reason) ? "" : " " + Self.failure(failure)
+        return change + why + (status.rotationPending && !status.stopped
+            ? " Choose Finish first, then try this again." : " Try this again once that is finished.")
     }
 
     /// Devices go one at a time, so some can be out although the run failed.
@@ -305,15 +372,27 @@ extension SyncWords {
 
     /// Its file would only confuse someone later.
     @MainActor private static func unused(_ run: SyncRun, _ failure: SyncFailure) -> String {
-        guard run.savedKey else { return "" }
         let isShared = run.status?.retired == false
+        // Someone made another new key before the one they had saved came into use.
+        let earlier = run.purpose == .newKey && dropped(run.before, run.status)
+        guard run.savedKey else {
+            return earlier ? " The new key you saved before this opens nothing. Delete its file." : ""
+        }
         switch run.purpose {
         // A key that no longer fits says so itself.
-        case .turnOn where !isShared && failure.reason != .conflict: return " The key you just saved opens nothing. Delete its file."
+        case .turnOn where failure.reason == .conflict: return ""
+        case .turnOn where !isShared || isEarlier(run): return " The key you just saved opens nothing. Delete its file."
         case .newKey where isShared, .remove where isShared:
-            return " The key you just saved isn't in use. Delete its file" + (run.status?.keyLost == true ? "." : " and keep the earlier one.")
+            return (earlier ? " Neither of the new keys you saved is in use. Delete both files" : " The key you just saved isn't in use. Delete its file")
+                + (run.status?.keyLost == true ? "." : " and keep the \(earlier ? "one from before" : "earlier one").")
         default: return ""
         }
+    }
+
+    /// Someone started over and stopped before the new group took the place of the one
+    /// they had begun with.
+    @MainActor private static func isEarlier(_ run: SyncRun) -> Bool {
+        run.savedKey && run.before != nil && run.before?.handle == run.status?.handle
     }
 
     /// The words matched here, so the owner's device may have let this one in all the same.
@@ -376,6 +455,8 @@ extension SyncWords {
     /// One refusal means different things when joining, recovering or inviting.
     @MainActor private static func refusal(_ reason: SyncFailure.Reason, _ run: SyncRun, _ name: String) -> String? {
         switch (run.purpose, reason) {
+        case (.turnOn, .cancelled) where run.status?.retired == false && isEarlier(run):
+            "The set-up you began earlier still waits, with the key you saved then. You can finish it any time."
         // The key is saved from here on, and sending may have begun.
         case (.turnOn, .cancelled) where run.status?.retired == false:
             "Your recovery key is saved, but the encrypted copy isn't complete on the server, so nothing syncs yet. You can finish any time."
@@ -387,6 +468,8 @@ extension SyncWords {
 
         case (.device, .cancelled), (.person, .cancelled): "Nothing was shared. Start again for a new invitation."
         case (.device, .expired), (.person, .expired): "Nobody joined in time, so nothing was shared. Start again for a new invitation."
+        case (.device, .revoked) where !run.invited, (.person, .revoked) where !run.invited:
+            run.status.map { lost(reason, name, server($0.origin, hosted: $0.hosted)) }
         case (.device, .revoked), (.person, .revoked): "The other side stopped, so nothing was shared. Start again for a new invitation."
         case (.device, .unverified), (.person, .unverified), (.device, .authentication), (.person, .authentication):
             "The other device couldn't prove it's the invited one, so nothing was shared."
@@ -406,7 +489,9 @@ extension SyncWords {
         case (.recover, .cancelled): "The encrypted copy stays as it is, and nothing changed on this Mac."
         case (.recover, .revoked), (.recover, .authentication):
             "The server refused. Codes work once and for 5 minutes. Get a new one, then try again."
-        case (.recover, .continuity), (.recover, .crypto), (.recover, .unverified): "The copy on the server doesn't fit this key."
+        case (.recover, .continuity):
+            "The server has an older copy than this file knows of, probably from a backup. An earlier file of the same key can still open it."
+        case (.recover, .crypto), (.recover, .unverified): "The copy on the server doesn't fit this key."
 
         case (.signIn, .cancelled): "Nothing changed. Formola works without an account."
         case (.signIn, .expired): "The code ran out. Start again for a new one."
@@ -415,15 +500,38 @@ extension SyncWords {
 
         case (.remove, .cancelled) where !run.removed.isEmpty: "No other device was removed."
         case (.recipients, .cancelled): "Nobody new gets them until you agree."
+        case (.recipients, .domain): "Something was written on this Mac meanwhile, so nothing was sent. Look at who gets it again."
         case (.newKey, .cancelled) where run.status?.keyLost == true:
             "Nobody can open the newest encrypted copy until you make a new key."
         case (.newKey, .cancelled): "Your key opens the encrypted copy as before."
-        case (.checkKey, .conflict): "The key fits, but a change to the devices isn't finished. Sync first, then check again."
+        case (.checkKey, .waiting), (.updateKey, .waiting):
+            "This is the new key you saved. It isn't in use yet, so keep both files until it is."
+        case (.checkKey, .conflict), (.updateKey, .conflict): run.status.map { "The key fits. " + ahead($0, SyncFailure(reason)) }
         case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain), (.checkKey, .unverified),
              (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain), (.updateKey, .unverified):
             failure(SyncFailure(.kit))
+        case (.remove, .revoked), (.newKey, .revoked), (.finish, .revoked), (.device, .continuity), (.person, .continuity),
+             (.remove, .continuity), (.newKey, .continuity), (.finish, .continuity):
+            run.status.map { lost(reason, name, server($0.origin, hosted: $0.hosted)) }
         default: nil
         }
+    }
+
+    private static let isInUse = "The new recovery key is in use"
+    private static let oldKey = "The old one opens only copies made before now. Delete it."
+
+    /// A change that waited came through: what it was, and which key counts from now on.
+    @MainActor private static func finished(_ run: SyncRun, _ name: String) -> Ending {
+        let what: String? = switch run.before?.change {
+        case .adds(let member)?: "\(device(member)) was added"
+        case .removes(let member)?: "\(device(member)) was removed"
+        case nil: nil
+        }
+        guard run.before?.rotationPending == true else {
+            let ending = done(.finish, run.status, name)
+            return what.map { Ending(title: $0, detail: ending.detail) } ?? ending
+        }
+        return Ending(title: what ?? isInUse, detail: what == nil ? oldKey : "\(isInUse). \(oldKey)")
     }
 
     private static func done(_ purpose: SyncRun.Purpose, _ status: SyncStatus?, _ name: String) -> Ending {
@@ -439,7 +547,7 @@ extension SyncWords {
             Ending(title: "Removed", detail: "It can't read what is written from now on. The copy it already has stays there until someone deletes it.")
         case .recipients: Ending(title: "Your edits can go now", detail: "Formola sends them to everyone in \(name).")
         case .finish: Ending(title: "Finished", detail: "\(name) syncs as usual.")
-        case .newKey: Ending(title: "The new recovery key is in use", detail: "The old one opens only copies made before now. Delete it.")
+        case .newKey: Ending(title: isInUse, detail: oldKey)
         case .checkKey:
             if let status, let floor = status.verifiedKitFloor, floor < status.publishedGeneration {
                 Ending(title: "The key is right, its file is older",

@@ -317,9 +317,8 @@ private struct PeoplePage: View {
     }
 
     private func devices(_ person: Person) -> [SyncStatus.Member] { status?.everyone.filter { $0.person == person.person } ?? [] }
-    /// Their devices that nothing is happening to yet.
     private func removable(_ person: Person) -> [String] {
-        devices(person).map(\.device).filter { status?.isComing($0) == false && status?.isLeaving($0) == false }
+        devices(person).filter { status?.canRemove($0) == true }.map(\.device)
     }
 
     private func row(_ person: Person) -> some View {
@@ -350,8 +349,8 @@ private struct PeoplePage: View {
     private func about(_ person: Person, _ devices: [SyncStatus.Member]) -> String {
         guard status != nil else { return person.me ? "You" : person.active ? "" : "No device here any more" }
         let names = devices.map { device in
-            (device.label ?? "A device without a name")
-                + (status?.isComing(device.device) == true ? " (being added)" : status?.isLeaving(device.device) == true ? " (removal pending)" : "")
+            let news = status.flatMap { SyncWords.underway(device, $0) }.map { " (\($0.lowercased()))" }
+            return (device.label ?? "A device without a name") + (news ?? "")
         }.joined(separator: ", ")
         let what = devices.isEmpty ? "No device here any more. Their issues and comments stay." : names
         return person.me ? (names.isEmpty ? "You" : "You · \(names)") : what

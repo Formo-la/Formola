@@ -6,12 +6,13 @@ package struct SyncGlance: Equatable {
     /// `still` is set up but not talking to its server now. `waiting` has edits to send.
     package enum Tone { case quiet, still, waiting, working, good, attention }
     package enum Action: Equatable {
-        case turnOn, finishSetUp, signIn, reconnect, resume, syncNow, tryAgain, stop
+        case turnOn, turnOff, finishSetUp, signIn, reconnect, resume, syncNow, tryAgain, stop
         case reviewRecipients, finishChange, newKey, separate, open(String)
 
         package var title: String {
             switch self {
             case .turnOn: "Turn on sync"
+            case .turnOff: "Turn off sync"
             case .finishSetUp: "Finish"
             case .signIn: "Sign in"
             case .reconnect: "Reconnect"
@@ -81,6 +82,7 @@ struct SyncFacts {
     var checked: Date?
     var justChecked = false
 
+    private static let onOnesOwn = "Everything on this Mac stays, sent or not. Keep it as a workspace of your own, and do that before you use a new invitation."
     private var home: String { saved ? "Saved on this Mac" : "On this Mac" }
     /// " 3 changes wait here." after a sentence, or nothing.
     private var edits: String { waiting == 0 ? "" : " \(SyncWords.changes(waiting)) \(waiting == 1 ? "waits" : "wait") here." }
@@ -122,7 +124,12 @@ struct SyncFacts {
                 ? SyncGlance(.working, "Checking changes", "Reading changes from your other devices before calling it synced.", .stop)
                 : SyncGlance(.working, "Sending \(SyncWords.changes(waiting))", "Sending this Mac's changes and checking for new ones.", .stop)
         }
-        if case .removes(let member)? = status.change { return removing(member, status, server) }
+        // With a server that no longer knows the group, or only an older one, nothing here
+        // can go on. Saying that matters more.
+        if ![.revoked, .continuity].contains(problem?.reason) {
+            if status.stopped { return stopping(status, server) }
+            if case .removes(let member)? = status.change { return removing(member, status, server) }
+        }
         if status.unlinked {
             return needsSignIn ? signedOut
                 : SyncGlance(.still, "Disconnected. Edits stay here.",
@@ -172,11 +179,22 @@ struct SyncFacts {
 
     /// Until the server has it, whoever leaves can go on reading. Nothing else matters more.
     private func removing(_ member: SyncStatus.Member, _ status: SyncStatus, _ server: String) -> SyncGlance {
-        let action: SyncGlance.Action = needsSignIn ? .signIn : status.unlinked ? .reconnect
-            : status.rotationPending ? .finishChange : problem == nil ? .syncNow : .tryAgain
-        return SyncGlance(.attention, "Removal pending",
-                          "\(SyncWords.device(member)) may still read new changes until Formola finishes this with \(server)."
-                            + (problem.map { " " + SyncWords.failure($0) } ?? ""), action)
+        change(status, "Removal pending",
+               "\(SyncWords.device(member)) may still read new changes until Formola finishes this with \(server).",
+               status.rotationPending ? .finishChange : nil)
+    }
+
+    /// Someone took a change back, and only the server can say whether that came in time.
+    private func stopping(_ status: SyncStatus, _ server: String) -> SyncGlance {
+        change(status, "Taking a change back", SyncWords.takingBack(status, server))
+    }
+
+    /// What a change that waits here needs before it can go on, and what a person can do.
+    private func change(_ status: SyncStatus, _ text: String, _ detail: String, _ own: SyncGlance.Action? = nil) -> SyncGlance {
+        let away: SyncGlance.Action? = needsSignIn ? .signIn : status.unlinked ? .reconnect : nil
+        let pause = status.paused && away == nil ? " Sync is paused, so that waits until you say so." : ""
+        return SyncGlance(.attention, text, detail + pause + (problem.map { " " + SyncWords.failure($0) } ?? ""),
+                          away ?? own ?? (problem == nil ? .syncNow : .tryAgain))
     }
 
     /// Only the owner's device can let more changes in.
@@ -201,16 +219,20 @@ struct SyncFacts {
         case .offline:
             return SyncGlance(.still, "Connection lost. Edits stay here.",
                               "Couldn't reach \(server).\(edits) They send when the connection returns.", .tryAgain)
+        case .revoked where status.owner:
+            return SyncGlance(.attention, "\(server) doesn't know \(name) any more", SyncWords.lost(problem.reason, name, server), .turnOff)
+        case .continuity where status.owner:
+            return SyncGlance(.attention, "Sync paused. \(server) has an older copy.", SyncWords.lost(problem.reason, name, server), .turnOff)
         case .revoked:
             return SyncGlance(.attention, "This Mac can't sync \(name) any more",
-                              "Its owner removed this Mac or turned sync off for every device. Everything on this Mac stays, sent or not. Keep it as a workspace of your own, and do that before you use a new invitation.", .separate)
+                              "Its owner removed this Mac or turned sync off for every device, or \(server) lost its data. \(Self.onOnesOwn)", .separate)
         case .authentication where status.hosted, .expired where status.hosted:
             return SyncGlance(.still, "Signed out. Edits stay here.",
                               "\(server) didn't accept this Mac's sign-in.\(edits) Sign in with GitHub to go on.", .signIn)
         case .throttled:
             let until = welcome.map { "It takes changes again at \(SyncWords.when($0)).\(edits) Formola goes on by itself then." }
             return SyncGlance(.still, "Sync paused. \(server) asked for a break.",
-                              until ?? "It didn't say for how long.\(edits) Formola tries again with your next change.", .tryAgain)
+                              until ?? "Formola tries again later, with your next change.\(edits)", .tryAgain)
         case .limit:
             return SyncGlance(.still, "Sync paused. \(server) is full.",
                               "It has no more room for \(name).\(edits) Formola tries again later.", .tryAgain)
@@ -220,7 +242,7 @@ struct SyncFacts {
         case .waiting where !status.owner: return held(status)
         case .continuity:
             return SyncGlance(.attention, "Sync paused. Could not verify these changes.",
-                              SyncWords.failure(problem) + " Everything on this Mac stays.", .separate)
+                              "\(server) may be back from an older backup, or this Mac missed too many changes to the devices. \(Self.onOnesOwn)", .separate)
         case .unverified, .crypto, .invalid, .domain, .authentication, .expired:
             return SyncGlance(.attention, "Sync paused. Could not verify these changes.",
                               SyncWords.failure(SyncFailure(.unverified)) + " Everything on this Mac stays.", .tryAgain)

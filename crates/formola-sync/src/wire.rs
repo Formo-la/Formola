@@ -29,6 +29,13 @@ impl Head {
         a.extend(self.prev);
         a
     }
+    /// Whether a server that stands here has lost something up to `seen`. What
+    /// a device has read there never goes away again, unless the server came
+    /// back from an older copy of its data.
+    pub fn lacks(&self, seen: &Self) -> bool {
+        let place = |at: &Self| (at.r#gen, at.head);
+        place(self) < place(seen) || place(self) == place(seen) && self.prev != seen.prev
+    }
     pub fn advance(&mut self, f: &Frame) -> Result<()> {
         self.head = self
             .head
@@ -91,6 +98,8 @@ struct Envelope {
     prev: String,
     frames: Vec<Meta>,
     #[serde(default)]
+    after: Option<String>,
+    #[serde(default)]
     pending: Option<String>,
     #[serde(default)]
     published: Option<String>,
@@ -113,6 +122,8 @@ pub(crate) struct Reply {
     pub cleanup: bool,
     pub cut_requested: bool,
     pub at: Head,
+    /// What these frames follow on the server, by its last digest.
+    pub after: Option<Hash>,
     pub cut: Option<Id>,
     pub index: Option<usize>,
     pub total: Option<usize>,
@@ -189,6 +200,7 @@ fn reply(b: &[u8], op: &str) -> Result<Reply> {
             head: e.head,
             prev,
         },
+        after: e.after.as_deref().map(unhex).transpose()?,
         frames: unpack(&e.frames, body, payload)?,
         headers: e.frames,
         cut: e.cut.as_deref().map(unhex).transpose()?,

@@ -30,7 +30,7 @@ For layout four, use the [paged sync operations](src/sync.rs) to commit opaque a
 - Text that this installation wrote for an issue another device deleted for good is [kept](../formola-core/src/kept.rs) beside the workspace's local state. `kept` pages through it and discards one issue's text. It never enters an encrypted copy, an export or a restored backup. Adoption and separation carry it along.
 - A full disk at commit is a definite rejection, because SQLite rolled back. Every other storage failure at that point stays unknown.
 - A full folder of drafts first lets go of entries with nothing left to save.
-- A copy that left its group is separated in place. [The removal](src/removal.rs) carries issues, comments, people, history, retired keys, kept text and the person's saved views, with every local change, sent or not. It verifies the new file before it takes the old one's place and finishes an interrupted attempt when asked again. An unsettled draft stops it before anything changes.
+- A copy that left its group is separated in place. [The removal](src/removal.rs) carries issues, comments, people, history, retired keys, kept text and the person's saved views, with every local change, sent or not. It verifies the new file before it takes the old one's place and finishes an interrupted attempt when asked again. Text that waits to be saved comes along too. A save without an answer is settled from its receipt first.
 
 ## Transfer format
 

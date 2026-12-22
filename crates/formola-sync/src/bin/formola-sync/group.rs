@@ -64,7 +64,8 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
             RosterChange::Adds(m) => json!({"adds":member(m)}),
             RosterChange::Removes(m) => json!({"removes":member(m)}),
         }),
-        "rotationPending":s.rotation_pending,"keyLost":s.key_lost,
+        "stopped":s.stopped,"rotationPending":s.rotation_pending,
+        "keyLost":s.key_lost,"keyVersion":s.key_version,
         "publishedGeneration":s.published_generation,"publishedSeconds":s.published_seconds,
         "progress":progress.map(Progress::view)})
 }
@@ -176,7 +177,11 @@ impl<'a> Group<'a> {
     /// One bounded run. Pull, reconcile, send, and do what the group asks of
     /// this device in between. Only a new recipient needs a person.
     pub fn sync(&mut self, relay: &Relay, once: bool) -> Result<Progress> {
-        let before = self.status()?;
+        let facts = self.status()?;
+        if facts.checkpoint_pending && facts.paused && !once {
+            return Err(Error::Paused);
+        }
+        let before = self.heeded(relay)?;
         if before.checkpoint_pending {
             // A run nobody watches never asks for a file.
             if before.published_generation == 0 || before.rotation_pending {
@@ -217,6 +222,8 @@ impl<'a> Group<'a> {
                         Err(Error::Review) => return Ok(Progress::Review { generation }),
                         // The owner began the next change before this one was read.
                         Err(Error::Waiting) => return Ok(Progress::Held),
+                        // Someone wrote here at that very moment.
+                        Err(Error::Domain("stale")) => return Ok(Progress::More),
                         other => other?,
                     }
                 }
@@ -307,8 +314,13 @@ impl<'a> Group<'a> {
         let host = self.host;
         self.patiently(|g| {
             let stop = || host.stopped();
-            (g.d).publish(&mut g.w, relay, now()?, ticket, rotated, &stop)?;
-            Ok(())
+            let mut send = || (g.d).publish(&mut g.w, relay, now()?, ticket, rotated, &stop);
+            match send() {
+                // Someone wrote here at that very moment. The rest is stored.
+                Err(Error::Domain("stale")) => send(),
+                other => other,
+            }
+            .map(drop)
         })
     }
     /// Try something repeatable again after a short failure, twice at most.
@@ -352,18 +364,29 @@ impl<'a> Group<'a> {
         self.unless_stopped(relay, done)
     }
     /// A person can stop their own change to the group while the server has not
-    /// taken it. Afterwards the next run completes it. The status says which.
-    /// An app that went away takes nothing back, since it keeps the anchor.
+    /// taken it. Afterwards the next run completes it. The status says which,
+    /// and also when the server has not told yet. An app that went away takes
+    /// nothing back, since it keeps the anchor.
     pub fn unless_stopped(&mut self, relay: &Relay, done: Result<()>) -> Result<()> {
         if done.is_err() && self.host.stopped() {
             let _ = self.d.withdraw(&mut self.w, relay);
         }
         done
     }
+    /// What there is to do, once the server has said whether a person's Stop
+    /// came in time. A change that it already had goes on like any other.
+    fn heeded(&mut self, relay: &Relay) -> Result<LocalStatus> {
+        let status = self.status()?;
+        if !status.stopped {
+            return Ok(status);
+        }
+        self.patiently(|g| g.d.withdraw(&mut g.w, relay).map(drop))?;
+        self.status()
+    }
     /// Complete a cut an earlier run could not. A new recovery key has to be
     /// read back from where the person saved it.
     pub fn finish(&mut self, relay: &Relay) -> Result<()> {
-        let status = self.status()?;
+        let status = self.heeded(relay)?;
         if !status.checkpoint_pending || status.published_generation == 0 {
             return Ok(());
         }
@@ -403,7 +426,8 @@ impl<'a> Group<'a> {
         self.unless_stopped(relay, done)
     }
     /// Turn sync off for everyone. What others wrote is on the server alone
-    /// until it was read, so read it first, also while sync is paused.
+    /// until it was read, so read it first, also while sync is paused. A change
+    /// to the group is over only once that has worked.
     pub fn retire(&mut self, relay: &Relay) -> Result<()> {
         // Sync that cannot go on, such as with a server that lost the group,
         // must not be impossible to turn off. Only wait for what may pass.
@@ -411,23 +435,23 @@ impl<'a> Group<'a> {
             use Error::{Cancelled, Offline, Throttled, Unknown};
             matches!(e, Cancelled | Offline | Unknown | Throttled(_))
         };
-        let facts = self.status()?;
-        if facts.checkpoint_pending
-            && facts.owner
-            && let Err(e) = self.d.withdraw(&mut self.w, relay)
-            && passing(&e)
-        {
-            return Err(e);
-        }
         let host = self.host;
         for _ in 0..64 {
             host.step(&json!({"step":"syncing"}))?;
             let stop = || host.stopped();
-            match self.d.sync(&mut self.w, relay, now()?, true, &stop) {
-                Ok(Outcome::More) => {}
+            let more = match self.d.sync(&mut self.w, relay, now()?, true, &stop) {
+                Err(Error::Conflict) if self.status()?.checkpoint_pending => {
+                    self.d.gather(&mut self.w, relay, now()?, &stop)
+                }
+                other => other.map(|outcome| outcome == Outcome::More),
+            };
+            match more {
+                Ok(true) => {}
                 Err(Error::Throttled(n)) if (1..=60).contains(&n) => {
                     host.wait(Duration::from_secs(n), &json!({"step":"syncing"}))?;
                 }
+                // Nobody asked for the end yet, so nothing is in doubt.
+                Err(Error::Unknown) => return Err(Error::Offline),
                 Err(e) if passing(&e) => return Err(e),
                 // Read as far as it goes.
                 _ => break,

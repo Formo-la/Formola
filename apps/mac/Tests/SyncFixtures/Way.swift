@@ -79,6 +79,21 @@ enum Loopback {
     }
 }
 
+/// Something that happened, for whoever has to know on another thread, and how often.
+final class Mark: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    var count: Int { lock.withLock { value } }
+    var isSet: Bool { count > 0 }
+    /// True the first time.
+    @discardableResult func set() -> Bool {
+        lock.withLock {
+            value += 1
+            return value == 1
+        }
+    }
+}
+
 /// A bad connection, or whatever else stands between every Mac and the server. A test
 /// decides what becomes of each request.
 final class Way: @unchecked Sendable {
@@ -130,20 +145,17 @@ final class Way: @unchecked Sendable {
 
     /// The first request with this name and all that follow reach the server, and nobody
     /// hears back.
-    func lose(from name: String) {
-        let mark = Mark()
-        set { now in mark.stays(now == name) ? .lose : .pass }
-    }
+    func lose(from name: String) { set(.lose, from: name) }
+    /// None of them gets there.
+    @discardableResult func cut(from name: String) -> Mark { set(.cut, from: name) }
 
-    private final class Mark: @unchecked Sendable {
-        private let lock = NSLock()
-        private var isSet = false
-        func stays(_ now: Bool) -> Bool {
-            lock.withLock {
-                isSet = isSet || now
-                return isSet
-            }
+    @discardableResult private func set(_ act: Act, from name: String) -> Mark {
+        let begun = Mark()
+        set { now in
+            if now == name { begun.set() }
+            return begun.isSet ? act : .pass
         }
+        return begun
     }
 
     /// Holds the first request with this name until the test lets it `go`. Then nobody
@@ -158,18 +170,14 @@ final class Way: @unchecked Sendable {
     }
 
     final class Held: @unchecked Sendable {
-        private let lock = NSLock()
-        private var caught = false
+        private let caught = Mark()
         private let gate = DispatchSemaphore(value: 0)
         /// Someone waits for an answer.
-        var isWaiting: Bool { lock.withLock { caught } }
+        var isWaiting: Bool { caught.isSet }
         func go() { gate.signal() }
 
         fileprivate func catches() -> Bool {
-            let first = lock.withLock {
-                defer { caught = true }
-                return !caught
-            }
+            let first = caught.set()
             if first { _ = gate.wait(timeout: .now() + 10) }
             return first
         }

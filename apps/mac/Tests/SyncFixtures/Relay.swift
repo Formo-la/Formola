@@ -48,6 +48,26 @@ final class Relay: @unchecked Sendable {
         process.waitUntilExit()
     }
 
+    private var files: [URL] { ["", "-wal", "-shm"].map { URL(fileURLWithPath: db.path + $0) } }
+
+    /// Everything it holds now.
+    func backup() throws -> [Data?] {
+        stop()
+        let copy = files.map { try? Data(contentsOf: $0) }
+        try start()
+        return copy
+    }
+
+    /// Its disk is gone. It goes on with a backup, or with nothing.
+    func loseData(_ copy: [Data?] = [nil, nil, nil]) throws {
+        stop()
+        for (file, data) in zip(files, copy) {
+            try? FileManager.default.removeItem(at: file)
+            try data?.write(to: file)
+        }
+        try start()
+    }
+
     /// What the operator reads out: a `ticket` for a new workspace or a `recovery` code.
     func code(_ mode: String, _ handle: String) throws -> String {
         let pipe = Pipe()

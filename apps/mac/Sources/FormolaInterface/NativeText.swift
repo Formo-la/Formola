@@ -24,7 +24,7 @@ struct NativeText: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PlaceholderTextView {
         let view = PlaceholderTextView(usingTextLayoutManager: false)
-        view.delegate = context.coordinator
+        (view.delegate, view.coordinator) = (context.coordinator, context.coordinator)
         view.isRichText = false
         view.importsGraphics = false
         view.allowsUndo = true
@@ -88,6 +88,12 @@ struct NativeText: NSViewRepresentable {
             view.invalidateIntrinsicContentSize()
         }
 
+        /// The letters an input method is still putting together. AppKit tells its delegate
+        /// only once they are done.
+        func compose(_ view: NSTextView) {
+            take(view, composing: view.hasMarkedText())
+        }
+
         func textDidEndEditing(_ notification: Notification) {
             // What an input method was still putting together stands as it is now.
             if let view = notification.object as? NSTextView {
@@ -119,6 +125,9 @@ struct NativeText: NSViewRepresentable {
 }
 
 final class PlaceholderTextView: NSTextView {
+    /// SwiftUI lets go of it before this view leaves its window. The last letters still
+    /// belong to the document then.
+    var coordinator: NativeText.Coordinator?
     var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
     var commandReturn: (() -> Void)?
 
@@ -129,6 +138,11 @@ final class PlaceholderTextView: NSTextView {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        coordinator?.compose(self)
     }
 
     /// Its tab or its window goes away. That ends the typing like leaving the field does.

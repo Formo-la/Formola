@@ -181,6 +181,122 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertNil(right)
     }
 
+    /// Stop, while nobody can say whether the server already has the change. Until it
+    /// answers, nobody hears that the matter is settled.
+    func testAStopWhileTheServerIsSilentIsHeededLater() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Bo's Mac")
+        let (sync, key) = try await share(desk, owner)
+        try await pair(desk, guest, person: nil, name: "Bo")
+        try await settled(desk)
+        let bo = try XCTUnwrap(sync.status?.members.first { !$0.owner })
+
+        let sent = way.cut(from: "transition")
+        let next = owner.drawer.appendingPathComponent("Without Bo.key")
+        let removing = try XCTUnwrap(sync.remove([bo.device], newKey: true))
+        let saves = careful(next, sync)
+        let removed = Task { try await follow(removing, saves) }
+        try await until("the change is on its way") { sent.isSet }
+        removing.stop()
+        let failure = try await removed.value
+        XCTAssertEqual(failure?.reason, .cancelled)
+        XCTAssertEqual(ending(removing)?.title, "Stopped")
+        XCTAssertEqual(ending(removing)?.detail, "Formola stops removing Bo's Mac as soon as 127.0.0.1 answers. If the server has the change already, it needs the new key you saved, so keep that file until then.")
+        try await until("it asks once more by itself") { sync.problem?.reason == .offline && sync.background == nil }
+        XCTAssertEqual(sync.glance.text, "Taking a change back")
+        XCTAssertEqual(sync.glance.action, .tryAgain)
+        // Whoever changed their mind twice can ask for the same again.
+        XCTAssertEqual(sync.status?.canRemove(bo), true)
+
+        way.clear()
+        XCTAssertTrue(sync.perform(.tryAgain))
+        try await until("the desk says how it ended") {
+            desk.workspace?.toast?.message == "Bo's Mac stays in the group. The new recovery key you saved opens nothing. Delete its file."
+        }
+        XCTAssertNil(sync.status?.change)
+        XCTAssertEqual(sync.status?.members.count, 2)
+        let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(key) : nil }
+        XCTAssertNil(right)
+        let wrong = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(next) : nil }
+        XCTAssertEqual(wrong?.reason, .unverified)
+        _ = try await issue(desk, "Bo still reads this")
+        try await settled(desk)
+        guest.workspace?.sync.syncNow()
+        try await until("Bo reads it") { guest.workspace?.rows.map(\.title) == ["Bo still reads this"] }
+    }
+
+    /// One change at a time. Whatever comes behind it says what it waits for, and nobody
+    /// is told that the second one was begun.
+    func testASecondChangeNamesTheOneInFront() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Bo's Mac")
+        let (sync, key) = try await share(desk, owner)
+        try await pair(desk, guest, person: nil, name: "Bo")
+        try await settled(desk)
+        let bo = try XCTUnwrap(sync.status?.members.first { !$0.owner })
+        way.cut(from: "transition")
+        let next = owner.drawer.appendingPathComponent("Without Bo.key")
+        let silent = try await follow(sync.remove([bo.device], newKey: true), careful(next, sync))
+        XCTAssertEqual(silent?.reason, .offline)
+
+        // Only a file can finish what stands in front, and only its owner has that.
+        way.clear()
+        let adding = sync.add(person: nil, name: "Cy")
+        let failure = try await follow(adding, agree)
+        XCTAssertEqual(failure?.reason, .conflict)
+        XCTAssertEqual(ending(adding)?.title, "Cy was not added")
+        XCTAssertEqual(ending(adding)?.detail, "Formola is still removing Bo's Mac. Choose Finish first, then try this again.")
+        XCTAssertEqual(sync.glance.action, .finishChange)
+
+        // Someone who compares their files now hears which is which.
+        func check(_ file: URL, _ again: SyncRun?) async throws -> String? {
+            _ = try await follow(again) { _, question in question == .findKey ? .file(file) : nil }
+            return ending(again)?.detail
+        }
+        let waits = "This is the new key you saved. It isn't in use yet, so keep both files until it is."
+        let (fresh, old) = (try await check(next, sync.checkKey()), try await check(key, sync.checkKey()))
+        XCTAssertEqual(fresh, waits)
+        let behind = "The key fits. Formola is still removing Bo's Mac. Choose Finish first, then try this again."
+        XCTAssertEqual(old, behind)
+        let update = try await check(key, sync.updateKey())
+        XCTAssertEqual(update, behind)
+        XCTAssertEqual(sync.status?.members.count, 2)
+        let finishing = sync.finish()
+        let done = try await follow(finishing) { _, question in question == .findKey ? .file(next) : nil }
+        XCTAssertNil(done)
+        XCTAssertEqual(ending(finishing)?.title, "Bo's Mac was removed")
+        XCTAssertEqual(ending(finishing)?.detail, "The new recovery key is in use. The old one opens only copies made before now. Delete it.")
+        XCTAssertEqual(sync.status?.members.map(\.label), ["Desk"])
+        let now = try await check(key, sync.checkKey())
+        XCTAssertEqual(now, "That file isn't the recovery key of this workspace.")
+    }
+
+    /// The worker is gone right after the new key came into use. Its file is the one that
+    /// matters now, so nobody may read that they can delete it.
+    func testAKeyThatIsInUseIsNeverCalledUnused() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (sync, _) = try await share(desk, owner)
+        try await settled(desk)
+        let (published, kept, over) = (Mark(), Mark(), Mark())
+        way.set { name in
+            if name == "publish" { published.set() }
+            return .pass
+        }
+        owner.vault.onWrite = { if published.isSet { kept.set() } }
+        for slot in owner.vault.entries.values {
+            slot.afterRead = { [weak owner] in if kept.isSet, over.set() { owner?.crash() } }
+        }
+        let fresh = owner.drawer.appendingPathComponent("Fresh.key")
+        let changing = sync.newKey()
+        let failure = try await follow(changing, careful(fresh, sync))
+        XCTAssertTrue(over.isSet)
+        XCTAssertNil(failure)
+        XCTAssertEqual(ending(changing)?.title, "The new recovery key is in use")
+        XCTAssertNil(sync.problem)
+        let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(fresh) : nil }
+        XCTAssertNil(right)
+    }
+
     /// One step for each device. What went well stays true whatever happens to the rest.
     func testRemovingSeveralDevicesSaysHowFarItGot() async throws {
         let (owner, desk) = try await mac("Desk")
@@ -253,7 +369,22 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(early?.title, "Sync isn't on yet")
         XCTAssertEqual(early?.detail, "Nothing was sent. Core is only on this Mac. The key you just saved opens nothing. Delete its file.")
 
-        let key = try await turnOn(desk, owner)
+        // Someone keeps a key, has no code for the server yet, starts over and stops there.
+        // The first set-up is still the one that counts, with the first key.
+        let key = owner.drawer.appendingPathComponent("Core.key")
+        let begun = try await follow(sync.turnOn(server, label: "Desk")) { _, question in
+            switch question {
+            case .saveKey(nil): .file(key)
+            case .saveKey: .yes
+            default: nil
+            }
+        }
+        XCTAssertEqual(begun?.reason, .cancelled)
+        XCTAssertTrue(sync.isUnfinished)
+        let over = try await halfway(sync.turnOn(server, label: "Desk", again: true), "Again.key")
+        XCTAssertEqual(over?.detail, "The set-up you began earlier still waits, with the key you saved then. You can finish it any time. The key you just saved opens nothing. Delete its file.")
+        let on = try await follow(sync.turnOn(nil, label: "Desk"), careful(key, sync))
+        XCTAssertNil(on)
         try await settled(desk)
         let next = try await halfway(sync.newKey(), "Next.key")
         XCTAssertEqual(next?.title, "The new key isn't in use")
@@ -310,9 +441,29 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertNil(sync.problem?.seconds)
         XCTAssertNil(sync.welcome)
         XCTAssertEqual(sync.glance.text, "Sync paused. 127.0.0.1 asked for a break.")
-        XCTAssertTrue(sync.glance.detail.hasPrefix("It didn't say for how long."))
+        XCTAssertTrue(sync.glance.detail.hasPrefix("Formola tries again later, with your next change."))
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertNil(sync.background)
+        way.clear()
+        try await settled(desk)
+        XCTAssertNil(sync.problem)
+
+        // One short break after the other. Formola comes back once, and then only when
+        // there is something new to say.
+        let asked = Mark()
+        way.set { _ in
+            asked.set()
+            return .refuse(429, #"{"v":1,"error":"throttled","retryAfter":1}"#)
+        }
+        sync.syncNow()
+        try await until("it is refused") { sync.welcome != nil && sync.background == nil }
+        let first = asked.count
+        try await until("it came back and was refused again") { sync.welcome == nil && sync.background == nil }
+        let second = asked.count
+        XCTAssertGreaterThan(second, first)
+        try await Task.sleep(for: .milliseconds(1500))
+        XCTAssertEqual(asked.count, second)
+        XCTAssertEqual(sync.problem?.reason, .throttled)
         way.clear()
         try await settled(desk)
         XCTAssertNil(sync.problem)
@@ -688,6 +839,52 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertNil(done)
         XCTAssertEqual(ending(second)?.title, "Sync is off")
         XCTAssertEqual(sync.glance.action, .turnOn)
+    }
+
+    /// A server comes back from a backup, and later its disk is gone. Each device hears
+    /// what it can do about that. The owner turns sync off there and begins again.
+    func testAServerThatForgotSomethingHoldsNobodyBack() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Bo's Mac")
+        let (sync, _) = try await share(desk, owner)
+        try await pair(desk, guest, person: nil, name: "Bo")
+        let copy = try relay.backup()
+        _ = try await issue(desk, "Here to stay")
+        try await settled(desk)
+        try await settled(guest)
+        let other = try XCTUnwrap(guest.workspace?.sync)
+
+        func look(_ sync: SyncModel, _ reason: SyncFailure.Reason) async throws {
+            sync.syncNow()
+            try await until("it finds out") { sync.problem?.reason == reason && sync.background == nil }
+        }
+        func turnOff() async throws {
+            XCTAssertEqual(sync.glance.action, .turnOff)
+            XCTAssertFalse(sync.perform(.turnOff))
+            let adding = sync.add(person: nil, name: "Cy")
+            _ = try await follow(adding, agree)
+            XCTAssertEqual(ending(adding)?.title, "Cy was not added")
+            XCTAssertEqual(ending(adding)?.detail, sync.glance.detail)
+            let off = try await follow(sync.end()) { _, _ in nil }
+            XCTAssertNil(off)
+            XCTAssertEqual(sync.glance.action, .turnOn)
+        }
+        try relay.loseData(copy)
+        try await look(sync, .continuity)
+        try await look(other, .continuity)
+        XCTAssertEqual(sync.glance.text, "Sync paused. 127.0.0.1 has an older copy.")
+        XCTAssertEqual(other.glance.action, .separate)
+        XCTAssertEqual(guest.workspace?.rows.map(\.title), ["Here to stay"])
+        try await turnOff()
+        _ = try await turnOn(desk, owner)
+
+        try relay.loseData()
+        try await look(sync, .revoked)
+        XCTAssertEqual(sync.glance.text, "127.0.0.1 doesn't know Core any more")
+        try await turnOff()
+        _ = try await turnOn(desk, owner)
+        try await settled(desk)
+        XCTAssertEqual(desk.workspace?.rows.map(\.title), ["Here to stay"])
     }
 
     func testTextOfAnIssueDeletedForGoodCanBeUsedAgain() async throws {

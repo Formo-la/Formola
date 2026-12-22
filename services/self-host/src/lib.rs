@@ -449,15 +449,16 @@ fn batch(
             return Err(Conflict);
         }
         let prev = &b.frames.last().ok_or(Storage)?.digest;
+        let mut reply = json!({"v":1,"gen":s.r#gen,"head":pos+b.frames.len() as u32,"prev":prev,"frames":b.frames});
         let out = if op == "read" {
+            // A device that knows something else in front of these frames can
+            // tell that this server came back from an older copy of its data.
+            reply["after"] = b.prev.as_str().into();
             db.get(&format!("{key}/data"))?.ok_or(Storage)?
         } else {
             vec![]
         };
-        return response(
-            json!({"v":1,"gen":s.r#gen,"head":pos+b.frames.len() as u32,"prev":prev,"frames":b.frames}),
-            &out,
-        );
+        return response(reply, &out);
     }
     if op != "append" {
         return Err(Missing);

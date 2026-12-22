@@ -402,8 +402,11 @@ final class TypingTests: Journeys {
         XCTAssertEqual(two.body, "Typed in the second copy")
         await two.keepDraft()
         XCTAssertEqual(two.saveState, .saved)
-        // After its pause the first one asks as well.
-        try await until("the first one asks") { one.saveState == .stale }
+        // After its pause the first one asks as well. From the first moment on it shows what
+        // stands there now.
+        let end = Date(timeIntervalSinceNow: 20)
+        while one.saveState != .stale, Date() < end { await Task.yield() }
+        XCTAssertEqual(one.saveState, .stale)
         XCTAssertEqual(one.latest(.body), "Typed in the second copy")
         await one.useLatest()
         XCTAssertEqual(one.body, "Typed in the second copy")

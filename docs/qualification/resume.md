@@ -2,7 +2,7 @@
 
 Owner assignment of 22 December 2026: complete the account, identity, synchronization and collaboration experience in every layer that needs it, verify whole journeys with made-up accounts on isolated services, review it independently, merge it and publish a development build. Branch `interface/accounts-and-sync` from `3ffd67b`, [PR 29](https://github.com/Formo-la/Formola/pull/29). One writer. IDs: DATA-06, DATA-08, SY-01 to SY-08, HOST-02, HOST-07, UX-07, W5, W8, W12 and Bible 5.1.0.
 
-**Resume.** `git status -sb`, `git fetch origin main`, `git log --first-parent -8`, `python3 tools/check.py --graph`. Read [decisions 53 to 66](../genesis/decisions.md), then [what the windows do and which journeys prove it](interface.md#accounts-people-and-sync-22-december-2026). Other hosts start from [the handoff](handoff.md#accounts-and-encrypted-sync). No service, account or workspace outside temporary folders was touched, so nothing needs recovery.
+**Resume.** `git status -sb`, `git fetch origin main`, `git log --first-parent -8`, `python3 tools/check.py --graph`. Read [decisions 53 to 67](../genesis/decisions.md), then [what the windows do and which journeys prove it](interface.md#accounts-people-and-sync-22-december-2026). Other hosts start from [the handoff](handoff.md#accounts-and-encrypted-sync). No service, account or workspace outside temporary folders was touched, so nothing needs recovery.
 
 | Part | State |
 | --- | --- |

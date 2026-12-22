@@ -101,6 +101,8 @@ struct ManagePage: View {
         Scroll {
             VStack(alignment: .leading, spacing: 18) {
                 standing
+                // The line above offered it, so the question stands right below.
+                if ui.page == .end { ending { ui.page = .overview } }
                 if !isOut { devices }
                 if status.owner { recoveryKey }
                 thisMac
@@ -108,6 +110,7 @@ struct ManagePage: View {
             .padding(.horizontal, 22).padding(.vertical, 18)
         }
         .animation(look.fade(FadeMs.feedback), value: asking)
+        .animation(look.fade(FadeMs.feedback), value: ui.page)
     }
 
     private var standing: some View {
@@ -123,7 +126,8 @@ struct ManagePage: View {
                      ? "This Mac is the only device so far. Add one when you need it." : glance.detail)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let action = glance.action {
+            // Its question stands right below, with a button of the same name.
+            if let action = glance.action, action != .turnOff || ui.page != .end {
                 Button(action.title) { act(action) }.buttonStyle(Secondary()).disabled(busy)
             }
         }
@@ -137,6 +141,7 @@ struct ManagePage: View {
         case .newKey: _ = sync.newKey()
         case .signIn: signIn()
         case .separate: ui.page = .leave
+        case .turnOff: (asking, ui.page) = (nil, .end)
         case .open(let issue):
             workspace.open(issue)
             openWindow(id: WindowID.issue)
@@ -173,7 +178,7 @@ struct ManagePage: View {
 
     @ViewBuilder private func row(_ member: SyncStatus.Member) -> some View {
         DeviceRow(label: member.label, detail: describe(member)) {
-            if status.owner, !member.owner, !status.isComing(member.device), !status.isLeaving(member.device) {
+            if status.owner, status.canRemove(member) {
                 IconButton(icon: "trash", label: "Remove \(member.label ?? "this device")") { newKey = false; asking = .remove(member) }
                     .disabled(busy || !sync.isConnected)
             }
@@ -194,26 +199,35 @@ struct ManagePage: View {
         [workspace.people.first { $0.person == member.person }.map { $0.me ? "You" : $0.name },
          member.device == sync.place.device ? "This Mac" : nil,
          member.owner ? "Adds and removes devices" : nil,
-         status.isComing(member.device) ? "Being added" : nil,
-         status.isLeaving(member.device) ? "Removal pending" : nil].compactMap { $0 }.joined(separator: " · ")
+         SyncWords.underway(member, status)].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: The recovery key
 
     private var recoveryKey: some View {
-        VStack(alignment: .leading, spacing: Gap.control) {
+        // A new key is saved and waits. Another one would leave that file worthless.
+        let isWaiting = status.rotationPending && !status.stopped
+        return VStack(alignment: .leading, spacing: Gap.control) {
             SlabTitle(text: "Recovery key")
             VStack(alignment: .leading, spacing: Gap.section) {
-                Note(text: status.keyLost
+                Note(text: isWaiting
+                     ? "The new key you saved isn't in use yet. " + (status.keyLost ? "Keep its file and choose Finish." : "Keep both files until it is.")
+                     : status.keyLost
                      ? "The file of the current key is lost, so nobody can open the encrypted copy of \(workspace.name) if every device is gone. Make a new one."
                      : SyncWords.key(workspace.name, hosted: status.hosted) + (status.publishedSeconds.map {
                          " It was last finished \(SyncWords.when(Date(timeIntervalSince1970: Double($0)))). Edits after that aren't in it."
                      } ?? " This Mac hasn't confirmed one yet."))
                 HStack(spacing: Gap.control) {
-                    if status.keyLost {
+                    if isWaiting {
+                        Button("Finish…") { _ = sync.finish() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                            .accessibilityLabel("Finish changing the recovery key")
+                    } else if status.keyLost {
                         Button("Make a new key…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
-                    } else {
+                    }
+                    if !status.keyLost {
                         Button("Check a key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
+                    }
+                    if !status.keyLost, !isWaiting {
                         Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
                         Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
                             .accessibilityLabel("Replace the recovery key")
@@ -270,7 +284,7 @@ struct ManagePage: View {
                 Button("Disconnect this Mac…") { asking = .disconnect }.buttonStyle(Secondary())
             }
             if status.owner {
-                Button("Turn off sync…") { asking = .end }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                Button("Turn off sync…") { (asking, ui.page) = (.end, .overview) }.buttonStyle(Secondary()).disabled(!sync.isConnected)
             } else {
                 Button("Leave with my own copy…") { ui.page = .leave }.buttonStyle(Secondary())
             }
@@ -285,14 +299,17 @@ struct ManagePage: View {
                 asking = nil
                 Task { await sync.disconnect() }
             }
-        case .end:
-            ConfirmCard(title: "Turn off sync for every device?",
-                        detail: "Each device keeps its own full copy of \(workspace.name) and gets nothing more from the others. The encrypted copy on \(server) is no longer handed out, so your recovery key opens nothing there any more. Edits other devices haven't sent stay on them.",
-                        keep: "Keep syncing", act: "Turn off sync", cancel: { asking = nil }) {
-                asking = nil
-                _ = sync.end()
-            }
+        case .end: ending { asking = nil }
         case .remove, nil: EmptyView()
+        }
+    }
+
+    private func ending(_ close: @escaping () -> Void) -> some View {
+        ConfirmCard(title: "Turn off sync for every device?",
+                    detail: "Each device keeps its own full copy of \(workspace.name) and gets nothing more from the others. The encrypted copy on \(server) is no longer handed out, so your recovery key opens nothing there any more. Edits other devices haven't sent stay on them.",
+                    keep: "Keep syncing", act: "Turn off sync", cancel: close) {
+            close()
+            _ = sync.end()
         }
     }
 }

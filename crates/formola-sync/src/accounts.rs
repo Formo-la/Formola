@@ -727,7 +727,11 @@ impl<B: Boundary> Hosted<B> {
         check(kit.scope.origin == self.recovery_relay()?.origin())?;
         let g: Generation =
             self.call("/v1/recovery-info", json!({"handle":kit.handle()}), cancel)?;
-        check(g.r#gen > 0 && g.r#gen >= kit.floor())?;
+        check(g.r#gen > 0)?;
+        // The service has only an older copy than this kit vouches for.
+        if g.r#gen < kit.floor() {
+            return Err(Error::Continuity);
+        }
         Ok(g.r#gen)
     }
     /// Read the signed archive using only a fresh owner session. The service

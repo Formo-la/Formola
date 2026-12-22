@@ -18,12 +18,18 @@ use std::{
     },
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
 mod between;
+mod ending;
 mod hosted;
+mod restored;
 
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
@@ -54,6 +60,8 @@ struct App {
     stores: BTreeMap<String, String>,
     /// End the worker once its next anchor is kept, before the database is.
     dies_after_anchor: bool,
+    /// Once this is set, someone writes an issue in that same moment.
+    writes_after_anchor: Arc<AtomicBool>,
 }
 impl App {
     fn new() -> Self {
@@ -67,6 +75,7 @@ impl App {
             account: None,
             stores: BTreeMap::new(),
             dies_after_anchor: false,
+            writes_after_anchor: Arc::default(),
         }
     }
     fn register(&mut self, workspace: &str, slot: &str) {
@@ -140,6 +149,10 @@ impl App {
                         child.kill().unwrap();
                         child.wait().unwrap();
                         return Value::Null;
+                    }
+                    if self.writes_after_anchor.swap(false, Relaxed) {
+                        let workspace = scope.split('/').next().unwrap();
+                        issue(&mut self.open(workspace), "At that very moment");
                     }
                     send(&mut mine, 1, 0, &[]);
                     continue;
@@ -256,6 +269,14 @@ impl App {
     }
     /// Bring back what the key opens, as a workspace of its own.
     fn recover(&mut self, relay: &Operator, kit: &[u8]) -> String {
+        let (back, slot, named) = self.look_for(relay, kit);
+        assert_eq!(back, json!({"result":{"recovered":true}}));
+        // It is still the person whose key it was, in a workspace of its own.
+        assert!(!self.slots.contains_key("recovery"));
+        self.adopt(&slot, &named)
+    }
+    /// The answer, the slot it was for, and what came to be there.
+    fn look_for(&mut self, relay: &Operator, kit: &[u8]) -> (Value, String, Value) {
         let (slot, mut handle, mut named) = (id(), String::new(), Value::Null);
         let action = json!({"recover":{"slot":slot}});
         let back = self.run("recovery", None, action, |ask| match ask {
@@ -279,10 +300,7 @@ impl App {
             }
             other => panic!("{other:?}"),
         });
-        assert_eq!(back, json!({"result":{"recovered":true}}));
-        // It is still the person whose key it was, in a workspace of its own.
-        assert!(!self.slots.contains_key("recovery"));
-        self.adopt(&slot, &named)
+        (back, slot, named)
     }
     /// What the command-line helper does with a store that arrived complete.
     fn adopt(&mut self, slot: &str, joined: &Value) -> String {
@@ -357,7 +375,7 @@ impl Operator {
         }
     }
     fn backup(&self) -> PathBuf {
-        let copy = self.db.with_extension("backup");
+        let copy = self.db.with_file_name(id());
         let mut tool = Command::new(&self.exe);
         let done = tool.arg("backup").arg(&self.db).arg(&copy).status();
         assert!(done.unwrap().success());

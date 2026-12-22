@@ -40,11 +40,15 @@ extension IssueDocument {
     /// Some of what was typed here is only in this window.
     public var hasLooseText: Bool { places.contains { isLoose($0) } }
 
-    /// Fields where something else stands by now than their writer saw. They choose.
+    /// Fields where something else stands by now than their writer saw. They choose, as soon
+    /// as this window can show them what it is.
     public var staleFields: Set<DraftField> {
-        Set(typing.filter { field, typed in
-            isElsewhere(.field(field)) || typed.told && kept?.draft?.stale.contains(field) == true
-        }.keys)
+        Set(typing.keys.filter { isElsewhere(.field($0)) || isOvertaken($0) && !unread.contains($0) })
+    }
+
+    /// The engine says that something else was saved there meanwhile.
+    private func isOvertaken(_ field: DraftField) -> Bool {
+        typing[field]?.told == true && kept?.draft?.stale.contains(field) == true
     }
 
     /// What stands in a field by now, for whoever has to choose.
@@ -202,7 +206,10 @@ extension IssueDocument {
 
     /// Takes in the engine's word about everything typed here.
     func adopt(_ checkpoint: DraftCheckpoint) {
+        let known = DraftField.allCases.filter(isOvertaken)
         kept = checkpoint
+        let stale = checkpoint.draft?.stale ?? []
+        unread = unread.union(stale.filter { !known.contains($0) }).intersection(stale)
         (lost, outdated) = (false, false)
         for (place, texts) in own {
             guard let waiting = waiting(place) else {
@@ -240,7 +247,13 @@ extension IssueDocument {
         await turns.take {
             try? await self.reread()
             self.showStored()
+            await self.look()
         }
+    }
+
+    /// Reads what stands by now where something else was saved, for whoever has to choose.
+    private func look() async {
+        if !unread.isEmpty { await refresh() }
     }
 
     /// Nothing may be unclear about an earlier save before anything else happens to the text.
@@ -274,7 +287,7 @@ extension IssueDocument {
 
     private func write(_ field: DraftField) async throws {
         guard detail != nil, let stretch = typing[field]?.id else { return }
-        let (place, known) = (Place.field(field), staleFields)
+        let place = Place.field(field)
         var sent: String?
         try await tell { generation in
             guard let typed = self.typing[field], !self.isElsewhere(place) else { return nil }
@@ -288,8 +301,6 @@ extension IssueDocument {
             own[place] = [sent]
             if typing[field]?.id == stretch { typing[field]?.told = true }
         }
-        // Whoever has to choose sees what stands there now.
-        if !staleFields.isSubset(of: known) { await refresh() }
     }
 
     private func write(_ comment: String) async throws {
@@ -345,6 +356,7 @@ extension IssueDocument {
             try await work()
             trouble[place] = nil
         } catch { await failed(error, at: place, with: engine) }
+        await look()
     }
 
     /// Whatever went wrong, the text stays in this window, and the engine has what got there.
@@ -410,7 +422,7 @@ extension IssueDocument {
                 try await reread()
                 // Something changed just now. The engine knows whether it matters to this text.
                 if failure.code == "stale", !last { continue }
-                if failure.code == "conflict", trigger != .pause, !staleFields.contains(field), let conflict {
+                if failure.code == "conflict", trigger != .pause, !isElsewhere(place), !isOvertaken(field), let conflict {
                     // Several versions stand there, and the writer saw them. Text written over
                     // them settles it, but never because someone paused while typing.
                     _ = try await choose(conflict, field, text, over: text)

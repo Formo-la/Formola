@@ -59,6 +59,10 @@ pub(crate) struct Record {
     /// it, whatever became of the answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// The person took the change that waits here back. The server still has to
+    /// say whether that came in time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// The person lost the only file of the key that the newest copy is for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lost: bool,
@@ -577,8 +581,13 @@ pub struct LocalStatus {
     /// Whom that checkpoint brings in or takes out. Until it is published, a
     /// device on its way out can still read what is written.
     pub change: Option<RosterChange>,
+    /// The person took that change back, and no answer has come yet to whether
+    /// the server had it by then. The next run asks before anything else.
+    pub stopped: bool,
     /// That checkpoint carries a new recovery key the person has saved.
     pub rotation_pending: bool,
+    /// Counts the recovery keys that came into use. The owner alone knows it.
+    pub key_version: Option<u32>,
     /// Nobody can open the newest checkpoint from outside. A new key is due.
     pub key_lost: bool,
     pub published_generation: u32,
@@ -646,7 +655,9 @@ impl Device {
             prepared_append: r.pending.is_some(),
             checkpoint_pending: r.changing(),
             change: r.change(),
+            stopped: r.stopped,
             rotation_pending: r.awaited().is_some(),
+            key_version: r.in_force().ok().map(|(_, version)| version),
             key_lost: r.lost,
             published_generation: r.floor.r#gen,
             recipient_review_head,
@@ -697,11 +708,13 @@ impl Device {
             &[],
             None,
         )?;
-        if reply.at.r#gen < r.floor.r#gen
-            || reply.at.r#gen == r.at.r#gen
-                && (reply.at.head < r.at.head
-                    || reply.at.head == r.at.head && reply.at.prev != r.at.prev)
-        {
+        // A change that waits here looks at the exact place when it goes on.
+        let lost = if r.changing() {
+            reply.at.r#gen < r.floor.r#gen
+        } else {
+            reply.at.lacks(&r.at)
+        };
+        if lost {
             return Err(Error::Continuity);
         }
         self.flush(w, &mut r)

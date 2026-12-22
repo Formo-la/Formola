@@ -90,6 +90,8 @@ public final class IssueDocument: Identifiable {
     var kept: DraftCheckpoint?
     /// It may know more by now.
     var outdated = false
+    /// Fields that changed elsewhere, until this window has read what stands there.
+    var unread: Set<DraftField> = []
     /// Nobody knows what became of the last command. The engine's next word says it.
     var lost = false
     /// Texts of this window that the engine may have, by place. Any other text there was
@@ -139,13 +141,14 @@ public final class IssueDocument: Identifiable {
 
     private func read() async {
         do {
-            let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             let issue = id
             let checkpoint = try await engine.run { try $0.settledDraft(issue: issue) }
+            let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             self.detail = detail
             isGone = false
             failure = nil
             adopt(checkpoint)
+            unread = []
             takeOver()
             showStored()
             await loadRelated()
@@ -166,7 +169,7 @@ public final class IssueDocument: Identifiable {
             return
         }
         let returns = isInTrash && fresh.life == "live"
-        (detail, failure) = (fresh, nil)
+        (detail, failure, unread) = (fresh, nil, [])
         workspace.noticed(fresh)
         showStored()
         // It is back, so whatever waited for that is saved now.

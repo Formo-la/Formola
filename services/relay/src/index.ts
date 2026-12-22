@@ -24,6 +24,7 @@ import {
 	slot,
 	stale,
 	token,
+	unknown,
 } from "../../boundary";
 import { acl, claim, identity, permit } from "../../host-schema";
 import { debit, execute, initSync } from "./generated/relay";
@@ -102,7 +103,8 @@ function policyAction(
 	now: number,
 	key: string,
 ) {
-	if (now >= verified.deadline) throw denied();
+	// It waited too long in front of this workspace. That says nothing about access.
+	if (now >= verified.deadline) throw unknown();
 	const state = decodeAcl(sql);
 	if (!state || state.pending || state.retired || state.gen < 1) throw denied();
 	const slotProof = (device: string) =>
@@ -387,7 +389,7 @@ function route(req: Request, storage: DurableObjectStorage, env: Env) {
 		const b = yield* bytes(req, 557060);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			if (now >= auth.deadline) throw denied();
+			if (now >= auth.deadline) throw unknown();
 			if (!checkSQL(sql)) {
 				if (!auth.initialize || op !== "activate") throw denied();
 				sql.exec("CREATE TABLE records(key TEXT PRIMARY KEY,value BLOB NOT NULL)");

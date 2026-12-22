@@ -62,7 +62,7 @@ A separate reviewer read the committed branch at `d2bc807` against the handoff c
 | Blocker: after a stale commit, Keep my text and Use latest both failed and later typing was lost | Draft calls now run in order and take the generation and base from every reply. A stale result re-reads the draft so typing is still checkpointed. Keep my text discards and restarts the draft on the latest revision, as the engine requires | `testStaleDraftKeepMyText`, `testStaleDraftUseLatest` |
 | False "changed while you were editing" from an old generation or base | Same serial chain and adoption | Same journeys |
 | No recovery after a lost reply or stopped helper | Refusals before sending are failures and leave no journal entry. Lost replies keep the entry, stop the batch and mark the workspace disconnected. The footer offers Reopen | `testStoppedHelperAndReopen` |
-| A pending draft could never be resent | Check again reconciles like a reopen. After it confirms no receipt, Send again resubmits the same operation through `retryDraft` | Model code path; no fixture loses a draft reply |
+| A pending draft could never be resent | Check again reconciles like a reopen. After it confirms no receipt, Send again resubmits the same operation. Since decision 67 the draft settles itself when the issue opens again, and nothing is resubmitted | At first the model code path alone. Now `TypingTests` with a helper that never answers |
 | Send again was offered before any check | It is enabled only after Check again finds no receipt, keeps the entry until the outcome is known and reports it | `testJournalChecksTheOriginalOperation` |
 | ⌘⌫ and ⌘↵ took text-editing keys | Delete forwards ⌘⌫ to a focused text view. ⌘↵ sends only from the reply field | Interface review |
 | The footer always said "Saved on this Mac" | "On this Mac" until a write is confirmed in this session | Interface review |
@@ -266,7 +266,7 @@ Tabs share the line as Safari's do: equal when the names fit, otherwise each as 
 
 ## Accounts, people and sync, 22 December 2026
 
-The owner assigned the complete account, identity, synchronization and collaboration experience, across the engine, the services and the app. The Account panel was a placeholder. Decisions 53 to 66. Branch `interface/accounts-and-sync`, [PR 29](https://github.com/Formo-la/Formola/pull/29).
+The owner assigned the complete account, identity, synchronization and collaboration experience, across the engine, the services and the app. The Account panel was a placeholder. Decisions 53 to 67. Branch `interface/accounts-and-sync`, [PR 29](https://github.com/Formo-la/Formola/pull/29).
 
 | Where | What it does |
 | --- | --- |
@@ -286,10 +286,11 @@ A person, an account, a device and a membership stay four things. Naming yoursel
 
 | Tests | What they go through |
 | --- | --- |
-| [The worker](../../crates/formola-sync/tests/worker), 20 with an own server and 9 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, one account on two devices, sign-out, a full account, recovery, closing. A server in between cuts, delays or changes single answers |
+| [The worker](../../crates/formola-sync/tests/worker), 37 with an own server and 9 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, a server restored from a backup, one account on two devices, sign-out, a full account, recovery, closing. A server in between cuts, delays or changes single answers |
 | [The Swift process layer](../../apps/mac/Tests/SessionTests/SyncTests.swift), 8, and [the preview's keychain](../../apps/mac/Tests/SessionTests/DevelopmentCustodyTests.swift), 3 on macOS | Protected slots, saved keys, separated and joined copies, helpers whose digest differs |
-| [The Mac model](../../apps/mac/Tests/ModelTests), 32 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Twenty-three of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
-| [The windows](../../apps/mac/Tests/InterfaceTests), 7 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
+| [The Mac model](../../apps/mac/Tests/ModelTests), 36 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Twenty-seven of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
+| [Typed text](../../apps/mac/Tests/ModelTests/TypingTests.swift), 16 in the model and [5 in windows](../../apps/mac/Tests/InterfaceTests/TypingWindowTests.swift) | A helper that stops, refuses or never answers, a second window, a second copy of Formola, an input method, an issue that is deleted for good while someone writes in it |
+| [The windows](../../apps/mac/Tests/InterfaceTests), 8 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
 
 **Independent review.** Four reviewers read `c6f930e` on their own, one each for the engine with sync, the services, the Mac's process and model layers, and the windows. The first two also ran their own probes against the real programs. All 64 findings are resolved. These changed the most.
 
@@ -318,6 +319,23 @@ A person, an account, a device and a membership stay four things. Naming yoursel
 | Sync stayed paused after a quick reopen, and an edit stopped being sent when another sync action began | Both go on by themselves | `testSyncGoesOnOnceAnEarlierRunIsOver`, `testAnEditGoesOnAfterSomethingElseWasAskedFor` |
 
 One reviewer broke 133 runs of setting up, removing and changing the key on purpose: 105 lost or refused requests, 24 crashes just before a protected write, 4 with the person or the app gone. Nothing was left wrong. The same was then done to adding a device: 60 lost or refused requests, 28 runs with the person or the app gone on either side, and a crash before each protected write. Again nothing was left wrong, but it showed a weakness. One lost answer after both people had met ended the whole addition, and could waste a key file just saved. A request without an answer is now sent again, and what was asked for stays (`one_lost_answer_keeps_no_new_device_out`, `nobody_saves_a_second_key_because_a_server_is_silent`).
+
+**Third review.** Two reviewers read everything up to `8f0aaee`, one following each typed letter, one following sync, and wrote a test for nearly every finding, most of them also run against the commit before. Neither found synced text lost, a sent edit overwritten or anything readable on a server. Their 22 findings are fixed, ten about typed text and twelve about sync.
+
+| Finding | Resolution | Evidence |
+| --- | --- | --- |
+| Closing a tab, quitting, Reopen, or an issue deleted for good elsewhere lost a half-written reply, a comment being changed and letters the engine didn't have yet | Decision 67. Every text someone types waits in the engine's draft with what its writer saw. Quitting asks only when Formola can't keep one | [Typing](../../apps/mac/Tests/ModelTests/TypingTests.swift), [engine](../../crates/formola-core/tests/drafts.rs), [leaving a group](../../crates/formola-store/tests/separate.rs) |
+| A draft an earlier build had left in a disputed field could never be read again after one write | Both forms are read. A file written by the build before opens | `a_draft_of_an_earlier_build_stays_readable_whatever_is_written_to_it` |
+| With one issue in two windows or two copies of Formola, later text replaced earlier text unasked | A tab and a window share one document. Another copy's text is shown before it is replaced | `testAWindowOfItsOwnSharesEveryLetterWithTheTab`, `testTwoCopiesNeverReplaceEachOthersText` |
+| A save that certainly hadn't happened stayed open, and Escape couldn't end it | Its text waits again at once. One whose answer got lost is settled from its receipt | `testEscapeAfterASaveThatDidNotHappen`, `a_lost_save_is_settled_for_good` |
+| A changed comment replaced a newer version its writer hadn't seen, and half-composed letters were saved | They choose between both versions, and composed letters count only once they are done | `testACommentThatChangedMeanwhileIsNeverReplacedUnseen`, `testNothingHalfComposedIsSaved` |
+| A failed or stopped "Turn off sync" took back a pending removal without a word, so that person could read on | The change stays until the server has confirmed the end | `a_failed_or_stopped_end_changes_nothing` |
+| Stop wasn't heeded while the server was silent, and the change went ahead later | It is remembered and comes first once the server answers | `testAStopWhileTheServerIsSilentIsHeededLater` |
+| A request behind another waiting change was dropped, and its last page talked about the other one | The page says what hasn't begun and what has to finish first | `testASecondChangeNamesTheOneInFront` |
+| A new key in use was called unused, any key was said to fit while a change waited, and a key that opens nothing was called the saved one | What this Mac and the server hold decides, never the failure alone | `testAKeyThatIsInUseIsNeverCalledUnused`, `only_the_key_in_use_fits` |
+| Writing while a new copy arrived stopped sync with a false alarm | It simply runs again | `writing_while_a_new_copy_arrives_is_no_fault` |
+| A backup from the middle of a change wasn't recognised, a removal waited for ever on a restored server, and an owner was told to leave their own group | Every device recognises it, the removal goes on, and the owner is shown how to turn sync off and on again | [Restored servers](../../crates/formola-sync/tests/worker/restored.rs), `testAServerThatForgotSomethingHoldsNobodyBack` |
+| A server that asked for one second each time was asked every second without end | One more try by itself, then the next edit or look | `testAServerThatAsksForABreakGetsOne` |
 
 **Kept for a person at a real Mac.** Comparing six words on two screens, reading an invitation with a camera, the keychain question a new preview build asks, VoiceOver and keyboard use of these windows, and how the new motion feels.
 

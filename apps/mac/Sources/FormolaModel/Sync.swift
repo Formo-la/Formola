@@ -48,6 +48,8 @@ package final class SyncModel {
     @ObservationIgnored private var schedule = SyncSchedule()
     /// Formola's own break. Unlike one the server asked for, a person's click ends it.
     @ObservationIgnored private var rest: UInt64 = 0
+    /// This Mac came back by itself after a break, and no run has got through since.
+    @ObservationIgnored private var cameBack = false
     /// Something a person asked for interrupted the run by itself.
     @ObservationIgnored private var interrupted = false
     /// When this Mac's own side last stood in the way.
@@ -165,10 +167,9 @@ package final class SyncModel {
     private func take(_ status: SyncStatus) {
         if case .on(let earlier) = state {
             if earlier.members != status.members { newFaces = true }
-            // Whoever follows a run reads there how it went.
-            if let change = earlier.change, status.change == nil, !isBusy, let news = SyncWords.settled(change, status) {
-                workspace?.show(news)
-            }
+            // Whoever follows a run about that very change reads there how it went.
+            let told = run.map { !$0.isOver && $0.isAbout(earlier) } ?? false
+            if !told, let news = SyncWords.settled(earlier, status) { workspace?.show(news) }
         }
         state = .on(status)
         waiting = status.pending
@@ -268,8 +269,10 @@ package final class SyncModel {
         job = Task {
             var result: Result<SyncStatus, SyncFailure>
             // Everything known, in stages someone can stop.
-            repeat { result = await ask(.sync(once: once), current) }
-            while !current.stopping && (try? result.get())?.progress?.state == .more
+            repeat {
+                result = await ask(.sync(once: once), current)
+                if result.failure == nil { cameBack = false }
+            } while !current.stopping && (try? result.get())?.progress?.state == .more
             settle(result)
             current.end(nil)
             background = nil
@@ -303,10 +306,12 @@ package final class SyncModel {
             if failure.isOnThisMac { refused = now }
             switch failure.reason {
             case .throttled:
-                welcome = failure.seconds.map { Date(timeIntervalSinceNow: Double($0)) }
-                guard let seconds = failure.seconds else { return rest = now + 600_000 }
+                // One more try when the server said it would be welcome, and none before. If
+                // it asks for another break then, the next edit or look has to come first.
+                guard let seconds = failure.seconds, !cameBack else { return (welcome, rest) = (nil, now + 600_000) }
+                cameBack = true
+                welcome = Date(timeIntervalSinceNow: Double(seconds))
                 schedule.hold(until: now + UInt64(seconds) * 1000)
-                // One more try when the server said it would be welcome, and none before.
                 schedule.signal(.reconnect, at: now)
             case .limit: rest = now + 600_000
             // An earlier run of this Mac ends within a minute.
@@ -363,7 +368,7 @@ package final class SyncModel {
         case .resume: Task { await setPaused(false) }
         case .reconnect: Task { await reconnect() }
         case .tryAgain: if case .blocked = state { Task { await retry() } } else { syncNow() }
-        case .turnOn, .finishSetUp, .signIn, .reviewRecipients, .finishChange, .newKey, .separate, .open: return false
+        case .turnOn, .turnOff, .finishSetUp, .signIn, .reviewRecipients, .finishChange, .newKey, .separate, .open: return false
         }
         return true
     }
@@ -393,7 +398,7 @@ package final class SyncModel {
     /// While paused this is one run and changes nothing else.
     package func syncNow() {
         guard let status else { return }
-        rest = 0
+        (rest, cameBack) = (0, false)
         if status.paused {
             guard schedule.once(at: now) else { return }
             approved = true
@@ -419,13 +424,16 @@ package final class SyncModel {
         background?.stop()
         errand = Task {
             await job?.value
-            let failure = await body(current)
+            current.before = status
+            let answer = await body(current)
+            let failure = current.isMet ? nil : answer
             current.end(failure)
             if failure == nil { problem = nil }
             errand = nil
             if current.isLeft { tell(current) } else if current.isDismissed, run === current { run = nil }
-            // While a change to the group is half made, nobody else can send anything.
-            if let status, status.checkpointPending, !status.rotationPending { signal(.commit) }
+            // While a change to the group is half made, nobody else can send anything. One
+            // that someone stopped needs no file, only the server's answer.
+            if let status, status.checkpointPending, !status.rotationPending || status.stopped { signal(.commit) }
             await show()
             arm()
         }
@@ -459,7 +467,7 @@ package final class SyncModel {
             if let server { run.hosted = server.isHosted }
             if again || !self.isUnfinished, let failure = await self.ask(.enroll(label: label), server: server, run).failure { return failure }
             while true {
-                guard let failure = await self.ask(.activate, run).failure else { break }
+                guard let failure = await self.ask(.activate, run).failure, !run.isMet else { break }
                 // A used, old or mistyped code. Ask for another one right away.
                 guard [.authentication, .revoked].contains(failure.reason), !run.hosted,
                       self.isUnfinished, !run.stopping else { return failure }
@@ -489,6 +497,7 @@ package final class SyncModel {
     /// nobody who left can open what is written afterwards.
     package func remove(_ devices: [String], newKey: Bool) -> SyncRun? {
         attend(.remove) { run in
+            (run.targets, run.newKey) = (devices, newKey)
             let labels = (self.status?.members ?? []).reduce(into: [:]) { $0[$1.device] = $1.label }
             for device in devices {
                 let last = device == devices.last
@@ -525,7 +534,7 @@ package final class SyncModel {
         attend(.finish) { run in
             var failure = await self.ask(.finish, run).failure
             if run.purpose == .newKey { failure = await self.ask(.rotateKit, run).failure }
-            if failure == nil { self.goOn() }
+            if failure == nil || run.isMet { self.goOn() }
             return failure
         }
     }

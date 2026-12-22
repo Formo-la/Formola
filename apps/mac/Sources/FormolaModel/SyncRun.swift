@@ -49,7 +49,7 @@ package final class SyncRun: Identifiable {
     package var attended: Bool { purpose != .automatic }
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
-    package private(set) var invited = false
+    package internal(set) var invited = false
     /// A recovery key is in a file of its own, wherever this run went from there and
     /// whether or not anyone said that it is somewhere safe.
     package internal(set) var savedKey = false
@@ -72,6 +72,11 @@ package final class SyncRun: Identifiable {
     /// Nobody waits for its last page, so it goes as soon as it is over.
     @ObservationIgnored var isDismissed = false
     package private(set) var outcome: Outcome?
+    /// What this Mac held when it began.
+    @ObservationIgnored var before: SyncStatus?
+    /// The devices it is there to remove, and whether a new key goes with the last one.
+    @ObservationIgnored var targets: [String] = []
+    @ObservationIgnored var newKey = false
     /// What this Mac holds since the last thing this run did. Nil while there is no group.
     package internal(set) var status: SyncStatus?
     /// It failed, and this Mac can't read either what it holds now.
@@ -94,6 +99,49 @@ package final class SyncRun: Identifiable {
     }
 
     package var isOver: Bool { outcome != nil }
+
+    /// What was asked for is true by this Mac's own record. Then only the last answer got
+    /// lost, whatever it would have said.
+    var isMet: Bool {
+        guard !isUnclear, let status, !status.checkpointPending else { return false }
+        if purpose == .turnOn { return !status.retired && status.publishedGeneration > 0 }
+        guard let before else { return false }
+        let hasNewKey = !status.keyLost && (status.keyVersion ?? 0) > (before.keyVersion ?? 0)
+        // Someone already on the way in then is none of this run's.
+        let known = before.everyone.map(\.device)
+        return switch purpose {
+        case .device, .person: status.members.contains { !known.contains($0.device) }
+        case .remove: (hasNewKey || !newKey) && !status.members.contains { targets.contains($0.device) }
+        case .newKey: hasNewKey
+        // Every change that comes through brings a new copy, and one taken back brings none.
+        case .finish: status.publishedGeneration > before.publishedGeneration
+        case .end: status.retired
+        default: false
+        }
+    }
+
+    /// The change to the group that waits here now is the one this run was for. One that
+    /// someone took back before it began is not.
+    var isHalfDone: Bool {
+        guard let status, status.checkpointPending, stopping || !status.stopped else { return false }
+        return switch (purpose, status.change) {
+        case (.device, .adds?), (.person, .adds?): invited
+        case (.remove, .removes(let member)?): targets.contains(member.device)
+        case (.remove, nil), (.newKey, _): savedKey && status.rotationPending
+        case (.finish, _): true
+        default: false
+        }
+    }
+
+    /// It is about the same change that an earlier run left open, so its own page tells
+    /// how that one ended.
+    func isAbout(_ earlier: SyncStatus) -> Bool {
+        switch (purpose, earlier.change) {
+        case (.finish, _), (.newKey, nil), (.end, _): true
+        case (.remove, .removes(let member)?): targets.contains(member.device)
+        default: false
+        }
+    }
     /// Where the copy a recovery key opens is, once the key said so.
     package var origin: String? {
         if case .kit(_, let origin, _) = step { return origin }

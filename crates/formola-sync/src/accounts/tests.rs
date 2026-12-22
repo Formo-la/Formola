@@ -252,6 +252,9 @@ fn serialized_account_and_local_kit() -> Result<()> {
     assert!(found.workspaces[0].slots[0].owner);
     assert_eq!(found.invitations[0].handle, "ee".repeat(32));
     assert_eq!(h.recovery_info(&kit, &|| false)?, 2);
+    let mut newer = RecoveryKit::import(&kit.export()?)?;
+    newer.floor.r#gen = 3;
+    assert_eq!(h.recovery_info(&newer, &|| false), Err(Error::Continuity));
     h.boundary.stale = true;
     assert_eq!(h.recovery_info(&kit, &|| false), Err(Error::Unverified));
     let code = data_encoding::BASE32_NOPAD.encode(&[7; 32]);

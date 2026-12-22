@@ -194,14 +194,24 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
     package func isLeaving(_ device: String) -> Bool {
         if case .removes(let member)? = change { member.device == device } else { false }
     }
+    /// The owner's own device never goes. Another one can, unless it is just coming in or
+    /// on its way out already.
+    package func canRemove(_ member: Member) -> Bool {
+        !member.owner && !isComing(member.device) && (stopped || !isLeaving(member.device))
+    }
     package let handle, origin: String
     /// The account on Formola's service it was set up with. Nil on a server of one's own.
     package let account: String?
     package let owner, paused, unlinked, retired: Bool
     package let preparedAppend, checkpointPending, rotationPending: Bool
     package let change: Change?
+    /// Someone here took that change back, and the server hasn't said yet whether it
+    /// already had it.
+    package let stopped: Bool
     /// The person lost the only file of the key that opens the newest copy.
     package let keyLost: Bool
+    /// Counts the recovery keys that came into use. Only the owner's device knows it.
+    package let keyVersion: Int?
     package let members: [Member]
     package let deviceLimit, tailFrames: Int?
     package let pending, publishedGeneration: Int

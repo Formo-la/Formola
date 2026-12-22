@@ -344,7 +344,7 @@ fn loopback_replication() -> Result<()> {
             }
             false
         }),
-        Err(Error::Domain("stale"))
+        Err(Error::Review)
     );
     assert_eq!(guest.head(&b)?, previous);
     assert_eq!(b.sync_pending()?, 32 + 66);

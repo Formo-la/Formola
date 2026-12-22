@@ -1,10 +1,7 @@
 //! What becomes of a change when the connection, a person or whatever stands
 //! in front of the server gives up in the middle of it.
 use super::*;
-use std::sync::{
-    Arc, Mutex, MutexGuard,
-    atomic::{AtomicBool, AtomicU8, Ordering::Relaxed},
-};
+use std::sync::{Mutex, MutexGuard, atomic::AtomicU8};
 
 /// What happens to one request on its way.
 pub enum Act {
@@ -115,20 +112,22 @@ fn request(peer: &mut TcpStream) -> Option<(String, Vec<u8>)> {
 }
 
 /// Two people with one device each, and a server that tests can disturb.
-struct Pair {
-    relay: Operator,
-    desk: App,
-    laptop: App,
-    workspace: String,
+pub struct Pair {
+    pub relay: Operator,
+    pub desk: App,
+    pub laptop: App,
+    pub workspace: String,
     /// The laptop, as the group knows it.
-    device: String,
+    pub device: String,
+    /// The first recovery key.
+    pub kit: Vec<u8>,
 }
 impl Pair {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let relay = Operator::start();
         let (mut desk, mut laptop) = (App::new(), App::new());
         let workspace = desk.create("Synthetic");
-        desk.started(&workspace, &relay);
+        let kit = desk.started(&workspace, &relay);
         let done = pair(
             (&mut desk, &workspace),
             &mut laptop,
@@ -139,6 +138,7 @@ impl Pair {
         let joined = &done.guest["result"]["joined"];
         laptop.adopt(&done.slot, joined);
         Self {
+            kit,
             device: joined["device"].as_str().unwrap().into(),
             relay,
             desk,
@@ -146,11 +146,11 @@ impl Pair {
             workspace,
         }
     }
-    fn status(&mut self) -> Value {
+    pub fn status(&mut self) -> Value {
         self.desk.quiet(&self.workspace, json!("status"))["result"].clone()
     }
     /// Remove the laptop. `stop` says at which step the person gives up.
-    fn remove(&mut self, stop: impl Fn(&Value) -> &'static [u8]) -> Value {
+    pub fn remove(&mut self, stop: impl Fn(&Value) -> &'static [u8]) -> Value {
         let scope = self.desk.scope(&self.workspace);
         let action = json!({"remove":{"device":self.device,"rotate":false}});
         self.desk.run(&scope, None, action, |ask| match ask {
@@ -158,18 +158,59 @@ impl Pair {
             other => panic!("{other:?}"),
         })
     }
-    fn write_on_laptop(&mut self, title: &str) -> String {
+    /// The same, given up as soon as `begun` is set.
+    pub fn remove_until(&mut self, begun: &AtomicBool) -> Value {
+        self.remove(|_| if begun.load(Relaxed) { STOP } else { YES })
+    }
+    /// The same, and the server never hears of it. The person gives up or not.
+    pub fn remove_unheard(&mut self, stopped: bool) {
+        let begun = Arc::new(AtomicBool::new(false));
+        let seen = begun.clone();
+        self.relay.way.set(move |op| {
+            if !seen.load(Relaxed) && op != "pause" {
+                return Act::Pass;
+            }
+            seen.store(stopped, Relaxed);
+            refused()
+        });
+        self.remove_until(&begun);
+        self.relay.way.clear();
+        self.removal_waits(stopped);
+    }
+    pub fn removal_waits(&mut self, stopped: bool) {
+        let status = self.status();
+        assert_eq!(status["change"]["removes"]["device"], self.device);
+        assert_eq!(status["stopped"], stopped);
+    }
+    /// A person starts something on the desk that needs the file of a key.
+    pub fn with_key(&mut self, action: &str, key: &[u8]) -> Value {
+        let scope = self.desk.scope(&self.workspace);
+        (self.desk).run(&scope, None, json!(action), |ask| match ask {
+            Ask::Kit => key.to_vec(),
+            Ask::Step(_) => YES.to_vec(),
+            other => panic!("{other:?}"),
+        })
+    }
+    pub fn write_on_laptop(&mut self, title: &str) -> String {
         issue(&mut self.laptop.open(&self.workspace), title)
     }
-    fn on_desk(&mut self, issue: &str) -> bool {
+    pub fn on_desk(&mut self, issue: &str) -> bool {
         let query = json!({"issue":issue});
         (self.desk.open(&self.workspace))
             .query("issue.get", &query, &|| false)
             .is_ok()
     }
 }
-fn members(status: &Value) -> usize {
+pub fn members(status: &Value) -> usize {
     status["members"].as_array().unwrap().len()
+}
+/// Something in front of the server answers in its place.
+pub fn refused() -> Act {
+    Act::Refuse(502, "<html>")
+}
+/// The server has had enough of this device for today. It isn't asked again.
+pub fn enough() -> Act {
+    Act::Refuse(429, r#"{"v":1,"error":"throttled"}"#)
 }
 const SLOW: Duration = Duration::from_secs(1);
 
@@ -250,6 +291,201 @@ fn stop_takes_a_removal_back_until_the_server_has_it() {
     assert_eq!(p.laptop.sync(&p.workspace), json!({"error":"revoked"}));
 }
 
+/// A Stop counts from the moment it is pressed, however long the server says
+/// nothing. Only a change it already had goes on.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_stop_is_heeded_once_the_server_answers() {
+    // Nothing after `pause` arrives, the answer to taking it back gets lost,
+    // or the server took the change and nobody hears of it.
+    for (last, late) in [("pause", false), ("void", false), ("transition", true)] {
+        let mut p = Pair::new();
+        let begun = Arc::new(AtomicBool::new(false));
+        let seen = begun.clone();
+        p.relay.way.set(move |op| {
+            let after = seen.load(Relaxed);
+            seen.fetch_or(op == last || last == "void" && op == "pause", Relaxed);
+            match (op, last) {
+                ("transition", "transition") => Act::Lose,
+                ("pause", _) if last != "transition" && !after => Act::Take(SLOW),
+                ("pause", "void") => Act::Lose,
+                _ if after && last != "void" => refused(),
+                _ => Act::Pass,
+            }
+        });
+        let done = p.remove_until(&begun);
+        assert_eq!(done, json!({"error":"cancelled"}), "{last}");
+        let status = p.status();
+        assert_eq!(status["stopped"], true, "{last} {status}");
+        assert_eq!(status["change"]["removes"]["device"], p.device);
+        p.relay.way.clear();
+        p.desk.synced(&p.workspace);
+        let status = p.status();
+        assert_eq!(status["stopped"], false, "{last}");
+        assert_eq!(status["checkpointPending"], false);
+        assert_eq!(members(&status), if late { 1 } else { 2 }, "{last}");
+        if !late {
+            p.write_on_laptop("Nothing happened");
+            p.laptop.synced(&p.workspace);
+        }
+    }
+}
+/// The same for a new key. Nobody is asked for a file that opens nothing, not
+/// even when they choose to finish it.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_stopped_new_key_needs_no_file() {
+    for next in [json!({"sync":{"once":false}}), json!("finish")] {
+        let mut p = Pair::new();
+        let begun = Arc::new(AtomicBool::new(false));
+        let seen = begun.clone();
+        p.relay.way.set(move |op| {
+            if seen.load(Relaxed) {
+                return refused();
+            }
+            seen.store(op == "pause", Relaxed);
+            if op == "pause" {
+                Act::Take(SLOW)
+            } else {
+                Act::Pass
+            }
+        });
+        let scope = p.desk.scope(&p.workspace);
+        let mut key = vec![];
+        let done = (p.desk).run(&scope, None, json!("rotateKit"), |ask| match ask {
+            Ask::Save(bytes) => {
+                key = bytes.clone();
+                bytes
+            }
+            Ask::Step(_) if begun.load(Relaxed) => STOP.to_vec(),
+            Ask::Step(_) => YES.to_vec(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(done, json!({"error":"cancelled"}));
+        let status = p.status();
+        assert_eq!(
+            (&status["stopped"], &status["rotationPending"]),
+            (&json!(true), &json!(true))
+        );
+        p.relay.way.clear();
+        let done = p.desk.quiet(&p.workspace, next)["result"].clone();
+        assert_eq!(done["rotationPending"], false, "{done}");
+        assert_eq!(done["keyVersion"], 1);
+        assert_eq!(p.with_key("checkKit", &key), json!({"error":"unverified"}));
+        let mine = p.kit.clone();
+        assert_eq!(
+            p.with_key("checkKit", &mine)["result"]["verifiedKitFloor"],
+            1
+        );
+    }
+}
+
+/// A key is always compared, whatever else waits. Only the one that opens the
+/// copy on the server fits.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn only_the_key_in_use_fits() {
+    let mut p = Pair::new();
+    let mut other = App::new();
+    let elsewhere = other.create("Another");
+    let (_, foreign) = other.enroll(&elsewhere, p.relay.own(), false);
+    let (first, wrong) = (p.kit.clone(), json!({"error":"unverified"}));
+    assert_eq!(p.with_key("checkKit", &foreign), wrong);
+
+    p.relay.way.set(|op| {
+        if op == "transition" {
+            enough()
+        } else {
+            Act::Pass
+        }
+    });
+    let action = json!({"remove":{"device":p.device,"rotate":true}});
+    let (_, next) = p.desk.rekey(&p.workspace, action);
+    // The server has the change, and then the change without its copy.
+    for last in ["transition", "stage"] {
+        p.relay
+            .way
+            .set(move |op| if op == last { enough() } else { Act::Pass });
+        assert_eq!(p.with_key("finish", &next)["error"], "throttled");
+        let status = p.status();
+        assert_eq!(
+            (&status["rotationPending"], &status["keyVersion"]),
+            (&json!(true), &json!(1))
+        );
+        assert_eq!(p.with_key("checkKit", &foreign), wrong, "{last}");
+        assert_eq!(p.with_key("checkKit", &first), json!({"error":"conflict"}));
+        assert_eq!(p.with_key("checkKit", &next), json!({"error":"waiting"}));
+    }
+    p.relay.way.clear();
+    let done = p.with_key("finish", &next)["result"].clone();
+    assert_eq!((members(&done), &done["keyVersion"]), (1, &json!(2)));
+    assert_eq!(p.with_key("checkKit", &first), wrong);
+    assert_eq!(p.with_key("checkKit", &next)["result"]["keyVersion"], 2);
+}
+
+/// Someone types on while the owner's new copy arrives. A run that nobody
+/// watches takes that along. One that asked about it asks again.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn writing_while_a_new_copy_arrives_is_no_fault() {
+    let mut p = Pair::new();
+    let write = |app: &App, workspace: &str| {
+        let path = app.home.join(format!("{}.sqlite", app.stores[workspace]));
+        let workspace = workspace.to_owned();
+        move || {
+            issue(
+                &mut Workspace::open(&path, &workspace).unwrap(),
+                "Meanwhile",
+            )
+        }
+    };
+    p.desk.rekey(&p.workspace, json!("rotateKit"));
+    let meanwhile = write(&p.laptop, &p.workspace);
+    p.relay.way.set(move |op| {
+        if op == "checkpoint" {
+            meanwhile();
+        }
+        Act::Pass
+    });
+    let run = p.laptop.sync(&p.workspace)["result"].clone();
+    assert_eq!(
+        (&run["progress"]["state"], &run["pending"]),
+        (&json!("current"), &json!(0))
+    );
+    p.relay.way.clear();
+
+    p.desk.rekey(&p.workspace, json!("rotateKit"));
+    let scope = p.laptop.scope(&p.workspace);
+    let meanwhile = write(&p.laptop, &p.workspace);
+    let mut look = |busy: bool| {
+        let action = json!({"adopt":{"generation":4}});
+        p.laptop.run(&scope, None, action, |ask| match ask {
+            Ask::Confirm(_) => {
+                if busy {
+                    meanwhile();
+                }
+                YES.to_vec()
+            }
+            Ask::Step(_) => YES.to_vec(),
+            other => panic!("{other:?}"),
+        })
+    };
+    assert_eq!(look(true), json!({"error":"domain","code":"stale"}));
+    assert_eq!(look(false)["result"]["publishedGeneration"], 4);
+
+    // The same when that copy has arrived and takes its place here.
+    p.desk.rekey(&p.workspace, json!("rotateKit"));
+    let moment = p.laptop.writes_after_anchor.clone();
+    p.relay.way.set(move |op| {
+        moment.fetch_or(op == "checkpoint", Relaxed);
+        Act::Pass
+    });
+    let run = p.laptop.sync(&p.workspace);
+    assert_eq!(run["result"]["progress"]["state"], "more", "{run}");
+    p.relay.way.clear();
+    p.laptop.synced(&p.workspace);
+}
+
 /// The server gives out before it has the change, or in the middle of its copy.
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
@@ -258,7 +494,7 @@ fn a_new_key_can_get_lost_before_it_is_in_use() {
         let mut p = Pair::new();
         let kept = issue(&mut p.desk.open(&p.workspace), "Everything is in the copy");
         p.relay.way.set(move |op| match op {
-            _ if op == last => Act::Refuse(429, r#"{"v":1,"error":"throttled"}"#),
+            _ if op == last => enough(),
             _ => Act::Pass,
         });
         let action = json!({"remove":{"device":p.device,"rotate":true}});
@@ -301,24 +537,20 @@ fn a_new_key_can_get_lost_before_it_is_in_use() {
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
 fn nobody_saves_a_second_key_because_a_server_is_silent() {
     let mut p = Pair::new();
-    let (action, scope) = (json!("rotateKit"), p.desk.scope(&p.workspace));
+    let action = json!("rotateKit");
     p.relay.way.once("pause", Act::Lose);
     let (done, first) = p.desk.rekey(&p.workspace, action.clone());
     assert_eq!(done["result"]["publishedGeneration"], 3, "{done}");
 
     p.relay.way.set(|op| match op {
-        "pause" => Act::Refuse(502, "<html>"),
+        "pause" => refused(),
         _ => Act::Pass,
     });
     let (left, second) = p.desk.rekey(&p.workspace, action);
     assert_eq!(left, json!({"error":"unknown"}));
     assert_eq!(p.status()["rotationPending"], true);
     p.relay.way.clear();
-    let done = (p.desk).run(&scope, None, json!("finish"), |ask| match ask {
-        Ask::Kit => second.clone(),
-        Ask::Step(_) => YES.to_vec(),
-        other => panic!("{other:?}"),
-    });
+    let done = p.with_key("finish", &second);
     assert_eq!(done["result"]["publishedGeneration"], 4, "{done}");
     assert_ne!(first, second);
 }
@@ -358,94 +590,30 @@ fn a_lost_app_or_answer_leaves_the_decision_standing() {
     assert_eq!(members(&again["result"]), 1, "{again}");
 }
 
+/// A pause holds a change back like everything else, until someone asks.
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
-fn turning_sync_off_reads_what_others_wrote_first() {
-    for damaged in [false, true] {
-        let mut p = Pair::new();
-        let theirs = p.write_on_laptop("Not read on the desk yet");
-        p.laptop.synced(&p.workspace);
-        let pause = json!({"pause":{"value":true}});
-        p.desk.quiet(&p.workspace, pause);
-        // No answer is no reason to leave their work behind.
-        p.relay.way.set(|op| match op {
-            "read" => Act::Refuse(502, "<html>"),
-            _ => Act::Pass,
-        });
-        let off = p.desk.quiet(&p.workspace, json!("retire"));
-        assert_eq!(off, json!({"error":"unknown"}));
-        assert_eq!(p.status()["retired"], false);
-        // Something nobody can read must not keep sync on for ever.
-        p.relay.way.set(move |op| match op {
-            "read" if damaged => Act::Spoil,
-            _ => Act::Pass,
-        });
-        let off = p.desk.quiet(&p.workspace, json!("retire"));
-        assert_eq!(off["result"]["retired"], true, "{off}");
-        assert_eq!(p.on_desk(&theirs), !damaged);
-    }
-}
-
-#[test]
-#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
-fn turning_sync_off_knows_when_only_the_answer_is_missing() {
+fn a_change_waits_with_paused_sync() {
     let mut p = Pair::new();
-    // It asks again by itself, and says so when no answer ever comes.
-    let way = &p.relay.way;
-    way.set(|op| match op {
-        "retire" => Act::Lose,
-        _ => Act::Pass,
-    });
-    let off = p.desk.quiet(&p.workspace, json!("retire"));
-    assert_eq!(off, json!({"error":"unknown"}));
-    assert_eq!(p.status()["retired"], false);
-    p.relay.way.once("retire", Act::Lose);
-    let off = p.desk.quiet(&p.workspace, json!("retire"));
-    assert_eq!(off["result"]["retired"], true, "{off}");
-}
-
-/// A server that lost the group, or came back from a backup, has no say in
-/// whether the owner can turn sync off, whatever change still waits here.
-#[test]
-#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
-fn a_server_without_its_data_keeps_nobody_on_it() {
-    #[derive(PartialEq, Debug)]
-    enum Has {
-        Nothing,
-        OldEdits,
-        OldDevices,
-    }
-    for has in [Has::Nothing, Has::OldEdits, Has::OldDevices] {
-        let mut p = Pair::new();
-        let copy = (has != Has::Nothing).then(|| p.relay.backup());
-        issue(&mut p.desk.open(&p.workspace), "After the backup");
-        p.desk.synced(&p.workspace);
-        if has == Has::OldDevices {
-            let (done, _) = p.desk.rekey(&p.workspace, json!("rotateKit"));
-            assert_eq!(done["result"]["publishedGeneration"], 3, "{done}");
+    p.relay.way.set(|op| {
+        if op == "transition" {
+            enough()
+        } else {
+            Act::Pass
         }
-        // The laptop is lost, and the server never takes its removal.
-        p.relay.way.set(|op| match op {
-            "transition" => Act::Refuse(502, "<html>"),
-            _ => Act::Pass,
-        });
-        p.remove(|_| YES);
-        p.relay.way.clear();
-        assert_eq!(p.status()["checkpointPending"], true);
-        p.relay.lose_data(copy);
-
-        let off = p.desk.quiet(&p.workspace, json!("retire"));
-        assert_eq!(off["result"]["retired"], true, "{has:?} {off}");
-        assert_eq!(off["result"]["checkpointPending"], false);
-        assert_eq!(off["result"]["change"], Value::Null);
-        // Nobody goes on there, and a new set-up can.
-        let theirs = p.laptop.sync(&p.workspace);
-        assert_eq!(theirs, json!({"error":"revoked"}), "{has:?}");
-        p.desk.enroll(&p.workspace, p.relay.own(), true);
-        let live = p.desk.activate(&p.workspace, &p.relay);
-        assert_eq!(live["result"]["publishedGeneration"], 1, "{live}");
-        p.desk.synced(&p.workspace);
-    }
+    });
+    p.remove(|_| YES);
+    p.relay.way.clear();
+    let pause = json!({"pause":{"value":true}});
+    p.desk.quiet(&p.workspace, pause);
+    assert_eq!(p.desk.sync(&p.workspace), json!({"error":"paused"}));
+    assert_eq!(members(&p.status()), 2);
+    let run = p.desk.quiet(&p.workspace, json!({"sync":{"once":true}}));
+    assert_eq!(run["result"]["progress"]["state"], "current", "{run}");
+    assert_eq!(
+        (members(&run["result"]), &run["result"]["paused"]),
+        (1, &json!(true))
+    );
 }
 
 #[test]
@@ -497,6 +665,32 @@ fn starting_over_first_ends_what_the_server_may_hold() {
 
 fn name(step: &Value) -> String {
     step["step"].as_str().unwrap().into()
+}
+/// An edit in the very moment an invitation ends doesn't undo it. The edit
+/// waits until its writer has looked at who gets it now.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn writing_at_the_last_moment_costs_no_invitation() {
+    let relay = Operator::start();
+    let (mut desk, mut laptop) = (App::new(), App::new());
+    let workspace = desk.create("Synthetic");
+    desk.started(&workspace, &relay);
+    let now = desk.writes_after_anchor.clone();
+    relay.way.set(move |op| {
+        now.fetch_or(op == "publish", Relaxed);
+        Act::Pass
+    });
+    let done = pair(
+        (&mut desk, &workspace),
+        &mut laptop,
+        &relay,
+        (None, "Someone else"),
+        (true, People::Agree),
+    );
+    let mine = &done.owner["result"];
+    assert_eq!((members(mine), &mine["pending"]), (2, &json!(1)), "{mine}");
+    assert!(mine["recipientReviewHead"].is_u64(), "{mine}");
+    assert!(done.guest["result"]["joined"].is_object());
 }
 /// Two devices meet while one of them, or the way to the server, has its moods.
 fn meet(mood: impl FnOnce(&Way), owner: impl Fn(&Value) -> &'static [u8] + Send) -> (Value, Value) {

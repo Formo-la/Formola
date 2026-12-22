@@ -16,10 +16,11 @@ ARC-06, SE-01–09, PRIV-01–05, RS-01–05, QA-01, QA-02, QA-05 and QA-07.
 
 [Session drafts](../../apps/mac/Sources/FormolaProcess/Draft.swift) retain
 the editor generation and Rust's durable intent across helper loss.
-`reconcileDraft` asks Rust to acknowledge the exact intent. An absent receipt
-leaves it pending. Explicit retry requires the reviewed generation and
-operation, then submits only that stored update. A later generation needs new
-review. Rejection remains limited to the corresponding unchanged update.
+Since [decision 67](../genesis/decisions.md) `settledDraft` asks Rust to settle
+such a save: acknowledged from its receipt, or its text given back when there
+is none. A save holds the lock this takes until it is over, so an absent
+receipt is final. Nothing is resubmitted by itself. Rejection remains limited
+to the corresponding unchanged update.
 [Installation](../../apps/mac/Sources/FormolaProcess/Installation.swift)
 routes the explicit archive copy kind through the large-workspace export and
 import commands, retaining fresh identity and path checks.

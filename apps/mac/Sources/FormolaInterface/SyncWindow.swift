@@ -113,7 +113,7 @@ private struct SyncPages: View {
             case .on(let status):
                 switch ui.page {
                 case .person, .device: InvitePage(app: app, workspace: workspace, ui: ui, status: status)
-                case .overview, .server, .leave:
+                case .overview, .server, .leave, .end:
                     ManagePage(app: app, workspace: workspace, ui: ui, status: status, signIn: startSignIn)
                 }
             case .blocked(let failure): blocked(failure)
