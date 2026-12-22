@@ -35,6 +35,7 @@ const view = Schema.Struct({
       base: uuid,
       title: Schema.String,
       body: Schema.String,
+      unsaved: Schema.Array(field),
       composing: Schema.Array(field),
       pending: Schema.NullOr(
         Schema.Struct({
@@ -146,98 +147,107 @@ export function draft(cache: Projection, workspace: string, source: Uint8Array) 
         { workspace, maxMinor: 0, require: [] },
         until,
       );
-      const issue =
-        cmd.action === "input" && cmd.generation === null
-          ? yield* lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until)
-          : undefined;
-      // A failed indexed lookup closes its connection. A verified retry
-      // may have opened a different one before we reach the private store.
-      const db = yield* open(host.database, cache);
-      return yield* transaction<DraftView>(
-        db,
-        until,
-        cmd.action !== "read",
-        ({ tx, guard, queue }) => {
-          const present = tx.objectStore("workspaces").get(workspace);
-          present.onsuccess = guard(() => {
-            if (
-              !present.result ||
-              present.result.incarnation !== cmd.incarnation ||
-              (issue && present.result.head !== issue.head)
-            )
-              throw failure("stale");
-          });
-          // Check receipt and private generation in the same serialization
-          // order as workspace commits, including rejection and op reuse.
-          const op = cmd.op;
-          let proof: Uint8Array | undefined;
-          if (op) {
-            const evidence = tx.objectStore("records").get([workspace, "receipt", op]);
-            evidence.onsuccess = guard(() => {
-              const row: unknown = evidence.result;
-              if (row === undefined) return;
-              if (
-                !Schema.is(receiptShape)(row) ||
-                row.workspace !== workspace ||
-                row.id !== op ||
-                row.data.byteLength > frameLimit ||
-                row.digest.byteLength !== 32 ||
-                !verified(workspace, "receipt", op, row.data, row.digest)
-              )
-                throw failure("storage");
-              proof = row.data;
-            });
-          }
-          const store = tx.objectStore("drafts");
-          const retained =
-            cmd.action === "input" && cmd.generation === null ? store.get(archive) : undefined;
-          const get = store.get(key);
-          get.onsuccess = guard(() => {
-            const previous: unknown = get.result === undefined ? retained?.result : get.result;
-            if (
-              previous !== undefined &&
-              (!(previous instanceof Uint8Array) || previous.length > 512 * 1024)
-            )
-              throw failure("storage");
-            try {
-              const change = edit_draft(
-                bytes,
-                previous,
-                host.crypto.randomUUID(),
-                owner.data,
-                issue?.data ?? "null",
-                proof,
-              );
-              try {
-                const result: unknown = JSON.parse(change.view());
-                if (!Schema.is(view)(result)) throw failure("storage");
-                const next = change.take();
-                if (next && cmd.action === "discard") {
-                  if (next.length) store.put(next, archive);
-                  store.delete(key);
-                } else if (next && get.result === undefined) {
-                  const count = store.count(
-                    IDBKeyRange.bound(
-                      [workspace, cmd.incarnation],
-                      [workspace, cmd.incarnation, []],
-                    ),
-                  );
-                  count.onsuccess = guard(() => {
-                    if (count.result >= 64) throw failure("limit");
-                    store.add(next, key);
-                  });
-                } else if (next) store.put(next, key);
-                queue(result);
-              } finally {
-                change.free();
+      const install = (issue?: { data: string; head: string }) =>
+        // A failed indexed lookup closes its connection. A verified retry
+        // may have opened a different one before we reach the private store.
+        Effect.flatMap(open(host.database, cache), (db) =>
+          transaction<DraftView>(
+            db,
+            until,
+            cmd.action !== "read",
+            ({ tx, guard, queue }) => {
+              const present = tx.objectStore("workspaces").get(workspace);
+              present.onsuccess = guard(() => {
+                if (
+                  !present.result ||
+                  present.result.incarnation !== cmd.incarnation ||
+                  (issue && present.result.head !== issue.head)
+                )
+                  throw failure("stale");
+              });
+              // Check receipt and private generation in the same serialization
+              // order as workspace commits, including rejection and op reuse.
+              const op = cmd.op;
+              let proof: Uint8Array | undefined;
+              if (op) {
+                const evidence = tx.objectStore("records").get([workspace, "receipt", op]);
+                evidence.onsuccess = guard(() => {
+                  const row: unknown = evidence.result;
+                  if (row === undefined) return;
+                  if (
+                    !Schema.is(receiptShape)(row) ||
+                    row.workspace !== workspace ||
+                    row.id !== op ||
+                    row.data.byteLength > frameLimit ||
+                    row.digest.byteLength !== 32 ||
+                    !verified(workspace, "receipt", op, row.data, row.digest)
+                  )
+                    throw failure("storage");
+                  proof = row.data;
+                });
               }
-            } catch (e) {
-              if (typeof e === "string" && faultCodes.has(e)) throw failure(e);
-              throw e;
-            }
-          });
-        },
-        ["drafts", "workspaces", "records"],
+              const store = tx.objectStore("drafts");
+              const retained =
+                cmd.action === "input" && cmd.generation === null ? store.get(archive) : undefined;
+              const get = store.get(key);
+              get.onsuccess = guard(() => {
+                const previous: unknown = get.result === undefined ? retained?.result : get.result;
+                if (
+                  previous !== undefined &&
+                  (!(previous instanceof Uint8Array) || previous.length > 512 * 1024)
+                )
+                  throw failure("storage");
+                try {
+                  const change = edit_draft(
+                    bytes,
+                    previous,
+                    host.crypto.randomUUID(),
+                    owner.data,
+                    issue?.data ?? "null",
+                    proof,
+                  );
+                  try {
+                    const result: unknown = JSON.parse(change.view());
+                    if (!Schema.is(view)(result)) throw failure("storage");
+                    const next = change.take();
+                    if (next && cmd.action === "discard") {
+                      if (next.length) store.put(next, archive);
+                      store.delete(key);
+                    } else if (next && get.result === undefined) {
+                      const count = store.count(
+                        IDBKeyRange.bound(
+                          [workspace, cmd.incarnation],
+                          [workspace, cmd.incarnation, []],
+                        ),
+                      );
+                      count.onsuccess = guard(() => {
+                        if (count.result >= 64) throw failure("limit");
+                        store.add(next, key);
+                      });
+                    } else if (next) store.put(next, key);
+                    queue(result);
+                  } finally {
+                    change.free();
+                  }
+                } catch (e) {
+                  if (typeof e === "string" && faultCodes.has(e)) throw failure(e);
+                  throw e;
+                }
+              });
+            },
+            ["drafts", "workspaces", "records"],
+          ),
+        );
+      if (cmd.action !== "input") return yield* install();
+      const current = lookup(cache, workspace, "issue.get", { issue: cmd.issue }, until);
+      if (cmd.generation === null) return yield* install(yield* current);
+      // Rust compares the issue with the draft once the writer has seen a
+      // later revision. Ordinary typing needs no second read.
+      return yield* install().pipe(
+        Effect.catchIf(
+          (error) => error.code === "stale",
+          () => Effect.flatMap(current, install),
+        ),
       );
     }),
   );

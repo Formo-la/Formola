@@ -55,11 +55,12 @@ fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
         if create
             && fs::read_dir(dir)?
                 .filter(|item| {
+                    // Each active entry has the name of its issue.
                     !item.as_ref().is_ok_and(|entry| {
                         entry
                             .file_name()
                             .to_str()
-                            .is_some_and(|name| name.starts_with("group-"))
+                            .is_some_and(|name| !valid_id(name))
                     })
                 })
                 .take(draft::MAX_DRAFTS)
@@ -74,6 +75,57 @@ fn install(path: &Path, create: bool, bytes: &[u8]) -> Result<()> {
         temp.persist(path).map_err(|e| Error::from(e.error))?;
     }
     transfer::flush_dir(path).map_err(|e| Error { unknown: true, ..e })
+}
+
+/// Remove a finished entry and keep its index. Until the active file is
+/// unlinked it shadows the index. A crash on either side always leaves the same
+/// witnessed ranges.
+fn retire(directory: &Path, issue: &str, ranges: &[u8]) -> Result<()> {
+    if !ranges.is_empty() {
+        let archive = directory.join(format!("group-{issue}"));
+        if archive.try_exists()? {
+            sql::anchor(&archive)?;
+        }
+        install(&archive, false, ranges)?;
+    }
+    install(&directory.join(issue), false, &[])
+}
+
+/// Whoever leaves an issue without discarding its finished entry leaves the
+/// entry here. A full folder lets go of these, and of nothing that anybody
+/// still has to save. An entry that can't be read stays where it is.
+fn make_room(scope: &DraftScope) -> Result<bool> {
+    let mut made = false;
+    for entry in fs::read_dir(&scope.directory)? {
+        let name = entry?.file_name();
+        let Some(issue) = name.to_str().filter(|name| valid_id(name)) else {
+            continue;
+        };
+        let Ok(Some(data)) = load(&scope.directory.join(issue)) else {
+            continue;
+        };
+        let ask = |request: &Value| {
+            let evidence = Evidence {
+                owner: &scope.owner,
+                issue: &Value::Null,
+                receipt: None,
+            };
+            draft::transition(request, Some(&data), &random(), evidence)
+        };
+        let mut request = json!({"v":1,"issue":issue,"incarnation":scope.owner["incarnation"],
+            "action":"read"});
+        let Ok((view, _)) = ask(&request) else {
+            continue;
+        };
+        if view["draft"]["settled"] == true {
+            request["action"] = json!("discard");
+            request["generation"] = view["generation"].clone();
+            let (_, ranges) = ask(&request)?;
+            retire(&scope.directory, issue, &ranges.unwrap_or_default())?;
+            made = true;
+        }
+    }
+    Ok(made)
 }
 
 /// A confirmed local write and the independent outcome of acknowledging
@@ -216,17 +268,17 @@ impl Workspace {
         // Serialize the first revision check and operation reconciliation
         // with workspace writers through durable checkpoint replacement.
         // The reservation never mutates authority or advances its floor.
-        let first = request["action"] == "input" && create;
+        let looks = draft::needs_issue(request, previous.as_deref());
         let op = request["op"].as_str().filter(|x| valid_id(x));
         let mut detail = Value::Null;
-        let reserved = if first || op.is_some() {
+        let reserved = if looks || op.is_some() {
             self.check_file()?;
             let tx = self
                 .conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             self.identity.check(&tx)?;
             let header = pages::header(&tx)?;
-            if first {
+            if looks {
                 detail = pages::query(
                     &tx,
                     &header,
@@ -258,17 +310,14 @@ impl Workspace {
         )?;
         if let Some(bytes) = update {
             if request["action"] == "discard" {
-                // Until the active file is unlinked it shadows the index. A
-                // crash on either side always leaves the same witnessed ranges.
-                if !bytes.is_empty() {
-                    if archive.try_exists()? {
-                        sql::anchor(&archive)?;
-                    }
-                    install(&archive, false, &bytes)?;
-                }
-                install(&path, false, &[])?;
+                retire(directory, issue, &bytes)?;
             } else {
-                install(&path, create, &bytes)?;
+                match install(&path, create, &bytes) {
+                    Err(e) if e.code() == "limit" && make_room(scope)? => {
+                        install(&path, create, &bytes)?;
+                    }
+                    done => done?,
+                }
             }
         }
         Ok(view)

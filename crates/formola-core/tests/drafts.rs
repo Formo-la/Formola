@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use formola_core::draft::{Evidence, MAX_CHECKPOINT, transition};
+use formola_core::draft::{Evidence, MAX_CHECKPOINT, needs_issue, transition};
 use serde_json::{Value, json};
 
 fn id(n: u32) -> String {
@@ -16,6 +16,15 @@ fn call(
     data: Option<&[u8]>,
     n: u32,
 ) -> Result<(Value, Option<Vec<u8>>), formola_core::Error> {
+    on(&issue(), action, data, n)
+}
+/// The same with the issue as it is by now.
+fn on(
+    issue: &Value,
+    action: Value,
+    data: Option<&[u8]>,
+    n: u32,
+) -> Result<(Value, Option<Vec<u8>>), formola_core::Error> {
     let mut req = json!({"v":1,"issue":id(5),"incarnation":id(2)});
     req.as_object_mut()
         .unwrap()
@@ -26,7 +35,7 @@ fn call(
         &id(n),
         Evidence {
             owner: &owner(),
-            issue: &issue(),
+            issue,
             receipt: None,
         },
     )
@@ -142,6 +151,69 @@ fn pause_boundaries_ime_field_escape_and_pending_recovery() {
     .unwrap();
     assert_eq!(view["draft"]["body"], "Body");
     assert_eq!(view["draft"]["settled"], true);
+}
+
+/// Typing goes on from the issue on screen, whatever else changed about it.
+/// It stops where someone else changed the very text, or a second version came.
+#[test]
+fn typing_goes_on_from_the_issue_the_writer_has_seen() {
+    let typed = |field: &str, generation: u32, base: u32| {
+        json!({"action":"input","base":id(base),"generation":id(generation),"field":field,
+            "text":"Mine","composing":false,"editedAt":"12"})
+    };
+    let (view, first) = call(input(), None, 7).unwrap();
+    assert_eq!(view["draft"]["unsaved"], json!(["body"]));
+    let first = first.as_deref();
+
+    let mut now = issue();
+    now["revision"] = json!(id(8));
+    now["title"] = json!("Theirs");
+    assert!(needs_issue(&typed("body", 7, 8), first));
+    assert!(!needs_issue(&typed("body", 7, 6), first));
+    let (view, data) = on(&now, typed("body", 7, 8), first, 9).unwrap();
+    assert_eq!(view["draft"]["base"], id(8));
+    assert_eq!(view["draft"]["title"], "Theirs");
+    assert_eq!(view["draft"]["body"], "Mine");
+    assert_eq!(view["draft"]["unsaved"], json!(["body"]));
+    let (view, _) = on(&now, typed("title", 9, 8), data.as_deref(), 10).unwrap();
+    assert_eq!(view["draft"]["unsaved"], json!(["title", "body"]));
+
+    // The issue is further on than the writer has seen.
+    let refused = |now: &Value, field: &str, base: u32, data: Option<&[u8]>| {
+        on(now, typed(field, 7, base), data, 9).unwrap_err().code()
+    };
+    assert_eq!(refused(&now, "body", 11, first), "stale");
+    assert_eq!(refused(&Value::Null, "body", 8, first), "stale");
+    // The text that waits replaced another one than the issue has now.
+    let mut other = now.clone();
+    other["body"] = json!("Theirs as well");
+    assert_eq!(refused(&other, "body", 8, first), "stale");
+    assert_eq!(refused(&other, "title", 8, first), "stale");
+    // A second version of it came. Nobody has looked at that one.
+    let mut disputed = now.clone();
+    disputed["conflicts"] = json!(["body"]);
+    assert_eq!(refused(&disputed, "body", 8, first), "stale");
+    // Once it was there from the start, the text goes on, and only a choice sends it.
+    let mut two = issue();
+    two["conflicts"] = json!(["body"]);
+    let (_, data) = on(&two, input(), None, 7).unwrap();
+    let (_, data) = on(&disputed, typed("body", 7, 8), data.as_deref(), 9).unwrap();
+    let submit = |generation: u32| {
+        json!({"action":"submit","field":"body","trigger":"blur","now":"13",
+            "op":id(20),"generation":id(generation)})
+    };
+    let held = on(&disputed, submit(9), data.as_deref(), 10);
+    assert_eq!(held.unwrap_err().code(), "conflict");
+
+    // An answer is still open. The draft stays where it is.
+    let (_, sent) = call(submit(7), first, 9).unwrap();
+    let late = on(&now, typed("body", 9, 8), sent.as_deref(), 10);
+    assert_eq!(late.unwrap_err().code(), "stale");
+    // Escape leaves nothing to save, and says so.
+    let gone = json!({"action":"escape","field":"body","generation":id(9)});
+    let (view, _) = call(gone, sent.as_deref(), 10).unwrap();
+    assert_eq!(view["draft"]["unsaved"], json!([]));
+    assert_eq!(view["draft"]["settled"], false);
 }
 
 #[test]

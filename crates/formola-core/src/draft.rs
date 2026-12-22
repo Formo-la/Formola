@@ -119,6 +119,27 @@ impl Draft {
         Ok(())
     }
 
+    /// Go on from the issue as the writer has just seen it. Other changes to
+    /// it don't matter, but text that waits here must still replace the text
+    /// it was written over, and no second version of it that nobody saw.
+    fn advance(&mut self, row: &Value, seen: &str) -> Result<()> {
+        if self.sent.is_some() || row["issue"] != self.issue.as_str() || row["revision"] != seen {
+            return Err(STALE);
+        }
+        let now = Self::open(self.incarnation.clone(), row)?;
+        let moved = |i: usize| {
+            now.confirmed[i] != self.confirmed[i] || (now.disputed[i] && !self.disputed[i])
+        };
+        if (0..2).any(|i| self.queued[i].is_some() && moved(i)) {
+            return Err(STALE);
+        }
+        self.revision = now.revision;
+        self.confirmed = now.confirmed;
+        self.disputed = now.disputed;
+        self.group = None;
+        Ok(())
+    }
+
     pub fn text(&self, field: Field) -> &str {
         let i = field as usize;
         self.queued[i]
@@ -481,9 +502,19 @@ impl Draft {
             })
             .map(|f| f.key())
             .collect();
+        let sent = |f| {
+            self.sent
+                .as_ref()
+                .is_some_and(|s| s.field == f && !s.escaped)
+        };
+        let unsaved: Vec<_> = FIELDS
+            .into_iter()
+            .filter(|f| self.queued[*f as usize].is_some() || sent(*f))
+            .map(Field::key)
+            .collect();
         let mut result = json!({"generation":generation,"draft":{
             "base":self.revision.as_str(), "title":self.text(Field::Title),
-            "body":self.text(Field::Body), "composing":composing,
+            "body":self.text(Field::Body), "unsaved":unsaved, "composing":composing,
             "pending":self.pending(), "settled":self.settled()}});
         if let Some(group) = self.group_value() {
             result["draft"]["group"] = group;
@@ -503,7 +534,7 @@ impl Draft {
 }
 
 /// Trusted host inputs. Identity comes from the local workspace, never the
-/// draft command. Supply the current issue for the first input, and the
+/// draft command. Supply the current issue when [`needs_issue`] says so, and the
 /// checksummed receipt row (if any) for submit, acknowledge and rejected.
 pub struct Evidence<'a> {
     pub owner: &'a Value,
@@ -534,6 +565,15 @@ impl Evidence<'_> {
         value["durability"] = json!("local");
         Ok(Some(value))
     }
+}
+
+/// Whether a command needs the issue as it is now. The first input does, and
+/// so does one by a writer who has seen a later revision than the draft's.
+pub fn needs_issue(request: &Value, previous: Option<&[u8]>) -> bool {
+    request["action"] == "input"
+        && previous
+            .and_then(|data| Draft::checkpoint_row(data).ok())
+            .is_none_or(|row| row["base"] != request["base"])
 }
 
 /// A pure transition. Install the optional checkpoint atomically before
@@ -609,8 +649,9 @@ pub fn transition(
     check(valid_id(fresh) && generation != fresh)?;
     match action {
         "input" => {
-            if id(request, "base")? != draft.revision.as_str() {
-                return Err(STALE);
+            let seen = id(request, "base")?;
+            if seen != draft.revision.as_str() {
+                draft.advance(evidence.issue, seen)?;
             }
             draft.enqueue(field(request)?, request)?;
         }

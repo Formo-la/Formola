@@ -2225,6 +2225,29 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
           ok: false,
           error: { code: "stale" },
         });
+        // Typing goes on from what another tab changed about the issue, but
+        // not over a text that the other tab wrote.
+        const change = (expected: string | undefined, patch: object) =>
+          Effect.map(
+            send(other, workspace, {
+              v: 2,
+              id: "c",
+              method: "issue.update",
+              params: { issue, incarnation, op: crypto.randomUUID(), expected, patch },
+            }),
+            (reply) => unwrap(reply).result.revision,
+          );
+        const typed = { ...entry, composing: false, text: "Typed on" };
+        const moved = yield* change(resumed.draft?.base, { status: "review" });
+        const advanced = unwrap(
+          yield* draft(page, { ...typed, generation: resumed.generation, base: moved }),
+        );
+        expect(advanced.draft).toMatchObject({ base: moved, unsaved: ["title"] });
+        const renamed = yield* change(moved, { title: "Theirs" });
+        expect(
+          yield* draft(page, { ...typed, generation: advanced.generation, base: renamed }),
+        ).toMatchObject({ ok: false, error: { code: "stale" } });
+        expect(unwrap(yield* draft(page, read))).toEqual(advanced);
       }),
     90_000,
   );
