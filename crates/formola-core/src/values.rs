@@ -254,6 +254,31 @@ impl State {
         Ok(())
     }
 }
+/// Fixed avatar tokens. Each draws a person's initials on one palette color, so
+/// every replica shows the same thing and nothing is fetched to show it. Never
+/// reuse or change an entry. A reader that does not know a token shows none.
+const AVATARS: [(&str, &str); 8] = [
+    ("526ce068-c708-4fa2-971e-3da1c57817cf", "red"),
+    ("2d79657d-9324-4ef3-b1db-5f10267dfcbf", "orange"),
+    ("91bafee8-4d67-4e70-9a96-c73677e90e10", "yellow"),
+    ("1702c771-929e-4ad8-a5e8-908907b73e23", "green"),
+    ("51e5d632-83ef-436d-9a8d-a573dbee909e", "teal"),
+    ("7a39c5ec-1c26-42ff-aa92-97f3985eb7db", "blue"),
+    ("a1526957-bf64-4eb3-a130-90a0e7568663", "purple"),
+    ("985444dd-131e-4cba-98cb-d54645ed754f", "pink"),
+];
+pub(super) fn avatars() -> Value {
+    AVATARS
+        .iter()
+        .map(|(avatar, color)| json!({"avatar":avatar,"color":color}))
+        .collect()
+}
+pub(super) fn avatar_color(avatar: &Value) -> Option<&'static str> {
+    let token = avatar.as_str()?;
+    AVATARS
+        .iter()
+        .find_map(|(id, color)| (*id == token).then_some(*color))
+}
 pub(super) fn profile_field(f: &str, v: &Value) -> Result<()> {
     match f {
         "name" => title(v.as_str().ok_or(INVALID)?, 80),

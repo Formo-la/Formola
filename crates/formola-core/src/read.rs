@@ -747,10 +747,18 @@ impl State {
             "people.list" => {
                 closed(p, "cursor limit")?;
                 let people = self.people.values().collect::<Vec<_>>();
-                self.page(method,p,people.len(),&|i|{
-      let r=people[i];let mut v=json!({"person":r.id,"revision":r.revision,"name":r.value("name"),"avatar":r.value("avatar"),"active":self.bindings.values().any(|(id,_)|id==&r.id),"me":r.id==self.person});
-      details(r,&mut v);v
-    })?
+                let mut page = self.page(method, p, people.len(), &|i| {
+                    let r = people[i];
+                    let avatar = r.value("avatar");
+                    let mut v = json!({"person":r.id,"revision":r.revision,"name":r.value("name"),
+                        "avatar":avatar,"color":avatar_color(avatar),
+                        "active":self.bindings.values().any(|(id,_)|id==&r.id),
+                        "me":r.id==self.person});
+                    details(r, &mut v);
+                    v
+                })?;
+                page["avatars"] = avatars();
+                page
             }
             "changes.list" => {
                 closed(p, "limit cursor")?;

@@ -2076,3 +2076,122 @@ fn larger_groups_require_explicit_binding_and_checkpoint_reader() {
     assert!(member.revoke(&id(3)).is_err());
     assert!(member.bind_team(&id(26), &id(66), "Forbidden", 16).is_err());
 }
+#[test]
+fn a_person_edits_only_their_own_profile_and_two_names_wait_for_a_choice() {
+    fn people(s: &State) -> Vec<Value> {
+        query(s, "people.list", json!({}))["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+    fn profile(s: &mut State, person: usize, op: usize, patch: Value) -> Result<Value, Error> {
+        let row = people(s)
+            .into_iter()
+            .find(|row| row["person"] == id(person))
+            .unwrap();
+        let mut p = json!({"person":id(person),"expected":row["revision"],"patch":patch});
+        for field in ["name", "avatar"] {
+            if row["conflicts"].as_array().unwrap().contains(&json!(field))
+                && p["patch"].get(field).is_some()
+            {
+                p["observed"][field] = row["observed"][field].clone();
+            }
+        }
+        apply(s, "person.update", op, p)
+    }
+
+    // Offline and alone, before any account or other device exists.
+    let mut a = fresh();
+    create(&mut a, 10);
+    update(&mut a, 10, 300, json!({"assignee":id(2)})).unwrap();
+    assert_eq!(people(&a)[0]["name"], "Me");
+    assert_eq!(people(&a)[0]["color"], Value::Null);
+    let looks = query(&a, "people.list", json!({}))["avatars"].clone();
+    let looks = looks.as_array().unwrap();
+    let colors = looks
+        .iter()
+        .map(|l| l["color"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!((looks.len(), colors.len()), (8, 8));
+    assert!(
+        looks
+            .iter()
+            .all(|l| valid_id(l["avatar"].as_str().unwrap()))
+    );
+    profile(
+        &mut a,
+        2,
+        301,
+        json!({"name":"Ada","avatar":looks[4]["avatar"]}),
+    )
+    .unwrap();
+    let me = people(&a).remove(0);
+    assert_eq!((&me["name"], &me["color"]), (&json!("Ada"), &json!("teal")));
+    assert_eq!(issue(&a, 10)["assignee"], id(2));
+    for bad in [
+        json!({"name":""}),
+        json!({"name":"Two\nlines"}),
+        json!({"name":"x".repeat(81)}),
+        json!({"avatar":"https://example.com/me.png"}),
+        json!({"color":"teal"}),
+        json!({"name":"Ada"}),
+        json!({}),
+    ] {
+        assert!(profile(&mut a, 2, 302, bad.clone()).is_err(), "{bad}");
+    }
+    // A token from a later version is kept and shown as plain initials.
+    profile(&mut a, 2, 303, json!({"avatar":id(77)})).unwrap();
+    assert_eq!(people(&a)[0]["avatar"], id(77));
+    assert_eq!(people(&a)[0]["color"], Value::Null);
+
+    // Sharing gives the person a second device and keeps what they chose.
+    a.bind(&id(2), &id(3), "Me", 0).unwrap();
+    a.bind(&id(2), &id(8), "Me", 1).unwrap();
+    a.bind(&id(5), &id(6), "QA", 2).unwrap();
+    let cut = a.checkpoint();
+    let mut b = State::join(&cut, &id(8), &id(7)).unwrap();
+    let mut c = State::join(&cut, &id(6), &id(9)).unwrap();
+    assert_eq!(people(&b)[0]["name"], "Ada");
+    assert_eq!(
+        profile(&mut c, 2, 304, json!({"name":"Not mine"}))
+            .unwrap_err()
+            .code(),
+        "denied"
+    );
+    profile(&mut c, 5, 305, json!({"name":"Quinn"})).unwrap();
+    let theirs = remote_event(&c, 305);
+    deliver(&mut a, &theirs, 310).unwrap();
+    deliver(&mut b, &theirs, 311).unwrap();
+    assert_eq!(people(&a)[1]["name"], "Quinn");
+
+    // Their two devices rename them at the same moment. Neither name is lost.
+    profile(&mut a, 2, 306, json!({"name":"Ada L"})).unwrap();
+    profile(&mut b, 2, 307, json!({"name":"Ada Lovelace"})).unwrap();
+    let (one, two) = (remote_event(&a, 306), remote_event(&b, 307));
+    deliver(&mut a, &two, 312).unwrap();
+    deliver(&mut b, &one, 313).unwrap();
+    let held = people(&a).remove(0);
+    assert_eq!(held["conflicts"], json!(["name"]));
+    assert_eq!(held["name"], people(&b)[0]["name"]);
+    let choices = query(
+        &a,
+        "person.alternatives",
+        json!({"person":id(2),"revision":held["revision"],"field":"name"}),
+    );
+    let names = choices["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["value"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(names, ["Ada L", "Ada Lovelace"].into());
+    // Keeping the name already shown also settles it, on both devices.
+    let kept = held["name"].clone();
+    profile(&mut a, 2, 308, json!({"name":kept})).unwrap();
+    deliver(&mut b, &remote_event(&a, 308), 314).unwrap();
+    for s in [&a, &b] {
+        assert_eq!(people(s)[0]["conflicts"], json!([]));
+        assert_eq!(people(s)[0]["name"], held["name"]);
+        s.validate().unwrap();
+    }
+}
