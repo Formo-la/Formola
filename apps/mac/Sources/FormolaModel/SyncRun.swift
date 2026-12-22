@@ -48,6 +48,10 @@ package final class SyncRun: Identifiable {
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
     package private(set) var invited = false
+    /// Devices that are out of the group already, by the name each gave itself.
+    package internal(set) var removed: [String?] = []
+    /// It got done after all, but nobody waited for it. What arrived isn't open.
+    package internal(set) var late = false
     /// When the invitation, code or comparison on screen ends.
     package private(set) var deadline: Date?
     package private(set) var question: Question?
@@ -56,6 +60,8 @@ package final class SyncRun: Identifiable {
     /// Why the last answer didn't do.
     package internal(set) var problem: SyncFailure?
     package private(set) var stopping = false
+    /// Its window is closed, so how it ends is told elsewhere.
+    package private(set) var isLeft = false
     package private(set) var outcome: Outcome?
     /// What the server last confirmed to this run.
     package internal(set) var status: SyncStatus?
@@ -98,10 +104,26 @@ package final class SyncRun: Identifiable {
         line.reply(nil)
     }
 
+    /// Ends it at the next safe point. What the server hasn't taken yet is taken back.
     package func stop() {
         guard !isOver, !stopping else { return }
         stopping = true
         line.stop()
+    }
+
+    /// Its window closed, or Formola quits. What someone agreed to goes on by itself,
+    /// without another question. What still waits for a person here or elsewhere ends.
+    package func leave() {
+        // A switch such as pausing never belonged to a window.
+        guard !isOver, !stopping, !isLeft, purpose != .quiet else { return }
+        let agreed = switch purpose {
+        case .turnOn, .remove, .recipients, .finish, .newKey, .end: true
+        case .device, .person: step == .adding || step == .sending
+        default: false
+        }
+        guard agreed else { return stop() }
+        isLeft = true
+        line.leave()
     }
 
     /// Holds `queue` while the worker does this for the person following along.
@@ -144,7 +166,11 @@ final class Line: SyncDialogue, @unchecked Sendable {
     private let lock = NSCondition()
     private var reply: SyncRun.Answer??
     private var over = false
+    private var alone = false
     private var last: SyncStep?
+
+    /// A minute less than the worker waits for a person, so a question never outlives it.
+    private static let patience = 19 * 60
 
     fileprivate init(attended: Bool) { self.attended = attended }
 
@@ -170,24 +196,28 @@ final class Line: SyncDialogue, @unchecked Sendable {
         }
     }
 
+    fileprivate func leave() {
+        lock.withLock {
+            alone = true
+            lock.signal()
+        }
+    }
+
     var stopped: Bool { lock.withLock { over } }
 
     /// Holds the worker until someone answers, stops or runs out of time.
     private func ask(_ question: SyncRun.Question, after problem: SyncFailure? = nil, seconds: Int? = nil) -> SyncRun.Answer? {
-        guard attended, !stopped else { return nil }
-        let end = seconds.map { Date(timeIntervalSinceNow: Double($0)) }
+        guard attended, !lock.withLock({ over || alone }) else { return nil }
+        let end = Date(timeIntervalSinceNow: Double(seconds ?? Self.patience))
         lock.withLock { reply = nil }
-        main { $0.ask(question, problem, until: end) }
+        // Only a time the other side set as well is one to show.
+        main { $0.ask(question, problem, until: seconds == nil ? nil : end) }
         defer { main { $0.ask(nil, nil, until: nil) } }
         lock.lock()
         defer { lock.unlock() }
         while true {
-            if over { return nil }
+            if over || alone { return nil }
             if let reply { return reply }
-            guard let end else {
-                lock.wait()
-                continue
-            }
             if !lock.wait(until: end) { return nil }
         }
     }
@@ -228,8 +258,14 @@ final class Line: SyncDialogue, @unchecked Sendable {
         return nil
     }
 
+    /// Asks again right away for a code that was cut off on the way. No server knows it.
     func ticket() -> String? {
-        if case .text(let code) = ask(.ticket) { return code.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var problem: SyncFailure?
+        while case .text(let typed) = ask(.ticket, after: problem) {
+            let code = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if code.utf8.count == 64, code.allSatisfy(\.isHexDigit) { return code }
+            problem = SyncFailure(.invalid)
+        }
         return nil
     }
 

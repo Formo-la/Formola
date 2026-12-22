@@ -121,9 +121,11 @@ package final class SyncWorker: @unchecked Sendable {
         let error: String?
     }
 
-    /// `attended` runs wait for a person. Others end within minutes.
+    /// A run that says nothing for a minute ends much earlier than this, whoever follows it.
+    private static let limit: UInt64 = 3600
+
     private func run<Result: Decodable>(_ action: Value, _ binding: CustodyBinding, server: SyncServer?,
-                                        slot: any AnchorStore, account: Bool, attended: Bool,
+                                        slot: any AnchorStore, account: Bool,
                                         _ answer: @escaping (UInt8, Data) throws -> Data) throws -> Result {
         var request: [String: Value] = ["home": .string(home.path), "action": action,
                                         "binding": .string(String(decoding: binding.material, as: UTF8.self))]
@@ -132,7 +134,7 @@ package final class SyncWorker: @unchecked Sendable {
         var refusal: (any Error)?
         do {
             let control = WorkerControl(request: try JSONEncoder().encode(Value.object(request)),
-                                        limit: attended ? 3600 : 300,
+                                        limit: Self.limit,
                                         account: account ? try vault.account(CustodyBinding(.account, home: home)) : nil) {
                 do { return try answer($0, $1) } catch {
                     refusal = refusal ?? error
@@ -197,7 +199,7 @@ package final class SyncWorker: @unchecked Sendable {
 
     /// `server` is only for setting up. An enrolled workspace already pins its own.
     package func perform(_ action: SyncAction, in place: WorkspaceIdentity, server: SyncServer? = nil,
-                         attended: Bool = true, with dialogue: any SyncDialogue) throws -> SyncStatus {
+                         with dialogue: any SyncDialogue) throws -> SyncStatus {
         var fresh = false
         var reviewed = false
         switch action {
@@ -211,7 +213,7 @@ package final class SyncWorker: @unchecked Sendable {
             slot = try SelectedSlot(vault, binding(place), installing: fresh, mayReplace: !reviewed && !reads)
         } catch let failure as CustodyFailure { throw SyncFailure(failure) }
         let status: SyncStatus = try run(action.body(again: !fresh), binding(place), server: server, slot: slot,
-                                         account: true, attended: attended) { kind, data in
+                                         account: true) { kind, data in
             let reply = try self.answer(kind, data, dialogue)
             // Nothing of a new group is kept before its key is saved, and no unsent work
             // goes to new recipients before the person has seen them.
@@ -225,11 +227,11 @@ package final class SyncWorker: @unchecked Sendable {
     // MARK: Before a workspace exists
 
     private func ask<Result: Decodable>(_ action: Value, _ scope: CustodyBinding.Scope, server: SyncServer? = nil,
-                                        attended: Bool = false, with dialogue: any SyncDialogue) throws -> Result {
+                                        with dialogue: any SyncDialogue) throws -> Result {
         let binding: CustodyBinding
         do { binding = try CustodyBinding(scope, home: home) }
         catch let failure as CustodyFailure { throw SyncFailure(failure) }
-        return try run(action, binding, server: server, slot: NoSlot(), account: scope != .setup, attended: attended) {
+        return try run(action, binding, server: server, slot: NoSlot(), account: scope != .setup) {
             try self.answer($0, $1, dialogue)
         }
     }
@@ -246,7 +248,7 @@ package final class SyncWorker: @unchecked Sendable {
 
     package func account(_ action: AccountAction, server: SyncServer? = nil,
                          with dialogue: any SyncDialogue) throws -> AccountFacts {
-        try ask(action.body, .account, server: server, attended: true, with: dialogue)
+        try ask(action.body, .account, server: server, with: dialogue)
     }
 
     /// This Mac forgets the session either way. Returns whether the service confirmed it ended.
@@ -292,7 +294,7 @@ package final class SyncWorker: @unchecked Sendable {
         catch let failure as CustodyFailure { throw SyncFailure(failure) }
         do {
             let _: Arrived = try run(action(vacant), binding, server: server, slot: slot ?? NoSlot(),
-                                     account: true, attended: true) { kind, data in
+                                     account: true) { kind, data in
                 switch kind {
                 case 3:
                     // Nobody is admitted yet, so an older copy here is no harm to anyone.

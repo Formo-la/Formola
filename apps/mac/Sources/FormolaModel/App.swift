@@ -37,6 +37,10 @@ public final class AppModel {
     private let installation: UncheckedBox<Installation>?
     private let refusal: String?
     private let queue = DispatchQueue(label: "la.formo.registry")
+    /// Workspaces open and close one after another, however fast someone switches. Two at
+    /// once would leave one of them running with no window to show it.
+    @ObservationIgnored let turns = Turns()
+    @ObservationIgnored private var quitting = false
 
     /// `profile` is a private per-person directory outside the workspace root. `computer`
     /// is what the system calls this Mac.
@@ -83,7 +87,8 @@ public final class AppModel {
         introduction.load()
         if let refusal { return phase = .failed(refusal) }
         await finishInterrupted()
-        await account.load()
+        // macOS may ask before Formola can read its keys. The issues don't wait for that.
+        Task { await account.load() }
         do {
             let page = try await registry { try $0.list(limit: 100) }
             absorb(page)
@@ -161,7 +166,12 @@ public final class AppModel {
 
     /// Selects and opens a workspace, closing the previous session first.
     @discardableResult
-    public func open(_ registration: Registration) async -> Bool {
+    public func open(_ registration: Registration) async -> Bool { await turns.take { await self.enter(registration) } }
+
+    /// The same for a step that has its turn already.
+    @discardableResult
+    func enter(_ registration: Registration) async -> Bool {
+        guard !quitting else { return false }
         phase = .opening(registration.name)
         notice = nil
         await close()
@@ -196,9 +206,11 @@ public final class AppModel {
 
     /// Leaves the current workspace open on disk and shows the first-run choices.
     public func closeToFirstRun() async {
-        await close()
-        notice = nil
-        phase = .firstRun
+        await turns.take {
+            await self.close()
+            self.notice = nil
+            self.phase = .firstRun
+        }
     }
 
     /// Reopens after the helper stopped. Pending writes are checked against the
@@ -224,13 +236,12 @@ public final class AppModel {
     }
 
     /// Commits every open draft before the app quits, and stops what still talks to a server.
-    /// What is on its way to a safe point gets a few seconds to reach it.
+    /// What is on its way to a safe point gets a few seconds to reach it, and no more.
     public func finish() async {
+        quitting = true
         arrival?.stop()
-        async let signedOff: Void = account.stop()
-        async let arrived: Void? = arriving?.value
-        await close()
-        _ = await (signedOff, arrived)
+        let work: [Task<Void, Never>?] = [Task { await account.stop() }, Task { _ = await turns.take { await self.close() } }, arriving]
+        await atMost(12) { for task in work { await task?.value } }
     }
 }
 

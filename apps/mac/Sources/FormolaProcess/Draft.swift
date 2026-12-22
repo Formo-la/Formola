@@ -1,10 +1,11 @@
 import Foundation
 
-public enum DraftField: String, Decodable, Sendable { case title, body }
+public enum DraftField: String, Decodable, Sendable, CaseIterable { case title, body }
 public enum DraftTrigger: String, Sendable { case pause, enter, blur, close }
 
-/// Opaque generation is the local draft compare-and-set token.
-/// Base is the revision of the issue the writer originally observed.
+/// Opaque generation is the local draft compare-and-set token. Base is the
+/// revision the draft goes on from. An input names the revision its writer saw.
+/// Rust moves the draft there unless someone else changed the same text.
 public struct DraftCheckpoint: Decodable, Sendable {
     public let generation: String?
     public let draft: Text?
@@ -19,6 +20,8 @@ public struct DraftCheckpoint: Decodable, Sendable {
         public let base: String
         public let title: String
         public let body: String
+        /// The fields somebody typed in that nothing has confirmed yet.
+        public let unsaved: [DraftField]
         public let composing: [DraftField]
         public let pending: [String: Value]?
         public let settled: Bool

@@ -113,8 +113,8 @@ extension IssueDocument {
     /// Keeps one version on every device. Text still being typed there gives way to it.
     @discardableResult
     public func settle(_ conflict: Conflict, with value: Value) async -> Bool {
-        if let field = DraftField(rawValue: conflict.field) { await escape(field) }
-        return await decide(conflict, value)
+        guard let field = DraftField(rawValue: conflict.field), let text = value.string else { return await decide(conflict, value) }
+        return await settle(conflict, in: field, with: text)
     }
 
     /// Any value can settle it, not only one of the versions. The engine refuses if
@@ -192,6 +192,7 @@ extension Words {
         case "due": "the due date"
         case "placement": "the place"
         case "content": "the text"
+        case "avatar": "the picture"
         case "life": "what happens to it"
         default: "the \(field)"
         }
@@ -202,7 +203,7 @@ extension Words {
         if conflict.field == "life" {
             return "One device moved this to Trash while another changed it. Nothing is lost until you choose."
         }
-        if conflict.looksAlike { return "Two devices moved this to different places in the same plan." }
+        if conflict.looksAlike { return "Two devices put this in different places. Choose one." }
         let what = conflict.versions.count == 2
             ? "Two devices changed \(disputed(conflict.field)) apart from each other."
             : "Different devices left \(conflict.versions.count) versions of \(disputed(conflict.field))."

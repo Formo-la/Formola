@@ -36,6 +36,33 @@ package enum SyncWords {
         return "\(change.key ?? "An issue") · \(what)"
     }
 
+    /// A device by the name it gave itself, at the start of a sentence too.
+    package static func device(_ member: SyncStatus.Member) -> String { member.label ?? "That device" }
+
+    /// Several of them in one sentence.
+    private static func list(_ names: [String]) -> String {
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + last
+    }
+
+    /// How a change to the group ended that an earlier run had left open.
+    package static func settled(_ change: SyncStatus.Change, _ status: SyncStatus) -> String? {
+        guard !status.retired else { return nil }
+        switch change {
+        case .adds(let member):
+            let here = status.members.contains { $0.device == member.device }
+            return here ? "\(device(member)) was added." : "\(device(member)) wasn't added. Invite it again."
+        case .removes(let member):
+            let here = status.members.contains { $0.device == member.device }
+            return here ? "\(device(member)) wasn't removed. Remove it again." : "\(device(member)) was removed."
+        }
+    }
+
+    /// A click can't end a break the server asked for.
+    package static func welcome(_ date: Date, _ server: String) -> String {
+        "\(server) takes changes again at \(when(date)). Formola goes on by itself then."
+    }
+
     package static func when(_ date: Date, now: Date = Date()) -> String {
         Calendar.current.isDate(date, inSameDayAs: now)
             ? date.formatted(date: .omitted, time: .shortened)
@@ -49,7 +76,8 @@ package enum SyncWords {
         case .cancelled: "Stopped. Nothing changed."
         case .conflict: "Something changed on another device meanwhile. Try again."
         case .continuity: "Formola can't verify that this Mac holds the newest state of this workspace, so it stopped."
-        case .crypto: "Formola couldn't verify what the server sent, so it changed nothing."
+        case .crypto, .unverified: "Formola couldn't verify what the server sent, so it changed nothing."
+        case .busy: "Formola is still finishing earlier work with this workspace. Try again in a moment."
         case .domain: "This workspace can't do that."
         case .expired: "Time ran out. Start again for a new code."
         case .incompatible: "The server speaks a different version of Formola's sync."
@@ -61,7 +89,7 @@ package enum SyncWords {
         case .review: "Look at who gets the edits waiting on this Mac first."
         case .revoked: "The invitation was stopped, or this device was removed."
         case .storage: "This Mac couldn't save that. Check its free space, then try again."
-        case .throttled: "The server asked for a break. Try again in \(span(failure.seconds ?? 60))."
+        case .throttled: "The server asked for a break. Try again in \(failure.seconds.map(span) ?? "a few minutes")."
         case .unknown: "Formola couldn't confirm what happened. Look at the current state before you try again."
         case .untrusted: "The server's certificate can't be verified, so Formola didn't connect."
         case .waiting: "The other device isn't ready yet."
@@ -76,13 +104,15 @@ package enum SyncWords {
 
     /// What closing an account came to, or what has to happen first.
     package static func closure(_ answer: AccountClosure) -> String {
-        if answer.closed { return "Your account is closed. Everything on this Mac stays. You can sign up again in about a day." }
+        if answer.closed { return "Your account is closed. Everything on this Mac stays. \(draining)" }
         if answer.owned > 0 {
-            return "You still own \(answer.owned == 1 ? "a workspace" : "\(answer.owned) workspaces") on Formola's server. Turn off sync there first, on a device that has it. Every device keeps its copy."
+            return "You still own \(answer.owned == 1 ? "a workspace" : "\(answer.owned) workspaces") on Formola's server. Turn off sync there first, on the Mac that turned it on. Every device keeps its copy. If that Mac is lost, this account can't be closed yet."
         }
         if answer.copies { return "Published copies of your issues are still online. Unpublish them first." }
         return "Formola needs a fresh sign-in for this. Sign in again, then close it within 5 minutes."
     }
+
+    private static let draining = "You can sign in again any time. If you had a workspace there, the server has to erase it first, which can take a few days."
 
     package static func span(_ seconds: Int) -> String {
         switch seconds {
@@ -124,8 +154,9 @@ extension SyncWords {
         switch purpose {
         case .turnOn: "\(name) is encrypted on this Mac before anything leaves it."
         case .device, .person: "Nothing is shared until both screens show the same six words."
-        case .remove: "Their devices get nothing that is written from now on."
-        case .recipients, .finish: "Everything stays on this Mac meanwhile."
+        case .remove: "Until this is finished, the device may still read new changes."
+        case .recipients: "Your edits go out only after you agree."
+        case .finish: "Formola sends the new encrypted copy now."
         case .newKey: "The encrypted copy is made again so that only the new key opens it."
         case .checkKey, .updateKey: "This happens on this Mac alone."
         case .end: "Every device keeps its own full copy."
@@ -153,14 +184,57 @@ extension SyncWords {
     /// What is true now that a run is over. `name` is the workspace it was about.
     @MainActor package static func ending(of run: SyncRun, in name: String) -> Ending? {
         switch run.outcome {
-        case nil: nil
-        case .done: done(run.purpose, run.status, name)
-        case .failed(let failure) where failure.reason == .unknown:
-            Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure))
+        case nil: return nil
+        case .done where run.late:
+            return Ending(title: run.purpose == .recover ? "Recovered" : "You're in",
+                          detail: "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
+        case .done: return done(run.purpose, run.status, name)
         case .failed(let failure):
-            Ending(title: undone(run.purpose),
-                   detail: (run.hosted ? declined(failure.reason, run) : nil)
-                       ?? refusal(failure.reason, run.purpose, name) ?? Self.failure(failure))
+            if let ending = halfDone(run) { return ending }
+            guard failure.reason != .unknown else {
+                return Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure) + seen(run))
+            }
+            let why = (run.hosted ? declined(failure.reason, run) : nil)
+                ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
+            return Ending(title: undone(run.purpose), detail: out(run) + why + seen(run))
+        }
+    }
+
+    /// The server has part of it, or gets it without anyone asking again. Saying that
+    /// nothing changed would be wrong.
+    @MainActor private static func halfDone(_ run: SyncRun) -> Ending? {
+        guard let status = run.status else { return nil }
+        let server = server(status.origin, hosted: status.hosted)
+        switch (run.purpose, status.change) {
+        case (.device, .adds(let member)?) where run.invited, (.person, .adds(let member)?) where run.invited:
+            return Ending(title: "Not finished yet",
+                          detail: "\(device(member)) is still being added. Formola goes on with that the next time it syncs, and tells you if it doesn't work out. If you changed your mind, remove it afterwards.")
+        case (.remove, .removes(let member)?), (.finish, .removes(let member)?), (.newKey, .removes(let member)?):
+            return Ending(title: "Removal pending", detail: out(run) + (status.rotationPending
+                ? "Until you choose Finish, \(device(member)) may still read new changes. The new key is saved, so keep its file."
+                : "\(device(member)) may still read new changes until Formola finishes this with \(server)."))
+        case (.newKey, _) where status.rotationPending, (.finish, _) where status.rotationPending,
+             (.remove, _) where status.rotationPending:
+            return Ending(title: "The new key isn't in use yet",
+                          detail: out(run) + "It's saved, but \(server) doesn't have the copy it opens yet. Keep both files, then choose Finish.")
+        default: return nil
+        }
+    }
+
+    /// Devices go one at a time, so some can be out although the run failed.
+    @MainActor private static func out(_ run: SyncRun) -> String {
+        guard !run.removed.isEmpty else { return "" }
+        let names = run.removed.map { $0 ?? "One device" }
+        return "\(list(names)) \(names.count == 1 ? "is" : "are") out already. "
+    }
+
+    /// Both people agreed, so the owner's device may have let this one in all the same.
+    @MainActor private static func seen(_ run: SyncRun) -> String {
+        guard run.purpose == .join else { return "" }
+        switch run.step {
+        case .answered, .admitting, .opening:
+            return " The owner may still see this Mac in the list of devices and can remove it there."
+        default: return ""
         }
     }
 
@@ -170,7 +244,7 @@ extension SyncWords {
         return switch (run.purpose, reason) {
         case (.turnOn, .revoked): "Setting it up took too long, so its place on Formola's server ran out. Start over with a new key."
         case (.turnOn, .limit):
-            "Formola's server has no free place. An account can have two workspaces there, and one you just turned off can take a day to make room. Go on working on this Mac, or use a server of your own."
+            "Formola's server has no free place. An account can have two workspaces there, and one you just turned off can take a few days to make room. Go on working on this Mac, or use a server of your own."
         case (.device, .revoked) where !run.invited, (.person, .revoked) where !run.invited:
             "Formola's server doesn't know that account code. Have them sign in, then read you the code again."
         case (.device, .limit) where !run.invited, (.person, .limit) where !run.invited:
@@ -179,8 +253,8 @@ extension SyncWords {
             "The server refused this invitation. It may be used, stopped or too old, or made for another account. Ask for a new one."
         case (.recover, .revoked):
             "Either another account owns the workspace this key is for, or its sync was turned off, so the server no longer hands out the copy. If another account owns it, sign in with that one and open your key again."
-        // Between two devices it is about them, and not about the account.
-        case (.device, .authentication), (.person, .authentication), (.join, .authentication), (.signIn, .authentication): nil
+        case (.end, .conflict): "Something changed meanwhile, or published copies of issues are still online. Take those down first, then try again."
+        case (.signIn, .authentication): nil
         case (_, .authentication): "This belongs to a different account than the one signed in now. Sign in with that one, then try again."
         default: nil
         }
@@ -206,8 +280,11 @@ extension SyncWords {
     }
 
     /// One refusal means different things when joining, recovering or inviting.
-    private static func refusal(_ reason: SyncFailure.Reason, _ purpose: SyncRun.Purpose, _ name: String) -> String? {
-        switch (purpose, reason) {
+    @MainActor private static func refusal(_ reason: SyncFailure.Reason, _ run: SyncRun, _ name: String) -> String? {
+        switch (run.purpose, reason) {
+        // The key is saved from here on, and sending may have begun.
+        case (.turnOn, .cancelled) where run.status != nil:
+            "Your recovery key is saved, but the encrypted copy isn't complete on the server, so nothing syncs yet. You can finish any time."
         case (.turnOn, .cancelled): "Nothing was sent. \(name) is only on this Mac."
         case (.turnOn, .conflict): "\(name) changed while you saved the key, so that key doesn't fit. Delete it and start again."
         case (.turnOn, .limit): "This server has no room for another workspace. Go on working on this Mac, or choose another server."
@@ -216,32 +293,37 @@ extension SyncWords {
         case (.device, .cancelled), (.person, .cancelled): "Nothing was shared. Start again for a new invitation."
         case (.device, .expired), (.person, .expired): "Nobody joined in time, so nothing was shared. Start again for a new invitation."
         case (.device, .revoked), (.person, .revoked): "The other side stopped, so nothing was shared. Start again for a new invitation."
-        case (.device, .authentication), (.person, .authentication):
+        case (.device, .unverified), (.person, .unverified), (.device, .authentication), (.person, .authentication):
             "The other device couldn't prove it's the invited one, so nothing was shared."
         case (.device, .conflict), (.person, .conflict): "\(name) changed while the other device joined. Start again for a new invitation."
         case (.device, .limit), (.person, .limit): "This workspace has no room for another device. Remove one first."
 
-        case (.join, .cancelled): "This Mac was not added and got no issues."
+        case (.join, .cancelled): "This Mac got no issues."
         case (.join, .expired): "The invitation ran out. Ask for a new one."
         case (.join, .revoked): "The server refused this invitation. It may be used, stopped or too old. Ask for a new one."
         case (.join, .continuity): "This server doesn't know the invitation. Check the address, or ask for a new one."
-        case (.join, .authentication): "The two devices couldn't verify each other, so nothing was shared. Ask for a new invitation."
+        case (.join, .unverified), (.join, .authentication):
+            "The two devices couldn't verify each other, so nothing was shared. Ask for a new invitation."
         case (.join, .limit): "The workspace has no room for another device. Its owner can remove one first."
 
         case (.recover, .cancelled): "The encrypted copy stays as it is, and nothing changed on this Mac."
         case (.recover, .revoked), (.recover, .authentication):
             "The server refused. Codes work once and for 5 minutes. Get a new one, then try again."
-        case (.recover, .continuity), (.recover, .crypto): "The copy on the server doesn't fit this key."
+        case (.recover, .continuity), (.recover, .crypto), (.recover, .unverified): "The copy on the server doesn't fit this key."
 
         case (.signIn, .cancelled): "Nothing changed. Formola works without an account."
         case (.signIn, .expired): "The code ran out. Start again for a new one."
-        case (.signIn, .conflict): "This account is being closed. That can take a day. Sign in again after that."
+        case (.signIn, .conflict): "This account was closed, and the server is still erasing what it had. That can take a few days. Sign in again after that."
         case (.signIn, .limit): "Formola's service has no room for new accounts right now. Go on working on this Mac."
 
         case (.recipients, .cancelled): "Nobody new gets them until you agree."
+        case (.newKey, .cancelled) where run.status?.keyLost == true:
+            "Nobody can open the newest encrypted copy until you make a new key."
+        case (.newKey, .cancelled): "Your key opens the encrypted copy as before. If you saved a new file just now, delete that one."
         case (.checkKey, .conflict): "The key fits, but a change to the group isn't finished. Sync first, then check again."
-        case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain),
-             (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain): failure(SyncFailure(.kit))
+        case (.checkKey, .continuity), (.checkKey, .crypto), (.checkKey, .domain), (.checkKey, .unverified),
+             (.updateKey, .continuity), (.updateKey, .crypto), (.updateKey, .domain), (.updateKey, .unverified):
+            failure(SyncFailure(.kit))
         default: nil
         }
     }
@@ -249,13 +331,15 @@ extension SyncWords {
     private static func done(_ purpose: SyncRun.Purpose, _ status: SyncStatus?, _ name: String) -> Ending {
         switch purpose {
         case .turnOn: Ending(title: "\(name) is syncing", detail: "This Mac is the only device so far. Add one when you need it.")
-        case .device: Ending(title: "The device was added", detail: "It has everything in \(name) now and stays up to date by itself.")
+        case .device:
+            Ending(title: "The device was added",
+                   detail: "It gets every issue in \(name) and stays up to date by itself. History from before isn't included.")
         case .person(let person):
             Ending(title: "\(person) was added",
                    detail: "They can see and change every issue in \(name). Remove people in Settings, under Account.")
         case .remove:
             Ending(title: "Removed", detail: "It can't read what is written from now on. The copy it already has stays there until someone deletes it.")
-        case .recipients: Ending(title: "Sent", detail: "Everyone in \(name) gets your edits.")
+        case .recipients: Ending(title: "Your edits can go now", detail: "Formola sends them to everyone in \(name).")
         case .finish: Ending(title: "Finished", detail: "\(name) syncs as usual.")
         case .newKey: Ending(title: "The new recovery key is in use", detail: "The old one opens only copies made before now. Delete it.")
         case .checkKey:
@@ -268,7 +352,9 @@ extension SyncWords {
             }
         case .updateKey: Ending(title: "Saved", detail: "Use this file from now on. The key in it is the same.")
         case .end: Ending(title: "Sync is off", detail: "Every device keeps its own full copy of \(name).")
-        case .join: Ending(title: "You're in", detail: "Everything is on this Mac now and stays up to date by itself.")
+        case .join:
+            Ending(title: "You're in",
+                   detail: "Every issue is on this Mac now and stays up to date by itself. History from before you joined isn't included.")
         case .recover: Ending(title: "Recovered", detail: "It is a workspace of its own now. Turn on sync to use it on more devices.")
         case .signIn: Ending(title: "Signed in", detail: "Signing in opened no workspace and sent no issues.")
         case .automatic, .quiet: Ending(title: "Done", detail: "")

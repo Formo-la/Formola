@@ -63,7 +63,7 @@ elif mode in ("unknown-draft", "unknown-commit"):
     if mode == "unknown-commit":
         pending = {"op": first["op"], "issue": first["issue"], "incarnation": caps["incarnation"],
                    "expected": caps["person"], "patch": {"title": "Test"}}
-        draft = {"base": caps["person"], "title": "Test", "body": "", "composing": [],
+        draft = {"base": caps["person"], "title": "Test", "body": "", "unsaved": ["title"], "composing": [],
                  "pending": pending, "settled": False}
         result = {"generation": caps["device"], "draft": draft}
         print(json.dumps({"v": 2, "id": request["id"], "result": result}), flush=True)
@@ -76,7 +76,7 @@ elif mode == "unknown-v2":
 elif mode == "mismatched-commit":
     assert request["device"] == 1 and request["action"] == "commit"
     assert set(request["input"]) == {"issue", "incarnation", "generation", "op"}
-    draft = {"base": caps["device"], "title": "Malformed", "body": "", "composing": [],
+    draft = {"base": caps["device"], "title": "Malformed", "body": "", "unsaved": [], "composing": [],
              "pending": None, "settled": True}
     body = {"result": {"op": request["input"]["op"], "revision": caps["person"],
                        "changed": ["title"], "durability": "local",

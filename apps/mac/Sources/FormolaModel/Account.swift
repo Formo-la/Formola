@@ -10,6 +10,8 @@ package final class AccountModel {
     package let server: SyncServer?
     /// Who is signed in, as this Mac keeps it.
     package private(set) var identity: AccountFacts.Identity?
+    /// This Mac's own record was open once, so it is known who is signed in, if anyone.
+    package private(set) var isRead: Bool
     /// The service doesn't accept that sign-in any more. Nothing else is lost.
     package private(set) var hasEnded = false
     /// Who can use the service from here now.
@@ -26,12 +28,15 @@ package final class AccountModel {
     @ObservationIgnored private let worker: SyncWorker?
     @ObservationIgnored private let queue = DispatchQueue(label: "la.formo.account")
     @ObservationIgnored private var errand: Task<Void, Never>?
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var refused: ContinuousClock.Instant?
     /// Workspaces that waited for an account can go on.
     @ObservationIgnored var arrived: @MainActor () -> Void = {}
 
     init(worker: SyncWorker?, server: SyncServer?) {
         self.worker = worker
         self.server = worker == nil ? nil : server
+        isRead = self.server == nil
     }
 
     private func ask<T: Sendable>(_ run: SyncRun? = nil,
@@ -49,13 +54,29 @@ package final class AccountModel {
 
     private func take(_ found: AccountFacts?) {
         guard let found else { return }
+        isRead = true
         identity = found.account
         hasEnded = identity.map { Date(timeIntervalSince1970: Double($0.expires)) <= Date() } ?? false
         if found.available != nil || found.workspaces != nil { facts = found }
     }
 
-    /// From this Mac alone. Sends nothing.
-    package func load() async { take(await ask { worker, _, line in try worker.account(.show(ask: false), with: line) }) }
+    /// From this Mac alone. Sends nothing. Once is enough, unless the keychain was locked then.
+    package func load() async {
+        guard !isRead else { return }
+        let task = reading ?? Task {
+            take(await ask { worker, _, line in try worker.account(.show(ask: false), with: line) })
+            if !isRead { refused = .now }
+            reading = nil
+        }
+        reading = task
+        await task.value
+    }
+
+    /// Someone looks at Formola again, and may have unlocked the keychain meanwhile. The
+    /// system asks in a window of its own, so not right after it closed.
+    package func look() async {
+        if refused.map({ $0.duration(to: .now) > .seconds(60) }) ?? true { await load() }
+    }
 
     /// Asks the service what this account can reach, only when someone looks or after it
     /// refused something. The answer tells whether the sign-in is still good.
@@ -63,9 +84,11 @@ package final class AccountModel {
         take(await ask { try $0.account(.show(ask: true), server: $1, with: $2) })
     }
 
-    /// GitHub proves who is asking. The person checks that name before this Mac keeps anything.
+    /// GitHub proves who is asking. The person checks that name before this Mac keeps
+    /// anything. A second window follows the sign-in that is already open.
     package func signIn() -> SyncRun? {
-        guard server != nil, run?.isOver ?? true else { return nil }
+        guard server != nil else { return nil }
+        if let run, !run.isOver { return run }
         let current = SyncRun(.signIn)
         current.hosted = true
         run = current

@@ -76,6 +76,8 @@ public final class WorkspaceModel {
     public private(set) var savedOnce = false
     public private(set) var trashPartial = false
     public private(set) var working: Set<String> = []
+    /// Text of this person that lost its issue. See `KeptIssue`.
+    public internal(set) var kept: [KeptIssue] = []
     public private(set) var documents: [IssueDocument] = []
     public private(set) var viewSequence = "0"
     /// No active issues anywhere in the workspace, whatever is filtered. Nil until known.
@@ -180,6 +182,7 @@ public final class WorkspaceModel {
         views.restore()
         await reload()
         await restoreTabs()
+        await loadKept()
         listen()
         // macOS may ask before Formola can read its keys. The issues don't wait for that.
         Task { await sync.load() }
@@ -619,6 +622,16 @@ public final class WorkspaceModel {
         journal.remove(op)
         absent.remove(op)
         pending = journal.load()
+    }
+
+    /// A record that was just read. The list shows it too, and its next change starts from it.
+    func noticed(_ detail: IssueDetail) {
+        guard let index = rows.firstIndex(where: { $0.issue == detail.issue }),
+              rows[index].revision != detail.revision else { return }
+        var row = detail.row
+        row.parentKey = rows[index].parentKey
+        row.plan = rows[index].plan
+        rows[index] = row
     }
 
     private func apply(_ patch: [String: Value], to issue: String, revision: String) {

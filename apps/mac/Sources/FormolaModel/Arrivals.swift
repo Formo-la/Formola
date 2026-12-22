@@ -50,8 +50,10 @@ extension AppModel {
             switch await run.perform(on: Self.arrivals, { try body(sync, $0) }) {
             case .success(let registration):
                 await refreshRegistry()
-                // Formola is quitting. It is here, and opens next time.
-                run.end(run.stopping ? SyncFailure(.cancelled) : await open(registration) ? nil : SyncFailure(.storage))
+                // It is here, whatever else happened. Nobody who stopped it wants it opened.
+                let opened = run.stopping ? false : await open(registration)
+                run.late = !opened
+                run.end(nil)
             case .failure(let failure):
                 if run.hosted { await account.explain(failure, to: run) }
                 run.end(failure)
@@ -69,14 +71,16 @@ extension AppModel {
 
     /// Keeps this Mac's copy as a workspace of its own, with everything in it, sent or not.
     /// Its place in the group is free for a new invitation. Returns what stood in the way.
-    package func separate(_ workspace: String) async -> String? {
+    package func separate(_ workspace: String) async -> String? { await turns.take { await self.leaveGroup(workspace) } }
+
+    private func leaveGroup(_ workspace: String) async -> String? {
         guard let sync, let registration = registrations.first(where: { $0.workspace == workspace })
         else { return Words.gone }
         let wasOpen = self.workspace?.engine.workspace == workspace
         let unsure = "Formola isn't sure a change in \(registration.name) was saved. Check it in the workspace first."
         guard Journal(directory: profile, workspace: workspace).load().isEmpty else { return unsure }
         if wasOpen, await !close() {
-            await open(registration)
+            await enter(registration)
             return "An open issue in \(registration.name) has text that isn't saved yet. Save or discard it first."
         }
         do {
@@ -90,11 +94,11 @@ extension AppModel {
             }
             moved(from: workspace, to: kept.workspace)
             await refreshRegistry()
-            if wasOpen { await open(kept) }
+            if wasOpen { await enter(kept) }
             return nil
         } catch {
             await refreshRegistry()
-            if wasOpen { await open(registration) }
+            if wasOpen { await enter(registration) }
             if (error as? Failure)?.code == "conflict" {
                 return "An issue in \(registration.name) has text that isn't saved yet. Open it, then try again."
             }

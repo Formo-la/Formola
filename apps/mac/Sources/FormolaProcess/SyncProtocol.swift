@@ -9,6 +9,8 @@ package enum SyncServer: Equatable, Sendable {
     case own(String)
     case hosted(accounts: String, relay: String)
 
+    package var isHosted: Bool { if case .hosted = self { true } else { false } }
+
     var body: Value {
         switch self {
         case .own(let origin): .object(["own": .string(origin)])
@@ -161,18 +163,34 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
         package var id: String { device }
     }
     package struct Progress: Decodable, Equatable, Sendable {
-        package enum State: String, Decodable, Sendable { case current, more, review, unfinished }
+        /// `held` means that only the owner's device can let more changes in.
+        package enum State: String, Decodable, Sendable { case current, more, review, unfinished, held }
         package let state: State
         package let generation, position: Int?
+    }
+    /// Whom an unfinished change to the group brings in or takes out. Until the server
+    /// has it, a device on its way out can still read what is written.
+    package enum Change: Decodable, Equatable, Sendable {
+        case adds(Member), removes(Member)
+
+        private enum Key: CodingKey { case adds, removes }
+        package init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: Key.self)
+            if let member = try fields.decodeIfPresent(Member.self, forKey: .adds) { self = .adds(member) }
+            else { self = .removes(try fields.decode(Member.self, forKey: .removes)) }
+        }
     }
     package let handle, origin: String
     /// The account on Formola's service it was set up with. Nil on a server of one's own.
     package let account: String?
     package let owner, paused, unlinked, retired: Bool
     package let preparedAppend, checkpointPending, rotationPending: Bool
+    package let change: Change?
+    /// The person lost the only file of the key that opens the newest copy.
+    package let keyLost: Bool
     package let members: [Member]
     package let deviceLimit, tailFrames: Int?
-    package let pending, eligibleTrash, publishedGeneration: Int
+    package let pending, publishedGeneration: Int
     package let recipientReviewHead, publishedSeconds: Int?
     package let progress: Progress?
     /// Issues where two devices changed the same thing, as of this run.
@@ -248,6 +266,10 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
     package enum Reason: String, Sendable, Decodable {
         case authentication, cancelled, conflict, continuity, crypto, domain, expired, incompatible, invalid
         case limit, offline, paused, review, revoked, storage, throttled, unknown, untrusted
+        /// What the server sent doesn't fit what this Mac knows, so none of it was used.
+        case unverified
+        /// An earlier run of this Mac still holds the workspace for a moment.
+        case busy
         /// A first set-up stopped before anything was stored or sent.
         case waiting
         /// One encrypted copy can't hold the workspace, whatever server it is for.
@@ -260,6 +282,7 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         case kit, kitExists, kitPlace
     }
     package let reason: Reason
+    /// How long the server wants to be left alone, if it said.
     package let seconds: Int?
     /// Which workspace is already here, for `present`.
     package let workspace: String?
@@ -270,12 +293,21 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         self.workspace = workspace
     }
 
-    private enum Key: CodingKey { case error, seconds }
+    private enum Key: CodingKey { case error, code, seconds }
     package init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: Key.self)
+        let error = try fields.decode(String.self, forKey: .error)
+        // Two refusals of this Mac's own store say more than that it refused.
+        let code = error == "domain" ? try fields.decodeIfPresent(String.self, forKey: .code) : nil
+        reason = switch code {
+        case "busy": .busy
+        case "storage": .storage
         // Every reason comes from this build's own worker, so an unknown one is a mismatch.
-        reason = Reason(rawValue: try fields.decode(String.self, forKey: .error)) ?? .incompatible
-        seconds = try fields.decodeIfPresent(Int.self, forKey: .seconds)
+        default: Reason(rawValue: error) ?? .incompatible
+        }
+        // Zero says that the server named no time, and nobody waits for more than a day.
+        seconds = try fields.decodeIfPresent(UInt64.self, forKey: .seconds)
+            .flatMap { $0 == 0 ? nil : Int(min($0, 86_400)) }
         workspace = nil
     }
 }

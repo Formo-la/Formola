@@ -89,6 +89,36 @@ func blocking<T: Sendable>(on queue: DispatchQueue, _ body: @escaping @Sendable 
     }
 }
 
+/// Waits for `work` this long at most. Whatever still runs then goes on without anyone waiting.
+@MainActor func atMost(_ seconds: Double, _ work: @escaping @MainActor () async -> Void) async {
+    let (ended, end) = AsyncStream<Void>.makeStream()
+    Task {
+        await work()
+        end.finish()
+    }
+    let limit = Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        end.finish()
+    }
+    for await _ in ended {}
+    limit.cancel()
+}
+
+/// Runs one piece of work after another, in the order they were asked for.
+@MainActor final class Turns {
+    private var last: Task<Void, Never>?
+
+    func take<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let previous = last
+        let mine = Task { @MainActor in
+            await previous?.value
+            return await work()
+        }
+        last = Task { _ = await mine.value }
+        return await mine.value
+    }
+}
+
 struct UncheckedBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }

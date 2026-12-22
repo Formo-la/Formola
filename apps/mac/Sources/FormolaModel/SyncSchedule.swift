@@ -51,6 +51,13 @@ struct SyncSchedule {
     /// The server asked for a break.
     mutating func hold(until when: UInt64) { throttle = max(throttle, when) }
 
+    /// Drops what was wanted, when nothing but a person can help.
+    mutating func forget() {
+        wanted = nil
+        start = nil
+        followUp = false
+    }
+
     var due: UInt64? { wanted.map { max($0, throttle) } }
 
     mutating func begin(at now: UInt64) -> Bool {

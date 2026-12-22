@@ -391,7 +391,7 @@ final class AccountJourneyTests: Journeys {
         let (sync, _) = try await share(desk, owner)
         _ = try await issue(desk, "Still here afterwards")
         let early = await desk.account.close()
-        XCTAssertEqual(early.map(SyncWords.closure), "You still own a workspace on Formola's server. Turn off sync there first, on a device that has it. Every device keeps its copy.")
+        XCTAssertEqual(early.map(SyncWords.closure), "You still own a workspace on Formola's server. Turn off sync there first, on the Mac that turned it on. Every device keeps its copy. If that Mac is lost, this account can't be closed yet.")
         XCTAssertNotNil(desk.account.signedIn)
 
         let off = try await follow(sync.end()) { _, _ in nil }
@@ -406,7 +406,7 @@ final class AccountJourneyTests: Journeys {
         let soon = desk.account
         let refused = try await signIn(desk, as: ada)
         XCTAssertEqual(refused?.reason, .conflict)
-        XCTAssertEqual(ending(soon.run), "This account is being closed. That can take a day. Sign in again after that.")
+        XCTAssertEqual(ending(soon.run), "This account was closed, and the server is still erasing what it had. That can take a few days. Sign in again after that.")
     }
 
     func testAFullAccountAsksWhichSessionGivesWay() async throws {

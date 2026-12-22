@@ -26,6 +26,10 @@ package final class SyncModel {
     package private(set) var background: SyncRun?
     /// Why the last run by itself, or a quiet request, didn't do what it should.
     package private(set) var problem: SyncFailure?
+    /// When the server takes changes again, if it asked for a break and said for how long.
+    package private(set) var welcome: Date?
+    /// Where the group stood when this Mac last asked its server.
+    package private(set) var progress: SyncStatus.Progress?
     /// When this Mac last read everything the server had.
     package private(set) var checked: Date?
     /// For a minute after that. Then the time says it.
@@ -42,6 +46,11 @@ package final class SyncModel {
     @ObservationIgnored private let file: URL
     @ObservationIgnored private let clock = ContinuousClock.now
     @ObservationIgnored private var schedule = SyncSchedule()
+    /// Formola's own break. Unlike one the server asked for, a person's click ends it.
+    @ObservationIgnored private var rest: UInt64 = 0
+    /// When this Mac's own side last stood in the way.
+    @ObservationIgnored private var refused: UInt64?
+    @ObservationIgnored private var second: Task<Void, Never>?
     @ObservationIgnored private var held = (paused: false, out: false)
     @ObservationIgnored private var approved = false
     @ObservationIgnored private var newFaces = false
@@ -69,7 +78,11 @@ package final class SyncModel {
     package var isUnfinished: Bool { status.map { $0.publishedGeneration == 0 && !$0.retired } ?? false }
     package var isShared: Bool { status.map { !$0.retired && $0.publishedGeneration > 0 } ?? false }
     /// Formola's service lets this workspace in only with the account it was set up with.
-    package var needsSignIn: Bool { status?.account.map { $0 != account?.signedIn?.id } ?? false }
+    /// Nothing is said about that before this Mac has read who is signed in.
+    package var needsSignIn: Bool {
+        guard let needed = status?.account, let account, account.isRead else { return false }
+        return needed != account.signedIn?.id
+    }
     /// Who is signed in instead of the account this workspace belongs to.
     package var otherAccount: AccountFacts.Identity? { needsSignIn ? account?.signedIn : nil }
     /// This Mac may talk to the server. Otherwise only what stays here is on offer.
@@ -77,7 +90,13 @@ package final class SyncModel {
     /// Someone new would get this Mac's unsent edits. A person decides that.
     package var needsRecipientReview: Bool {
         guard let status, !status.retired, !status.unlinked else { return false }
-        return status.recipientReviewHead != nil || status.progress?.state == .review
+        return status.recipientReviewHead != nil || progress?.state == .review
+    }
+    /// Someone follows a run of theirs. Nothing else can start until it is over.
+    package var isBusy: Bool { run?.isOver == false }
+    /// Why nothing syncs. Without the account's keys a workspace on Formola's service waits too.
+    package var obstacle: SyncFailure? {
+        problem ?? (status?.hosted == true && account?.isRead == false ? account?.problem : nil)
     }
 
     // MARK: Asking the worker
@@ -89,17 +108,18 @@ package final class SyncModel {
 
     private func ask(_ action: SyncAction, server: SyncServer? = nil, _ run: SyncRun) async -> Result<SyncStatus, SyncFailure> {
         guard let worker else { return .failure(SyncFailure(.unavailable)) }
-        let (place, attended) = (place, run.attended)
-        let result = await run.perform(on: queue) {
-            try worker.perform(action, in: place, server: server, attended: attended, with: $0)
-        }
+        let place = place
+        let result = await run.perform(on: queue) { try worker.perform(action, in: place, server: server, with: $0) }
         switch result {
         case .success(let status):
             run.status = status
+            // Reading what this Mac keeps says nothing new about the server.
+            if action != .status { progress = status.progress }
             take(status)
         // Whatever went wrong, what this Mac holds now is the truth to show.
         case .failure(let failure) where action != .status:
             await refresh()
+            if let status { run.status = status }
             if run.hosted { await account?.explain(failure, to: run) }
         case .failure: break
         }
@@ -112,16 +132,29 @@ package final class SyncModel {
         let place = place
         switch await SyncRun().perform(on: queue, { _ in try worker.isEnrolled(place) }) {
         case .success(true): break
+        // The workspace says that it is shared. Without its keys it isn't one that never was.
+        case .success(false) where workspace?.status?.sync == .unknown: return block(SyncFailure(.continuity))
         case .success(false): return state = .off
-        case .failure(let failure): return state = .blocked(failure)
+        case .failure(let failure): return block(failure)
         }
         if case .failure(let failure) = await ask(.status, SyncRun()) {
-            state = failure.reason == .waiting ? .halted : .blocked(failure)
+            if failure.reason == .waiting { state = .halted } else { block(failure) }
         }
     }
 
+    private func block(_ failure: SyncFailure) {
+        if failure.isOnThisMac { refused = now }
+        state = .blocked(failure)
+    }
+
     private func take(_ status: SyncStatus) {
-        if case .on(let earlier) = state, earlier.members != status.members { newFaces = true }
+        if case .on(let earlier) = state {
+            if earlier.members != status.members { newFaces = true }
+            // Whoever follows a run reads there how it went.
+            if let change = earlier.change, status.change == nil, !isBusy, let news = SyncWords.settled(change, status) {
+                workspace?.show(news)
+            }
+        }
         state = .on(status)
         waiting = status.pending
         if let conflicts = status.conflicts { self.conflicts = conflicts }
@@ -146,12 +179,14 @@ package final class SyncModel {
             await workspace.loadShared()
         }
         await workspace.catchUp()
+        await workspace.loadKept(announcing: true)
     }
 
     /// Opening a workspace is looking at it, so an enrolled one then checks its server once.
     func load() async {
         checked = SyncRecord.kept(at: file)?.checked
         await refresh()
+        if status?.hosted == true { await account?.load() }
         signal(waiting > 0 ? .startWithWork : .focus)
     }
 
@@ -185,9 +220,9 @@ package final class SyncModel {
     // MARK: Runs by themselves
 
     private func signal(_ event: SyncSchedule.Event) {
-        guard isShared, !needsSignIn, !closing else { return }
+        guard isShared, !needsSignIn, !closing, status?.hosted == false || account?.isRead == true else { return }
         // Asking again by itself helps with some problems only. The rest wait for a person.
-        if event != .syncNow, problem?.mayPass == false { return }
+        guard event == .syncNow || problem?.mayPass(at: event) ?? true else { return }
         schedule.signal(event, at: now)
         arm()
     }
@@ -195,7 +230,8 @@ package final class SyncModel {
     private func arm() {
         timer?.cancel()
         timer = nil
-        guard !closing, background == nil, run?.isOver ?? true, errand == nil, let due = schedule.due else { return }
+        guard !closing, background == nil, !isBusy, errand == nil, let wanted = schedule.due else { return }
+        let due = max(wanted, rest)
         let delay = due > now ? due - now : 0
         timer = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
@@ -222,6 +258,8 @@ package final class SyncModel {
             background = nil
             job = nil
             schedule.finish(at: now)
+            // What came up meanwhile can't pass either while this stands in the way.
+            if problem?.mayPass(at: .commit) == false { schedule.forget() }
             await show()
             arm()
         }
@@ -231,18 +269,40 @@ package final class SyncModel {
         switch result {
         case .success(let status):
             problem = nil
+            welcome = nil
             if status.progress?.state == .current { verified(status) }
+            // The owner's device may only be in the middle of something. One more try by
+            // itself, and then the next edit or look asks again.
+            if status.progress?.state != .held || waiting == 0 {
+                second?.cancel()
+                second = nil
+            } else if second == nil { second = later(120) }
         case .failure(let failure) where [.cancelled, .paused].contains(failure.reason): break
         case .failure(let failure):
             problem = failure
+            if failure.isOnThisMac { refused = now }
             switch failure.reason {
-            // One more try when the server said it would be welcome, and none before.
             case .throttled:
-                schedule.hold(until: now + UInt64(max(failure.seconds ?? 60, 1)) * 1000)
+                welcome = failure.seconds.map { Date(timeIntervalSinceNow: Double($0)) }
+                guard let seconds = failure.seconds else { return rest = now + 600_000 }
+                schedule.hold(until: now + UInt64(seconds) * 1000)
+                // One more try when the server said it would be welcome, and none before.
                 schedule.signal(.reconnect, at: now)
-            case .limit: schedule.hold(until: now + 600_000)
+            case .limit: rest = now + 600_000
+            // An earlier run of this Mac ends within a minute.
+            case .busy:
+                rest = now + 5_000
+                schedule.signal(.reconnect, at: now)
             default: break
             }
+        }
+    }
+
+    private func later(_ seconds: Double) -> Task<Void, Never> {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled else { return }
+            self?.signal(.reconnect)
         }
     }
 
@@ -282,24 +342,43 @@ package final class SyncModel {
         case .resume: Task { await setPaused(false) }
         case .reconnect: Task { await reconnect() }
         case .tryAgain: if case .blocked = state { Task { await retry() } } else { syncNow() }
-        case .turnOn, .finishSetUp, .signIn, .reviewRecipients, .finishChange, .separate, .open: return false
+        case .turnOn, .finishSetUp, .signIn, .reviewRecipients, .finishChange, .newKey, .separate, .open: return false
         }
         return true
     }
 
     /// Someone looks at Formola again.
-    package func focused() { signal(.focus) }
+    package func focused() { look(.focus) }
     /// The network is back.
-    package func reconnected() { signal(.reconnect) }
+    package func reconnected() { look(.reconnect) }
+
+    private func look(_ event: SyncSchedule.Event) {
+        // macOS asks for the keychain in a window of its own. When that closes, Formola
+        // comes forward, and nobody wants to be asked right again.
+        if let refused, now < refused + 60_000 { return }
+        guard case .blocked(let failure) = state else { return withAccount(event) { await $0.look() } }
+        if failure.mayPass(at: event) { Task { await retry() } }
+    }
+
+    /// A workspace on Formola's service needs to know first who is signed in here.
+    private func withAccount(_ event: SyncSchedule.Event, _ read: @escaping @MainActor (AccountModel) async -> Void) {
+        guard status?.hosted == true, let account, !account.isRead else { return signal(event) }
+        Task {
+            await read(account)
+            signal(event)
+        }
+    }
 
     /// While paused this is one run and changes nothing else.
     package func syncNow() {
         guard let status else { return }
+        rest = 0
         if status.paused {
             guard schedule.once(at: now) else { return }
             approved = true
             arm()
-        } else { signal(.syncNow) }
+        } else { withAccount(.syncNow) { await $0.load() } }
+        if let welcome, welcome.timeIntervalSinceNow > 1 { workspace?.show(SyncWords.welcome(welcome, server ?? "The server")) }
     }
 
     package func stopSyncing() { background?.stop() }
@@ -310,7 +389,7 @@ package final class SyncModel {
     /// the person asked for is still open.
     private func attend(_ purpose: SyncRun.Purpose,
                         _ body: @escaping @MainActor (SyncRun) async -> SyncFailure?) -> SyncRun? {
-        guard worker != nil, !closing, run?.isOver ?? true, errand == nil else { return nil }
+        guard worker != nil, !closing, !isBusy, errand == nil else { return nil }
         let current = SyncRun(purpose)
         current.hosted = status?.hosted ?? false
         run = current
@@ -322,6 +401,9 @@ package final class SyncModel {
             current.end(failure)
             if failure == nil { problem = nil }
             errand = nil
+            if current.isLeft { tell(current) }
+            // While a change to the group is half made, nobody else can send anything.
+            if let status, status.checkpointPending, !status.rotationPending { signal(.commit) }
             await show()
             arm()
         }
@@ -332,9 +414,16 @@ package final class SyncModel {
         attend(purpose) { await self.ask(action, $0).failure }
     }
 
-    /// Forgets a finished run once its sheet is closed, and stops an open one.
+    /// Nobody has its window open any more.
+    private func tell(_ run: SyncRun) {
+        if self.run === run { self.run = nil }
+        guard let workspace, let ending = SyncWords.ending(of: run, in: workspace.name) else { return }
+        workspace.show("\(ending.title). \(ending.detail)")
+    }
+
+    /// Forgets a finished run once its window is closed, and leaves an open one.
     package func dismiss(_ run: SyncRun) {
-        run.stop()
+        run.leave()
         if self.run === run, run.isOver { self.run = nil }
     }
 
@@ -342,7 +431,8 @@ package final class SyncModel {
     /// has a saved key goes on from there, unless the person starts `again` with a new one.
     package func turnOn(_ server: SyncServer?, label: String, again: Bool = false) -> SyncRun? {
         attend(.turnOn) { run in
-            if case .hosted? = server { run.hosted = true }
+            // The server chosen now, and not the one an earlier group was on.
+            if let server { run.hosted = server.isHosted }
             if again || !self.isUnfinished, let failure = await self.ask(.enroll(label: label), server: server, run).failure { return failure }
             while true {
                 guard let failure = await self.ask(.activate, run).failure else { break }
@@ -352,6 +442,7 @@ package final class SyncModel {
                 run.problem = SyncFailure(.authentication)
             }
             if let status = self.status { self.verified(status) }
+            self.problem = nil
             // Edits made while the copy was on its way.
             if self.waiting > 0 { self.signal(.commit) }
             return nil
@@ -371,9 +462,11 @@ package final class SyncModel {
     /// nobody who left can open what is written afterwards.
     package func remove(_ devices: [String], newKey: Bool) -> SyncRun? {
         attend(.remove) { run in
+            let labels = (self.status?.members ?? []).reduce(into: [:]) { $0[$1.device] = $1.label }
             for device in devices {
                 let last = device == devices.last
                 if let failure = await self.ask(.remove(device: device, rotate: newKey && last), run).failure { return failure }
+                run.removed.append(labels[device])
             }
             return nil
         }
@@ -382,19 +475,39 @@ package final class SyncModel {
     /// Shows who would get the edits held back on this Mac, and sends them after a yes.
     package func reviewRecipients() -> SyncRun? {
         attend(.recipients) { run in
-            guard let status = self.status else { return SyncFailure(.conflict) }
-            guard let head = status.recipientReviewHead else {
-                guard let generation = status.progress?.generation else { return nil }
-                return await self.ask(.adopt(generation: generation), run).failure
-            }
-            let agreed = await run.perform(on: self.queue) { $0.confirm(status.members, unsent: status.pending) }
-            guard case .success(true) = agreed else { return SyncFailure(.cancelled) }
-            return await self.ask(.confirmRecipients(generation: status.publishedGeneration, head: head), run).failure
+            let failure = await self.review(run)
+            if failure == nil { self.goOn() }
+            return failure
         }
     }
 
+    private func review(_ run: SyncRun) async -> SyncFailure? {
+        guard let status else { return SyncFailure(.conflict) }
+        guard let head = status.recipientReviewHead else {
+            guard let generation = progress?.generation else { return nil }
+            return await ask(.adopt(generation: generation), run).failure
+        }
+        let agreed = await run.perform(on: queue) { $0.confirm(status.members, unsent: status.pending) }
+        guard case .success(true) = agreed else { return SyncFailure(.cancelled) }
+        return await ask(.confirmRecipients(generation: status.publishedGeneration, head: head), run).failure
+    }
+
     /// Completes a change to the group that an earlier run couldn't.
-    package func finish() -> SyncRun? { attend(.finish, .finish) }
+    package func finish() -> SyncRun? {
+        attend(.finish) { run in
+            let failure = await self.ask(.finish, run).failure
+            if failure == nil { self.goOn() }
+            return failure
+        }
+    }
+
+    /// Nothing holds this Mac's edits back any more, so they go out now.
+    private func goOn() {
+        problem = nil
+        signal(.syncNow)
+    }
+
+    /// Also when the file of a new key that isn't in use yet got lost.
     package func newKey() -> SyncRun? { attend(.newKey, .rotateKit) }
     /// Compares a saved key with this workspace. Contacts nobody.
     package func checkKey() -> SyncRun? { attend(.checkKey, .checkKit) }
@@ -417,34 +530,37 @@ package final class SyncModel {
     package func disconnect() async { await quietly(.signOut) }
     package func reconnect() async { await quietly(.relink) }
 
-    /// Before the workspace closes. Runs stop at their next safe point.
+    /// Before the workspace closes. Runs by themselves stop at their next safe point. What a
+    /// person decided gets a few seconds to finish, and otherwise goes on next time.
     func stop() async {
         closing = true
         timer?.cancel()
         minute?.cancel()
+        second?.cancel()
         background?.stop()
-        run?.stop()
+        run?.leave()
         let (queue, work) = (queue, [job, errand].compactMap { $0 })
-        let (ended, end) = AsyncStream<Void>.makeStream()
-        Task {
+        await atMost(10) {
             for task in work { await task.value }
             try? await blocking(on: queue) {}
-            end.finish()
         }
-        let limit = Task {
-            try? await Task.sleep(for: .seconds(10))
-            end.finish()
-        }
-        for await _ in ended {}
-        limit.cancel()
     }
 }
 
 extension SyncFailure {
-    /// Whether the next edit or look may simply try again.
-    var mayPass: Bool {
-        [.offline, .throttled, .limit, .unknown, .storage, .conflict, .review, .paused, .cancelled].contains(reason)
+    /// Whether this can be over by itself when `event` happens. Everything else waits
+    /// until a person says so.
+    func mayPass(at event: SyncSchedule.Event) -> Bool {
+        switch reason {
+        case .offline, .throttled, .limit, .unknown, .storage, .conflict, .review, .paused, .cancelled, .busy, .waiting: true
+        // Another network, an unlocked keychain or a repaired server. Edits bring none of them.
+        case .untrusted, .incompatible, .locked, .unavailable, .domain, .invalid, .large: event != .commit
+        default: false
+        }
     }
+
+    /// Its protected storage, its worker or its disk, and nothing about the server.
+    var isOnThisMac: Bool { [.locked, .unavailable, .storage].contains(reason) }
 }
 
 /// One edit on its way: where and what kind, never what it says.

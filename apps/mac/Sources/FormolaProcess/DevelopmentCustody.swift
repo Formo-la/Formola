@@ -142,6 +142,8 @@ struct DevelopmentHelper: CustodyIdentity {
     }
 
     func verifyRunning(_ pid: Int32) throws {
+        // The file could have been swapped between the first look and the start.
+        let file = try verifiedFile()
         let flags = SecCSFlags(rawValue: 0)
         var code: SecStaticCode?
         var requirement: SecRequirement?

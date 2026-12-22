@@ -137,7 +137,7 @@ public struct Receipt: Decodable, Sendable {
     public let durability: String
 }
 
-enum DeviceAction: String { case draft, commit, copy = "copy-preview", undo = "prepare-undo" }
+enum DeviceAction: String { case draft, commit, copy = "copy-preview", undo = "prepare-undo", kept }
 
 struct DevicePacket: Encodable {
     let device = 1
