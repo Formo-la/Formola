@@ -40,6 +40,7 @@ class HostedTests: XCTestCase {
         window.backgroundColor = NSColor(Palette.floor)
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         window.contentView = host
+        window.setAccessibilityIdentifier(UUID().uuidString)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         windows.append(window)
@@ -140,59 +141,5 @@ class HostedTests: XCTestCase {
     func doubleClick(_ window: NSWindow, x: CGFloat, y: CGFloat) {
         click(window, x: x, y: y)
         click(window, x: x, y: y, count: 2)
-    }
-}
-
-// MARK: By name, as assistive technology finds things
-
-extension HostedTests {
-    /// Everything assistive technology finds in a window, in order.
-    func elements(_ window: NSWindow) -> [any NSAccessibilityProtocol] {
-        var found: [any NSAccessibilityProtocol] = []
-        func visit(_ item: Any) {
-            guard found.count < 2000, let element = item as? any NSAccessibilityProtocol else { return }
-            found.append(element)
-            for child in element.accessibilityChildren() ?? [] { visit(child) }
-        }
-        for child in window.contentView?.accessibilityChildren() ?? [] { visit(child) }
-        return found
-    }
-
-    /// The same, as text beside the pictures.
-    func describe(_ window: NSWindow, _ name: String) throws {
-        let lines = elements(window).map { element in
-            [element.accessibilityRole()?.rawValue ?? "?", element.accessibilityLabel() ?? "", element.accessibilityTitle() ?? "",
-             (element.accessibilityValue() as? String) ?? "", element.isAccessibilityEnabled() ? "" : "disabled"].joined(separator: " | ")
-        }
-        try Data(lines.joined(separator: "\n").utf8).write(to: evidence.appendingPathComponent("\(name).txt"))
-    }
-
-    /// Presses a control by its name.
-    func activate(_ window: NSWindow, _ name: String, file: StaticString = #filePath, line: UInt = #line) async {
-        window.makeKeyAndOrderFront(nil)
-        guard let control = elements(window).first(where: {
-            [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) && $0.isAccessibilityEnabled()
-        }) else {
-            try? describe(window, "missing-\(name.prefix(20))")
-            return XCTFail("Nothing to press is called \(name)", file: file, line: line)
-        }
-        XCTAssertTrue(control.accessibilityPerformPress(), "\(name) can be pressed", file: file, line: line)
-        await settle(0.3)
-    }
-
-    /// Types into whatever has the keyboard.
-    func type(_ window: NSWindow, _ text: String, file: StaticString = #filePath, line: UInt = #line) async {
-        window.makeKeyAndOrderFront(nil)
-        let ready = await wait(2) { window.firstResponder is NSTextView }
-        XCTAssertTrue(ready, "A field has the keyboard", file: file, line: line)
-        (window.firstResponder as? NSTextView)?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
-        await settle(0.2)
-    }
-
-    /// Return, for the page's main button.
-    func proceed(_ window: NSWindow) async {
-        window.makeKeyAndOrderFront(nil)
-        await settle(0.1)
-        await press(window, "\r", code: 36)
     }
 }
