@@ -62,6 +62,10 @@ public final class IssueDocument: Identifiable {
     public private(set) var discussion: [Entry] = []
     /// More comments or history exist than were loaded.
     public private(set) var discussionPartial = false
+    /// Fields two devices changed apart from each other, with every version of each.
+    public internal(set) var conflicts: [Conflict] = []
+    /// The same for comments, by comment.
+    public internal(set) var commentConflicts: [String: Conflict] = [:]
     public private(set) var saveState: SaveState = .saved
     public private(set) var failure: String?
     public var title = ""
@@ -163,6 +167,7 @@ public final class IssueDocument: Identifiable {
         for issue in children.keys { await loadChildren(of: issue) }
         discussionPartial = comments?.partial == true || history?.partial == true
         discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
+        await loadConflicts(comments?.items ?? [], history?.items ?? [])
     }
 
     /// Orders comments by their first recorded event. Comments older than the loaded
@@ -317,6 +322,12 @@ public final class IssueDocument: Identifiable {
             saveState = .failed(Words.blankTitle)
             return
         }
+        if let conflict = conflicts.first(where: { $0.field == field.rawValue }) {
+            // Other versions wait under this field. Text written over them settles it, but
+            // never because someone paused while typing.
+            if trigger != .pause { await replace(conflict, field, generation) }
+            return
+        }
         saveState = .saving
         let issue = id
         let submitted = field == .title ? title : body
@@ -341,6 +352,18 @@ public final class IssueDocument: Identifiable {
         } catch {
             await fail(error)
         }
+    }
+
+    private func replace(_ conflict: Conflict, _ field: DraftField, _ generation: String) async {
+        saveState = .saving
+        guard await decide(conflict, .string(field == .title ? title : body)) else { return saveState = .unsaved }
+        let issue = id
+        if let left = try? await engine.run({ try $0.draft(issue: issue, .escape(generation: generation, field: field)) }) {
+            adopt(left)
+        }
+        dirty.remove(field)
+        await refresh()
+        saveState = dirty.isEmpty ? .saved : .unsaved
     }
 
     /// A stale draft keeps its text: re-read the draft so further typing is checkpointed

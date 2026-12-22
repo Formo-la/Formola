@@ -72,6 +72,47 @@ fn try_outbox(
     Ok(())
 }
 
+/// Every entry counts, including those beyond one page.
+pub(super) fn waiting(db: &Connection) -> Result<usize> {
+    let count: i64 = db.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))?;
+    usize::try_from(count).map_err(|_| Error::storage())
+}
+
+/// One page of the queue, as an outline a person can review.
+pub(super) fn pending(db: &Connection, h: &Segment, c: &Context, p: &Value) -> Result<Value> {
+    let front: Option<String> = db
+        .query_row("SELECT op FROM outbox ORDER BY position LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let read = |start: usize, limit: usize| {
+        let mut stmt = db
+            .prepare_cached("SELECT event FROM outbox ORDER BY position LIMIT ? OFFSET ?")
+            .map_err(|_| formola_core::Error::storage_error())?;
+        stmt.query_map([limit as i64, start as i64], |r| r.get::<_, Vec<u8>>(0))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|_| formola_core::Error::storage_error())?
+            .iter()
+            .map(|event| {
+                serde_json::from_slice(event).map_err(|_| formola_core::Error::storage_error())
+            })
+            .collect()
+    };
+    let key = |issue: &str| {
+        db.prepare_cached("SELECT human_key FROM issues WHERE id=?")
+            .and_then(|mut stmt| stmt.query_row([issue], |r| r.get(0)).optional())
+            .ok()
+            .flatten()
+    };
+    Ok(h.waiting(
+        c,
+        p,
+        (waiting(db)?, front.as_deref().unwrap_or_default()),
+        &read,
+        &key,
+    )?)
+}
+
 fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
     for op in acked {
         if db.execute(

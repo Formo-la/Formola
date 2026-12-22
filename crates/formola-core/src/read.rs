@@ -105,6 +105,23 @@ fn details(r: &Record, v: &mut Value) {
     }
 }
 impl State {
+    /// Issues where this person has something to settle, as ID and key: two devices
+    /// changed the same field, on the issue or in a comment this person wrote there,
+    /// without knowing of each other.
+    pub fn unsettled(&self) -> Vec<(&str, &str)> {
+        let open = |r: &&Record| r.fields.keys().any(|k| r.disputed(k));
+        let mut notes = BTreeSet::new();
+        for note in self.comments.values().filter(open) {
+            if note.author == self.person && (note.disputed("content") || note.disputed("life")) {
+                notes.insert(note.issue.as_str());
+            }
+        }
+        self.issues
+            .values()
+            .filter(|r| r.live() && (open(r) || notes.contains(r.id.as_str())))
+            .map(|r| (r.id.as_str(), r.key.as_str()))
+            .collect()
+    }
     fn issue_ref(&self, p: &Value) -> Result<&Record> {
         match (p.get("issue"), p.get("key")) {
             (Some(_), None) => self.issues.get(id(p, "issue")?).ok_or(ABSENT),

@@ -799,6 +799,57 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    func testNamePictureAndDeviceStayWithThePerson() async throws {
+        let app = await launch()
+        await app.create(name: "First")
+        let first = try XCTUnwrap(app.workspace)
+        XCTAssertTrue(try XCTUnwrap(first.me).unnamed)
+        XCTAssertFalse(first.avatars.isEmpty)
+        let blank = await app.setMyName("  ")
+        XCTAssertFalse(blank)
+        let named = await app.setMyName(" Ada ")
+        XCTAssertTrue(named)
+        let picture = try XCTUnwrap(first.avatars.last)
+        let pictured = await app.setMyPicture(picture)
+        XCTAssertTrue(pictured)
+        XCTAssertEqual(first.me?.name, "Ada")
+        XCTAssertEqual(first.me?.avatar, picture.avatar)
+        XCTAssertEqual(first.me?.color, picture.color)
+        XCTAssertEqual(app.deviceName, "This Mac")
+        app.setDeviceName("Desk")
+
+        // A new workspace starts with the same introduction. The first keeps its own.
+        await app.create(name: "Second")
+        XCTAssertEqual(app.workspace?.name, "Second")
+        XCTAssertEqual(app.workspace?.me?.name, "Ada")
+        XCTAssertEqual(app.workspace?.me?.avatar, picture.avatar)
+        await app.setMyName("A. Lovelace")
+        await app.setMyPicture(nil)
+
+        // One that couldn't be made introduces nobody, and the open one stays.
+        await app.create(name: String(repeating: "long ", count: 60))
+        XCTAssertNotNil(app.notice)
+        XCTAssertEqual(app.workspace?.name, "Second")
+        await app.finish()
+
+        let again = await launch()
+        XCTAssertEqual(again.workspace?.me?.name, "A. Lovelace")
+        XCTAssertNil(again.workspace?.me?.avatar)
+        XCTAssertEqual(again.deviceName, "Desk")
+        let registration = try XCTUnwrap(again.registrations.first { $0.name == "First" })
+        await again.open(registration)
+        XCTAssertEqual(again.workspace?.me?.name, "Ada")
+        XCTAssertEqual(again.workspace?.me?.avatar, picture.avatar)
+
+        // The sample's made-up person keeps their own name, and becomes nobody's introduction.
+        await again.openSample()
+        let someone = try XCTUnwrap(again.workspace?.me?.name)
+        XCTAssertNotEqual(someone, "A. Lovelace")
+        await again.setMyName("A sample person")
+        XCTAssertEqual(again.introduction.values.name, "A. Lovelace")
+        await again.finish()
+    }
+
     func testDraftSurvivesRestartThenSaves() async throws {
         let (app, workspace) = try await sample()
         let target = try row(workspace, "COR-127")
@@ -808,7 +859,7 @@ final class JourneyTests: XCTestCase {
         document.edit(.title)
         try await Task.sleep(for: .milliseconds(600))
         // Quit without committing, as a crash would.
-        app.workspace?.stop()
+        await app.workspace?.stop()
 
         let again = await launch()
         let reopened = try XCTUnwrap(again.workspace)

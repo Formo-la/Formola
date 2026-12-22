@@ -22,45 +22,65 @@ public final class AppModel {
     public let appearance: AppearanceModel
     public let general: DevicePreference<GeneralPreferences>
     public let shortcuts: DevicePreference<ShortcutPreferences>
+    /// How this person and this Mac introduce themselves in workspaces made or joined later.
+    public let introduction: DevicePreference<ProfilePreferences>
+    /// The optional Formola account of this Mac. Apart from the person in a workspace.
+    package let account: AccountModel
+    /// A workspace on its way here, from another device or from a recovery key.
+    package internal(set) var arrival: SyncRun?
+    let computer: String
 
+    /// Nil when this build carries no sync component.
+    let sync: SyncWorker?
+    let profile: URL
     private let installation: UncheckedBox<Installation>?
-    private let profile: URL
     private let refusal: String?
     private let queue = DispatchQueue(label: "la.formo.registry")
 
-    /// `profile` is a private per-person directory outside the workspace root.
-    public init(installation: Installation, profile: URL) {
-        self.installation = UncheckedBox(installation)
-        self.profile = profile
-        refusal = nil
-        appearance = AppearanceModel(directory: profile)
-        general = DevicePreference(general: profile)
-        shortcuts = DevicePreference(shortcuts: profile)
+    /// `profile` is a private per-person directory outside the workspace root. `computer`
+    /// is what the system calls this Mac.
+    public convenience init(installation: Installation, profile: URL, computer: String = "This Mac") {
+        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: nil, service: nil)
+    }
+
+    /// `service` is where Formola's own accounts and relay run, once they do.
+    package convenience init(installation: Installation, profile: URL, computer: String = "This Mac",
+                             sync: SyncWorker?, service: SyncServer? = nil) {
+        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: sync, service: service)
     }
 
     /// The helper couldn't be verified. Formola opens no workspace and says why.
-    public init(refused error: Error, profile: URL) {
-        installation = nil
+    public convenience init(refused error: Error, profile: URL) {
+        self.init(nil, refusal: Words.failure(error), profile: profile, computer: "This Mac", sync: nil, service: nil)
+    }
+
+    private init(_ installation: Installation?, refusal: String?, profile: URL, computer: String,
+                 sync: SyncWorker?, service: SyncServer?) {
+        self.installation = installation.map(UncheckedBox.init)
+        self.refusal = refusal
         self.profile = profile
-        refusal = Words.failure(error)
+        self.computer = computer
+        self.sync = sync
+        account = AccountModel(worker: sync, server: service)
         appearance = AppearanceModel(directory: profile)
         general = DevicePreference(general: profile)
         shortcuts = DevicePreference(shortcuts: profile)
+        introduction = DevicePreference(profile: profile)
     }
 
     /// Runs a blocking registry command off the main thread.
-    private func registry<T: Sendable>(_ body: @escaping @Sendable (Installation) throws -> T) async throws -> T {
-        guard let installation = self.installation else { throw ProcessFailure.untrusted }
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try body(installation.value) }) }
-        }
+    func registry<T: Sendable>(_ body: @escaping @Sendable (Installation) throws -> T) async throws -> T {
+        guard let installation else { throw ProcessFailure.untrusted }
+        return try await blocking(on: queue) { try body(installation.value) }
     }
 
     public func start() async {
         appearance.load()
         general.load()
         shortcuts.load()
+        introduction.load()
         if let refusal { return phase = .failed(refusal) }
+        await finishInterrupted()
         do {
             let page = try await registry { try $0.list(limit: 100) }
             absorb(page)
@@ -87,7 +107,7 @@ public final class AppModel {
     public func create(name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return notice = "Enter a name for the workspace." }
-        await register { try $0.create(name: trimmed) }
+        if await register({ try $0.create(name: trimmed) }) { await workspace?.introduce(introduction.values) }
     }
 
     /// A separate workspace with sample issues, created only on this explicit choice.
@@ -102,21 +122,24 @@ public final class AppModel {
         await register { try $0.openCopy(archive ? .archive : .portable, from: source) }
     }
 
-    private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async {
-        guard !busy else { return }
+    /// Returns true once the new workspace is the open one.
+    @discardableResult
+    private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async -> Bool {
+        guard !busy else { return false }
         busy = true
         notice = nil
         defer { busy = false }
         do {
             let registration = try await registry(body)
             await refreshRegistry()
-            await open(registration)
+            return await open(registration)
         } catch ProcessFailure.unknown {
             await refreshRegistry()
             notice = "Formola couldn't confirm the new workspace. Check your workspace list before trying again."
         } catch {
             notice = Words.failure(error)
         }
+        return false
     }
 
     /// Opens an export or archive as a new workspace from inside an open one. The open
@@ -134,36 +157,43 @@ public final class AppModel {
     }
 
     /// Selects and opens a workspace, closing the previous session first.
-    public func open(_ registration: Registration) async {
+    @discardableResult
+    public func open(_ registration: Registration) async -> Bool {
         phase = .opening(registration.name)
         notice = nil
-        if let current = workspace {
-            for document in current.documents { await document.finish() }
-            current.stop()
-            workspace = nil
-        }
+        await close()
         do {
             let id = registration.workspace
             _ = try await registry { try $0.select(workspace: id) }
             guard let installation else { throw ProcessFailure.untrusted }
             let engine = try await Engine.open(installation, workspace: id, incarnation: registration.incarnation)
-            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile)
+            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile, worker: sync)
             workspace = model
             phase = .open
             await model.start()
+            return true
         } catch {
             phase = registrations.isEmpty ? .firstRun : .failed(Words.failure(error))
             notice = Words.failure(error)
+            return false
         }
+    }
+
+    /// Commits open drafts and ends the session. The workspace stays as it is on disk.
+    /// Returns false when a draft couldn't be saved. It is still there next time.
+    @discardableResult
+    func close() async -> Bool {
+        guard let current = workspace else { return true }
+        var saved = true
+        for document in current.documents where await !document.finish() { saved = false }
+        await current.stop()
+        workspace = nil
+        return saved
     }
 
     /// Leaves the current workspace open on disk and shows the first-run choices.
     public func closeToFirstRun() async {
-        if let current = workspace {
-            for document in current.documents { await document.finish() }
-            current.stop()
-            workspace = nil
-        }
+        await close()
         notice = nil
         phase = .firstRun
     }
@@ -190,11 +220,11 @@ public final class AppModel {
         }
     }
 
-    /// Commits every open draft before the app quits.
+    /// Commits every open draft before the app quits, and stops what still talks to a server.
     public func finish() async {
-        guard let workspace else { return }
-        for document in workspace.documents { await document.finish() }
-        workspace.stop()
+        arrival?.stop()
+        account.stop()
+        await close()
     }
 }
 

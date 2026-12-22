@@ -331,16 +331,23 @@ package final class SyncWorker: @unchecked Sendable {
         return registration
     }
 
-    /// Finishes what an earlier run of the app was stopped in. Returns workspaces that
-    /// are new in the list. One that can't be finished yet is tried again next time.
-    package func finishInterrupted() throws -> [Registration] {
+    /// A workspace that an interrupted step brought into the list, and the one it replaced
+    /// there when a copy left its group.
+    package struct Finished: Sendable {
+        package let registration: Registration
+        package let replaced: String?
+    }
+
+    /// Finishes what an earlier run of the app was stopped in. A step that can't be
+    /// finished yet is tried again next time.
+    package func finishInterrupted() throws -> [Finished] {
         let names = try FileManager.default.contentsOfDirectory(atPath: home.path)
         return names.compactMap { name in
             if let slot = Note.name(name, .arriving), let note = try? Note.kept(.arriving, slot, in: home) {
-                return try? arrive(note)
+                return (try? arrive(note)).flatMap { $0 }.map { Finished(registration: $0, replaced: nil) }
             }
             if let workspace = Note.name(name, .leaving), let note = try? Note.kept(.leaving, workspace, in: home) {
-                return try? leave(note)
+                return (try? leave(note)).flatMap { $0 }.map { Finished(registration: $0, replaced: workspace) }
             }
             return nil
         }

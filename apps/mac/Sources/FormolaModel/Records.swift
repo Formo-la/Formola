@@ -115,6 +115,8 @@ public struct IssueDetail: Decodable, Sendable, Equatable {
     public let pullRequest: PullRequest?
     public let life: String
     public let conflicts: [Value]
+    /// Every version of each field this reply covers, as one digest to settle it by.
+    let observed: [String: String]?
     public let cycle: Int?
 
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
@@ -131,8 +133,18 @@ public struct Person: Decodable, Sendable, Identifiable, Equatable {
     public let person: String
     public let name: String
     public let me: Bool
+    /// Whether one of their devices is in this workspace.
     public let active: Bool
+    let revision: String
+    /// The picture they chose, and its color. Without one, or with one this version
+    /// doesn't know, only their initials show.
+    public let avatar: String?
+    public let color: String?
+    public let conflicts: [String]
+    let observed: [String: String]?
     public var id: String { person }
+    /// The engine's name for someone who hasn't given one.
+    public var unnamed: Bool { name == "Me" }
 
     /// Up to two letters for the avatar. The full name is always the accessible label.
     public var initials: String {
@@ -140,6 +152,13 @@ public struct Person: Decodable, Sendable, Identifiable, Equatable {
         let letters = words.count > 1 ? words.prefix(2).compactMap(\.first) : Array(name.prefix(2))
         return String(letters).uppercased()
     }
+}
+
+/// A picture the engine offers for a person.
+public struct AvatarChoice: Decodable, Sendable, Identifiable, Equatable {
+    public let avatar: String
+    public let color: String
+    public var id: String { avatar }
 }
 
 public struct Page<Item: Decodable & Sendable>: Decodable, Sendable {
@@ -165,9 +184,13 @@ public struct Comment: Decodable, Sendable, Identifiable, Equatable {
     public let life: String
     public let revision: String
     public let source: String
+    public let conflicts: [String]
+    let observed: [String: String]?
     public var id: String { comment }
 
-    private enum Keys: String, CodingKey { case comment, author, body, replyTo, plusOne, life, revision, source }
+    private enum Keys: String, CodingKey {
+        case comment, author, body, replyTo, plusOne, life, revision, source, conflicts, observed
+    }
 
     /// A deleted comment keeps its identity but carries no body, mentions or reactions.
     public init(from decoder: Decoder) throws {
@@ -180,6 +203,8 @@ public struct Comment: Decodable, Sendable, Identifiable, Equatable {
         life = try fields.decode(String.self, forKey: .life)
         revision = try fields.decode(String.self, forKey: .revision)
         source = try fields.decode(String.self, forKey: .source)
+        conflicts = try fields.decodeIfPresent([String].self, forKey: .conflicts) ?? []
+        observed = try fields.decodeIfPresent([String: String].self, forKey: .observed)
     }
 }
 

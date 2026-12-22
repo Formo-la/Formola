@@ -1067,6 +1067,11 @@ fn displayed_life_follows_surviving_witness_across_pages() {
     for op in [275, 276] {
         deliver(&mut b, &remote_event(&a, op), op + 20).unwrap();
     }
+    // Only its author can settle a comment, so only they are asked to look.
+    let unsettled =
+        |s: &State| -> Vec<String> { s.unsettled().iter().map(|(id, _)| (*id).into()).collect() };
+    assert_eq!(unsettled(&a), [id(10), id(11)]);
+    assert_eq!(unsettled(&b), [id(10)]);
     for s in [&a, &b] {
         let issue = issue(s, 10);
         let notes = query(s, "comment.list", json!({"issue":id(11)}));

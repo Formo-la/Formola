@@ -15,6 +15,34 @@ impl DomainEvent {
     pub fn op(&self) -> &str {
         &self.op
     }
+    fn changed(&self, c: &Change) -> Vec<String> {
+        c.values
+            .keys()
+            .filter(|k| {
+                k.as_str() != "life" || c.values.len() == 1 || self.method.ends_with(".create")
+            })
+            .cloned()
+            .collect()
+    }
+    /// What this one operation did, without any value it wrote. A comment names itself,
+    /// not the issue it touched.
+    pub(crate) fn outline(&self, key: &dyn Fn(&str) -> Option<String>) -> Result<Value> {
+        let main = self
+            .changes
+            .iter()
+            .find(|c| c.kind == "comment")
+            .or(self.changes.first())
+            .ok_or(INVALID)?;
+        let issue = match main.kind.as_str() {
+            "issue" => Some(main.id.as_str()),
+            "comment" => Some(main.issue.as_str()),
+            _ => None,
+        };
+        Ok(
+            json!({"op":self.op,"method":self.method,"kind":main.kind,"target":main.id,
+            "issue":issue,"key":issue.and_then(key),"changed":self.changed(main)}),
+        )
+    }
 }
 
 // Borrow only the authoritative records needed on the other side. History,
@@ -334,15 +362,7 @@ impl State {
             r.deleted_at = (r.group.is_some() && !self.shared && !r.live()).then_some(ctx.now);
             staged.push(r);
         }
-        let changed = |c: &Change| {
-            c.values
-                .keys()
-                .filter(|k| {
-                    k.as_str() != "life" || c.values.len() == 1 || e.method.ends_with(".create")
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        let changed = |c: &Change| e.changed(c);
         let mut receipt = json!({"op":e.op,"revision":ctx.revision,"changed":changed(main),"sequence":sequence.to_string()});
         if main.kind == "issue" {
             receipt["issue"] = json!(main.id);

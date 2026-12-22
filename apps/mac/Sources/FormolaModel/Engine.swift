@@ -25,15 +25,9 @@ public final class Engine: @unchecked Sendable {
     static func open(_ box: UncheckedBox<Installation>, workspace: String,
                      incarnation: String?) async throws -> Engine {
         let queue = DispatchQueue(label: "la.formo.engine.\(workspace)")
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                do {
-                    let session = try box.value.connect(workspace: workspace, expectedIncarnation: incarnation)
-                    continuation.resume(returning: try Engine(installation: box.value, session: session, queue: queue))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await blocking(on: queue) {
+            let session = try box.value.connect(workspace: workspace, expectedIncarnation: incarnation)
+            return try Engine(installation: box.value, session: session, queue: queue)
         }
     }
 
@@ -46,11 +40,7 @@ public final class Engine: @unchecked Sendable {
 
     /// Runs `body` with the session on the serial queue.
     public func run<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                continuation.resume(with: Result { try body(self.session) })
-            }
-        }
+        try await blocking(on: queue) { try body(self.session) }
     }
 
     public func call<T: Decodable & Sendable>(_ method: String, _ params: [String: Value] = [:],
@@ -88,6 +78,14 @@ public final class Engine: @unchecked Sendable {
 
     public func close() {
         queue.async { self.session.close() }
+    }
+}
+
+/// Runs work that holds its thread on a queue of its own, never on the threads Swift
+/// shares between tasks.
+func blocking<T: Sendable>(on queue: DispatchQueue, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { done in
+        queue.async { done.resume(with: Result { try body() }) }
     }
 }
 

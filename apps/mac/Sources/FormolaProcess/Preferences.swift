@@ -49,6 +49,18 @@ public struct ShortcutPreferences: Codable, Equatable, Sendable {
     public init() {}
 }
 
+/// How this person and this device introduce themselves, and a server of their own for
+/// workspaces set up later. Remembered here and sent nowhere by itself.
+public struct ProfilePreferences: Codable, Equatable, Sendable {
+    public var name: String?
+    /// One of the engine's pictures.
+    public var avatar: String?
+    /// What other devices call this one once it joins a workspace.
+    public var device: String?
+    public var server: String?
+    public init() {}
+}
+
 public enum PreferenceFailure: Error {
     case unavailable, stale, resetRequired, incompatible, uncertain
 }
@@ -59,7 +71,7 @@ private struct Version: Decodable {
 }
 
 /// Use a private per-profile configuration directory, separate from FORMOLA_HOME.
-/// The only factories expose closed records with no account, path or grant fields.
+/// The only factories expose closed records with no account, path, credential or grant fields.
 public struct DevicePreferences<Settings: Codable & Sendable>: Sendable {
     public enum State: Sendable { case current, malformed, incompatible }
     public struct Snapshot: Sendable {
@@ -91,6 +103,9 @@ public struct DevicePreferences<Settings: Codable & Sendable>: Sendable {
     }
     public static func shortcuts(in directory: URL) -> Self where Settings == ShortcutPreferences {
         Self(directory, "shortcuts.json", ShortcutPreferences())
+    }
+    public static func profile(in directory: URL) -> Self where Settings == ProfilePreferences {
+        Self(directory, "profile.json", ProfilePreferences())
     }
 
     public func load() throws -> Snapshot {

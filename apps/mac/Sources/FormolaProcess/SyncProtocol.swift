@@ -173,6 +173,16 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
     package let pending, eligibleTrash, publishedGeneration: Int
     package let recipientReviewHead, publishedSeconds: Int?
     package let progress: Progress?
+    /// Issues where two devices changed the same thing, as of this run.
+    package struct Conflicts: Decodable, Equatable, Sendable {
+        package struct Issue: Decodable, Equatable, Sendable, Identifiable {
+            package let issue, key: String
+            package var id: String { issue }
+        }
+        package let total: Int
+        package let first: [Issue]
+    }
+    package let conflicts: Conflicts?
     /// Only after comparing a saved recovery key: the newest copy it can vouch for by
     /// itself. A lower number than `publishedGeneration` calls for an updated file.
     package let verifiedKitFloor: Int?

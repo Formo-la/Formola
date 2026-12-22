@@ -1,0 +1,130 @@
+import Foundation
+import FormolaProcess
+
+/// Workspaces that come from another device or a recovery key, and copies that stay here
+/// on their own when they can't follow their group any more.
+extension AppModel {
+    /// Whether this build can sync at all.
+    package var canSync: Bool { sync != nil }
+
+    /// What an invitation names, read on this Mac alone.
+    package func read(invitation: String) async -> Result<InvitationFacts, SyncFailure> {
+        await setup { try $0.read(invitation: invitation, with: $1) }
+    }
+
+    /// Whether Formola's sync runs at this address. Sends nothing about anyone.
+    package func check(server address: String) async -> Result<ServerCheck, SyncFailure> {
+        await setup { try $0.check(server: address, with: $1) }
+    }
+
+    private func setup<T: Sendable>(_ body: @escaping @Sendable (SyncWorker, Line) throws -> T) async -> Result<T, SyncFailure> {
+        guard let sync else { return .failure(SyncFailure(.unavailable)) }
+        return await SyncRun(attended: false).perform(on: Self.setups) { try body(sync, $0) }
+    }
+
+    private static let setups = DispatchQueue(label: "la.formo.setup")
+    private static let arrivals = DispatchQueue(label: "la.formo.arrivals")
+
+    /// Brings a workspace from another device onto this Mac and opens it.
+    package func join(_ invitation: String, at server: SyncServer) -> SyncRun? {
+        let label = deviceName
+        return arrive { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
+    }
+
+    /// Opens the encrypted copy a saved key fits as a new workspace. The one it came from
+    /// stays as it is.
+    package func recover() -> SyncRun? {
+        let service = account.identity == nil ? nil : account.server
+        return arrive { try $0.recover(server: service, with: $1) }
+    }
+
+    private func arrive(_ body: @escaping @Sendable (SyncWorker, Line) throws -> Registration) -> SyncRun? {
+        guard let sync, arrival?.isOver ?? true else { return nil }
+        let run = SyncRun(attended: true)
+        arrival = run
+        Task {
+            switch await run.perform(on: Self.arrivals, { try body(sync, $0) }) {
+            case .success(let registration):
+                await refreshRegistry()
+                run.end(await open(registration) ? nil : SyncFailure(.storage))
+            case .failure(let failure): run.end(failure)
+            }
+        }
+        return run
+    }
+
+    package func dismissArrival(_ run: SyncRun) {
+        run.stop()
+        if arrival === run, run.isOver { arrival = nil }
+    }
+
+    // MARK: A copy of its own
+
+    /// Keeps this Mac's copy as a workspace of its own, with everything in it, sent or not.
+    /// Its place in the group is free for a new invitation. Returns what stood in the way.
+    package func separate(_ workspace: String) async -> String? {
+        guard let sync, let registration = registrations.first(where: { $0.workspace == workspace })
+        else { return Words.gone }
+        let wasOpen = self.workspace?.engine.workspace == workspace
+        let unsure = "Formola isn't sure a change in \(registration.name) was saved. Check it in the workspace first."
+        guard Journal(directory: profile, workspace: workspace).load().isEmpty else { return unsure }
+        if wasOpen, await !close() {
+            await open(registration)
+            return "An open issue in \(registration.name) has text that isn't saved yet. Save or discard it first."
+        }
+        do {
+            let kept = try await registry { installation in
+                let session = try installation.connect(workspace: workspace, expectedIncarnation: registration.incarnation)
+                defer { session.close() }
+                guard let capabilities = session.capabilities else { throw ProcessFailure.unavailable }
+                let place = WorkspaceIdentity(capabilities)
+                session.close()
+                return try sync.separate(place)
+            }
+            moved(from: workspace, to: kept.workspace)
+            await refreshRegistry()
+            if wasOpen { await open(kept) }
+            return nil
+        } catch {
+            await refreshRegistry()
+            if wasOpen { await open(registration) }
+            if (error as? Failure)?.code == "conflict" {
+                return "An issue in \(registration.name) has text that isn't saved yet. Open it, then try again."
+            }
+            return Words.failure(error)
+        }
+    }
+
+    /// The same workspace under a new identity keeps its tabs and views on this Mac.
+    private func moved(from old: String, to new: String) {
+        for kind in ["tabs", "view"] {
+            try? FileManager.default.moveItem(at: profile.appendingPathComponent("\(kind)-\(old).json"),
+                                              to: profile.appendingPathComponent("\(kind)-\(new).json"))
+        }
+        try? FileManager.default.removeItem(at: SyncRecord.file(old, in: profile))
+    }
+
+    /// Formola was quit while a workspace was arriving or leaving its group.
+    func finishInterrupted() async {
+        guard let sync, let finished = try? await registry({ _ in try sync.finishInterrupted() }) else { return }
+        for step in finished { step.replaced.map { moved(from: $0, to: step.registration.workspace) } }
+    }
+
+    // MARK: The account and the workspaces here
+
+    /// Workspaces of this Mac with a copy on a server, by the name the server knows them under.
+    package var shared: [String: Registration] {
+        registrations.reduce(into: [:]) { found, registration in
+            guard let record = SyncRecord.kept(at: SyncRecord.file(registration.workspace, in: profile)), !record.ended
+            else { return }
+            found[record.handle] = registration
+        }
+    }
+
+    /// Stops sync on this Mac for the account's workspaces, then ends the session. Issues
+    /// stay here. Returns whether the service confirmed the session ended.
+    package func signOut() async -> Bool? {
+        if let sync = workspace?.sync, sync.status?.hosted == true { await sync.disconnect() }
+        return await account.signOut()
+    }
+}

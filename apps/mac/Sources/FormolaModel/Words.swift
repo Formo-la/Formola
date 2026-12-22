@@ -86,6 +86,8 @@ public enum Words {
             case "invalid": return "Formola couldn't accept that value."
             default: return failure.outcome == "unknown" ? lostReply : "Something went wrong. Nothing changed."
             }
+        case let failure as SyncFailure:
+            return SyncWords.failure(failure)
         case ProcessFailure.unknown:
             return lostReply
         case ProcessFailure.untrusted:

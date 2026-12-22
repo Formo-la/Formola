@@ -270,8 +270,10 @@ impl Workspace {
         self.read(|db,s|{
             let id=&self.identity;
             let rights=if s.owner(){json!(["read","write","owner"])}else{json!(["read","write"])};
+            // The queue of unsent edits exists only where a native store keeps it.
+            let operations: Vec<_> = METHODS.iter().chain(&["sync.pending"]).collect();
             Ok(json!({"workspace":id.workspace,"incarnation":id.incarnation,"changeCursor":s.cursor(pages::history_len(db)?),
-                "operations":METHODS,"rights":rights,"person":id.person,"device":id.device}))
+                "operations":operations,"rights":rights,"person":id.person,"device":id.device}))
         })
     }
 

@@ -316,7 +316,7 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(try leftovers(laptop).count, 1)
         XCTAssertTrue(try laptop.worker.finishInterrupted().isEmpty)
         block("register", false)
-        XCTAssertEqual(try laptop.worker.finishInterrupted().map(\.workspace), [ws])
+        XCTAssertEqual(try laptop.worker.finishInterrupted().map(\.registration.workspace), [ws])
         XCTAssertTrue(try leftovers(laptop).isEmpty)
         XCTAssertEqual(try laptop.act(.sync(once: false), ws).progress?.state, .current)
 
@@ -327,7 +327,8 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(try leftovers(laptop).count, 1)
         block("separate", false)
         let own = try XCTUnwrap(laptop.worker.finishInterrupted().first)
-        XCTAssertEqual(try laptop.title(own.workspace, kept), "Kept")
+        XCTAssertEqual(own.replaced, ws)
+        XCTAssertEqual(try laptop.title(own.registration.workspace, kept), "Kept")
         XCTAssertTrue(try leftovers(laptop).isEmpty)
         XCTAssertTrue(try laptop.worker.finishInterrupted().isEmpty)
 

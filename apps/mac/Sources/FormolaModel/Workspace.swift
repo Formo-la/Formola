@@ -47,10 +47,14 @@ public final class WorkspaceModel {
     }
 
     public let engine: Engine
-    public let name: String
+    private let registered: String
+    /// Follows a rename, here or from another device.
+    public var name: String { settings?.name ?? registered }
     public let prefix: String
     /// Saved views and the one shown. Absent support leaves the three built-in lists.
     public let views: ViewsModel
+    /// This workspace's encrypted copy on a server, once someone turns that on.
+    package let sync: SyncModel
     public var segment: Segment { views.selected.segment ?? .all }
     public private(set) var showDone = false
     public var selection: Set<String> = []
@@ -58,6 +62,8 @@ public final class WorkspaceModel {
     public private(set) var counts: Counts?
     public private(set) var phase: Phase = .opening
     public private(set) var people: [Person] = []
+    /// Pictures the engine offers for a person.
+    public private(set) var avatars: [AvatarChoice] = []
     public private(set) var settings: WorkspaceSettings?
     public private(set) var status: WorkspaceStatus?
     public private(set) var toast: Toast?
@@ -104,14 +110,16 @@ public final class WorkspaceModel {
     private let journal: Journal
     private let tabs: URL
 
-    init(engine: Engine, registration: Registration, profile: URL) {
+    init(engine: Engine, registration: Registration, profile: URL, worker: SyncWorker? = nil) {
         self.engine = engine
-        name = registration.name
+        registered = registration.name
         prefix = registration.prefix
         journal = Journal(directory: profile, workspace: registration.workspace)
         tabs = profile.appendingPathComponent("tabs-\(registration.workspace).json")
         views = ViewsModel(file: profile.appendingPathComponent("view-\(registration.workspace).json"))
+        sync = SyncModel(worker: worker, capabilities: engine.capabilities, profile: profile)
         views.workspace = self
+        sync.workspace = self
     }
 
     /// Open issue IDs and the active tab, so they reopen next time. IDs only: no text.
@@ -164,18 +172,28 @@ public final class WorkspaceModel {
         pending = journal.load()
         // Observe before the first snapshot so no outside change is missed.
         await engine.observe()
-        let people: Paged<Person>? = try? await pages("people.list", [:])
-        self.people = people?.items ?? []
-        settings = try? await engine.call("workspace.settings")
+        struct Pictures: Decodable { let avatars: [AvatarChoice]? }
+        let pictures: Pictures? = try? await engine.call("people.list", ["limit": .integer(1)])
+        avatars = pictures?.avatars ?? []
+        await loadShared()
         await views.load()
         views.restore()
         await reload()
         await restoreTabs()
         listen()
+        // macOS may ask before Formola can read its keys. The issues don't wait for that.
+        Task { await sync.load() }
+    }
+
+    /// The people and settings every device here shares.
+    func loadShared() async {
+        if let page: Paged<Person> = try? await pages("people.list", [:]) { people = page.items }
+        if let fresh: WorkspaceSettings = try? await engine.call("workspace.settings") { settings = fresh }
     }
 
     /// Closes the session. Open documents are released here; their tab list stays on disk.
-    public func stop() {
+    func stop() async {
+        await sync.stop()
         views.stop()
         listening?.cancel()
         listening = nil
@@ -211,6 +229,8 @@ public final class WorkspaceModel {
                 if applied?.query != query { await reload() }
                 return
             }
+            // Another device can rename the workspace or bring someone new.
+            await loadShared()
             await reload()
             // With more changes than one page, any open document may be behind.
             // Any change can reshape an open issue's plan, such as a sub-issue added under one
@@ -301,6 +321,7 @@ public final class WorkspaceModel {
             }
             applied = (ticket, sequence)
             self.status = status
+            sync.noticed(status)
             cursor = status.changeCursor
             suggestions = page.prefill ?? []
             rows = page.items

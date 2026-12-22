@@ -86,57 +86,42 @@ impl Triggers {
         }
     }
 }
+// The Mac keeps the same rule beside its own clock, held to the same cases.
 #[test]
-fn debounce_and_no_idle_traffic() {
-    let mut s = Triggers::default();
-    assert!(!s.begin(0));
-    for i in 0..15 {
-        s.signal(Trigger::Commit, 700 * i)
+fn shared_cases() {
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../../contracts/sync/triggers.json")).unwrap();
+    for case in cases["cases"].as_array().unwrap() {
+        let mut s = Triggers::default();
+        for step in case["steps"].as_array().unwrap() {
+            let now = step["at"].as_u64().unwrap();
+            if let Some(event) = step["signal"].as_str() {
+                let event = match event {
+                    "commit" => Trigger::Commit,
+                    "focus" => Trigger::Focus,
+                    "reconnect" => Trigger::Reconnect,
+                    "startWithWork" => Trigger::StartWithWork,
+                    "syncNow" => Trigger::SyncNow,
+                    "resume" => Trigger::Resume,
+                    "pause" => Trigger::Pause,
+                    "signOut" => Trigger::SignOut,
+                    "relink" => Trigger::Relink,
+                    _ => panic!("{step}"),
+                };
+                s.signal(event, now);
+            } else if let Some(expected) = step["begin"].as_bool() {
+                assert_eq!(s.begin(now), expected, "{step}");
+            } else if let Some(expected) = step["once"].as_bool() {
+                assert_eq!(s.sync_once(now), expected, "{step}");
+            } else if let Some(until) = step["defer"].as_u64() {
+                s.defer_until(until);
+            } else {
+                assert_eq!(step["finish"], true, "{step}");
+                s.finish(now);
+            }
+            if let Some(due) = step.get("due") {
+                assert_eq!(s.due(), due.as_u64(), "{step}");
+            }
+        }
     }
-    assert_eq!(s.due(), Some(10000));
-    assert!(!s.begin(9999));
-    assert!(s.begin(10000));
-    s.signal(Trigger::Focus, 11000);
-    s.signal(Trigger::Reconnect, 12000);
-    s.finish(12500);
-    s.defer_until(13000);
-    assert!(!s.begin(12999));
-    assert!(s.begin(13000));
-    s.finish(13001);
-    assert_eq!(s.due(), None);
-    s.signal(Trigger::SignOut, 0);
-    s.signal(Trigger::SyncNow, 1);
-    assert_eq!(s.due(), None);
-    s.signal(Trigger::Relink, 2);
-    s.signal(Trigger::Pause, 3);
-    assert_eq!(s.due(), None);
-}
-#[test]
-fn paused_approval_is_bounded_and_revocable() {
-    let mut s = Triggers::default();
-    assert!(!s.sync_once(0));
-    s.signal(Trigger::Pause, 1);
-    s.signal(Trigger::SyncNow, 2);
-    assert_eq!(s.due(), None);
-    s.defer_until(12);
-    assert!(s.sync_once(3));
-    assert!(!s.sync_once(4));
-    s.signal(Trigger::Commit, 5);
-    assert_eq!(s.due(), Some(12));
-    assert!(!s.begin(11));
-    assert!(s.begin(12));
-    s.signal(Trigger::Reconnect, 13);
-    assert!(!s.sync_once(13));
-    s.finish(14);
-    assert_eq!(s.due(), None);
-    assert!(s.sync_once(15));
-    s.signal(Trigger::Pause, 16);
-    assert!(!s.begin(17));
-    assert!(s.sync_once(17));
-    s.signal(Trigger::SignOut, 18);
-    assert!(!s.sync_once(19));
-    s.signal(Trigger::Relink, 20);
-    assert!(!s.begin(20));
-    s.signal(Trigger::Resume, 21);
-    assert!(s.begin(21));
 }

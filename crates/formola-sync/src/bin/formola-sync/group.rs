@@ -120,8 +120,15 @@ impl<'a> Group<'a> {
     }
     /// The effect already happened. A failed read here must not deny that.
     pub fn done(&mut self, progress: Option<&Progress>) -> Result<Value> {
-        let status = self.status().map_err(|_| Error::Unknown)?;
-        Ok(view(&status, progress))
+        let read = |g: &mut Self| -> Result<Value> {
+            let mut result = view(&g.status()?, progress);
+            let state = g.w.state()?;
+            let unsettled = state.unsettled();
+            result["conflicts"] = json!({"total":unsettled.len(),"first":unsettled.iter()
+                .take(20).map(|(issue, key)| json!({"issue":issue,"key":key})).collect::<Vec<_>>()});
+            Ok(result)
+        };
+        read(self).map_err(|_| Error::Unknown)
     }
 
     /// First contact. The server admits this one device, then takes the
