@@ -27,12 +27,7 @@ struct Unavailable: View {
     let title: String
     let reason: String
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
-                Text(reason).font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
+        SettingRow(title: title, detail: reason) {
             Text("Off").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
         }
         .accessibilityElement(children: .combine)
@@ -44,36 +39,58 @@ struct AppearancePane: View {
     @Environment(\.build) private var build
     @AppStorage(Feedback.soundKey) private var doneSound = true
     private var appearance: AppearanceModel { app.appearance }
+    private var capture: String? {
+        switch QuickCapture.shared.state {
+        case .on: "Works while Formola is open, even with no windows. New issues go to the open workspace."
+        case .off: "Off. Formola registers nothing until you turn this on."
+        case .taken: nil
+        }
+    }
 
     var body: some View {
         Pane {
             PaneSection("Appearance") {
-                Picker("Density", selection: Binding(get: { appearance.values.density ?? .standard },
-                                                     set: { value in appearance.update { $0.density = value } })) {
+                SettingPicker(title: "Density", selection: Binding(get: { appearance.values.density ?? .standard },
+                                                                   set: { value in appearance.update { $0.density = value } })) {
                     Text("Default").tag(Appearance.Density.standard)
                     Text("Compact").tag(Appearance.Density.compact)
                 }
-                Toggle("Reduce motion", isOn: Binding(get: { appearance.values.motion == .reduce },
-                                                      set: { on in appearance.update { $0.motion = on ? .reduce : .system } }))
-                Picker("Typeface", selection: Binding(get: { appearance.values.face ?? .standard },
-                                                      set: { value in appearance.update { $0.face = value } })) {
+                SettingPicker(title: "Typeface", selection: Binding(get: { appearance.values.face ?? .standard },
+                                                                    set: { value in appearance.update { $0.face = value } })) {
                     Text("Formola").tag(Appearance.Face.standard)
                     Text("System").tag(Appearance.Face.system)
                 }
-                Picker("Colors", selection: Binding(get: { appearance.values.scheme ?? .system },
-                                                    set: { value in appearance.update { $0.scheme = value } })) {
+                SettingPicker(title: "Colors", selection: Binding(get: { appearance.values.scheme ?? .system },
+                                                                  set: { value in appearance.update { $0.scheme = value } })) {
                     Text("Follow macOS").tag(Appearance.Scheme.system)
                     Text("Always dark").tag(Appearance.Scheme.dark)
                 }
+                SettingSwitch(title: "Reduce motion", isOn: Binding(get: { appearance.values.motion == .reduce },
+                                                                    set: { on in appearance.update { $0.motion = on ? .reduce : .system } }))
                 if let problem = appearance.problem { Text(problem).foregroundStyle(Palette.progress) }
                 Button("Reset appearance") { appearance.reset() }.buttonStyle(Secondary())
             }
             PaneSection("Sound") {
-                Toggle("Play a sound when an issue is done", isOn: $doneSound)
-                Text(Feedback.systemInterfaceSounds
-                     ? "One short sound, only for Done. Nothing else in Formola makes a sound."
-                     : "Off while macOS interface sound effects are off, in Sound settings.")
-                    .foregroundStyle(Palette.ink3)
+                SettingSwitch(title: "Play a sound when an issue is done",
+                              detail: Feedback.systemInterfaceSounds
+                                  ? "One short sound, only for Done. Nothing else in Formola makes a sound."
+                                  : "Off while macOS interface sound effects are off, in Sound settings.",
+                              isOn: $doneSound)
+            }
+            PaneSection("Quick capture") {
+                SettingSwitch(title: "Open capture from any app", detail: capture, isOn: Binding(
+                    get: { app.general.quickCapture },
+                    set: { on in
+                        app.general.update { $0.quickCapture = on }
+                        QuickCapture.shared.update(app)
+                    }))
+                SettingRow(title: "Shortcut") { ShortcutRecorder(app: app) }
+                if let problem = app.shortcuts.problem { Text(problem).foregroundStyle(Palette.progress) }
+                if QuickCapture.shared.state == .taken {
+                    Text("\(QuickCapture.shared.shortcut.title) is used by another app, so Quick capture is off. That app's shortcut was left as it is. Choose another above.")
+                        .foregroundStyle(Palette.progress)
+                }
+                if let problem = app.general.problem { Text(problem).foregroundStyle(Palette.progress) }
             }
             PaneSection("This build") {
                 Text(build.label)
@@ -81,27 +98,6 @@ struct AppearancePane: View {
                     Text("Unsigned and not notarized. Development builds keep their data in their own folder, separate from a release.")
                         .foregroundStyle(Palette.ink3)
                 }
-            }
-            PaneSection("Quick capture") {
-                Toggle("Open capture from any app", isOn: Binding(
-                    get: { app.general.quickCapture },
-                    set: { on in
-                        app.general.update { $0.quickCapture = on }
-                        QuickCapture.shared.update(app)
-                    }))
-                LabeledContent("Shortcut") { ShortcutRecorder(app: app) }
-                if let problem = app.shortcuts.problem { Text(problem).foregroundStyle(Palette.progress) }
-                switch QuickCapture.shared.state {
-                case .taken:
-                    Text("\(QuickCapture.shared.shortcut.title) is used by another app, so Quick capture is off. That app's shortcut was left as it is. Choose another above.")
-                        .foregroundStyle(Palette.progress)
-                case .on:
-                    Text("Works while Formola is open, even with no windows. New issues go to the open workspace.")
-                        .foregroundStyle(Palette.ink3)
-                case .off:
-                    Text("Off. Formola registers nothing until you turn this on.").foregroundStyle(Palette.ink3)
-                }
-                if let problem = app.general.problem { Text(problem).foregroundStyle(Palette.progress) }
             }
         }
     }
@@ -115,36 +111,39 @@ struct WorkspacePane: View {
     var body: some View {
         Pane {
             if let workspace = app.workspace {
+                let owner = workspace.settings?.owner == true
                 PaneSection("Workspace") {
-                    LabeledContent("Name") {
-                        TextField("", text: $name).textFieldStyle(.roundedBorder).frame(width: 200)
-                            .onSubmit { Task { await workspace.rename(name) } }
-                            .accessibilityLabel("Workspace name")
+                    SettingRow(title: "Name") {
+                        if owner {
+                            Field(label: "Workspace name", text: $name) { Task { await workspace.rename(name) } }.frame(width: 220)
+                        } else {
+                            Text(workspace.name).foregroundStyle(Palette.ink3)
+                        }
                     }
-                        .disabled(workspace.settings?.owner != true)
-                    LabeledContent("Issue keys") { Text("\(workspace.prefix)-1, \(workspace.prefix)-2, …") }
-                    LabeledContent("Saved") { Text(Words.savedHere) }
-                    Toggle("Cycles", isOn: Binding(get: { workspace.settings?.cycles.enabled == true },
-                                                   set: { on in Task { await workspace.setCycles(on) } }))
-                        .disabled(workspace.settings?.owner != true)
+                    SettingRow(title: "Issue keys") {
+                        Text("\(workspace.prefix)-1, \(workspace.prefix)-2, …").foregroundStyle(Palette.ink3)
+                    }
+                    SettingRow(title: "Saved") { Text(Words.savedHere).foregroundStyle(Palette.ink3) }
+                    SettingSwitch(title: "Cycles", detail: cycles(workspace),
+                                  isOn: Binding(get: { workspace.settings?.cycles.enabled == true },
+                                                set: { on in Task { await workspace.setCycles(on) } }))
+                        .disabled(!owner)
                     if let cycles = workspace.settings?.cycles, cycles.enabled {
-                        DatePicker("First cycle starts", selection: Binding(
-                            get: { cycles.anchor.flatMap(Words.civil) ?? Date() },
-                            set: { date in Task { await workspace.setCycles(true, anchor: Words.iso(date)) } }),
-                                   displayedComponents: .date)
-                            .disabled(workspace.settings?.owner != true)
-                        Picker("Each cycle", selection: Binding(
+                        SettingRow(title: "First cycle starts") {
+                            DatePicker("First cycle starts", selection: Binding(
+                                get: { cycles.anchor.flatMap(Words.civil) ?? Date() },
+                                set: { date in Task { await workspace.setCycles(true, anchor: Words.iso(date)) } }),
+                                       displayedComponents: .date)
+                                .labelsHidden().accessibilityLabel("First cycle starts")
+                        }
+                        .disabled(!owner)
+                        SettingPicker(title: "Each cycle", selection: Binding(
                             get: { cycles.length },
                             set: { length in Task { await workspace.setCycles(true, length: length) } })) {
                             ForEach([7, 14, 21, 28], id: \.self) { days in Text("\(days / 7) week\(days == 7 ? "" : "s")").tag(days) }
                             if ![7, 14, 21, 28].contains(cycles.length) { Text("\(cycles.length) days").tag(cycles.length) }
                         }
-                        .disabled(workspace.settings?.owner != true)
-                        if let current = workspace.currentCycle {
-                            Text("Now: " + Words.cycle(current)).foregroundStyle(Palette.ink3)
-                        }
-                    } else {
-                        Text("Plan in recurring cycles. The list shows the current one.").foregroundStyle(Palette.ink3)
+                        .disabled(!owner)
                     }
                 }
                 PaneSection("Labels") {
@@ -152,7 +151,9 @@ struct WorkspacePane: View {
                         Text("Labels you add to issues show here.").foregroundStyle(Palette.ink3)
                     }
                     ForEach(workspace.labels, id: \.self) { label in
-                        LabeledContent {
+                        HStack(spacing: Gap.control) {
+                            LabelDot(tone: workspace.tone(of: label))
+                            Text(label).frame(maxWidth: .infinity, alignment: .leading)
                             Picker("Color of \(label)", selection: Binding(
                                 get: { workspace.tone(of: label) },
                                 set: { tone in Task { await workspace.setTone(tone, for: label) } })) {
@@ -161,15 +162,10 @@ struct WorkspacePane: View {
                                 }
                             }
                             .labelsHidden().fixedSize()
-                        } label: {
-                            HStack(spacing: Gap.control) {
-                                LabelDot(tone: workspace.tone(of: label))
-                                Text(label)
-                            }
                         }
-                        .disabled(workspace.settings?.owner != true)
+                        .disabled(!owner)
                     }
-                    if workspace.settings?.owner != true, !workspace.labels.isEmpty {
+                    if !owner, !workspace.labels.isEmpty {
                         Text(Words.labelColorOwnerOnly).foregroundStyle(Palette.ink3)
                     }
                 }
@@ -183,6 +179,11 @@ struct WorkspacePane: View {
                 Text("Open a workspace to see its settings.").foregroundStyle(Palette.ink3)
             }
         }
+    }
+
+    private func cycles(_ workspace: WorkspaceModel) -> String? {
+        guard workspace.settings?.cycles.enabled == true else { return "Plan in recurring cycles. The list shows the current one." }
+        return workspace.currentCycle.map { "Now: " + Words.cycle($0) }
     }
 
     private func export() {

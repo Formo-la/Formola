@@ -469,7 +469,10 @@ package final class SyncModel {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // People read it out in groups.
         let account = account.map { $0.filter { !$0.isWhitespace }.lowercased() }
-        return attend(person == nil ? .person(name) : .device(name), .invite(person: person, name: name, recipient: account))
+        // Only the owner's own Mac invites.
+        let owner = status?.members.first { $0.owner }?.person
+        return attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
+                      .invite(person: person, name: name, recipient: account))
     }
 
     /// Each device leaves in a step of its own. A new key goes with the last one, so

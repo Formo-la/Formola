@@ -29,6 +29,7 @@ struct Pane<Content: View>: View {
     var body: some View {
         Scroll {
             VStack(alignment: .leading, spacing: 18) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
         }
         .frame(minHeight: 320)
@@ -68,25 +69,29 @@ struct PaneSection<Content: View>: View {
 
 /// One thing to set: what it is, how it stands, and what can be done about it.
 struct SettingRow<Trailing: View>: View {
-    let icon: String
+    var icon: String?
     let title: String
-    let detail: String
+    var detail: String?
     var tone: SyncGlance.Tone?
     @ViewBuilder let trailing: () -> Trailing
     @Environment(\.look) private var look
 
     var body: some View {
         HStack(spacing: Gap.section) {
-            Image(systemName: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.ink2)
-                .frame(width: 30, height: 30)
-                .slab(Palette.raised, radius: 8)
-                .accessibilityHidden(true)
+            if let icon {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium)).foregroundStyle(Palette.ink2)
+                    .frame(width: 30, height: 30)
+                    .slab(Palette.raised, radius: 8)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
-                HStack(spacing: Gap.inset) {
-                    if let tone { SyncDot(tone: tone) }
-                    Text(detail).font(look.ui(TypeSize.metadata)).foregroundStyle(tone == nil ? Palette.ink3 : Palette.ink2)
-                        .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    HStack(spacing: Gap.inset) {
+                        if let tone { SyncDot(tone: tone) }
+                        Text(detail).font(look.ui(TypeSize.metadata)).foregroundStyle(tone == nil ? Palette.ink3 : Palette.ink2)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -99,6 +104,33 @@ struct SettingRow<Trailing: View>: View {
 extension SettingRow where Trailing == EmptyView {
     init(icon: String, title: String, detail: String, tone: SyncGlance.Tone? = nil) {
         self.init(icon: icon, title: title, detail: detail, tone: tone) { EmptyView() }
+    }
+}
+
+/// A setting that is on or off. VoiceOver doesn't connect the switch with the text beside
+/// it, so the switch has the name too.
+struct SettingSwitch: View {
+    let title: String
+    var detail: String?
+    let isOn: Binding<Bool>
+
+    var body: some View {
+        SettingRow(title: title, detail: detail) {
+            Toggle(title, isOn: isOn).labelsHidden().toggleStyle(.switch).accessibilityLabel(title)
+        }
+    }
+}
+
+/// A setting with a few fixed answers.
+struct SettingPicker<Value: Hashable, Choices: View>: View {
+    let title: String
+    let selection: Binding<Value>
+    @ViewBuilder let choices: () -> Choices
+
+    var body: some View {
+        SettingRow(title: title) {
+            Picker(title, selection: selection, content: choices).labelsHidden().fixedSize()
+        }
     }
 }
 

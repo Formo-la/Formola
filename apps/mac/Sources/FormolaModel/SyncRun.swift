@@ -34,7 +34,9 @@ package final class SyncRun: Identifiable {
         case automatic
         /// A switch that shows its own result, such as pausing.
         case quiet
-        case turnOn, device(String), person(String), remove, recipients, finish, newKey, checkKey, updateKey, end
+        /// Another device for someone who is here already. Nil for the person at this Mac.
+        case device(for: String?)
+        case turnOn, person(String), remove, recipients, finish, newKey, checkKey, updateKey, end
         case join, recover, signIn
     }
 

@@ -75,7 +75,7 @@ struct RunView: View {
     private var title: String {
         switch run.purpose {
         case .turnOn: "Turning on sync for \(name)"
-        case .device(let who): "Adding a device for \(who)"
+        case .device(for: let who): who.map { "Adding a device for \($0)" } ?? "Adding a device"
         case .person(let who): "Adding \(who)"
         case .remove: "Removing"
         case .recipients: "Sending your edits"
@@ -446,9 +446,13 @@ private struct WordsPage: View {
     private var known: String { words.person.flatMap(person) ?? words.name }
 
     private var detail: String {
-        if joining { return "Compare them with the screen of whoever invited you, in person or on a call. You join as \(words.name)." }
-        if case .person = run.purpose { return "\(words.label) is asking to join \(name) as \(known). Call them and compare their screen with this one." }
-        return "\(words.label) is asking to join \(name) as \(known). Compare its screen with this one."
+        switch run.purpose {
+        case .person: "\(words.label) is asking to join \(name) as \(known). Call them and compare their screen with this one."
+        case .device(for: nil): "\(words.label) is asking to join \(name) as another device of yours. Compare its screen with this one."
+        case .device: "\(words.label) is asking to join \(name) as another device of \(known). Compare its screen with this one."
+        default: "Compare them with the screen of whoever invited you, in person or on a call."
+            + (Person.isUnnamed(words.name) ? "" : " You join as \(words.name).")
+        }
     }
 
     var body: some View {

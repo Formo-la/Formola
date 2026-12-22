@@ -127,6 +127,8 @@ class Journeys: XCTestCase {
         let table = Table()
         let sync = try XCTUnwrap(owner.workspace?.sync)
         let adding = sync.add(person: person, name: name, account: account)
+        let mine = person == owner.workspace?.me?.person
+        XCTAssertEqual(adding?.purpose, person == nil ? .person(name) : .device(for: mine ? nil : name), file: file, line: line)
         let added = Task {
             try await follow(adding, file: file, line: line) { _, question in
                 guard case .words(let shown) = question, shown.name == name else { return nil }

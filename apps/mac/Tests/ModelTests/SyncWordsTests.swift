@@ -217,7 +217,7 @@ final class SyncWordsTests: XCTestCase {
             .paused, .review, .revoked, .storage, .throttled, .unknown, .untrusted, .unverified, .busy, .waiting, .large, .locked,
             .unavailable, .present, .kit, .kitExists, .kitPlace]
         let purposes: [SyncRun.Purpose] = [
-            .turnOn, .device("Laptop"), .person("Bo"), .remove, .recipients, .finish, .newKey, .checkKey, .updateKey, .end, .join, .recover, .signIn]
+            .turnOn, .device(for: nil), .device(for: "Bo"), .person("Bo"), .remove, .recipients, .finish, .newKey, .checkKey, .updateKey, .end, .join, .recover, .signIn]
         for purpose in purposes {
             for reason in reasons.map(Optional.some) + [nil] {
                 for hosted in [true, false] {

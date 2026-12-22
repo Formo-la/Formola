@@ -143,8 +143,9 @@ public struct Person: Decodable, Sendable, Identifiable, Equatable {
     public let conflicts: [String]
     let observed: [String: String]?
     public var id: String { person }
+    public var unnamed: Bool { Self.isUnnamed(name) }
     /// The engine's name for someone who hasn't given one.
-    public var unnamed: Bool { name == "Me" }
+    public static func isUnnamed(_ name: String) -> Bool { name == "Me" }
 
     /// Up to two letters for the avatar. The full name is always the accessible label.
     public var initials: String {
