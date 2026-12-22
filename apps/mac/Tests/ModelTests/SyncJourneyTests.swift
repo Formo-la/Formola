@@ -10,7 +10,7 @@ import XCTest
 final class SyncJourneyTests: XCTestCase {
     private var relay: Relay!
     private var folder: URL!
-    private var macs: [(mac: Mac, app: AppModel, profile: URL)] = []
+    private var desks: [Desk] = []
 
     override func setUp() async throws {
         guard let tools = Mac.tools else { throw XCTSkip("Set TEST_HELPER, TEST_SYNC_WORKER and TEST_SYNC_RELAY") }
@@ -19,35 +19,22 @@ final class SyncJourneyTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        for (_, app, profile) in macs {
-            await app.finish()
-            try? FileManager.default.removeItem(at: profile)
-        }
-        macs = []
+        for desk in desks { await desk.close() }
+        desks = []
         relay?.stop()
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 
-    /// A Mac with its own data, keychain and person, and Formola just opened on it.
     private func mac(_ name: String) async throws -> (Mac, AppModel) {
-        let tools = try XCTUnwrap(Mac.tools)
-        let mac = try Mac(helper: tools.helper, worker: tools.worker)
-        let profile = try privateFolder()
-        let app = AppModel(installation: mac.installation, profile: profile, computer: name, sync: mac.worker)
-        macs.append((mac, app, profile))
-        await app.start()
-        return (mac, app)
+        let desk = try await Desk(name)
+        desks.append(desk)
+        return (desk.mac, desk.app)
     }
 
-    /// Formola quit and opened again on the same Mac.
     private func relaunch(_ app: AppModel) async throws -> AppModel {
-        let index = try XCTUnwrap(macs.firstIndex { $0.app === app })
-        await app.finish()
-        let again = AppModel(installation: macs[index].mac.installation, profile: macs[index].profile,
-                             computer: app.computer, sync: macs[index].mac.worker)
-        macs[index].app = again
-        await again.start()
-        return again
+        let desk = try XCTUnwrap(desks.first { $0.app === app })
+        await desk.relaunch()
+        return desk.app
     }
 
     private func until(_ what: String, seconds: Double = 20, _ done: () throws -> Bool,

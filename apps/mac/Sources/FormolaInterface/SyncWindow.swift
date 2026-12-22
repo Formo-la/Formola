@@ -415,11 +415,11 @@ private struct InvitePage: View {
         FlowPage(title: known.map { "Add a device for \($0.name)" } ?? "Add a person to \(workspace.name)",
                  detail: "They get their own copy of \(workspace.name) and can see and change everything in it. Every device they use is added from this Mac.") {
             if needsMyName {
-                field("Your name", $mine, "How others see you in \(workspace.name)")
+                field("Your name", $mine, "How others see you in \(workspace.name)", first: true)
             }
-            if known == nil { field("Their name", $name, "Ada") }
+            if known == nil { field("Their name", $name, "Ada", first: !needsMyName) }
             if status.hosted {
-                field("Their account code", $account, "", mono: true)
+                field("Their account code", $account, "", mono: true, first: !needsMyName && known != nil)
                 Note(text: "They sign in with GitHub in Formola and read it to you from Settings, under Account.", color: Palette.ink3)
             }
             if let problem { Note(text: problem, color: Palette.signal) }
@@ -430,10 +430,10 @@ private struct InvitePage: View {
         }
     }
 
-    private func field(_ title: String, _ text: Binding<String>, _ prompt: String, mono: Bool = false) -> some View {
+    private func field(_ title: String, _ text: Binding<String>, _ prompt: String, mono: Bool = false, first: Bool) -> some View {
         VStack(alignment: .leading, spacing: Gap.inset) {
             Text(title).font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-            Field(label: title, text: text, prompt: prompt, mono: mono, submit: invite)
+            Field(label: title, text: text, prompt: prompt, mono: mono, first: first, submit: invite)
         }
     }
 

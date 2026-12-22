@@ -51,6 +51,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSCameraUsageDescription</key><string>Formola reads an invitation's code from another screen. It keeps no pictures.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>FormolaBuildChannel</key><string>development</string>
   <key>FormolaCommit</key><string>${commit}</string>

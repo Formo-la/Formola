@@ -95,8 +95,11 @@ private struct AgreeButton: View {
     let run: SyncRun
     let title: String
     var disabled = false
+    /// Off where Return would be too quick an answer.
+    var byReturn = true
     var body: some View {
-        Button(title) { run.answer(.yes) }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+        Button(title) { run.answer(.yes) }.buttonStyle(Primary())
+            .keyboardShortcut(byReturn ? .defaultAction : nil)
             .disabled(disabled || !run.isAsking)
     }
 }
@@ -213,7 +216,7 @@ private struct TicketPage: View {
             if let handle = found { CopyBox(label: "Command", text: SyncWords.operatorCommand(run.purpose, handle: handle)) }
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Code").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-                Field(label: "Code from the server", text: $code, mono: true, submit: send)
+                Field(label: "Code from the server", text: $code, mono: true, first: true, submit: send)
             }
             RunProblem(run: run)
         } actions: {
@@ -372,11 +375,11 @@ private struct InvitedPage: View {
 
     var body: some View {
         FlowPage(title: someone.map { "Invite \($0)" } ?? "Add a device",
-                 detail: "\(someone == nil ? "On the other device" : "On their Mac"), open Formola and choose Join a workspace. Paste the invitation there, or scan it with a camera.") {
+                 detail: "\(someone == nil ? "On the other device" : "On their Mac"), open Formola and choose Join a workspace. Paste the invitation there, or show this code to its camera.") {
             HStack(alignment: .center, spacing: 16) {
                 QRCode(text: invitation)
                 VStack(alignment: .leading, spacing: Gap.panel) {
-                    Button("Copy invitation") { Pasteboard.copy(invitation, secret: true) }.buttonStyle(Secondary())
+                    CopyButton(title: "Copy invitation", text: invitation, secret: true)
                     if let deadline = run.deadline { Countdown(end: deadline) }
                     Text("Works once.").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     if someone != nil {
@@ -434,7 +437,7 @@ private struct WordsPage: View {
                  color: Palette.ink3)
         } actions: {
             DeclineButton(run: run, title: "They don't match", danger: true)
-            AgreeButton(run: run, title: "They match")
+            AgreeButton(run: run, title: "They match", byReturn: false)
         }
     }
 

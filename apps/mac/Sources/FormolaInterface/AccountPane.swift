@@ -47,9 +47,10 @@ struct AccountPane: View {
                            tone: workspace.sync.glance.tone) {
                     Button(workspace.sync.status == nil ? "Turn on" : "Manage") { show(WindowID.sync) }
                         .buttonStyle(Secondary()).disabled(!app.canSync || workspace.settings?.sample == true)
+                        .accessibilityLabel(workspace.sync.status == nil ? "Turn on sync" : "Manage sync")
                 }
                 SettingRow(icon: "person.2", title: "People", detail: people(workspace)) {
-                    Button("Manage") { page = .people }.buttonStyle(Secondary())
+                    Button("Manage") { page = .people }.buttonStyle(Secondary()).accessibilityLabel("Manage people")
                 }
             }
         }
@@ -69,7 +70,7 @@ struct AccountPane: View {
                         addingServer.toggle()
                         server.address = app.introduction.values.server ?? ""
                     }
-                    .buttonStyle(Secondary())
+                    .buttonStyle(Secondary()).accessibilityLabel(addingServer ? "Done with your own server" : "Set up your own server")
                 }
                 if addingServer {
                     ServerField(app: app, draft: server)
@@ -118,7 +119,7 @@ struct AccountPane: View {
         } else if let identity = app.account.identity {
             SettingRow(icon: "person.crop.circle", title: "Signed in with GitHub",
                        detail: identity.login.map { "@\($0)" } ?? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))") {
-                Button("Manage") { page = .service }.buttonStyle(Secondary())
+                Button("Manage") { page = .service }.buttonStyle(Secondary()).accessibilityLabel("Manage account")
             }
         } else {
             SettingRow(icon: "person.crop.circle", title: "Not signed in",

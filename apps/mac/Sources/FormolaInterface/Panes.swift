@@ -119,8 +119,11 @@ struct Field: View {
     @Binding var text: String
     var prompt = ""
     var mono = false
+    /// The first thing to fill in on its page.
+    var first = false
     var submit: () -> Void = {}
     @Environment(\.look) private var look
+    @FocusState private var focused: Bool
 
     var body: some View {
         TextField("", text: $text, prompt: Text(prompt).foregroundStyle(Palette.ink3))
@@ -130,7 +133,9 @@ struct Field: View {
             .padding(.horizontal, 10)
             .frame(height: 32)
             .slab(Palette.floor, radius: 8)
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(focused ? Palette.line3 : Palette.line2, lineWidth: 1))
+            .focused($focused)
+            .onAppear { if first { focused = true } }
             .onSubmit(submit)
             .accessibilityLabel(label)
     }

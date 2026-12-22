@@ -1,5 +1,4 @@
 import AppKit
-import CryptoKit
 import FormolaInterface
 import FormolaModel
 #if DEBUG || FORMOLA_DEVELOPMENT
@@ -141,15 +140,13 @@ enum Launch {
     private static func developmentInstallation(home: URL) throws -> Installation {
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/formola")
         guard let expected = Bundle.main.infoDictionary?["FormolaHelperSHA256"] as? String,
-              helper.resolvingSymlinksInPath().path == helper.path,
-              let data = try? Data(contentsOf: helper),
-              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == expected
+              let checked = try? DevelopmentHelper(file: helper, digest: expected).verifiedFile()
         else { throw ProcessFailure.untrusted }
-        return Installation(executable: helper, home: home)
+        return Installation(executable: checked, home: home)
     }
 
     /// Agrees to nothing.
-    private struct Nobody: SyncDialogue {}
+    private final class Nobody: SyncDialogue {}
 
     /// Opens the sample through the bundled helper and exits. CI runs this on every build.
     private static func smoke(root: URL) -> Never {

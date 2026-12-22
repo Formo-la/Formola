@@ -12,6 +12,7 @@ struct JoinWindow: View {
     @State private var problem: String?
     @State private var working = false
     @State private var draft = JoinDraft()
+    @State private var scanning = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -29,6 +30,7 @@ struct JoinWindow: View {
                 if let run = app.arrival { app.dismissArrival(run) }
                 if let signIn { app.account.dismiss(signIn) }
                 signIn = nil
+                scanning = false
                 draft = JoinDraft()
             }
     }
@@ -53,9 +55,17 @@ struct JoinWindow: View {
             }
         } else if !app.canSync {
             FlowPage(title: "This build can't sync", detail: "Joining and recovering need a build that includes sync.") { EmptyView() } actions: { EmptyView() }
+        } else if scanning {
+            ScanPage(found: scanned) { scanning = false }
         } else {
-            JoinPage(app: app, draft: draft, service: service, join: join) { _ = app.recover() }
+            JoinPage(app: app, draft: draft, service: service, join: join, scan: { scanning = true }) { _ = app.recover() }
         }
+    }
+
+    private func scanned(_ text: String) {
+        scanning = false
+        draft.text = text
+        Task { await draft.read(app) }
     }
 
     private func close(_ run: SyncRun) {
@@ -166,6 +176,7 @@ private struct JoinPage: View {
     @Bindable var draft: JoinDraft
     let service: String?
     let join: (String, String) -> Void
+    let scan: () -> Void
     let recover: () -> Void
     @Environment(\.look) private var look
     @FocusState private var focused: Bool
@@ -183,6 +194,9 @@ private struct JoinPage: View {
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
                     .focused($focused)
                     .accessibilityLabel("Invitation or code")
+                if ScanPage.isOffered, draft.trimmed.isEmpty {
+                    Button("Read it with the camera…", action: scan).buttonStyle(Secondary())
+                }
                 if let problem = draft.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
             }
             if draft.facts != nil, draft.facts?.origin == nil { ServerField(app: app, draft: draft.server) }

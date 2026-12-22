@@ -99,9 +99,6 @@ struct CopyBox: View {
     let text: String
     /// How it is shown, such as in groups. Copying gives the plain text.
     var shown: String?
-    /// Clipboard managers are asked not to keep it.
-    var secret = false
-    @State private var copied = false
     @Environment(\.look) private var look
 
     var body: some View {
@@ -113,24 +110,37 @@ struct CopyBox: View {
                 .padding(.vertical, 5)
                 .accessibilityLabel(label)
                 .accessibilityValue(text)
-            Button(copied ? "Copied" : "Copy") {
-                Pasteboard.copy(text, secret: secret)
-                copied = true
-            }
-            .buttonStyle(Secondary())
-            .accessibilityLabel(copied ? "Copied" : "Copy \(label.lowercased())")
+            CopyButton(title: "Copy", text: text)
+                .accessibilityLabel("Copy \(label.lowercased())")
         }
         .padding(.leading, 11).padding([.trailing, .vertical], 5)
         .slab(Palette.floor, radius: 9)
         .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
-        .onChange(of: text) { copied = false }
+    }
+}
+
+/// Copies text and says so until there is other text to copy.
+struct CopyButton: View {
+    let title: String
+    let text: String
+    /// Clipboard managers are asked not to keep it.
+    var secret = false
+    @State private var copied: String?
+
+    var body: some View {
+        Button(copied == text ? "Copied" : title) {
+            Pasteboard.copy(text, secret: secret)
+            copied = text
+            AccessibilityNotification.Announcement("Copied").post()
+        }
+        .buttonStyle(Secondary())
     }
 }
 
 /// An invitation as a code to scan. Always dark on light, which is what cameras read.
 struct QRCode: View {
     let text: String
-    var size: CGFloat = 148
+    var size: CGFloat = 164
 
     var body: some View {
         if let image = Self.image(text) {
@@ -143,7 +153,7 @@ struct QRCode: View {
         }
     }
 
-    private static func image(_ text: String) -> CGImage? {
+    static func image(_ text: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
         filter.correctionLevel = "M"

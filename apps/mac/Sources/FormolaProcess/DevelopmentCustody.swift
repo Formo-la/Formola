@@ -120,20 +120,24 @@ final class DevelopmentVault: Vault {
     }
 }
 
-/// The worker inside a preview bundle, or the one named for `swift run`. An ad-hoc
-/// signature names exact code, so what runs must be the very file that was checked.
-struct DevelopmentWorker: CustodyIdentity {
+/// A helper inside a preview bundle, or one named for `swift run`. An ad-hoc signature
+/// names exact code, so what runs must be the very file that was checked.
+struct DevelopmentHelper: CustodyIdentity {
     let file: URL
     /// Recorded when the bundle was built. Debug builds have none.
     let digest: String?
 
+    static func digest(of bytes: Data) -> String {
+        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
     func verifiedFile() throws -> URL {
-        guard file.resolvingSymlinksInPath().path == file.path, let bytes = try? Data(contentsOf: file)
+        // macOS may open a downloaded app from a folder it reaches through a link of its
+        // own. The helper itself is never one.
+        let folder = file.deletingLastPathComponent().resolvingSymlinksInPath()
+        guard file.resolvingSymlinksInPath().path == folder.appendingPathComponent(file.lastPathComponent).path,
+              let bytes = try? Data(contentsOf: file), digest == nil || digest == Self.digest(of: bytes)
         else { throw CustodyFailure.unavailable }
-        if let digest {
-            guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == digest
-            else { throw CustodyFailure.unavailable }
-        }
         return file
     }
 
@@ -156,7 +160,7 @@ extension SyncWorker {
     /// For test workspaces in a preview build only. Tests keep their entries elsewhere.
     convenience init(development installation: Installation, worker: URL, digest: String?,
                      service: String = DevelopmentVault.service) {
-        self.init(installation, identity: DevelopmentWorker(file: worker, digest: digest), vault: DevelopmentVault(service: service))
+        self.init(installation, identity: DevelopmentHelper(file: worker, digest: digest), vault: DevelopmentVault(service: service))
     }
 }
 #endif
