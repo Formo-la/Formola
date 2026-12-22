@@ -409,6 +409,75 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(ending(soon.run), "This account was closed, and the server is still erasing what it had. That can take a few days. Sign in again after that.")
     }
 
+    func testAWorkspaceMovesToAServerOfTheirOwn() async throws {
+        let folder = try privateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let relay = try Relay(path: try XCTUnwrap(Mac.tools).relay, in: folder)
+        defer { relay.stop() }
+        let (owner, desk) = try await mac("Desk")
+        try await signIn([(desk, someone(7181, "Ada"))])
+        let (sync, _) = try await share(desk, owner)
+        let first = sync.status?.handle
+        _ = try await issue(desk, "Goes with it")
+        let off = try await follow(sync.end()) { _, _ in nil }
+        XCTAssertNil(off)
+
+        // Something else pasted by mistake, then a code this server never gave.
+        var problems: [SyncFailure.Reason?] = []
+        let key = owner.drawer.appendingPathComponent("Own.key")
+        let done = try await follow(sync.turnOn(relay.server, label: "Desk", again: true)) { run, question in
+            switch question {
+            case .saveKey(nil): return .file(key)
+            case .saveKey: return .yes
+            case .ticket:
+                problems.append(run.problem?.reason)
+                switch problems.count {
+                case 1: return .text("https://sync.example.com")
+                case 2: return .text(String(repeating: "0", count: 64))
+                default: return .text(try relay.code("ticket", try XCTUnwrap(sync.status?.handle)))
+                }
+            default: return nil
+            }
+        }
+        XCTAssertNil(done)
+        XCTAssertEqual(problems, [nil, .invalid, .authentication])
+        XCTAssertTrue(sync.isShared)
+        XCTAssertNotEqual(sync.status?.handle, first)
+        XCTAssertEqual(sync.status?.origin, relay.origin)
+
+        // It needs no account from then on.
+        let told = await desk.account.signOut()
+        XCTAssertEqual(told, true)
+        XCTAssertFalse(sync.needsSignIn)
+        _ = try await issue(desk, "Written afterwards")
+        try await settled(desk)
+        XCTAssertEqual(sync.glance.text, "Synced · just now")
+        XCTAssertEqual(Set(desk.workspace?.rows.map(\.title) ?? []), ["Goes with it", "Written afterwards"])
+    }
+
+    func testQuittingDuringASignInSignsNobodyIn() async throws {
+        let ada = someone(7191, "Ada")
+        let (_, desk) = try await mac("Desk")
+        let run = try XCTUnwrap(desk.account.signIn())
+        var code: String?
+        try await until("GitHub has a code") {
+            if case .code(_, let shown, _) = run.step { code = shown }
+            return code != nil || run.isOver
+        }
+        let began = Date()
+        let again = try await relaunch(desk)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 8)
+        XCTAssertTrue(run.isOver)
+
+        // Whoever enters that code now lets nobody in.
+        try await cloud.approve(try XCTUnwrap(code), as: ada)
+        try await until("the account is read") { again.account.isRead }
+        XCTAssertNil(again.account.signedIn)
+        XCTAssertNil(again.account.run)
+        try await signIn([(again, ada)])
+        XCTAssertEqual(again.account.facts?.sessions?.count, 1)
+    }
+
     func testAFullAccountAsksWhichSessionGivesWay() async throws {
         let ada = someone(7161, "Ada")
         var macs: [AppModel] = []

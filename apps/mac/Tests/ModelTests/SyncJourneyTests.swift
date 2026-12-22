@@ -176,10 +176,17 @@ final class SyncJourneyTests: OwnServer {
         document.edit(.body)
         await document.commit(.body, .pause)
         XCTAssertEqual(document.conflicts.count, 1)
-        await document.commit(.body, .blur)
-        XCTAssertEqual(document.saveState, .saved)
+        // What they write while that is being saved goes on from it.
+        let saving = Task { await document.commit(.body, .blur) }
+        try await inTheMiddle(of: document)
+        document.body = "From both, and more"
+        document.edit(.body)
+        await saving.value
         XCTAssertEqual(document.detail?.body, "From both")
+        XCTAssertEqual(document.body, "From both, and more")
         XCTAssertTrue(document.conflicts.isEmpty)
+        try await until("the rest is saved after a pause") { document.saveState == .saved }
+        XCTAssertEqual(document.detail?.body, "From both, and more")
 
         // Two versions of their own comment.
         let reply = try XCTUnwrap(document.commentConflicts[comment])
@@ -214,7 +221,39 @@ final class SyncJourneyTests: OwnServer {
                 Set(desk.workspace?.rows.map(\.title) ?? []) == ["Both write the description", "Edited, not deleted"]
         }
         let after: IssueDetail = try await XCTUnwrap(desk.workspace).engine.call("issue.get", ["issue": .string(written)])
-        XCTAssertEqual(after.body, "From both")
+        XCTAssertEqual(after.body, "From both, and more")
+
+        // The other device's words arrive while someone here is still writing about the same thing.
+        for app in [desk, laptop] { await app.workspace?.sync.setPaused(true) }
+        let there: IssueDetail = try await XCTUnwrap(desk.workspace).engine.call("issue.get", ["issue": .string(written)])
+        try await edit(desk, "issue.update", ["issue": .string(written), "expected": .string(there.revision),
+                                              "patch": .object(["body": .string("Later on the desk")])])
+        document.body = "Later on the laptop"
+        document.edit(.body)
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        document.body = "Later on the laptop, still writing"
+        document.edit(.body)
+        for app in [desk, laptop] {
+            await app.workspace?.sync.setPaused(false)
+            try await settled(app)
+        }
+        try await until("they are asked what to do with their text") { document.saveState == .stale }
+        XCTAssertEqual(document.body, "Later on the laptop, still writing")
+        XCTAssertEqual(document.staleFields, [.body])
+        let both = try XCTUnwrap(document.conflicts.first)
+        XCTAssertEqual(Set(both.versions.map(\.words)), ["Later on the desk", "Later on the laptop"])
+        await document.keepDraft()
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.body, "Later on the laptop, still writing")
+        XCTAssertTrue(document.conflicts.isEmpty)
+    }
+
+    /// Returns while the document waits for the engine to save something.
+    private func inTheMiddle(of document: IssueDocument) async throws {
+        let end = Date(timeIntervalSinceNow: 10)
+        while document.saveState != .saving, Date() < end { await Task.yield() }
+        XCTAssertEqual(document.saveState, .saving)
     }
 
     func testAPersonJoinsIsRemovedAndKeepsTheirCopy() async throws {
