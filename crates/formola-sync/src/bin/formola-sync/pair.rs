@@ -96,7 +96,8 @@ fn compare(host: &Host, p: &mut Pairing) -> Result<()> {
     let c = p.compare()?;
     host.confirm(
         &json!({"review":"words","words":c.words,"label":c.label,"person":c.person,
-            "name":c.name,"origin":c.origin,"handle":c.handle,"seconds":p.remaining().as_secs()}),
+            "name":c.name,"workspace":c.workspace,"origin":c.origin,"handle":c.handle,
+            "seconds":p.remaining().as_secs()}),
         Some(p.remaining()),
     )?;
     p.confirm(&c.words)

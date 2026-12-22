@@ -46,6 +46,8 @@ struct App {
     slots: BTreeMap<String, Vec<u8>>,
     account: Option<Vec<u8>>,
     stores: BTreeMap<String, String>,
+    /// End the worker once its next anchor is kept, before the database is.
+    dies_after_anchor: bool,
 }
 impl App {
     fn new() -> Self {
@@ -58,6 +60,7 @@ impl App {
             slots: BTreeMap::new(),
             account: None,
             stores: BTreeMap::new(),
+            dies_after_anchor: false,
         }
     }
     fn register(&mut self, workspace: &str, slot: &str) {
@@ -127,6 +130,11 @@ impl App {
                 }
                 (1, 2) => {
                     self.slots.insert(slot.clone(), body);
+                    if std::mem::take(&mut self.dies_after_anchor) {
+                        child.kill().unwrap();
+                        child.wait().unwrap();
+                        return Value::Null;
+                    }
                     send(&mut mine, 1, 0, &[]);
                     continue;
                 }
@@ -349,6 +357,8 @@ fn pair(
     let (answer, answered) = mpsc::channel::<Value>();
     let slot = id();
     let scope = left.scope(workspace);
+    // The guest learns which workspace this is before anybody agrees.
+    let shared = json!(workspace);
     std::thread::scope(|both| {
         let owner = both.spawn(move || {
             let sent = Cell::new(false);
@@ -391,6 +401,7 @@ fn pair(
             Ask::Step(_) => YES.to_vec(),
             Ask::Confirm(view) => {
                 assert_eq!(view["origin"], origin);
+                assert_eq!(view["workspace"], shared);
                 assert_eq!(heard.recv().unwrap(), view["words"]);
                 answer.send(view["words"].clone()).unwrap();
                 if people == People::OwnerRefuses {
@@ -411,6 +422,63 @@ fn pair(
             slot: slot.clone(),
         }
     })
+}
+
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_first_set_up_that_stopped_halfway_starts_again() {
+    let relay = Operator::start();
+    let mut desk = App::new();
+    let workspace = desk.create("Synthetic");
+    let mut w = desk.open(&workspace);
+    let kept = issue(&mut w, "Before");
+    drop(w);
+    let scope = desk.scope(&workspace);
+    let start = |desk: &mut App, again: bool| {
+        let action = json!({"enroll":{"label":"Desk","again":again}});
+        desk.run(&scope, Some(relay.own()), action, |ask| match ask {
+            Ask::Save(bytes) => bytes,
+            other => panic!("{other:?}"),
+        })
+    };
+    // The anchor is kept, the database never heard of it.
+    desk.dies_after_anchor = true;
+    assert_eq!(start(&mut desk, false), Value::Null);
+    let orphan = desk.slots[&scope].clone();
+    assert_eq!(desk.open(&workspace).sync_record().unwrap().0, 0);
+    assert_eq!(
+        desk.quiet(&workspace, json!("status")),
+        json!({"error":"waiting"})
+    );
+    // Work goes on, and only an explicit second try takes the place over.
+    let mut w = desk.open(&workspace);
+    let later = issue(&mut w, "In between");
+    drop(w);
+    assert_eq!(start(&mut desk, false), json!({"error":"continuity"}));
+    assert_eq!(desk.slots[&scope], orphan);
+    let (status, _) = desk.enroll(&workspace, &relay, true);
+    assert_eq!(status["checkpointPending"], true);
+    let live = desk.activate(&workspace, &relay);
+    assert_eq!(live["result"]["publishedGeneration"], 1, "{live}");
+    desk.synced(&workspace);
+    let mut w = desk.open(&workspace);
+    assert_eq!(get(&mut w, &kept)["title"], "Before");
+    assert_eq!(get(&mut w, &later)["title"], "In between");
+    drop(w);
+
+    // An anchor from a group that ran proves this database is an old copy.
+    let mut other = App::new();
+    let older = other.create("Older");
+    let wrong = other.scope(&older);
+    other
+        .slots
+        .insert(wrong.clone(), desk.slots[&scope].clone());
+    let action = json!({"enroll":{"label":"Desk","again":true}});
+    let refused = other.run(&wrong, Some(relay.own()), action, |ask| match ask {
+        Ask::Save(bytes) => bytes,
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(refused, json!({"error":"continuity"}));
 }
 
 #[test]

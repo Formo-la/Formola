@@ -268,6 +268,20 @@ impl Device {
             version: 0,
         })
     }
+    /// As [Self::new], after a first enrollment stopped between its anchor and
+    /// the database. That record never existed and was never sent, so nothing
+    /// is lost with it. Any later anchor means the database itself went back.
+    pub(crate) fn unstored(protector: Box<dyn Protector>) -> Result<Self> {
+        if let Some(bytes) = protector.read()?
+            && decode::<Anchor>(&bytes)?.version != 1
+        {
+            return Err(Error::Continuity);
+        }
+        Ok(Self {
+            protector,
+            version: 0,
+        })
+    }
     /// Resume only from an exact independently anchored ciphertext, including after a crash.
     pub fn resume(workspace: &Workspace, protector: Box<dyn Protector>) -> Result<Self> {
         let _lock = crate::SyncLease::take(workspace)?;
@@ -443,6 +457,7 @@ impl Device {
         Pairing::invite(pairing::Offer {
             profile: r.profile,
             scope: r.scope.clone(),
+            workspace: w.workspace().into(),
             at: r.at,
             slot: me.slot,
             alias: me.alias,

@@ -81,6 +81,9 @@ pub(crate) struct Offer {
     #[serde(default, skip_serializing_if = "stream::Profile::legacy")]
     pub profile: stream::Profile,
     pub scope: Scope,
+    /// Lets the other computer notice that it already holds this workspace
+    /// while nobody has been admitted yet.
+    pub workspace: String,
     pub at: Head,
     pub slot: Id,
     pub alias: Id,
@@ -122,6 +125,7 @@ pub struct Comparison {
     pub device: String,
     pub person: String,
     pub name: String,
+    pub workspace: String,
     pub origin: String,
     pub handle: String,
     pub owner_alias: Id,
@@ -451,7 +455,11 @@ impl Pairing {
             .as_ref()
             .zip(self.hello.as_ref())
             .ok_or(Error::Review)?;
-        check(offer.scope.origin == hello.origin && hello.slot != offer.slot)?;
+        check(
+            offer.scope.origin == hello.origin
+                && hello.slot != offer.slot
+                && formola_core::valid_id(&offer.workspace),
+        )?;
         if let Some(label) = &hello.label {
             readable(label)?;
         }
@@ -480,6 +488,7 @@ impl Pairing {
         let words = compare_words(&bytes);
         Ok(Comparison {
             words,
+            workspace: offer.workspace.clone(),
             origin: hello.origin.clone(),
             handle: hex::encode(offer.scope.handle),
             person: offer.person.clone(),
@@ -686,6 +695,7 @@ fn a_lost_reply_or_two_answers_at_once_keep_one_channel() -> Result<()> {
             owner: [2; 32],
             verifier: signer.verifier()?,
         },
+        workspace: id(),
         at: Head {
             r#gen: 1,
             head: 0,

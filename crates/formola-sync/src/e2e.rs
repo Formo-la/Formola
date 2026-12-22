@@ -810,6 +810,7 @@ fn hosted_slot_and_readback_match_prepared_credentials() -> Result<()> {
     let mut invitation = Pairing::invite(pairing::Offer {
         profile: state.profile,
         scope: state.scope,
+        workspace: w.workspace().into(),
         at: state.at,
         slot: member.slot,
         alias: member.alias,

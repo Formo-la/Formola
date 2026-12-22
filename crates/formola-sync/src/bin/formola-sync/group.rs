@@ -62,12 +62,18 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
 }
 
 impl<'a> Group<'a> {
+    /// `Waiting` for a workspace whose first enrollment never got this far.
     pub fn open(host: &'a Host, w: Workspace, slot: ChannelProtector) -> Result<Self> {
+        if w.sync_record()?.0 == 0 {
+            return Err(Error::Waiting);
+        }
         let d = Device::resume(&w, Box::new(slot))?;
         Ok(Self { host, w, d })
     }
     /// Prepare, have the kit saved, and only then keep the group. Nothing has
     /// been sent to an own server yet. Its operator admits the shown handle.
+    /// `again` names a slot this workspace used before, for a group that ended
+    /// or for one whose set-up stopped before anything was stored.
     pub fn enroll(
         host: &'a Host,
         link: &mut Link,
@@ -77,10 +83,10 @@ impl<'a> Group<'a> {
     ) -> Result<Self> {
         let mut earlier = None;
         let mut fresh = None;
-        if again {
+        if again && w.sync_record()?.0 != 0 {
             earlier = Some(Device::resume(&w, Box::new(slot))?);
         } else {
-            fresh = Some(slot);
+            fresh = Some(Box::new(slot));
         }
         let setup = Setup {
             label: Some(label),
@@ -100,7 +106,8 @@ impl<'a> Group<'a> {
                 enrollment.replace(&mut w, &saved, &mut d)?;
                 d
             }
-            (None, Some(slot)) => enrollment.confirm(&mut w, &saved, Box::new(slot))?,
+            (None, Some(slot)) if again => enrollment.confirm_again(&mut w, &saved, slot)?,
+            (None, Some(slot)) => enrollment.confirm(&mut w, &saved, slot)?,
             (None, None) => return Err(Error::Invalid),
         };
         Ok(Self { host, w, d })

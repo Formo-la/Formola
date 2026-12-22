@@ -34,6 +34,7 @@ fn handshake() -> Result<(Pairing, Pairing)> {
     let mut owner = Pairing::invite(Offer {
         profile: stream::Profile::Packed,
         scope: kit.scope.clone(),
+        workspace: uuid::Uuid::new_v4().to_string(),
         at: initial(),
         slot: random()?,
         alias: random()?,
@@ -62,6 +63,12 @@ fn compare_requires_both_approvals() -> Result<()> {
     assert!(owner.exchange(&reply)?.is_empty());
     owner.admission()?;
     join.finish()?;
+    // Both sides learn which workspace this is before anybody agrees.
+    let (owner, join) = handshake()?;
+    assert_eq!(owner.compare()?.workspace, join.compare()?.workspace);
+    let (mut owner, _) = handshake()?;
+    owner.offer.as_mut().ok_or(Error::Invalid)?.workspace = "Core".into();
+    assert_eq!(owner.compare().err(), Some(Error::Authentication));
     let (mut owner, join) = handshake()?;
     assert_eq!(owner.confirm(&["no"]), Err(Error::Authentication));
     assert_eq!(owner.exchange(&[]), Err(Error::Cancelled));
@@ -79,6 +86,7 @@ fn pinned_tls_rejects_different_owner_and_replay() -> Result<()> {
     let offer = Offer {
         profile: stream::Profile::Packed,
         scope: kit.scope.clone(),
+        workspace: uuid::Uuid::new_v4().to_string(),
         at: initial(),
         slot: random()?,
         alias: random()?,

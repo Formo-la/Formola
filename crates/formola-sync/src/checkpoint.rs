@@ -419,6 +419,24 @@ impl Enrollment {
         saved: &[u8],
         protector: Box<dyn Protector>,
     ) -> Result<Device> {
+        self.begin(w, saved, || Device::new(protector))
+    }
+    /// As [Self::confirm], in the slot an interrupted first attempt already
+    /// used. Only for a workspace that never stored an enrollment.
+    pub fn confirm_again(
+        self,
+        w: &mut Workspace,
+        saved: &[u8],
+        protector: Box<dyn Protector>,
+    ) -> Result<Device> {
+        self.begin(w, saved, || Device::unstored(protector))
+    }
+    fn begin(
+        self,
+        w: &mut Workspace,
+        saved: &[u8],
+        slot: impl FnOnce() -> Result<Device>,
+    ) -> Result<Device> {
         let _lock = crate::SyncLease::take(w)?;
         check(!self.again)?;
         let mut r = self.record;
@@ -426,7 +444,7 @@ impl Enrollment {
         if w.sync_record()?.0 != 0 {
             return Err(Error::Conflict);
         }
-        let mut d = Device::new(protector)?;
+        let mut d = slot()?;
         d.commit(w, &mut r, &[], |s| {
             if s.head() != h.head() {
                 return Err(formola_core::Error::stale());
@@ -512,6 +530,7 @@ fn proposal(
             check(
                 offer.profile == r.profile
                     && offer.scope == r.scope
+                    && offer.workspace == r.base.header()?.workspace()
                     && offer.at == r.at
                     && offer.slot == r.access.slot
                     && offer.alias == r.roster[0].alias

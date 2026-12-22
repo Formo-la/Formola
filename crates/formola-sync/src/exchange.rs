@@ -197,6 +197,7 @@ impl Joiner {
         let v = verify(&scope, &mut session, g, frames, &self.hello.device, &id())?;
         check(
             v.profile == self.offer.profile
+                && v.base.workspace() == self.offer.workspace
                 && v.info.prior == self.offer.at
                 && v.members[0].slot == self.offer.slot
                 && v.members[0].alias == self.offer.alias,

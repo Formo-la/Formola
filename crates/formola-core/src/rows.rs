@@ -321,6 +321,31 @@ impl State {
     }
 }
 
+impl State {
+    /// Whoever used the source keeps using this local copy of it. Never for a
+    /// file from somebody else: an import asserts no identity.
+    pub fn continue_as(&mut self, person: &str) -> Result<()> {
+        let me = self.people.get(person).ok_or(ABSENT)?.clone();
+        self.continue_with(me)
+    }
+    // The placeholder made with a fresh copy did nothing and leaves no trace.
+    fn continue_with(&mut self, me: Record) -> Result<()> {
+        check(
+            !self.shared
+                && self.is_owner()
+                && self.personal.is_none()
+                && self.events.is_empty()
+                && self.receipts.is_empty(),
+        )?;
+        let placeholder = std::mem::replace(&mut self.person, me.id.clone());
+        self.people.remove(&placeholder);
+        self.bindings
+            .insert(self.device.clone(), (me.id.clone(), 0));
+        self.people.insert(me.id.clone(), me);
+        self.validate()
+    }
+}
+
 pub const MAX_TRANSFER: usize = 128 * 1024 * 1024;
 mod transfer;
 pub use transfer::{ArchiveReader, ArchiveWriter, MAX_ARCHIVE};
@@ -729,6 +754,28 @@ impl Recovery {
             },
             state,
         ))
+    }
+    /// As [Self::start], for the same person on the same computer. They stay
+    /// who they were and keep their personal views. The source group, its
+    /// devices and its receipts stay behind. Transfer every other person after.
+    pub fn succeed(
+        local: StorageRow,
+        person: &StorageRow,
+        destination: State,
+        suffix: &str,
+        now: u64,
+    ) -> Result<(Self, State)> {
+        let from: Local = local.decode()?;
+        let (recovery, mut state) = Self::start(local, destination, suffix, now)?;
+        let mut me: Record = person.decode()?;
+        check(person.kind == "person" && person.id == from.person && me.id == from.person)?;
+        recovery.rebind(&mut me, "person")?;
+        state.continue_with(me)?;
+        if let Some(mut views) = from.personal {
+            views["device"] = state.device.clone().into();
+            state.personal = Some(views);
+        }
+        Ok((recovery, state))
     }
     pub fn transfer(&mut self, row: &mut StorageRow) -> Result<Option<IndexedIssue<'_>>> {
         match row.kind.as_str() {

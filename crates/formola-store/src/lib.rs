@@ -21,8 +21,8 @@ mod draft;
 pub use draft::DraftCommit;
 mod grants;
 mod pages;
-mod sample;
-pub use sample::SampleRemoval;
+mod removal;
+pub use removal::Removal;
 mod sync;
 pub use sync::{SyncPages, SyncReader};
 #[cfg(test)]

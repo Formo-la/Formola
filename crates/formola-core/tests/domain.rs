@@ -2195,3 +2195,50 @@ fn a_person_edits_only_their_own_profile_and_two_names_wait_for_a_choice() {
         s.validate().unwrap();
     }
 }
+
+#[test]
+fn only_a_fresh_unshared_copy_can_continue_as_somebody_it_already_knows() {
+    let (owner, peer) = pair();
+    let fork = |from: &State| {
+        let bytes = from.export_jsonl().unwrap();
+        State::import_jsonl(
+            &bytes,
+            &id(901),
+            &id(902),
+            &id(903),
+            &id(904),
+            "123456789ABC",
+        )
+        .unwrap()
+    };
+    let mut copy = fork(&owner);
+    assert_eq!(copy.person(), id(902), "an import asserts no identity");
+    assert_eq!(copy.continue_as(&id(77)).unwrap_err().code(), "absent");
+    assert_eq!(copy.person(), id(902));
+    copy.continue_as(peer.person()).unwrap();
+    assert_eq!(copy.person(), id(5));
+    let rows = query(&copy, "people.list", json!({}))["items"].clone();
+    let mine: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (p["person"].clone(), p["me"].clone(), p["active"].clone()))
+        .collect();
+    assert_eq!(
+        mine,
+        [
+            (json!(id(2)), json!(false), json!(false)),
+            (json!(id(5)), json!(true), json!(true))
+        ],
+        "the placeholder leaves no trace"
+    );
+    let rows = copy.export_jsonl().unwrap();
+    assert!(!String::from_utf8(rows).unwrap().contains(&id(902)));
+    update(&mut copy, 10, 700, json!({"assignee":id(5)})).unwrap();
+
+    // Not once it has work of its own, and never inside a group.
+    assert_eq!(copy.continue_as(&id(2)).unwrap_err().code(), "invalid");
+    let (mut shared, _) = pair();
+    assert_eq!(shared.continue_as(&id(5)).unwrap_err().code(), "invalid");
+    assert_eq!(shared.person(), id(2));
+}

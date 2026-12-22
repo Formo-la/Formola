@@ -164,21 +164,31 @@ impl Workspace {
         let tx = conn.transaction()?;
         sql::inspect(&tx)?;
         sql::integrity(&tx)?;
-        let local = tx
-            .prepare("SELECT * FROM records WHERE kind='local' AND id='0'")?
-            .query([])?
-            .next()?
-            .map(pages::record)
-            .transpose()?
-            .ok_or_else(Error::storage)?;
+        Self::carry(path, &tx, false)
+    }
+
+    /// Portable records of one checked snapshot under a fresh local identity.
+    /// The person changes too, unless the source is this person's own.
+    pub(super) fn carry(path: &Path, source: &Connection, same_person: bool) -> Result<Self> {
+        let find = |kind, id: &str| pages::lookup(source, kind, id)?.ok_or_else(Error::storage);
+        let local = find("local", "0")?;
         let suffix = Uuid::new_v4().simple().to_string()[..12].to_ascii_uppercase();
         let fresh = State::new(&random(), "Recovery", &random(), &random(), &random())?;
-        let (mut recovery, state) =
-            formola_core::rows::Recovery::start(local, fresh, &suffix, clock()?)?;
+        let (mut recovery, state, me) = if same_person {
+            let me = pages::header(source)?.person().to_owned();
+            let row = find("person", &me)?;
+            let (recovery, state) =
+                formola_core::rows::Recovery::succeed(local, &row, fresh, &suffix, clock()?)?;
+            (recovery, state, me)
+        } else {
+            let (recovery, state) =
+                formola_core::rows::Recovery::start(local, fresh, &suffix, clock()?)?;
+            (recovery, state, String::new())
+        };
         Self::stage(path, state, None, |dest| {
             let out = dest.transaction_with_behavior(TransactionBehavior::Exclusive)?;
-            let mut source=tx.prepare("SELECT * FROM records WHERE kind IN ('issue','comment','person','history','retired') ORDER BY kind,id")?;
-            let mut rows = source.query([])?;
+            let mut source=source.prepare("SELECT * FROM records WHERE kind IN ('issue','comment','person','history','retired') AND (kind!='person' OR id!=?) ORDER BY kind,id")?;
+            let mut rows = source.query([me])?;
             while let Some(raw) = rows.next()? {
                 let mut row = pages::record(raw)?;
                 if let Some(issue) = recovery.transfer(&mut row)? {
@@ -318,10 +328,12 @@ impl Workspace {
         })
     }
 
-    /// Recover portable records from an authenticated checkpoint as a new local workspace.
+    /// Recover portable records from an authenticated checkpoint as a new local
+    /// workspace. Its person, who holds the recovery key, stays who they were.
     pub fn fork(path: &Path, state: &State) -> Result<Self> {
-        let state = Self::validate_transfer(state.export_jsonl()?)?;
-        Self::install(path, state, None)
+        let mut next = Self::validate_transfer(state.export_jsonl()?)?;
+        next.continue_as(state.person())?;
+        Self::install(path, next, None)
     }
 
     pub(super) fn validate_transfer(bytes: Vec<u8>) -> Result<State> {
