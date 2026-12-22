@@ -35,7 +35,7 @@ The store passed a clock of zero to every query. Nothing read it before `cycleWi
 
 ## Verification
 
-* 600 random scenarios ran against the engine from `0422c3f` and this one: two replicas with out-of-step delivery, cascades, detached plans, comments, resolution, undo, settings, lists, counts, checkpoints, exports and imports. All 387,993 replies, errors and files were identical, including 2,434 accepted undos of a delete or restore.
+* 600 random scenarios ran against the engine from `0422c3f` and this one: two replicas with out-of-step delivery, cascades, detached plans, comments, resolution, undo, settings, lists, counts, checkpoints, exports and imports. All 387,993 replies, errors and files were identical, including 2,434 undo commands prepared for a delete or restore.
 * The browser suite ran in Chromium against the shipped module, 21 tests. It now asks the real adapter for windows from a 2020 schedule and finds today's.
 * Native import and adoption of 10,000 issues stayed within run-to-run noise on this shared machine. No speed claim is made.
 
