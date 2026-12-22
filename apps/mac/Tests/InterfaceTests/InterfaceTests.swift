@@ -141,8 +141,14 @@ final class InterfaceTests: XCTestCase {
         return run.count >= 16 ? (run[0] + run[run.count - 1]) / 2 : nil
     }
 
+    /// The scroll view behind a SwiftUI one.
+    private func scroll(_ view: NSView?) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view?.subviews ?? [] { if let found = scroll(child) { return found } }
+        return nil
+    }
+
     /// Where a panel that starts at the top of an otherwise empty window ends, as drawn.
-    /// Reads the bitmap directly, fast enough to follow an animation.
     private func bottom(_ window: NSWindow) throws -> CGFloat {
         let rep = try picture(window)
         let bytes = try XCTUnwrap(rep.bitmapData)
@@ -755,12 +761,14 @@ final class InterfaceTests: XCTestCase {
         }.ignoresSafeArea(), CGSize(width: 360, height: 420), "72-commands-panel")
         XCTAssertEqual(try bottom(panel), 41 + CommandField.tallest, accuracy: 2)
 
-        // Watch the drawn edge while the results narrow to one.
+        // Watch the results' own height while they narrow to one.
         let row = try XCTUnwrap(workspace.rows.first { $0.key == "COR-124" })
-        var edges: [CGFloat] = []
+        let results = try XCTUnwrap(scroll(panel.contentView), "The results scroll")
+        XCTAssertEqual(results.frame.height, CommandField.tallest, accuracy: 1)
+        var heights: [CGFloat] = []
         let watch = Task { @MainActor in
             while !Task.isCancelled {
-                if let edge = try? bottom(panel) { edges.append(edge) }
+                if heights.last != results.frame.height { heights.append(results.frame.height) }
                 try? await Task.sleep(for: .milliseconds(4))
             }
         }
@@ -770,16 +778,52 @@ final class InterfaceTests: XCTestCase {
         try snapshot(panel, "73-commands-one-result")
         let found = await workspace.find(row.title).count
         XCTAssertEqual(found, 1)
-        let short = 41 + CommandField.height(issues: found, actions: 0)
-        XCTAssertEqual(edges.last ?? 0, short, accuracy: 2)
-        let between = Set(edges.filter { $0 > short + 3 && $0 < 41 + CommandField.tallest - 3 })
-        XCTAssertGreaterThan(between.count, 1, "It eases rather than jumps: \(edges)")
-        XCTAssertTrue(zip(edges, edges.dropFirst()).allSatisfy { $0 >= $1 - 1 }, "It only gets shorter: \(edges)")
+        XCTAssertEqual(heights.last ?? 0, CommandField.height(issues: found, actions: 0), accuracy: 1)
+        XCTAssertGreaterThan(heights.count, 3, "It eases rather than jumps: \(heights)")
+        XCTAssertEqual(heights, heights.sorted(by: >), "It only gets shorter")
         await type(panel, " zzz")
         await settle(0.8)
         try snapshot(panel, "74-commands-nothing")
         XCTAssertEqual(try bottom(panel), 41 + CommandField.height(issues: 0, actions: 0), accuracy: 2)
         await app.finish()
+    }
+
+    func testZZProbe() async throws {
+        struct Valued: View {
+            @State private var target: CGFloat = 320
+            @State private var held: CGFloat = 0
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollView { Color.white.frame(height: 900) }
+                        .frame(height: target).animation(.easeOut(duration: 0.16), value: target)
+                        .onChange(of: target, initial: true) { held = target }
+                    Spacer(minLength: 0)
+                }.task { try? await Task.sleep(for: .seconds(1)); target = 60 }
+            }
+        }
+        struct Explicit: View {
+            @State private var target: CGFloat = 320
+            @State private var shown: CGFloat = 320
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollView { Color.white.frame(height: 900) }.frame(height: shown)
+                        .onChange(of: target) { withAnimation(.easeOut(duration: 0.16)) { shown = target } }
+                    Spacer(minLength: 0)
+                }.task { try? await Task.sleep(for: .seconds(1)); target = 60 }
+            }
+        }
+        for name in ["valued", "explicit"] {
+            let view = name == "valued" ? AnyView(Valued()) : AnyView(Explicit())
+            let window = try await show(view.ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
+            let results = scroll(window.contentView)
+            var heights: [CGFloat] = []
+            for _ in 0..<200 {
+                let height = results?.frame.height ?? -1
+                if heights.last != height { heights.append(height) }
+                await settle(0.005)
+            }
+            print("PROBE \(name) \(heights)")
+        }
     }
 
     /// Recurring cycles in the window: the Cycle menu, the issue header, the footer.
