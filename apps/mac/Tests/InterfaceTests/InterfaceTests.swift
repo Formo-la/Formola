@@ -802,9 +802,10 @@ final class InterfaceTests: XCTestCase {
                 }
             }
         }
-        for (name, view) in [("scoped", { AnyView(Scoped(box: $0)) }), ("valued", { AnyView(Valued(box: $0)) })] as [(String, @MainActor (Box) -> AnyView)] {
+        for name in ["scoped", "valued"] {
             let box = Box()
-            let window = try await show(view(box).ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
+            let view = name == "scoped" ? AnyView(Scoped(box: box)) : AnyView(Valued(box: box))
+            let window = try await show(view.ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
             box.height = 60
             var edges: [CGFloat] = []
             for _ in 0..<60 { edges.append((try? bottom(window)) ?? -1); await settle(0.004) }
