@@ -17,7 +17,7 @@ const relay="https://relay.invalid",publish="https://publish.invalid",view="http
 const operator=secret()
 const smallPilot=process.argv[2]==="--publication-fixture"
 const configVars={PILOT_SLOTS:smallPilot?"1":"19",ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
-let revoked=0,providerAccount=123
+let revoked=0,providerAccount=123,providerProfile={}
 const reply=x=>Result.json(x)
 async function provider(req) {
  const uri=new URL(req.url)
@@ -30,7 +30,7 @@ async function provider(req) {
  if(req.method==="DELETE"){revoked++;return new Result(null,{status:204})}
  return reply({app:{client_id:"synthetic"},scopes:[],user:{id:providerAccount}})
  }
- if(uri.pathname==="/user")return reply({id:providerAccount})
+ if(uri.pathname==="/user")return reply({...providerProfile,id:providerAccount})
  }
  throw new Error("outbound request refused")
 }
@@ -306,9 +306,9 @@ async function run(){
  await send(accounts,"/v1/abort",{ref:second.ref},headers)
  await send(accounts,"/v1/pair",{...registration,ref:second.ref},guestHeaders,403)
  await sweep(accounts)
- assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[]})
- await send(accounts,"/v1/close",{},headers,403)
- await send(accounts,"/v1/close",{},guestHeaders)
+ assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[],invitations:[]})
+ assert.deepEqual(await send(accounts,"/v1/close",{},headers,202),{closed:false,owned:1,copies:false,fresh:true})
+ assert.deepEqual(await send(accounts,"/v1/close",{},guestHeaders),{closed:true})
  await send(accounts,"/v1/discover",{},guestHeaders,403)
  console.log("racing invite denial, mailbox, atomic add and removal, recovery filter and cut cleanup passed")
  const policy=secret(16)
@@ -332,6 +332,7 @@ async function run(){
  assert.deepEqual(status.receipt,created)
  assert.deepEqual(await write(await authorize("create",copy,0,cmd.op)),created)
  assert.deepEqual((await send(view,url)).fields,projection.fields)
+ assert.deepEqual(await send(accounts,"/v1/close",{},headers,202),{closed:false,owned:1,copies:true,fresh:true})
  await send(view,url,undefined,headers,403)
  await send(view,url,undefined,{"x-formola-ticket":secret()},403)
  await op("retire",{gen:3},undefined,false,403)
@@ -392,6 +393,7 @@ async function run(){
  assert.equal(new URL(started.url).searchParams.get("code_challenge_method"),"S256")
  const endpoint="/v1/callback?state="+started.transaction+"&code=synthetic"
  await send(accounts,endpoint,undefined,{},403)
+ providerProfile={login:"octo-cat",name:"Synthetic Person"}
  const result=await send(accounts,endpoint,undefined,{cookie},303)
  assert.equal(result.headers.get("location"),origin+"/")
  await send(accounts,endpoint,undefined,{cookie},403)
@@ -399,7 +401,7 @@ async function run(){
  await send(accounts,"/v1/poll",{transaction:started.transaction},{"x-formola-initiator":web},403)
  await send(accounts,"/v1/cancel",{transaction:started.transaction},{"x-formola-initiator":web},403)
  const profile=await send(accounts,"/v1/poll",{transaction:started.transaction},bound)
- assert.equal(profile.account,"123")
+ assert.deepEqual(profile,{account:"123",revoked:true})
  await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
  console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
  // The completed device and web flows above consumed two starts. Closing a
@@ -415,6 +417,9 @@ async function run(){
   if(index<3)await send(accounts,"/v1/cancel",{transaction},auth)
  }
  console.log("hourly account allowance persists after cancellation and sign-out")
+ const { accountControls }=await import("./account-controls.mjs")
+ await accountControls({mf,workers,clients,accounts,relay,send,compete,sweep,
+  as:(id,profile={})=>{providerAccount=id;providerProfile=profile}})
  if(accountFlag!==-1) {
   // Two earlier owners have one active space each. Eight synthetic accounts
   // fill sixteen unconfirmed slots. The last two compete for place nineteen.

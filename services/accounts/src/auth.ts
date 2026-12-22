@@ -20,6 +20,7 @@ import {
 	token,
 	unknown,
 } from "../../boundary";
+import { listed, live, places, resolve } from "./sessions";
 
 export interface Settings {
 	CLIENT_ID: string;
@@ -34,7 +35,7 @@ const sessionLifetime = 30 * 86400;
 const text = S.String;
 const flow = S.Struct({ initiator: id });
 const check = S.Struct({ transaction: id });
-const confirm = S.Struct({ transaction: id, account: text });
+const confirm = S.Struct({ transaction: id, account: text, replace: S.optional(id) });
 const codeReply = S.Struct({
 	device_code: text,
 	user_code: text,
@@ -44,6 +45,12 @@ const codeReply = S.Struct({
 });
 const access = S.Struct({ access_token: text, scope: text });
 const self = S.Struct({ id: S.Finite });
+// Every other field GitHub returns, an email address included, stops here.
+const person = S.Struct({ id: S.Finite, login: S.optional(S.Unknown), name: S.optional(S.Unknown) });
+const username = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+// One visible line. A broken surrogate would make the whole reply unreadable
+// and a bidirectional control could disguise the text beside it.
+const caption = /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]{1,80}$/u;
 const details = S.Struct({ user: self, app: S.Struct({ client_id: text }), scopes: S.Array(text) });
 const authError = S.Struct({ error: text });
 const pkce = (s: string) =>
@@ -51,6 +58,17 @@ const pkce = (s: string) =>
 		.replaceAll("+", "-")
 		.replaceAll("/", "_")
 		.replaceAll("=", "");
+/** Values to show once beside the number that identifies the account. An
+ * unusable one is left out and never prevents sign-in. */
+function display(profile: typeof person.Type) {
+	const name = typeof profile.name === "string" ? profile.name.trim() : "";
+	return {
+		...(typeof profile.login === "string" && username.test(profile.login)
+			? { login: profile.login }
+			: {}),
+		...(caption.test(name) ? { name } : {}),
+	};
+}
 export function github(url: string, method: string, headers: Record<string, string>, params?: object) {
 	return Effect.gen(function* () {
 		const platform = yield* Platform;
@@ -83,7 +101,7 @@ export function identify(env: Settings, credential: string, scope: string) {
 		const auth = { Authorization: `Basic ${btoa(`${env.CLIENT_ID}:${env.CLIENT_SECRET}`)}` };
 		const payload = { access_token: credential };
 		let revoked = false;
-		const account = yield* Effect.scoped(
+		const verified = yield* Effect.scoped(
 			Effect.gen(function* () {
 				yield* Effect.addFinalizer(() =>
 					github(url, "DELETE", auth, payload).pipe(
@@ -100,15 +118,15 @@ export function identify(env: Settings, credential: string, scope: string) {
 					yield* github(url, "POST", auth, payload),
 				).pipe(Effect.mapError(denied));
 				if (info.app.client_id !== env.CLIENT_ID || info.scopes.length !== 0) return yield* denied();
-				const profile = yield* S.decodeUnknownEffect(self)(
+				const profile = yield* S.decodeUnknownEffect(person)(
 					yield* github("https://api.github.com/user", "GET", { Authorization: `Bearer ${credential}` }),
 				).pipe(Effect.mapError(denied));
 				if (!Number.isSafeInteger(profile.id) || profile.id < 1 || profile.id !== info.user.id)
 					return yield* denied();
-				return String(profile.id);
+				return { account: String(profile.id), ...display(profile) };
 			}),
 		);
-		return { account, revoked };
+		return { ...verified, revoked };
 	});
 }
 function initiator(req: Request) {
@@ -320,6 +338,7 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 			return true;
 		});
 		if (!admitted) return yield* limit();
+		// Only the row above survives this reply, so later polls repeat the account alone.
 		if (!callback) return json(profile);
 		return new Response(null, {
 			status: 303,
@@ -330,6 +349,47 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				"Set-Cookie": `${storeCookie}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
 			},
 		});
+	});
+}
+/** Exchange a verified identity for a session. With every place taken, answer
+ * with the list and keep the transaction, so that the same identity can confirm
+ * again and name the one to replace. */
+function admit(
+	req: Request,
+	storage: DurableObjectStorage,
+	env: Settings,
+	{ proof, payload, now }: { proof: string; payload: unknown; now: number },
+) {
+	return Effect.gen(function* () {
+		const input = yield* decode(confirm, payload);
+		const secret = yield* token();
+		const hashed = yield* digest(secret);
+		const key = yield* token(16);
+		const verify = (sql: SqlStorage) => {
+			const row = load(sql, input.transaction, proof, now);
+			if (row.account !== input.account || row.busy) throw denied();
+			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
+		};
+		const held = yield* attempt(() => {
+			verify(storage.sql);
+			const user = one(storage.sql, "SELECT account FROM users WHERE github=?", input.account);
+			return user && input.replace ? live(storage.sql, String(user.account), now) : [];
+		});
+		const chosen = yield* resolve(held, input.replace ?? "");
+		const result = yield* atomic(storage, (sql) => {
+			verify(sql);
+			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
+			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
+			if (!user || user.closed) throw denied();
+			const rows = live(sql, String(user.account), now);
+			const replaced = rows.find((row) => row.digest === chosen);
+			if (rows.length >= places && !replaced) return rows;
+			if (replaced) sql.exec("DELETE FROM sessions WHERE digest=?", replaced.digest);
+			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);
+			sql.exec("DELETE FROM login WHERE transaction_id=?", input.transaction);
+			return json({ session: secret, expires: now + sessionLifetime, account: user.account });
+		});
+		return result instanceof Response ? result : json({ sessions: yield* listed(result) }, 202);
 	});
 }
 export function signIn(req: Request, storage: DurableObjectStorage, env: Settings, op: string) {
@@ -350,27 +410,6 @@ export function signIn(req: Request, storage: DurableObjectStorage, env: Setting
 			});
 		}
 		if (op !== "confirm") return yield* invalid();
-		const input = yield* decode(confirm, payload);
-		const secret = yield* token();
-		const hashed = yield* digest(secret);
-		const key = yield* token(16);
-		return yield* atomic(storage, (sql) => {
-			const row = load(sql, input.transaction, proof, now);
-			if (row.account !== input.account || row.busy) throw denied();
-			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
-			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
-			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
-			if (!user || user.closed) throw denied();
-			if (
-				Number(
-					one(sql, "SELECT COUNT(*) n FROM sessions WHERE account=? AND expires>?", user.account, now)
-						?.n,
-				) >= 8
-			)
-				throw limit();
-			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);
-			sql.exec("DELETE FROM login WHERE transaction_id=?", input.transaction);
-			return json({ session: secret, expires: now + sessionLifetime, account: user.account });
-		});
+		return yield* admit(req, storage, env, { proof, payload, now });
 	});
 }
