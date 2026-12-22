@@ -426,6 +426,7 @@ public final class Delegate: NSObject, NSApplicationDelegate {
     public func applicationDidBecomeActive(_ notification: Notification) {
         app?.workspace?.signal()
         app?.workspace?.sync.focused()
+        if let account = app?.account { Task { await account.look() } }
     }
 }
 

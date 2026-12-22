@@ -88,6 +88,37 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(guest.workspace?.rows.map(\.title), ["Only for later"])
     }
 
+    func testEitherSideCanSayNoToTheWords() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Bo's Mac")
+        let (sync, _) = try await share(desk, owner)
+        try await settled(desk)
+        for isGuest in [true, false] {
+            let adding = try XCTUnwrap(sync.add(person: nil, name: "Bo"))
+            let text = try await invitation(adding)
+            let joining = try XCTUnwrap(guest.join(text, at: server))
+            try await until("both see the words") { adding.isAsking && joining.isAsking }
+            let (no, yes) = isGuest ? (joining, adding) : (adding, joining)
+            no.decline()
+            try await until("that side is done") { no.isOver }
+            // The other one was still looking, or too quick.
+            yes.answer(.yes)
+            try await until("the other side hears about it") { yes.isOver }
+            XCTAssertEqual(ending(adding)?.title, "Bo was not added")
+            XCTAssertEqual(ending(joining)?.title, "This Mac didn't join")
+            XCTAssertEqual(ending(adding)?.detail, isGuest ? "The other side stopped, so nothing was shared. Start again for a new invitation."
+                : "Nothing was shared. Start again for a new invitation.")
+            XCTAssertEqual(ending(joining)?.detail, isGuest ? "This Mac got no issues."
+                : "The other side stopped, so nothing was shared. Ask for a new invitation.")
+            sync.dismiss(adding)
+            guest.dismissArrival(joining)
+        }
+        try await settled(desk)
+        XCTAssertEqual(sync.status?.members.count, 1)
+        XCTAssertEqual(desk.workspace?.people.count, 1)
+        XCTAssertEqual(guest.phase, .firstRun)
+    }
+
     func testARemovalWithoutAConnectionStaysPending() async throws {
         let (owner, desk) = try await mac("Desk")
         let (_, guest) = try await mac("Bo's Mac")
@@ -152,9 +183,17 @@ final class SyncTroubleTests: OwnServer {
         way.clear()
         try FileManager.default.removeItem(at: lost)
 
+        // The change waits for a file nobody has any more. Another new key goes on with it.
         let next = owner.drawer.appendingPathComponent("Next.key")
-        let done = try await follow(sync.newKey(), careful(next, sync))
+        let saves = careful(next, sync)
+        let finishing = try XCTUnwrap(sync.finish())
+        let done = try await follow(finishing) { run, question in
+            guard question == .findKey else { return try saves(run, question) }
+            run.loseKey()
+            return nil
+        }
         XCTAssertNil(done)
+        XCTAssertEqual(ending(finishing)?.title, "The new recovery key is in use")
         XCTAssertEqual(sync.status?.rotationPending, false)
         XCTAssertEqual(sync.status?.keyLost, false)
         let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(next) : nil }
@@ -256,12 +295,22 @@ final class SyncTroubleTests: OwnServer {
         // It was shared, so it isn't a workspace that never left this Mac.
         try await until("it says so") { sync.state == .blocked(SyncFailure(.continuity)) }
         XCTAssertEqual(sync.glance.action, .separate)
+        XCTAssertTrue(sync.isSetUp)
+        XCTAssertFalse(sync.isConnected || sync.canPause)
         XCTAssertNil(sync.turnOn(nil, label: "Desk", again: true)?.outcome)
-        let reason = await again.separate(try XCTUnwrap(again.workspace).engine.workspace)
+        let old = try XCTUnwrap(again.workspace).engine.workspace
+        let other = try owner.open(old)
+        let refused = await again.separate(old)
+        XCTAssertEqual(refused, "Core is still open somewhere else, such as a terminal. Close it there, then try again.")
+        XCTAssertEqual(again.workspace?.engine.workspace, old)
+        other.close()
+        let reason = await again.separate(old)
         XCTAssertNil(reason)
         let own = try XCTUnwrap(again.workspace)
         XCTAssertEqual(own.rows.map(\.title), ["Here to stay"])
+        XCTAssertEqual(own.toast?.message, "Core is a workspace of your own now. Only this Mac has it.")
         try await until("it is only here") { own.sync.state == .off }
+        XCTAssertFalse(own.sync.isSetUp)
         _ = try await turnOn(again, owner)
     }
 
@@ -286,11 +335,12 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(mine.waiting, 1)
         XCTAssertFalse(mine.perform(.reviewRecipients))
 
-        var shown: [String?] = []
+        var shown: [String?] = [], fresh: [String?] = []
         let first = mine.reviewRecipients()
         let no = try await follow(first) { _, question in
             if case .recipients(let members, let unsent) = question {
                 shown = members.map(\.label)
+                fresh = members.filter { mine.isNew($0.device) }.map(\.label)
                 XCTAssertEqual(unsent, 1)
             }
             return nil
@@ -299,6 +349,7 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(ending(first)?.title, "Your edits still wait here")
         XCTAssertTrue(mine.needsRecipientReview)
         XCTAssertEqual(shown, ["Desk", "Laptop", "Bo's Mac"])
+        XCTAssertEqual(fresh, ["Bo's Mac"])
 
         let second = mine.reviewRecipients()
         let yes = try await follow(second) { _, question in if case .recipients = question { .yes } else { nil } }
@@ -306,6 +357,7 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(ending(second)?.title, "Your edits can go now")
         // Agreeing is enough. They go out by themselves.
         try await until("they are sent") { mine.waiting == 0 && mine.background == nil && !mine.needsRecipientReview }
+        XCTAssertEqual(mine.status?.members.filter { mine.isNew($0.device) }.count, 0)
         try await settled(guest)
         try await until("Bo reads it") { guest.workspace?.rows.map(\.title) == ["Before Bo was here"] }
     }
@@ -386,6 +438,74 @@ final class SyncTroubleTests: OwnServer {
         await last.open(try XCTUnwrap(last.registrations.first))
         XCTAssertEqual(last.workspace?.rows.map(\.title), ["Everyone sees this"])
         XCTAssertEqual(last.workspace?.me?.name, "Cy")
+    }
+
+    func testClosingTheWindowEndsWhatNobodyAgreedTo() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (late, guest) = try await mac("Bo's Mac")
+        let (sync, _) = try await share(desk, owner)
+        _ = try await issue(desk, "Everyone sees this")
+        try await settled(desk)
+        _ = try await create(guest, name: "Bo's own")
+
+        // An invitation nobody can see any more lets nobody in.
+        let adding = try XCTUnwrap(sync.add(person: nil, name: "Bo"))
+        let old = try await invitation(adding)
+        sync.dismiss(adding)
+        try await until("it is over and forgotten") { adding.isOver && sync.run == nil }
+        XCTAssertEqual(sync.status?.members.count, 1)
+        let refused = try await follow(guest.join(old, at: server), agree)
+        XCTAssertNotNil(refused)
+        guest.arrival.map(guest.dismissArrival)
+        XCTAssertNil(guest.arrival)
+
+        // On the other side the last word may have been said already. Then it says so.
+        let second = try XCTUnwrap(sync.add(person: nil, name: "Bo"))
+        let added = Task { try await follow(second, agree) }
+        let fresh = try await invitation(second)
+        let joining = try XCTUnwrap(guest.join(fresh, at: server))
+        late.vault.onWrite = { DispatchQueue.main.sync { MainActor.assumeIsolated { guest.dismissArrival(joining) } } }
+        let nothing = try await follow(joining, agree)
+        XCTAssertNil(nothing)
+        try await until("nobody follows it any more") { guest.arrival == nil }
+        XCTAssertEqual(guest.workspace?.name, "Bo's own")
+        XCTAssertEqual(guest.workspace?.toast?.message, "Core came in after all. Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
+        XCTAssertEqual(Set(guest.registrations.map(\.name)), ["Bo's own", "Core"])
+        let done = try await added.value
+        XCTAssertNil(done)
+    }
+
+    func testStartingOverEndsWhatTheOldServerHasFirst() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let sync = try await create(desk)
+        _ = try await issue(desk, "Only here so far")
+
+        // The server admits the group, and this Mac never hears of it.
+        way.lose(from: "activate")
+        let first = sync.turnOn(server, label: "Desk")
+        let lost = try await follow(first, careful(owner.drawer.appendingPathComponent("First.key"), sync))
+        XCTAssertEqual(lost?.reason, .offline)
+        XCTAssertTrue(sync.isUnfinished)
+        let handle = sync.status?.handle
+
+        // A new set-up would drop the only credentials that can end that one.
+        way.set { _ in .cut }
+        let next = owner.drawer.appendingPathComponent("Next.key")
+        let second = sync.turnOn(relay.server, label: "Desk", again: true)
+        let failure = try await follow(second, careful(next, sync))
+        XCTAssertEqual(failure?.reason, .offline)
+        XCTAssertEqual(ending(second)?.title, "Sync isn't on yet")
+        XCTAssertEqual(ending(second)?.detail, "The earlier set-up has to end on 127.0.0.1 first. Formola couldn't reach the server. Check the address and your connection. You can also keep Core on this Mac only.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: next.path))
+        XCTAssertEqual(sync.status?.handle, handle)
+
+        way.clear()
+        let done = try await follow(sync.turnOn(relay.server, label: "Desk", again: true), careful(next, sync))
+        XCTAssertNil(done)
+        XCTAssertTrue(sync.isShared)
+        XCTAssertNotEqual(sync.status?.handle, handle)
+        XCTAssertEqual(sync.status?.origin, relay.origin)
+        XCTAssertEqual(desk.workspace?.rows.map(\.title), ["Only here so far"])
     }
 
     func testTextOfAnIssueDeletedForGoodCanBeUsedAgain() async throws {

@@ -54,16 +54,22 @@ extension AppModel {
                 let opened = run.stopping ? false : await open(registration)
                 run.late = !opened
                 run.end(nil)
+                if run.isDismissed, run.late, let ending = SyncWords.ending(of: run, in: registration.name) {
+                    workspace?.show("\(registration.name) came in after all. \(ending.detail)")
+                }
             case .failure(let failure):
                 if run.hosted { await account.explain(failure, to: run) }
                 run.end(failure)
             }
+            if run.isDismissed, arrival === run { arrival = nil }
         }
         return run
     }
 
+    /// Its window closed, or went on to something else.
     package func dismissArrival(_ run: SyncRun) {
         run.stop()
+        run.isDismissed = true
         if arrival === run, run.isOver { arrival = nil }
     }
 
@@ -95,14 +101,16 @@ extension AppModel {
             moved(from: workspace, to: kept.workspace)
             await refreshRegistry()
             if wasOpen { await enter(kept) }
+            self.workspace?.show("\(kept.name) is a workspace of your own now. Only this Mac has it.")
             return nil
         } catch {
             await refreshRegistry()
             if wasOpen { await enter(registration) }
-            if (error as? Failure)?.code == "conflict" {
-                return "An issue in \(registration.name) has text that isn't saved yet. Open it, then try again."
+            return switch (error as? Failure)?.code {
+            case "conflict": "An issue in \(registration.name) has text that isn't saved yet. Open it, then try again."
+            case "busy": "\(registration.name) is still open somewhere else, such as a terminal. Close it there, then try again."
+            default: Words.failure(error)
             }
-            return Words.failure(error)
         }
     }
 

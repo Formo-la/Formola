@@ -976,6 +976,7 @@ final class InterfaceTests: HostedTests {
         try await show(ToolSheetView(sheet: .delete(row, preview), workspace: workspace, ui: ui), CGSize(width: 360, height: 200), "16-delete")
         try await show(SettingsView(app: app), CGSize(width: 520, height: 420), "17-settings")
         try await show(TrashWindow(app: app), CGSize(width: 460, height: 360), "18-trash")
+        try await show(PrivacyPane(app: app), CGSize(width: 520, height: 420), "77-privacy")
         await app.finish()
     }
 }

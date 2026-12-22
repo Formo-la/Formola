@@ -376,18 +376,28 @@ fn starting_over_first_ends_what_the_server_may_hold() {
 
     let scope = desk.scope(&workspace);
     let again = |desk: &mut App| {
+        let mut said = vec![];
         let action = json!({"enroll":{"label":"Desk","again":true}});
-        desk.run(&scope, Some(relay.own()), action, |ask| match ask {
+        let done = desk.run(&scope, Some(relay.own()), action, |ask| match ask {
             Ask::Save(bytes) => bytes,
+            Ask::Step(step) => {
+                said.push(name(&step));
+                YES.to_vec()
+            }
             other => panic!("{other:?}"),
-        })
+        });
+        (done, said)
     };
-    assert!(again(&mut desk)["error"].is_string());
+    let (refused, said) = again(&mut desk);
+    assert!(refused["error"].is_string());
+    assert_eq!(said, ["ending"]);
     let kept = desk.quiet(&workspace, json!("status"))["result"].clone();
     assert_eq!(kept["handle"], first["handle"]);
     relay.way.clear();
-    let fresh = again(&mut desk)["result"].clone();
+    let (fresh, said) = again(&mut desk);
+    let fresh = fresh["result"].clone();
     assert_ne!(fresh["handle"], first["handle"]);
+    assert_eq!(said, ["ending", "working"]);
     // Only a group that has ended can be emptied by the operator.
     relay.secret("purge", first["handle"].as_str().unwrap());
     let live = desk.activate(&workspace, &relay);
@@ -395,6 +405,9 @@ fn starting_over_first_ends_what_the_server_may_hold() {
     desk.synced(&workspace);
 }
 
+fn name(step: &Value) -> String {
+    step["step"].as_str().unwrap().into()
+}
 /// Two devices meet while one of them, or the server, takes its time.
 fn meet(slow: Option<Duration>, owner: impl Fn(&Value) -> &'static [u8] + Send) -> (Value, Value) {
     let relay = Operator::start();
@@ -417,9 +430,18 @@ fn meet(slow: Option<Duration>, owner: impl Fn(&Value) -> &'static [u8] + Send) 
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
 fn a_new_device_waits_while_its_copy_is_on_the_way() {
+    let said = Mutex::new(vec![]);
     // Longer than it takes to find out that the owner has said no.
-    let (owner, guest) = meet(Some(Duration::from_secs(11)), |_| YES);
+    let (owner, guest) = meet(Some(Duration::from_secs(11)), |step| {
+        said.lock().unwrap().push(name(step));
+        YES
+    });
     assert_eq!(members(&owner["result"]), 2, "{owner}");
+    // All that time the owner's app hears what is going on, and nothing else.
+    let said = said.into_inner().unwrap();
+    let since = said.iter().position(|s| s == "adding").unwrap();
+    assert!(said.len() > since + 1, "{said:?}");
+    assert!(said[since..].iter().all(|s| s == "adding"), "{said:?}");
     assert!(guest["result"]["joined"].is_object(), "{guest}");
 }
 /// `after` this long, which the other device spends on its way in.

@@ -2,11 +2,32 @@ import AppKit
 import FormolaModel
 import SwiftUI
 
+/// A page that scrolls when it has to. What opens on it can bring itself into sight.
+struct Scroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        ScrollViewReader { page in
+            ScrollView { content().environment(\.page, page) }.scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+private struct PageKey: EnvironmentKey {
+    static var defaultValue: ScrollViewProxy? { nil }
+}
+
+extension EnvironmentValues {
+    var page: ScrollViewProxy? {
+        get { self[PageKey.self] }
+        set { self[PageKey.self] = newValue }
+    }
+}
+
 /// A settings page in the canvas style: quiet headings over flat panels.
 struct Pane<Content: View>: View {
     @ViewBuilder let content: () -> Content
     var body: some View {
-        ScrollView {
+        Scroll {
             VStack(alignment: .leading, spacing: 18) { content() }
                 .padding(20)
         }
@@ -81,7 +102,36 @@ extension SettingRow where Trailing == EmptyView {
     }
 }
 
+/// A small picture to click, with room around it to hit.
+struct IconButton: View {
+    let icon: String
+    let label: String
+    let act: () -> Void
+
+    var body: some View {
+        Button(action: act) {
+            Image(systemName: icon).font(.system(size: 12)).frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(Palette.ink3)
+        .help(label).accessibilityLabel(label)
+    }
+}
+
+/// A way out that few people need, in words under everything else.
+struct Aside: ButtonStyle {
+    @Environment(\.look) private var look
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.underline().font(look.ui(TypeSize.label))
+            .foregroundStyle(configuration.isPressed ? Palette.ink2 : Palette.ink3)
+            .padding(.vertical, 5).contentShape(Rectangle())
+            .opacity(enabled ? 1 : 0.4)
+    }
+}
+
 /// Asks once more before something that can't simply be undone, right where it was asked for.
+/// On a long page that place can be out of sight, so it comes into view by itself.
 struct ConfirmCard: View {
     let title: String
     let detail: String
@@ -90,7 +140,9 @@ struct ConfirmCard: View {
     var option: (title: String, isOn: Binding<Bool>)?
     let cancel: () -> Void
     let confirm: () -> Void
+    @State private var mark = UUID()
     @Environment(\.look) private var look
+    @Environment(\.page) private var page
 
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.row) {
@@ -109,7 +161,13 @@ struct ConfirmCard: View {
         }
         .padding(13)
         .slab(Palette.raised, radius: 11)
+        .id(mark)
         .transition(.opacity)
+        .onAppear {
+            announce(title)
+            // It has its place on the page from the next turn on.
+            Task { page?.scrollTo(mark) }
+        }
     }
 }
 

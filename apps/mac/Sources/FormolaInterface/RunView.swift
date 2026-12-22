@@ -11,7 +11,11 @@ struct RunView: View {
     let name: String
     /// The server's name for it, which its operator needs for a code.
     var handle: String?
+    /// Where the group is. A typed code names no server, so the invitation page says it.
+    var origin: String?
     var person: (String) -> String? = { _ in nil }
+    /// A device that came since this Mac last sent something.
+    var isNew: (String) -> Bool = { _ in false }
     let close: () -> Void
     var again: (() -> Void)?
 
@@ -32,7 +36,7 @@ struct RunView: View {
         case .ticket: TicketPage(run: run, handle: handle)
         case .words(let words): WordsPage(run: run, words: words, name: name, person: person)
         case .recipients(let members, let unsent):
-            RecipientsPage(run: run, members: members, unsent: unsent, name: name, person: person)
+            RecipientsPage(run: run, members: members, unsent: unsent, name: name, person: person, isNew: isNew)
         case .recovery(let copy): RecoveryPage(run: run, copy: copy)
         case .account(let account): AccountReviewPage(run: run, account: account)
         case .sessions(let sessions): SessionsPage(run: run, sessions: sessions)
@@ -41,7 +45,7 @@ struct RunView: View {
 
     @ViewBuilder private var working: some View {
         switch run.step {
-        case .invited(let invitation, let code, _): InvitedPage(run: run, invitation: invitation, code: code, name: name)
+        case .invited(let invitation, let code, _): InvitedPage(run: run, invitation: invitation, code: code, origin: origin)
         case .code(let url, let code, _): GitHubCodePage(run: run, url: url, code: code)
         default:
             FlowPage(title: title, detail: SyncWords.nature(run.purpose, name)) {
@@ -104,11 +108,15 @@ private struct AgreeButton: View {
     }
 }
 
-/// Why the last answer didn't do. The question is still open.
+private extension SyncRun {
+    /// Why the last answer didn't do. The question is still open.
+    var news: String? { problem.map(SyncWords.failure) }
+}
+
 private struct RunProblem: View {
     let run: SyncRun
     var body: some View {
-        if let problem = run.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+        if let news = run.news { Note(text: news, color: Palette.signal) }
     }
 }
 
@@ -130,7 +138,7 @@ private struct SaveKeyPage: View {
     }
 
     var body: some View {
-        FlowPage(title: title, detail: "If every device is lost, this key opens the encrypted copy of \(name). Nobody else has it, so nobody can recover it for you.") {
+        FlowPage(title: title, detail: SyncWords.key(name, hosted: run.hosted) + " Nobody can make this key again for you.", news: run.news) {
             HStack(spacing: Gap.section) {
                 Image(systemName: saved == nil ? "key" : "checkmark").font(.system(size: 14, weight: .medium))
                     .foregroundStyle(saved == nil ? Palette.ink2 : Palette.done).frame(width: 20).accessibilityHidden(true)
@@ -149,7 +157,7 @@ private struct SaveKeyPage: View {
                 Note(text: "This drive keeps no file permissions. Whoever holds the drive can use the key.", color: Palette.progress)
             }
             RunProblem(run: run)
-            Note(text: "Keep it where you'd still find it without this Mac, such as a drive you put away or your password manager. Anyone with this file and the encrypted copy can read \(name). Edits that never reached the server can't be recovered.",
+            Note(text: "Keep it where you'd still find it without this Mac, such as a drive you put away or your password manager. Anyone with this file and the encrypted copy can read \(name). Formola renews that copy about once a month, so later edits can be missing even if they had synced. If you lose the key and every device, \(name) is gone.",
                  color: Palette.ink3)
             Toggle("I saved my recovery key somewhere safe", isOn: $safe).toggleStyle(.checkbox)
                 .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).disabled(saved == nil)
@@ -176,15 +184,19 @@ private struct FindKeyPage: View {
 
     private var detail: String {
         switch run.purpose {
-        case .newKey, .finish, .remove: "Choose the file you just saved the new key in. Formola reads it back before it starts using it."
+        case .finish: "Choose the file you saved the new key in. It comes into use with this change."
+        case .newKey, .remove: "Choose the file you just saved the new key in. Formola reads it back before it starts using it."
         case .recover: "Choose the file you saved when sync was turned on. It opens the encrypted copy on the server."
         default: "Choose the file you saved your recovery key in. Formola compares it on this Mac and sends nothing."
         }
     }
 
     var body: some View {
-        FlowPage(title: "Open your recovery key", detail: detail) {
+        FlowPage(title: "Open your recovery key", detail: detail, news: run.news) {
             RunProblem(run: run)
+            if run.purpose == .finish {
+                Button("I lost that file. Make another new key") { run.loseKey() }.buttonStyle(Aside()).disabled(!run.isAsking)
+            }
         } actions: {
             DeclineButton(run: run)
             Button("Choose file…") { choose() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(!run.isAsking)
@@ -212,7 +224,8 @@ private struct TicketPage: View {
 
     var body: some View {
         FlowPage(title: "Get a code from the server",
-                 detail: "Whoever runs the server makes it with this command. It works once, for 5 minutes. DATABASE is the server's own file.") {
+                 detail: "Whoever runs the server makes it with this command. It works once, for 5 minutes. DATABASE is the server's own file.",
+                 news: run.news) {
             if let handle = found { CopyBox(label: "Command", text: SyncWords.operatorCommand(run.purpose, handle: handle)) }
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Code").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
@@ -263,7 +276,7 @@ private struct GitHubCodePage: View {
                 .slab(Palette.floor, radius: 10)
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
                 .accessibilityLabel("Code")
-                .accessibilityValue(code.map(String.init).joined(separator: " "))
+                .accessibilityValue(SyncWords.spelled(code))
             if let deadline = run.deadline { Countdown(end: deadline) }
             Working(text: SyncWords.step(of: run))
             Note(text: "Only enter a code you asked for yourself. Formola reads your public GitHub profile and keeps its account number. It gets no access to repositories and stores no email address.",
@@ -308,7 +321,8 @@ private struct SessionsPage: View {
 
     var body: some View {
         FlowPage(title: "Sign out somewhere else first",
-                 detail: "Your account is signed in on \(sessions.count) devices, which is the limit. Choose the one to sign out. Its issues stay there.") {
+                 detail: "Your account is signed in on \(sessions.count) devices, which is the limit. Choose the one to sign out. Its issues stay there.",
+                 news: run.news) {
             VStack(spacing: Gap.tight) {
                 ForEach(sessions) { session in
                     ChoiceRow(title: "Signed in \(SyncWords.when(Date(timeIntervalSince1970: Double(session.issued))))",
@@ -368,7 +382,7 @@ private struct InvitedPage: View {
     let run: SyncRun
     let invitation: String
     let code: String
-    let name: String
+    let origin: String?
     @Environment(\.look) private var look
 
     private var someone: String? { if case .person(let who) = run.purpose { who } else { nil } }
@@ -393,7 +407,10 @@ private struct InvitedPage: View {
                     .textSelection(.enabled).lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityLabel("Code")
-                    .accessibilityValue(code.map(String.init).joined(separator: " "))
+                    .accessibilityValue(SyncWords.spelled(code))
+                if let origin {
+                    Note(text: "Formola also asks there for the server's address: \(origin)", color: Palette.ink3).textSelection(.enabled)
+                }
             }
             Working(text: SyncWords.step(of: run))
         } actions: {
@@ -462,6 +479,7 @@ private struct RecipientsPage: View {
     let unsent: Int
     let name: String
     let person: (String) -> String?
+    let isNew: (String) -> Bool
     @Environment(\.look) private var look
 
     var body: some View {
@@ -469,13 +487,20 @@ private struct RecipientsPage: View {
                  detail: "The group of \(name) changed while \(SyncWords.changes(unsent)) waited on this Mac. Everyone here gets \(unsent == 1 ? "it" : "them") once you agree.") {
             VStack(spacing: 0) {
                 ForEach(members) { member in
-                    DeviceRow(label: member.label, detail: person(member.person) ?? "Someone new") { EmptyView() }
+                    DeviceRow(label: member.label, detail: person(member.person) ?? "Someone new") {
+                        if isNew(member.device) {
+                            Text("New").font(look.ui(TypeSize.caption, .medium)).foregroundStyle(Palette.ink)
+                                .padding(.horizontal, 7).padding(.vertical, 2)
+                                .background(Capsule().fill(Palette.raised))
+                                .overlay(Capsule().strokeBorder(Palette.line2, lineWidth: 1))
+                        }
+                    }
                 }
             }
             .slab(Palette.panel, radius: 11)
         } actions: {
             DeclineButton(run: run, title: "Not yet")
-            AgreeButton(run: run, title: "Send them")
+            AgreeButton(run: run, title: "Send them", byReturn: false)
         }
     }
 }
@@ -491,9 +516,9 @@ private struct RecoveryPage: View {
                 Note(text: "Your key's file is older than this copy, and Formola can't prove that nothing happened in between. Compare it with what you remember.",
                      color: Palette.progress)
             }
-            Note(text: "It opens as a new workspace that only this Mac has. The people, issues and history stay as they were. The encrypted copy on the server stays as it is, and so do other devices.")
+            Note(text: SyncWords.recovering)
             if run.hosted {
-                Note(text: "The old workspace keeps one of the two places your account has on Formola's server. Only a device that still has it can turn it off there.",
+                Note(text: "It keeps one of the two places your account has on Formola's server. Only a device that still has the old workspace can turn it off there.",
                      color: Palette.ink3)
             }
         } actions: {

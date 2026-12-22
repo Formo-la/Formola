@@ -108,17 +108,17 @@ struct FormolaCommands: Commands {
             .disabled(workspace?.pending.isEmpty != false)
             Button("Trash") { openWindow(id: WindowID.trash) }.disabled(workspace == nil)
             Divider()
-            Button(workspace?.sync.status == nil ? "Sync…" : "Sync and Devices…") {
+            Button(workspace?.sync.isSetUp == true ? "Sync and Devices…" : "Sync…") {
                 syncUI.page = .overview
                 openWindow(id: WindowID.sync)
             }
             .disabled(workspace == nil || !app.canSync)
-            Button("Sync Now") { workspace?.sync.syncNow() }.disabled(workspace?.sync.isShared != true)
+            Button("Sync Now") { workspace?.sync.syncNow() }.disabled(workspace?.sync.isConnected != true)
             Button(workspace?.sync.status?.paused == true ? "Resume Sync" : "Pause Sync") {
                 guard let sync = workspace?.sync, let paused = sync.status?.paused else { return }
                 Task { await sync.setPaused(!paused) }
             }
-            .disabled(workspace?.sync.isShared != true)
+            .disabled(workspace?.sync.canPause != true)
             Divider()
             Menu("Switch Workspace") {
                 ForEach(app.registrations, id: \.workspace) { registration in
@@ -248,17 +248,20 @@ struct CommandField: View {
             Action(id: "trash", title: "Trash", key: nil) { openWindow(id: WindowID.trash) },
         ]
         if app.canSync {
-            list.append(Action(id: "sync", title: workspace.sync.status == nil ? "Turn on sync…" : "Sync and devices…", key: nil) {
-                openWindow(id: WindowID.sync)
-            })
-        }
-        if workspace.sync.isShared, let paused = workspace.sync.status?.paused {
             list += [
-                Action(id: "syncNow", title: "Sync now", key: nil) { workspace.sync.syncNow() },
-                Action(id: "pause", title: paused ? "Resume sync" : "Pause sync", key: nil) {
-                    Task { await workspace.sync.setPaused(!paused) }
+                Action(id: "sync", title: workspace.sync.isSetUp ? "Sync and devices…" : "Turn on sync…", key: nil) {
+                    openWindow(id: WindowID.sync)
                 },
+                Action(id: "join", title: "Join a workspace…", key: nil) { openWindow(id: WindowID.join) },
             ]
+        }
+        if workspace.sync.isConnected {
+            list.append(Action(id: "syncNow", title: "Sync now", key: nil) { workspace.sync.syncNow() })
+        }
+        if workspace.sync.canPause, let paused = workspace.sync.status?.paused {
+            list.append(Action(id: "pause", title: paused ? "Resume sync" : "Pause sync", key: nil) {
+                Task { await workspace.sync.setPaused(!paused) }
+            })
         }
         list += viewActions
         // Workspaces are things to do here too, so switching never needs the menu bar.
@@ -269,7 +272,6 @@ struct CommandField: View {
         }
         list += [
             Action(id: "newWorkspace", title: "New workspace…", key: nil) { Task { await app.closeToFirstRun() } },
-            Action(id: "join", title: "Join a workspace…", key: nil) { openWindow(id: WindowID.join) },
             Action(id: "copyExport", title: "Open a copy of an export…", key: nil) { CopyPanel.open(app, archive: false) },
             Action(id: "copyArchive", title: "Open a copy of an archive…", key: nil) { CopyPanel.open(app, archive: true) },
         ]

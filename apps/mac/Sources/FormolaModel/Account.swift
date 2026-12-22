@@ -104,6 +104,13 @@ package final class AccountModel {
         return current
     }
 
+    /// Whose server an address is: Formola's own, which knows people by their account, or
+    /// somebody's.
+    package func server(at origin: String) -> SyncServer {
+        if let server, case .hosted(_, origin) = server { return server }
+        return .own(origin)
+    }
+
     /// After the service refused this run. It may be the sign-in, and not what was asked.
     func explain(_ failure: SyncFailure, to run: SyncRun) async {
         guard [.authentication, .expired].contains(failure.reason) else { return }

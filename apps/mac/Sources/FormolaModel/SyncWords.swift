@@ -17,6 +17,9 @@ package enum SyncWords {
         }.joined(separator: " ")
     }
 
+    /// The same for someone who hears it, one character at a time.
+    package static func spelled(_ code: String) -> String { code.map(String.init).joined(separator: " ") }
+
     package static func changes(_ count: Int) -> String { count == 1 ? "1 change" : "\(count) changes" }
 
     /// "COR-128 · changed the title". What it says stays between the person and their issues.
@@ -140,6 +143,7 @@ package enum SyncWords {
         case .sending: "Sending the encrypted copy"
         case .syncing: "Sending and reading changes"
         case .finishing: "Finishing an earlier change"
+        case .ending: "Ending the earlier set-up"
         case .kit: "Looking for the encrypted copy"
         case .code: "Waiting for GitHub"
         }
@@ -149,6 +153,57 @@ package enum SyncWords {
 // MARK: What a run is about
 
 extension SyncWords {
+    /// What the recovery key is good for, and what else it takes.
+    package static func key(_ name: String, hosted: Bool) -> String {
+        "If every device is lost, this key opens the last encrypted copy of \(name). "
+            + (hosted ? "You also sign in with the account that owns it." : "You also need a code from whoever runs the server.")
+    }
+
+    private static let keys = "Old issues keep their keys, and new ones get a longer key."
+
+    /// What a copy opened with a recovery key is, and what it isn't.
+    package static let recovering = "It opens as a new workspace that only this Mac has. People, issues, comments and Trash are in it. The history of who changed what isn't. \(keys) The encrypted copy on the server stays as it is, and so do other devices."
+
+    /// What someone gives up when this Mac goes on alone. Nil when it can't tell what it
+    /// was in the group.
+    package static func leaving(_ status: SyncStatus?) -> String {
+        if let status, status.publishedGeneration == 0 {
+            return "Everything here stays, and nothing was shared. You can turn on sync again later. \(keys)"
+        }
+        return "Everything here stays, sent or not. " + (status?.owner == true
+            ? "This Mac gets no more changes. Only it can add and remove devices, so nobody can do that afterwards."
+            : "This Mac gets no more changes, and coming back needs a new invitation."
+                + (status == nil ? " If sync was turned on here, nobody can add or remove devices afterwards." : "")) + " \(keys)"
+    }
+
+    /// Where the key is that opens the encrypted copy without any of the devices.
+    package static func keeper(_ state: SyncModel.State) -> String {
+        let use = "opens the last encrypted copy if every device is lost."
+        switch state {
+        case .unavailable: return "This build can't sync, so there is no encrypted copy to open."
+        case .reading: return "Looking at what this Mac keeps."
+        case .blocked(let failure): return Self.failure(failure)
+        case .on(let status) where !status.retired:
+            guard status.owner else {
+                return "Whoever turned on sync saved it, on \(status.members.first(where: \.owner)?.label ?? "another device"). It \(use)"
+            }
+            return status.keyLost ? "The file of the current key is lost. Make a new one." : "The key you saved \(use)"
+        case .off, .halted, .on: return "You save one when you turn on sync. It \(use)"
+        }
+    }
+
+    /// Which devices can read a workspace, as far as this Mac knows.
+    package static func readers(_ state: SyncModel.State) -> String {
+        switch state {
+        case .reading: return "Looking at what this Mac keeps."
+        case .blocked(let failure): return Self.failure(failure)
+        case .on(let status) where status.retired: return "Only this Mac gets changes now. Other devices keep the copy they had."
+        case .on(let status) where status.publishedGeneration > 0:
+            return list(status.everyone.map { $0.label ?? "a device without a name" }) + "."
+        case .unavailable, .off, .halted, .on: return "Only this Mac."
+        }
+    }
+
     /// What this does and doesn't do, while it is at work.
     package static func nature(_ purpose: SyncRun.Purpose, _ name: String) -> String {
         switch purpose {
@@ -195,8 +250,9 @@ extension SyncWords {
                 return Ending(title: "Formola couldn't confirm this", detail: Self.failure(failure) + unused(run) + seen(run))
             }
             let why = (run.hosted ? declined(failure.reason, run) : nil)
-                ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
-            return Ending(title: undone(run.purpose), detail: out(run) + why + unused(run) + seen(run))
+                ?? earlier(failure, run, name) ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
+            // The server refuses this device only as long as nobody added it.
+            return Ending(title: undone(run.purpose), detail: out(run) + why + unused(run) + (failure.reason == .revoked ? "" : seen(run)))
         }
     }
 
@@ -235,14 +291,9 @@ extension SyncWords {
         return " The key you just saved isn't in use. Delete its file and keep the earlier one."
     }
 
-    /// Both people agreed, so the owner's device may have let this one in all the same.
+    /// The words matched here, so the owner's device may have let this one in all the same.
     @MainActor private static func seen(_ run: SyncRun) -> String {
-        guard run.purpose == .join else { return "" }
-        switch run.step {
-        case .answered, .admitting, .opening:
-            return " The owner may still see this Mac in the list of devices and can remove it there."
-        default: return ""
-        }
+        run.purpose == .join && run.agreed ? " The owner may still see this Mac in the list of devices and can remove it there." : ""
     }
 
     /// What Formola's service means. It knows accounts, and codes from nobody.
@@ -256,7 +307,7 @@ extension SyncWords {
             "Formola's server doesn't know that account code. Have them sign in, then read you the code again."
         case (.device, .limit) where !run.invited, (.person, .limit) where !run.invited:
             "That account is in eight workspaces on Formola's server, which is the most. An owner has to remove them from one first."
-        case (.join, .revoked):
+        case (.join, .revoked) where !run.agreed:
             "The server refused this invitation. It may be used, stopped or too old, or made for another account. Ask for a new one."
         case (.recover, .revoked):
             "Either another account owns the workspace this key is for, or its sync was turned off, so the server no longer hands out the copy. If another account owns it, sign in with that one and open your key again."
@@ -265,6 +316,15 @@ extension SyncWords {
         case (_, .authentication): "This belongs to a different account than the one signed in now. Sign in with that one, then try again."
         default: nil
         }
+    }
+
+    /// Nothing new begins while another server may still hold a part of this workspace.
+    @MainActor private static func earlier(_ failure: SyncFailure, _ run: SyncRun, _ name: String) -> String? {
+        guard run.step == .ending, failure.reason != .cancelled, let status = run.status else { return nil }
+        return "The earlier set-up has to end on \(server(status.origin, hosted: status.hosted)) first. "
+            + (status.hosted && failure.reason == .authentication
+                ? "Sign in with the account you began with, then start over." : Self.failure(failure))
+            + " You can also keep \(name) on this Mac only."
     }
 
     private static func undone(_ purpose: SyncRun.Purpose) -> String {
@@ -290,9 +350,10 @@ extension SyncWords {
     @MainActor private static func refusal(_ reason: SyncFailure.Reason, _ run: SyncRun, _ name: String) -> String? {
         switch (run.purpose, reason) {
         // The key is saved from here on, and sending may have begun.
-        case (.turnOn, .cancelled) where run.status != nil:
+        case (.turnOn, .cancelled) where run.status?.retired == false:
             "Your recovery key is saved, but the encrypted copy isn't complete on the server, so nothing syncs yet. You can finish any time."
-        case (.turnOn, .cancelled): "Nothing was sent. \(name) is only on this Mac."
+        case (.turnOn, .cancelled):
+            run.status == nil ? "Nothing was sent. \(name) is only on this Mac." : "Nothing was sent, and sync stays off."
         case (.turnOn, .conflict): "\(name) changed while you saved the key, so that key doesn't fit. Delete it and start again."
         case (.turnOn, .limit): "This server has no room for another workspace. Go on working on this Mac, or choose another server."
         case (.turnOn, .expired): "Setting it up took too long, so its place on the server ran out. Start again and save the new key."
@@ -307,7 +368,9 @@ extension SyncWords {
 
         case (.join, .cancelled): "This Mac got no issues."
         case (.join, .expired): "The invitation ran out. Ask for a new one."
-        case (.join, .revoked): "The server refused this invitation. It may be used, stopped or too old. Ask for a new one."
+        case (.join, .revoked):
+            run.agreed ? "The other side stopped, so nothing was shared. Ask for a new invitation."
+                : "The server refused this invitation. It may be used, stopped or too old. Ask for a new one."
         case (.join, .continuity): "This server doesn't know the invitation. Check the address, or ask for a new one."
         case (.join, .unverified), (.join, .authentication):
             "The two devices couldn't verify each other, so nothing was shared. Ask for a new invitation."

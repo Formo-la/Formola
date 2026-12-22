@@ -4,18 +4,23 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
+/// Says what came up or changed in place to someone who hears the screen.
+@MainActor func announce(_ text: String) { AccessibilityNotification.Announcement(text).post() }
+
 /// One page of a guided flow: what this is, what someone needs for it, and the choice at
 /// its foot, which stays in place while the rest scrolls.
 struct FlowPage<Content: View, Actions: View>: View {
     let title: String
     let detail: String
+    /// What nobody may miss when the page comes up, such as why the last answer didn't do.
+    var news: String?
     @ViewBuilder let content: () -> Content
     @ViewBuilder let actions: () -> Actions
     @Environment(\.look) private var look
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView {
+            Scroll {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: Gap.tight) {
                         Text(title).font(look.ui(TypeSize.body, .semibold)).foregroundStyle(Palette.ink)
@@ -28,7 +33,6 @@ struct FlowPage<Content: View, Actions: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 22).padding(.vertical, 18)
             }
-            .scrollBounceBehavior(.basedOnSize)
             HStack(spacing: Gap.control) {
                 Spacer(minLength: 0)
                 actions()
@@ -36,7 +40,8 @@ struct FlowPage<Content: View, Actions: View>: View {
             .padding(.horizontal, 22).padding(.bottom, 18).padding(.top, Gap.control)
         }
         // A page replaces another in place, so say which one is there now.
-        .onAppear { AccessibilityNotification.Announcement(title).post() }
+        .onAppear { announce([title, news].compactMap { $0 }.joined(separator: ". ")) }
+        .onChange(of: news) { if let news { announce(news) } }
     }
 }
 
@@ -71,6 +76,7 @@ struct Working: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.updatesFrequently)
+        .onChange(of: text) { announce(text) }
     }
 }
 
@@ -97,19 +103,19 @@ struct Countdown: View {
 struct CopyBox: View {
     let label: String
     let text: String
-    /// How it is shown, such as in groups. Copying gives the plain text.
-    var shown: String?
+    /// A code, shown in groups of four and read out one character at a time.
+    var isCode = false
     @Environment(\.look) private var look
 
     var body: some View {
         HStack(alignment: .top, spacing: Gap.control) {
-            Text(shown ?? text).font(look.mono(TypeSize.item)).foregroundStyle(Palette.ink)
+            Text(isCode ? SyncWords.grouped(text) : text).font(look.mono(TypeSize.item)).foregroundStyle(Palette.ink)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 5)
                 .accessibilityLabel(label)
-                .accessibilityValue(text)
+                .accessibilityValue(isCode ? SyncWords.spelled(text) : text)
             CopyButton(title: "Copy", text: text)
                 .accessibilityLabel("Copy \(label.lowercased())")
         }
@@ -131,7 +137,7 @@ struct CopyButton: View {
         Button(copied == text ? "Copied" : title) {
             Pasteboard.copy(text, secret: secret)
             copied = text
-            AccessibilityNotification.Announcement("Copied").post()
+            announce("Copied")
         }
         .buttonStyle(Secondary())
     }

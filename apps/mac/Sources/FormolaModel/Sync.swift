@@ -54,6 +54,8 @@ package final class SyncModel {
     @ObservationIgnored private var held = (paused: false, out: false)
     @ObservationIgnored private var approved = false
     @ObservationIgnored private var newFaces = false
+    /// Who was in the group when nothing here was last held back from someone new.
+    @ObservationIgnored private var known: [String]?
     @ObservationIgnored private var head: String?
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var minute: Task<Void, Never>?
@@ -77,6 +79,11 @@ package final class SyncModel {
     /// The first copy never reached the server, so nobody else can be added yet.
     package var isUnfinished: Bool { status.map { $0.publishedGeneration == 0 && !$0.retired } ?? false }
     package var isShared: Bool { status.map { !$0.retired && $0.publishedGeneration > 0 } ?? false }
+    /// It has a group on a server, whether or not this Mac can use it now.
+    package var isSetUp: Bool {
+        if case .blocked = state { return true }
+        return status?.retired == false
+    }
     /// Formola's service lets this workspace in only with the account it was set up with.
     /// Nothing is said about that before this Mac has read who is signed in.
     package var needsSignIn: Bool {
@@ -92,8 +99,11 @@ package final class SyncModel {
         guard let status, !status.retired, !status.unlinked else { return false }
         return status.recipientReviewHead != nil || progress?.state == .review
     }
+    /// A device that came after this Mac last sent without asking.
+    package func isNew(_ device: String) -> Bool { known.map { !$0.contains(device) } ?? false }
     /// Someone follows a run of theirs. Nothing else can start until it is over.
     package var isBusy: Bool { run?.isOver == false }
+    package var canPause: Bool { isShared && status?.unlinked == false && !isBusy }
     /// Why nothing syncs. Without the account's keys a workspace on Formola's service waits too.
     package var obstacle: SyncFailure? {
         problem ?? (status?.hosted == true && account?.isRead == false ? account?.problem : nil)
@@ -166,8 +176,9 @@ package final class SyncModel {
     }
 
     private func remember(_ status: SyncStatus) {
+        if status.recipientReviewHead == nil, progress?.state != .review { known = status.members.map(\.device) }
         SyncRecord(checked: checked, handle: status.handle, origin: status.origin, hosted: status.hosted,
-                   ended: status.retired).keep(at: file)
+                   ended: status.retired, devices: known).keep(at: file)
     }
 
     /// The open workspace reads what a run brought. Someone new in the group is no change
@@ -184,7 +195,8 @@ package final class SyncModel {
 
     /// Opening a workspace is looking at it, so an enrolled one then checks its server once.
     func load() async {
-        checked = SyncRecord.kept(at: file)?.checked
+        let record = SyncRecord.kept(at: file)
+        (checked, known) = (record?.checked, record?.devices)
         await refresh()
         if status?.hosted == true { await account?.load() }
         signal(waiting > 0 ? .startWithWork : .focus)
@@ -401,7 +413,7 @@ package final class SyncModel {
             current.end(failure)
             if failure == nil { problem = nil }
             errand = nil
-            if current.isLeft { tell(current) }
+            if current.isLeft { tell(current) } else if current.isDismissed, run === current { run = nil }
             // While a change to the group is half made, nobody else can send anything.
             if let status, status.checkpointPending, !status.rotationPending { signal(.commit) }
             await show()
@@ -421,9 +433,10 @@ package final class SyncModel {
         workspace.show("\(ending.title). \(ending.detail)")
     }
 
-    /// Forgets a finished run once its window is closed, and leaves an open one.
+    /// Its window closed. Nobody is shown how it ended when that opens again.
     package func dismiss(_ run: SyncRun) {
         run.leave()
+        run.isDismissed = true
         if self.run === run, run.isOver { self.run = nil }
     }
 
@@ -492,10 +505,12 @@ package final class SyncModel {
         return await ask(.confirmRecipients(generation: status.publishedGeneration, head: head), run).failure
     }
 
-    /// Completes a change to the group that an earlier run couldn't.
+    /// Completes a change to the group that an earlier run couldn't. It needs the file of a
+    /// new key that came with it, or makes another one if that file got lost.
     package func finish() -> SyncRun? {
         attend(.finish) { run in
-            let failure = await self.ask(.finish, run).failure
+            var failure = await self.ask(.finish, run).failure
+            if run.purpose == .newKey { failure = await self.ask(.rotateKit, run).failure }
             if failure == nil { self.goOn() }
             return failure
         }
@@ -579,11 +594,12 @@ extension Result {
 }
 
 /// What this Mac remembers about a synced workspace between launches: when it last matched
-/// the server, and where its copy is. No keys, names or content.
+/// the server, where its copy is and which devices were in the group. No keys, names or content.
 struct SyncRecord: Codable, Equatable {
     var checked: Date?
     let handle, origin: String
     let hosted, ended: Bool
+    var devices: [String]?
 
     static func file(_ workspace: String, in profile: URL) -> URL { profile.appendingPathComponent("sync-\(workspace).json") }
 

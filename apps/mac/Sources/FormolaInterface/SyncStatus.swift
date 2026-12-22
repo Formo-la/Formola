@@ -8,6 +8,8 @@ import SwiftUI
 final class SyncUI {
     enum Page: Equatable {
         case overview, server
+        /// Going on alone with everything this Mac has.
+        case leave
         case person
         /// Another device for someone who is already here.
         case device(String)
@@ -17,6 +19,8 @@ final class SyncUI {
         let person: String?
         let name: String
         let account: String?
+        /// Where all that was filled in.
+        var page: Page { person.map(Page.device) ?? .person }
     }
     var page = Page.overview
     /// Kept while its invitation is open, so a new one can be made after it ran out.
@@ -27,9 +31,22 @@ final class SyncUI {
         _ = sync.add(person: invitee.person, name: invitee.name, account: invitee.account)
     }
 
+    /// Another try for the same person. When the service refused their account code before
+    /// there was an invitation, the code is what has to change.
+    func inviteAgain(after run: SyncRun, to sync: SyncModel) {
+        guard !run.invited, let invitee, invitee.account != nil else { return invite(sync) }
+        page = invitee.page
+    }
+
+    func addPerson() {
+        invitee = nil
+        page = .person
+    }
+
     /// Formola's service admits by account, so someone else's device needs their code too.
     func addDevice(for person: Person, to sync: SyncModel) {
         page = .overview
+        invitee = nil
         guard person.me || sync.status?.hosted != true else { return page = .device(person.person) }
         invitee = Invitee(person: person.person, name: person.name, account: nil)
         invite(sync)
@@ -85,6 +102,8 @@ struct SyncFooter: View {
         .help(glance.detail)
         .accessibilityLabel(glance.text)
         .accessibilityHint("Says where your edits are")
+        // Nobody looks at the foot of a list all day.
+        .onChange(of: glance.tone == .attention ? glance.text : nil) { _, news in if let news { announce(news) } }
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             SyncPopover(workspace: workspace, open: open) { shown = false }
         }
@@ -117,18 +136,19 @@ struct SyncPopover: View {
                 if let server = glance.server { fact("Server", server) }
                 fact("Last checked", sync.checked.map { SyncWords.when($0) } ?? "Never")
                 fact("Waiting to send", sync.waiting == 0 ? "None" : SyncWords.changes(sync.waiting))
-                ForEach(changes.prefix(5)) { change in
+                let shown = changes.prefix(5)
+                ForEach(shown) { change in
                     Text(SyncWords.waiting(change)).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).lineLimit(1)
                 }
-                if changes.count > 5 {
-                    Text("and \(changes.count - 5) more").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
+                if !shown.isEmpty, sync.waiting > shown.count {
+                    Text("and \(sync.waiting - shown.count) more").font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                 }
             }
             HStack(spacing: Gap.control) {
                 if let action = glance.action {
                     Button(action.title) { act(action) }.buttonStyle(Secondary())
                 }
-                if case .on = sync.state {
+                if sync.isSetUp {
                     Button("Sync settings") { show(.overview) }.buttonStyle(.plain)
                         .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
                 }
@@ -157,10 +177,11 @@ struct SyncPopover: View {
             return open(issue)
         }
         guard !sync.perform(action) else { return }
-        show(.overview)
+        show(action == .separate ? .leave : .overview)
         switch action {
         case .reviewRecipients: _ = sync.reviewRecipients()
         case .finishChange: _ = sync.finish()
+        case .newKey: _ = sync.newKey()
         default: break
         }
     }

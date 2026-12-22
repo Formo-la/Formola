@@ -38,16 +38,18 @@ struct AccountPane: View {
     }
 
     private func show(_ window: String) { openWindow(id: window) }
+    private func checkServer() { Task { await server.check(app) } }
 
     @ViewBuilder private var overview: some View {
         if let workspace = app.workspace {
             ProfileCard(app: app, workspace: workspace)
             PaneSection(workspace.name) {
-                SettingRow(icon: "arrow.triangle.2.circlepath", title: "Sync", detail: workspace.sync.glance.text,
+                let without = without(workspace)
+                SettingRow(icon: "arrow.triangle.2.circlepath", title: "Sync", detail: without ?? workspace.sync.glance.text,
                            tone: workspace.sync.glance.tone) {
-                    Button(workspace.sync.status == nil ? "Turn on" : "Manage") { show(WindowID.sync) }
-                        .buttonStyle(Secondary()).disabled(!app.canSync || workspace.settings?.sample == true)
-                        .accessibilityLabel(workspace.sync.status == nil ? "Turn on sync" : "Manage sync")
+                    Button(workspace.sync.isSetUp ? "Manage" : "Turn on") { show(WindowID.sync) }
+                        .buttonStyle(Secondary()).disabled(without != nil)
+                        .accessibilityLabel(workspace.sync.isSetUp ? "Manage sync" : "Turn on sync")
                 }
                 SettingRow(icon: "person.2", title: "People", detail: people(workspace)) {
                     Button("Manage") { page = .people }.buttonStyle(Secondary()).accessibilityLabel("Manage people")
@@ -73,9 +75,9 @@ struct AccountPane: View {
                     .buttonStyle(Secondary()).accessibilityLabel(addingServer ? "Done with your own server" : "Set up your own server")
                 }
                 if addingServer {
-                    ServerField(app: app, draft: server)
+                    ServerField(app: app, draft: server, submit: checkServer)
                     HStack(spacing: Gap.control) {
-                        Button("Check address") { Task { await server.check(app) } }.buttonStyle(Secondary()).disabled(!server.canCheck)
+                        Button("Check address", action: checkServer).buttonStyle(Secondary()).disabled(!server.canCheck)
                         if app.introduction.values.server != nil {
                             Button("Forget it") {
                                 app.introduction.update { $0.server = nil }
@@ -106,6 +108,12 @@ struct AccountPane: View {
                 }
             }
         }
+    }
+
+    /// Why this workspace can't sync at all, if so.
+    private func without(_ workspace: WorkspaceModel) -> String? {
+        guard app.canSync else { return "This build can't sync." }
+        return workspace.settings?.sample == true ? "The sample stays on this Mac." : nil
     }
 
     private func people(_ workspace: WorkspaceModel) -> String {
@@ -143,6 +151,8 @@ struct ProfileCard: View {
     let app: AppModel
     let workspace: WorkspaceModel
     @State private var name = ""
+    /// The name as it was before anyone typed here.
+    @State private var filled = ""
     @State private var conflicts: [Conflict] = []
     @Environment(\.look) private var look
 
@@ -174,9 +184,10 @@ struct ProfileCard: View {
             }
         }
         .disabled(!workspace.canWrite)
-        .onAppear { fill() }
-        .onDisappear { save() }
-        .onChange(of: workspace.me?.name) { fill() }
+        .onAppear(perform: fill)
+        // Only what someone typed is a decision. A name two devices disagree on isn't one.
+        .onDisappear { if name != filled { save() } }
+        .onChange(of: workspace.me?.name) { if name == filled { fill() } }
         .task(id: workspace.me?.conflicts) { conflicts = await workspace.profileConflicts() }
     }
 
@@ -194,7 +205,7 @@ struct ProfileCard: View {
         return Button { Task { await app.setMyPicture(choice) } } label: {
             Circle().fill(choice.map { Palette.label($0.color) } ?? Palette.ink)
                 .frame(width: 16, height: 16)
-                .padding(3)
+                .padding(4)
                 .overlay(Circle().strokeBorder(on ? Palette.ink2 : Color.clear, lineWidth: 1.5))
                 .contentShape(Circle())
         }
@@ -204,17 +215,26 @@ struct ProfileCard: View {
         .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func fill() { name = workspace.me.map { $0.unnamed ? "" : $0.name } ?? "" }
+    private func fill() {
+        filled = workspace.me.map { $0.unnamed ? "" : $0.name } ?? ""
+        name = filled
+    }
 
     private func save() {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fill() }
-        Task { await app.setMyName(name) }
+        let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty else { return fill() }
+        Task {
+            let saved = await app.setMyName(typed)
+            if saved, name.trimmingCharacters(in: .whitespacesAndNewlines) == typed { fill() }
+        }
     }
 }
 
 /// The way back from a page inside Settings.
 private struct BackLink: View {
     let title: String
+    /// Something on the page takes Escape first, such as a question.
+    var isBlocked = false
     let back: () -> Void
     @Environment(\.look) private var look
 
@@ -228,7 +248,7 @@ private struct BackLink: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(.cancelAction)
+        .keyboardShortcut(isBlocked ? nil : .cancelAction)
         .accessibilityLabel("Back to \(title)")
     }
 }
@@ -248,10 +268,10 @@ private struct PeoplePage: View {
     private var sync: SyncModel { workspace.sync }
     private var status: SyncStatus? { sync.isShared ? sync.status : nil }
     private var owner: Bool { status?.owner == true && sync.isConnected }
-    private var busy: Bool { sync.run?.isOver == false }
+    private var busy: Bool { sync.isBusy }
 
     var body: some View {
-        BackLink(title: "Account", back: back)
+        BackLink(title: "Account", isBlocked: removing != nil, back: back)
         PaneSection("People in \(workspace.name)", footer: footer) {
             ForEach(workspace.people) { person in
                 row(person)
@@ -259,19 +279,35 @@ private struct PeoplePage: View {
             }
             if owner {
                 Button("Add a person…") {
-                    ui?.page = .person
+                    ui?.addPerson()
                     openWindow(id: WindowID.sync)
                 }
                 .buttonStyle(Secondary()).disabled(busy)
-            } else if status == nil, app.canSync, workspace.settings?.sample != true {
+            } else if let missing {
                 HStack {
-                    Note(text: "\(workspace.name) is only on this Mac. Turn on sync to add people.")
+                    Note(text: missing.why)
                     Spacer()
-                    Button("Turn on sync") { openWindow(id: WindowID.sync) }.buttonStyle(Secondary())
+                    Button(missing.act) { openWindow(id: WindowID.sync) }.buttonStyle(Secondary())
                 }
             }
         }
         .animation(look.fade(FadeMs.feedback), value: removing)
+    }
+
+    /// What stands between this Mac and adding someone, if it is the one that can.
+    private var missing: (why: String, act: String)? {
+        guard app.canSync, workspace.settings?.sample != true else { return nil }
+        if let status {
+            return status.owner ? ("This Mac isn't connected to \(sync.server ?? "the server"), so nobody can be added or removed now.", "Show sync") : nil
+        }
+        return switch sync.state {
+        case .blocked: ("Sync is paused, so nobody can be added now.", "Show sync")
+        case .halted: ("Finish turning on sync to add people.", "Finish")
+        case .on where sync.isUnfinished: ("Finish turning on sync to add people.", "Finish")
+        case .on: ("Sync is off for \(workspace.name). Turn it on again to add people.", "Turn on sync")
+        case .off: ("\(workspace.name) is only on this Mac. Turn on sync to add people.", "Turn on sync")
+        case .unavailable, .reading: nil
+        }
     }
 
     private var footer: String {
@@ -280,7 +316,11 @@ private struct PeoplePage: View {
         return access + " Only \(status.members.first(where: \.owner)?.label ?? "the owner's device") can add or remove people."
     }
 
-    private func devices(_ person: Person) -> [SyncStatus.Member] { status?.members.filter { $0.person == person.person } ?? [] }
+    private func devices(_ person: Person) -> [SyncStatus.Member] { status?.everyone.filter { $0.person == person.person } ?? [] }
+    /// Their devices that nothing is happening to yet.
+    private func removable(_ person: Person) -> [String] {
+        devices(person).map(\.device).filter { status?.isComing($0) == false && status?.isLeaving($0) == false }
+    }
 
     private func row(_ person: Person) -> some View {
         let devices = devices(person)
@@ -300,10 +340,8 @@ private struct PeoplePage: View {
                 }
                 .buttonStyle(Secondary()).disabled(busy)
                 .accessibilityLabel("Add a device for \(person.name)")
-                if !person.me, !devices.isEmpty {
-                    Button { newKey = false; removing = person.person } label: { Image(systemName: "trash").font(.system(size: 12)) }
-                        .buttonStyle(.plain).foregroundStyle(Palette.ink3).disabled(busy)
-                        .help("Remove \(person.name)").accessibilityLabel("Remove \(person.name)")
+                if !person.me, !removable(person).isEmpty {
+                    IconButton(icon: "trash", label: "Remove \(person.name)") { newKey = false; removing = person.person }.disabled(busy)
                 }
             }
         }
@@ -311,7 +349,10 @@ private struct PeoplePage: View {
 
     private func about(_ person: Person, _ devices: [SyncStatus.Member]) -> String {
         guard status != nil else { return person.me ? "You" : person.active ? "" : "No device here any more" }
-        let names = devices.compactMap(\.label).joined(separator: ", ")
+        let names = devices.map { device in
+            (device.label ?? "A device without a name")
+                + (status?.isComing(device.device) == true ? " (being added)" : status?.isLeaving(device.device) == true ? " (removal pending)" : "")
+        }.joined(separator: ", ")
         let what = devices.isEmpty ? "No device here any more. Their issues and comments stay." : names
         return person.me ? (names.isEmpty ? "You" : "You · \(names)") : what
     }
@@ -321,7 +362,7 @@ private struct PeoplePage: View {
                     detail: "Their devices stop syncing and can't read new changes. The copy already on their devices stays there. Their issues and comments stay in \(workspace.name).",
                     keep: "Keep them", act: "Remove person",
                     option: ("Also replace the recovery key, if they may have it", $newKey), cancel: { removing = nil }) {
-            let leaving = devices(person).map(\.device)
+            let leaving = removable(person)
             removing = nil
             guard sync.remove(leaving, newKey: newKey) != nil else { return }
             openWindow(id: WindowID.sync)
@@ -346,11 +387,11 @@ private struct ServicePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            BackLink(title: "Account", back: back)
+            BackLink(title: "Account", isBlocked: closing, back: back)
             if let identity = account.signedIn {
                 PaneSection("Your account code",
                             footer: "Read it to someone who wants to add you to their workspace. It says which account may join, and opens nothing by itself.") {
-                    CopyBox(label: "Account code", text: identity.id, shown: SyncWords.grouped(identity.id))
+                    CopyBox(label: "Account code", text: identity.id, isCode: true)
                 }
                 workspaces
                 sessions(identity)
@@ -361,6 +402,7 @@ private struct ServicePage: View {
             if let problem = account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
         }
         .task { await account.refresh() }
+        .onChange(of: note) { if let note { announce(note) } }
     }
 
     @ViewBuilder private var workspaces: some View {
@@ -373,7 +415,7 @@ private struct ServicePage: View {
                                detail: (workspace.owner ? "Yours" : "You're a member")
                                    + " · \(workspace.devices) \(workspace.devices == 1 ? "device" : "devices")"
                                    + (here[workspace.handle] != nil ? "" : workspace.owner
-                                       ? ". Add this Mac from a device that has it. If they're all lost, recover it with its key."
+                                       ? ". To bring it here, choose Add a device on the Mac that turned sync on. If every device is lost, recover it with its key."
                                        : ". Ask its owner to add this Mac."))
                 }
                 ForEach(account.facts?.invitations ?? []) { invitation in
@@ -392,6 +434,7 @@ private struct ServicePage: View {
                            detail: "Since \(SyncWords.when(Date(timeIntervalSince1970: Double(session.issued)))), until \(SyncWords.when(Date(timeIntervalSince1970: Double(session.expires))))") {
                     if session.current != true {
                         Button("Sign out") { Task { await account.end(session) } }.buttonStyle(Secondary())
+                            .accessibilityLabel("Sign out the one from \(SyncWords.when(Date(timeIntervalSince1970: Double(session.issued))))")
                     }
                 }
             }
@@ -419,7 +462,7 @@ private struct ServicePage: View {
             }
             if closing {
                 ConfirmCard(title: "Close your Formola account?",
-                            detail: "You leave every workspace of other people on Formola's server, and every sign-in ends. Your issues stay on your devices. Copies on your own servers and in backups stay where they are. Formola deletes the account's records within a day.",
+                            detail: "You leave every workspace of other people on Formola's server, and every sign-in ends. Your issues stay on your devices. Copies on your own servers and in backups stay where they are. The server then erases what it had about you, which can take a few days.",
                             keep: "Keep it", act: "Close account", cancel: { closing = false }) {
                     closing = false
                     close()

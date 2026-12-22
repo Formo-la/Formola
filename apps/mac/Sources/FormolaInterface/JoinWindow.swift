@@ -9,12 +9,15 @@ struct JoinWindow: View {
     @State private var signIn: SyncRun?
     /// What to go on with once someone is signed in.
     @State private var next: (@MainActor () -> Void)?
+    /// What became of keeping an earlier copy, whose workspace closes on the way.
+    @State private var leaving = Leaving.no
     @State private var problem: String?
-    @State private var working = false
     @State private var draft = JoinDraft()
     @State private var scanning = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+
+    private enum Leaving { case no, asking, working }
 
     private var service: String? {
         if case .hosted(_, let relay)? = app.account.server { return relay }
@@ -32,6 +35,7 @@ struct JoinWindow: View {
                 signIn = nil
                 scanning = false
                 draft = JoinDraft()
+                (leaving, problem) = (.no, nil)
             }
     }
 
@@ -78,11 +82,11 @@ struct JoinWindow: View {
 
     /// The person saw the server's address before this Mac talks to it.
     private func join(_ invitation: String, _ origin: String) {
-        guard origin == service, let server = app.account.server else {
-            _ = app.join(invitation, at: .own(origin))
+        let server = app.account.server(at: origin)
+        guard server.isHosted, app.account.signedIn == nil else {
+            _ = app.join(invitation, at: server)
             return
         }
-        guard app.account.signedIn == nil else { _ = app.join(invitation, at: server); return }
         next = { _ = app.join(invitation, at: server) }
         signIn = app.account.signIn()
     }
@@ -121,33 +125,38 @@ struct JoinWindow: View {
         }
     }
 
-    private func alreadyHere(_ workspace: String, _ run: SyncRun) -> some View {
+    @ViewBuilder private func alreadyHere(_ workspace: String, _ run: SyncRun) -> some View {
         let registration = app.registrations.first { $0.workspace == workspace }
         let name = registration?.name ?? "This workspace"
-        return FlowPage(title: "\(name) is already on this Mac",
-                        detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed from the group, keep the copy here as a workspace of your own, then use a new invitation.") {
-            if let problem { Note(text: problem, color: Palette.signal) }
-            if working { Working(text: "Making the copy its own workspace") }
-        } actions: {
-            Button("Keep the copy as my own") {
-                working = true
+        switch leaving {
+        case .working: LeavingPage()
+        case .asking:
+            LeavePage(name: name, status: app.workspace.flatMap { $0.engine.workspace == workspace ? $0.sync.status : nil },
+                      problem: problem, stay: { leaving = .no }) {
+                leaving = .working
                 Task {
                     problem = await app.separate(workspace)
-                    working = false
+                    leaving = problem == nil ? .no : .asking
                     if problem == nil { app.dismissArrival(run) }
                 }
             }
-            .buttonStyle(Secondary()).disabled(working)
-            Button("Open \(name)") {
-                app.dismissArrival(run)
-                guard let registration else { return }
-                Task {
-                    await app.open(registration)
-                    openWindow(id: WindowID.list)
-                    dismissWindow(id: WindowID.join)
+        case .no:
+            FlowPage(title: "\(name) is already on this Mac",
+                     detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed from the group, keep the copy here as a workspace of your own, then use a new invitation.") {
+                EmptyView()
+            } actions: {
+                Button("Keep the copy as my own…") { leaving = .asking }.buttonStyle(Secondary())
+                Button("Open \(name)") {
+                    app.dismissArrival(run)
+                    guard let registration else { return }
+                    Task {
+                        await app.open(registration)
+                        openWindow(id: WindowID.list)
+                        dismissWindow(id: WindowID.join)
+                    }
                 }
+                .buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(registration == nil)
             }
-            .buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(working || registration == nil)
         }
     }
 }
@@ -162,6 +171,7 @@ final class JoinDraft {
     private(set) var problem: SyncFailure?
     private(set) var reading = false
 
+    var news: String? { problem.map(SyncWords.failure) }
     var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// The invitation's own server, or the one typed beside a typed code.
     var origin: String? { facts.flatMap { $0.origin ?? server.origin } }
@@ -192,7 +202,8 @@ private struct JoinPage: View {
 
     var body: some View {
         FlowPage(title: "Join a workspace",
-                 detail: "On the device that has it, choose Add a device or Add a person. Then paste the invitation here, or type its code.") {
+                 detail: "On the Mac that turned sync on, choose Add a device or Add a person. Then paste the invitation here, or type its code.",
+                 news: draft.news) {
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Invitation or code").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                 TextField("", text: $draft.text, prompt: Text("Paste it here").foregroundStyle(Palette.ink3), axis: .vertical)
@@ -202,13 +213,16 @@ private struct JoinPage: View {
                     .slab(Palette.floor, radius: 9)
                     .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.line2, lineWidth: 1))
                     .focused($focused)
+                    .onSubmit(go)
                     .accessibilityLabel("Invitation or code")
                 if ScanPage.isOffered, draft.trimmed.isEmpty {
                     Button("Read it with the camera…", action: scan).buttonStyle(Secondary())
                 }
-                if let problem = draft.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+                if let news = draft.news { Note(text: news, color: Palette.signal) }
             }
-            if draft.facts != nil, draft.facts?.origin == nil { ServerField(app: app, draft: draft.server) }
+            if draft.facts != nil, draft.facts?.origin == nil {
+                ServerField(app: app, draft: draft.server, first: true, submit: go)
+            }
             if let origin = draft.origin {
                 VStack(alignment: .leading, spacing: Gap.inset) {
                     Text("Server").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
@@ -218,31 +232,30 @@ private struct JoinPage: View {
                 }
                 VStack(alignment: .leading, spacing: Gap.inset) {
                     Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-                    Field(label: "Name of this Mac", text: $draft.device, prompt: app.deviceName)
+                    Field(label: "Name of this Mac", text: $draft.device, prompt: app.deviceName, submit: go)
                     Note(text: "Everyone in the workspace sees it.", color: Palette.ink3)
                 }
                 PreviewNote()
             }
-            Button(action: recover) {
-                Text("Lost every device? Recover with your recovery key").underline()
-                    .font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
-            }
-            .buttonStyle(.plain)
+            Button("Lost every device? Recover with your recovery key", action: recover).buttonStyle(Aside())
         } actions: {
-            Button("Continue") { go() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-                .disabled(draft.trimmed.isEmpty || draft.reading || draft.server.checking || (needsAddress && !draft.server.canCheck))
+            Button("Continue", action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction).disabled(!ready)
         }
         .onAppear {
             focused = true
             draft.device = app.deviceName
-            if draft.server.address.isEmpty { draft.server.address = app.introduction.values.server ?? "" }
+            if draft.server.address.isEmpty { draft.server.address = app.introduction.values.server ?? service ?? "" }
         }
     }
 
     /// A typed code names no server.
     private var needsAddress: Bool { draft.facts != nil && draft.origin == nil }
+    private var ready: Bool {
+        !draft.trimmed.isEmpty && !draft.reading && !draft.server.checking && (!needsAddress || draft.server.canCheck)
+    }
 
     private func go() {
+        guard ready else { return }
         if let origin = draft.origin {
             app.setDeviceName(draft.device)
             return join(draft.trimmed, origin)

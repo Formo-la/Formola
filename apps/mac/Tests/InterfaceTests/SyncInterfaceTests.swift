@@ -22,14 +22,12 @@ final class SyncInterfaceTests: WindowJourneys {
         relay?.stop()
     }
 
-    private func desk(_ name: String) async throws -> Desk {
-        let desk = try await self.desk(name, service: nil)
-        desk.app.introduction.update { $0.server = relay.origin }
-        return desk
-    }
+    private func desk(_ name: String) async throws -> Desk { try await desk(name, service: nil) }
 
-    /// Sync turned on through its own window, with the keyboard and the names of its controls.
+    /// Sync turned on through its own window, with the keyboard and the names of its controls,
+    /// by someone who used this server before.
     private func share(_ desk: Desk) async throws -> (window: NSWindow, ui: SyncUI, key: URL) {
+        desk.app.introduction.update { $0.server = relay.origin }
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
         let (window, ui) = try await openSync(desk)
         try await take(window, "81-sync-server")
@@ -53,6 +51,47 @@ final class SyncInterfaceTests: WindowJourneys {
         return (window, ui, key)
     }
 
+    /// The same for a new workspace, without looking at it.
+    private func turnOn(_ desk: Desk, at server: SyncServer) async throws -> SyncModel {
+        await desk.app.create(name: "Core")
+        let sync = try XCTUnwrap(desk.app.workspace?.sync)
+        _ = await wait(10) { sync.state == .off }
+        let run = try XCTUnwrap(sync.turnOn(server, label: desk.app.deviceName))
+        await isAsked(run, isKey)
+        run.answer(.file(desk.mac.drawer.appendingPathComponent("Core.key")))
+        await isAsked(run) { !isKey($0) }
+        run.answer(.yes)
+        await isAsked(run) { $0 == .ticket }
+        run.answer(.text(try relay.code("ticket", XCTUnwrap(sync.status?.handle))))
+        let on = await wait(20) { sync.isShared && run.isOver && sync.background == nil }
+        XCTAssertTrue(on, String(describing: run.outcome))
+        return sync
+    }
+
+    /// One Mac lets another in, again without looking. `person` is nil for someone new.
+    private func pair(_ owner: Desk, _ guest: Desk, person: String?, name: String, at server: SyncServer) async throws {
+        let sync = try XCTUnwrap(owner.app.workspace?.sync)
+        let adding = try XCTUnwrap(sync.add(person: person, name: name))
+        let text = try await invitation(adding).text
+        let joining = try XCTUnwrap(guest.app.join(text, at: server))
+        await isAsked(joining, isWords)
+        await isAsked(adding, isWords)
+        for run in [joining, adding] { run.answer(.yes) }
+        let both = await wait(30) { joining.isOver && adding.isOver }
+        XCTAssertTrue(both)
+        XCTAssertEqual([joining.outcome, adding.outcome], [.done, .done])
+        sync.dismiss(adding)
+        guest.app.dismissArrival(joining)
+        let quiet = await wait(20) { guest.app.workspace?.sync.isShared == true && guest.app.workspace?.sync.background == nil }
+        XCTAssertTrue(quiet)
+    }
+
+    /// The page that manages sync, in a window of its own.
+    private func manage(_ desk: Desk, _ name: String, size: CGSize = WindowSize.sync) async throws -> NSWindow {
+        let ui = SyncUI()
+        return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
+    }
+
     func testSettingUpInvitingAndJoining() async throws {
         let owner = try await desk("Desk")
         await owner.app.create(name: "Core")
@@ -65,6 +104,8 @@ final class SyncInterfaceTests: WindowJourneys {
         try await activate(window, "Add a device")
         let adding = try XCTUnwrap(sync.run)
         let invited = try await invitation(adding)
+        // A typed code needs the address too, and this is where someone finds it.
+        try await says(window, "server's address: \(relay.origin)")
         try await take(window, "87-sync-invitation")
 
         let guest = try await desk("Laptop")
@@ -137,6 +178,9 @@ final class SyncInterfaceTests: WindowJourneys {
         try await activate(window, "Manage people")
         try await take(window, "103-people")
         try await show(AccountPane(app: app).environment(ui), tall, "104-account-light", scheme: .light)
+        let privacy = try await open(PrivacyPane(app: app), CGSize(width: 520, height: 420), "105-privacy")
+        try await says(privacy, "The key you saved opens the last encrypted copy")
+        try await says(privacy, "Desk and Laptop.")
     }
 
     func testAddingRemovingAndRecovering() async throws {
@@ -163,7 +207,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "89-join")
         await type(join, SyncWords.grouped(invited.code))
         await proceed(join)
-        try await says(join, "Its address")
+        try await fill(join, "The server's address", relay.origin)
         try await take(join, "113-join-typed-server")
         await proceed(join)
         try await says(join, "This Mac talks to it when you continue")
@@ -178,6 +222,10 @@ final class SyncInterfaceTests: WindowJourneys {
         _ = await wait(10) { sync.background == nil }
         try await activate(pane, "Remove Grace")
         try await take(pane, "116-remove-person")
+        // Escape says no to the question. The page it is on stays.
+        await escape(pane)
+        try await hides(pane, "Remove Grace?")
+        try await activate(pane, "Remove Grace")
         try await activate(pane, "Remove person")
         let removing = sync.run
         let removed = await wait(30) { removing?.isOver == true }
@@ -191,8 +239,7 @@ final class SyncInterfaceTests: WindowJourneys {
         theirs.sync.syncNow()
         let told = await wait(20) { theirs.sync.problem?.reason == .revoked }
         XCTAssertTrue(told)
-        let left = SyncUI()
-        _ = try await open(SyncWindow(app: guest.app, ui: left).environment(left), WindowSize.sync, "118-sync-removed")
+        try await leave(guest)
 
         // Every device is gone. The key opens the encrypted copy on a new one.
         let new = try await desk("New Mac")
@@ -214,6 +261,167 @@ final class SyncInterfaceTests: WindowJourneys {
         XCTAssertEqual(run.outcome, .done)
         XCTAssertEqual(new.app.workspace?.rows.map(\.title), ["Kept in the encrypted copy"])
         try await take(recover, "123-recovered")
+    }
+
+    /// What someone removed can do: go on alone with everything their Mac has.
+    private func leave(_ guest: Desk) async throws {
+        let old = try XCTUnwrap(guest.app.workspace)
+        let window = try await manage(guest, "118-sync-removed")
+        try await activate(window, "Keep as my own")
+        try await says(window, "Everything here stays, sent or not.")
+        try await take(window, "124-leave")
+        await escape(window)
+        try await hides(window, "Leave the group and keep your copy?")
+
+        // Something else still has the workspace open, so nothing can happen yet.
+        try await activate(window, "Keep as my own")
+        let other = try guest.mac.open(old.engine.workspace)
+        try await activate(window, "Keep my own copy")
+        try await says(window, "Core is still open somewhere else")
+        try await take(window, "125-leave-failed")
+        other.close()
+        try await activate(window, "Keep my own copy")
+        let own = await wait(20) { guest.app.workspace?.sync.state == .off }
+        XCTAssertTrue(own)
+        XCTAssertNotEqual(guest.app.workspace?.engine.workspace, old.engine.workspace)
+        XCTAssertEqual(guest.app.workspace?.rows.map(\.title), ["Kept in the encrypted copy"])
+        try await says(window, "Use Core on more than one device")
+        _ = try await open(RootView(app: guest.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "126-on-its-own")
+    }
+
+    /// One of them sees other words. Both windows say what that means.
+    func testTheSixWordsDiffer() async throws {
+        let owner = try await desk("Desk"), guest = try await desk("Laptop")
+        let sync = try await turnOn(owner, at: relay.server)
+        let window = try await manage(owner, "130-sync-manage")
+        try await activate(window, "Add a device")
+        let adding = try XCTUnwrap(sync.run)
+        let first = try await invitation(adding)
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "89-join")
+        await type(join, first.text)
+        await proceed(join)
+        try await says(join, relay.origin)
+        await proceed(join)
+        let joining = try XCTUnwrap(guest.app.arrival)
+        await isAsked(joining, isWords)
+        await isAsked(adding, isWords)
+        for side in [join, window] { try await activate(side, "They don't match") }
+        try await says(join, "This Mac got no issues.")
+        try await take(join, "131-join-declined")
+        try await says(window, "Nothing was shared.")
+        try await take(window, "132-sync-declined")
+        XCTAssertEqual(guest.app.phase, .firstRun)
+
+        // Another try starts from here. Closing the window takes that invitation back.
+        try await activate(window, "Start again")
+        let again = try XCTUnwrap(sync.run)
+        let second = try await invitation(again)
+        XCTAssertNotEqual(second.code, first.code)
+        await shut(window)
+        let gone = await wait(10) { again.isOver && sync.run == nil }
+        XCTAssertTrue(gone)
+        let later = try await manage(owner, "133-sync-reopened")
+        try await says(later, "Synced")
+        try await says(later, "DEVICES · 1 OF 8")
+    }
+
+    /// The server never hears of a removal. The window says so until it has.
+    func testARemovalThatGotCutOff() async throws {
+        let way = try Way(to: relay.port)
+        let owner = try await desk("Desk"), guest = try await desk("Laptop")
+        let sync = try await turnOn(owner, at: way.server)
+        let me = try XCTUnwrap(owner.app.workspace?.me)
+        try await pair(owner, guest, person: me.person, name: me.name, at: way.server)
+        _ = await wait(10) { sync.background == nil }
+
+        // The window is as low as it gets, so a question at its foot has to come into view.
+        let window = try await manage(owner, "134-sync-low", size: CGSize(width: WindowSize.sync.width, height: 460))
+        let before = await isInSight(window, "Disconnect this Mac…")
+        XCTAssertFalse(before)
+        try await activate(window, "Disconnect this Mac…")
+        let after = await isInSight(window, "Disconnect")
+        XCTAssertTrue(after)
+        try await take(window, "135-sync-disconnect")
+        await escape(window)
+        try await hides(window, "Disconnect this Mac?")
+
+        way.set { $0 == "transition" ? .cut : .pass }
+        try await activate(window, "Remove Laptop")
+        try await activate(window, "Remove device")
+        let removing = try XCTUnwrap(sync.run)
+        let failed = await wait(30) { removing.isOver }
+        XCTAssertTrue(failed)
+        try await says(window, "Laptop may still read new changes until Formola finishes this")
+        try await take(window, "136-removal-pending")
+        await proceed(window)
+        try await says(window, "Laptop, You · Removal pending")
+        try await take(window, "137-sync-pending")
+        way.clear()
+        sync.syncNow()
+        let out = await wait(20) { sync.status?.members.count == 1 && sync.background == nil }
+        XCTAssertTrue(out)
+        try await says(window, "Synced")
+    }
+
+    /// Edits that waited on a Mac while someone else came in.
+    func testLookingAtWhoGetsWaitingEdits() async throws {
+        let owner = try await desk("Desk"), laptop = try await desk("Laptop"), guest = try await desk("Bo's Mac")
+        _ = try await turnOn(owner, at: relay.server)
+        let me = try XCTUnwrap(owner.app.workspace?.me)
+        try await pair(owner, laptop, person: me.person, name: me.name, at: relay.server)
+        let mine = try XCTUnwrap(laptop.app.workspace?.sync)
+        await mine.setPaused(true)
+        _ = try await issue(laptop.app, "Before Bo was here")
+        try await pair(owner, guest, person: nil, name: "Bo", at: relay.server)
+        await mine.setPaused(false)
+        let asked = await wait(20) { mine.needsRecipientReview && mine.background == nil }
+        XCTAssertTrue(asked)
+
+        let window = try await manage(laptop, "138-sync-recipients")
+        try await activate(window, "Look at who gets them")
+        let run = try XCTUnwrap(mine.run)
+        await isAsked(run) { if case .recipients = $0 { true } else { false } }
+        try await says(window, "Bo's Mac")
+        try await says(window, "New")
+        try await take(window, "139-recipients")
+        await proceed(window)
+        XCTAssertTrue(run.isAsking, "Return is too quick an answer to who gets them")
+        try await activate(window, "Send them")
+        try await says(window, "Your edits can go now")
+        await proceed(window)
+        let sent = await wait(20) { mine.waiting == 0 && mine.background == nil && !mine.needsRecipientReview }
+        XCTAssertTrue(sent)
+    }
+
+    /// Text about issues that another device deleted for good waits on top of Trash.
+    func testTextThatLostItsIssue() async throws {
+        let keeper = try Keeper(try XCTUnwrap(Mac.tools).helper, in: folder)
+        let desk = try await desk("Desk", service: nil, helper: keeper.helper)
+        await desk.app.create(name: "Core")
+        let here = try await issue(desk.app, "Still here")
+        let gone = newID()
+        func row(_ issue: String, _ key: String, _ title: String, _ body: String) -> [String: Value] {
+            ["issue": .string(issue), "key": .string(key), "title": .string(title), "body": .string(body)]
+        }
+        try keeper.keep([row(gone, "COR-7", "Weekly summary", "Every Monday, with what changed since the last one."),
+                         row(here, "COR-1", "Still here", "One comment").merging(["comment": .string(newID())]) { $1 },
+                         row(newID(), "COR-8", "Never mind", "")])
+        let workspace = try XCTUnwrap(desk.app.workspace)
+        await workspace.loadKept(announcing: true)
+        let window = try await open(TrashWindow(app: desk.app), WindowSize.trash, "141-trash-kept")
+        try await activate(window, "Make a new issue")
+        let made = await wait(10) { workspace.rows.contains { $0.title == "Weekly summary" } }
+        XCTAssertTrue(made)
+        try await hides(window, "Weekly summary")
+        try await activate(window, "Throw away…")
+        try await take(window, "142-throw-away")
+        await escape(window)
+        try await hides(window, "Throw this text away?")
+        XCTAssertEqual(workspace.kept.map(\.key), ["COR-1", "COR-8"])
+        try await activate(window, "Throw away…")
+        try await activate(window, "Throw away")
+        try await hides(window, "One comment")
+        XCTAssertEqual(workspace.kept.map(\.key), ["COR-8"])
     }
 
     /// The code on screen is one a camera can read.

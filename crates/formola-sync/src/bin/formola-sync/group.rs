@@ -94,8 +94,10 @@ impl<'a> Group<'a> {
         if again && w.sync_record()?.0 != 0 {
             let mut d = Device::resume(&w, Box::new(slot))?;
             if d.ended(&w).is_err() {
+                host.step(&json!({"step":"ending"}))?;
                 let old = Link::kept(host, &w, &mut d)?;
                 d.abandon(&mut w, old.relay()?)?;
+                host.step(&json!({"step":"working"}))?;
             }
             earlier = Some(d);
         } else {

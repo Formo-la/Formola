@@ -81,6 +81,8 @@ package enum AccountAction: Equatable, Sendable {
 /// What a run is doing now. `seconds` is how long the invitation still lasts.
 package enum SyncStep: Equatable, Sendable, Decodable {
     case working, adding, admitting, opening, sending, syncing, finishing
+    /// A new set-up first ends what an earlier one left on its server.
+    case ending
     case invited(invitation: String, code: String, seconds: Int)
     case arrived(seconds: Int)
     case greeting(seconds: Int)
@@ -101,6 +103,7 @@ package enum SyncStep: Equatable, Sendable, Decodable {
         case "sending": self = .sending
         case "syncing": self = .syncing
         case "finishing": self = .finishing
+        case "ending": self = .ending
         case "invited": self = try .invited(invitation: text(.invitation), code: text(.code), seconds: number(.seconds))
         case "arrived": self = try .arrived(seconds: number(.seconds))
         case "greeting": self = try .greeting(seconds: number(.seconds))
@@ -179,6 +182,17 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
             if let member = try fields.decodeIfPresent(Member.self, forKey: .adds) { self = .adds(member) }
             else { self = .removes(try fields.decode(Member.self, forKey: .removes)) }
         }
+    }
+    /// The group, with whoever is still on the way in.
+    package var everyone: [Member] {
+        guard case .adds(let member)? = change, !members.contains(where: { $0.device == member.device }) else { return members }
+        return members + [member]
+    }
+    package func isComing(_ device: String) -> Bool {
+        if case .adds(let member)? = change { member.device == device } else { false }
+    }
+    package func isLeaving(_ device: String) -> Bool {
+        if case .removes(let member)? = change { member.device == device } else { false }
     }
     package let handle, origin: String
     /// The account on Formola's service it was set up with. Nil on a server of one's own.

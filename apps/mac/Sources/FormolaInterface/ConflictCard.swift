@@ -22,7 +22,7 @@ struct ConflictCard: View {
         VStack(alignment: .leading, spacing: Gap.row) {
             HStack(spacing: Gap.control) {
                 Circle().fill(Palette.signal).frame(width: 6, height: 6).accessibilityHidden(true)
-                Text("Review conflict · \(Words.disputed(conflict.field).replacingOccurrences(of: "the ", with: ""))")
+                Text("Review conflict · \(noun)")
                     .font(look.ui(TypeSize.item, .semibold)).foregroundStyle(Palette.ink)
             }
             .accessibilityAddTraits(.isHeader)
@@ -62,7 +62,7 @@ struct ConflictCard: View {
             }
             Spacer()
             if enabled {
-                Button(conflict.looksAlike ? "Keep this" : "Keep this \(noun)") { if let choice { settle(choice) } }
+                Button(conflict.looksAlike ? "Keep this" : "Keep \(conflict.field == "labels" ? "these" : "this") \(noun)") { if let choice { settle(choice) } }
                     .buttonStyle(Primary()).disabled(saving || choice == nil)
             } else {
                 Note(text: "Only the person who wrote it can choose.", color: Palette.ink3)

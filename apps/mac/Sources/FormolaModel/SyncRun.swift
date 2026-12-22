@@ -42,7 +42,7 @@ package final class SyncRun: Identifiable {
     package enum Outcome: Equatable { case done, failed(SyncFailure) }
 
     package let id = UUID()
-    package let purpose: Purpose
+    package private(set) var purpose: Purpose
     /// Someone follows this run and can answer. Others decline everything.
     package var attended: Bool { purpose != .automatic }
     package private(set) var step: SyncStep = .working
@@ -50,6 +50,8 @@ package final class SyncRun: Identifiable {
     package private(set) var invited = false
     /// A recovery key is in a file of its own, wherever this run went from there.
     package private(set) var savedKey = false
+    /// Someone here said that the six words match.
+    package private(set) var agreed = false
     /// Devices that are out of the group already, by the name each gave itself.
     package internal(set) var removed: [String?] = []
     /// It got done after all, but nobody waited for it. What arrived isn't open.
@@ -64,6 +66,8 @@ package final class SyncRun: Identifiable {
     package private(set) var stopping = false
     /// Its window is closed, so how it ends is told elsewhere.
     package private(set) var isLeft = false
+    /// Nobody waits for its last page, so it goes as soon as it is over.
+    @ObservationIgnored var isDismissed = false
     package private(set) var outcome: Outcome?
     /// What the server last confirmed to this run.
     package internal(set) var status: SyncStatus?
@@ -97,6 +101,7 @@ package final class SyncRun: Identifiable {
         problem = nil
         if case .account(let account)? = question, case .yes = answer { self.account = account }
         if case .saveKey(.some)? = question, case .yes = answer { savedKey = true }
+        if case .words? = question, case .yes = answer { agreed = true }
         line.reply(answer)
     }
 
@@ -105,6 +110,13 @@ package final class SyncRun: Identifiable {
         guard isAsking else { return }
         isAsking = false
         line.reply(nil)
+    }
+
+    /// The file of the new key it asks for is gone. It goes on by making another one.
+    package func loseKey() {
+        guard purpose == .finish, question == .findKey, isAsking else { return }
+        purpose = .newKey
+        decline()
     }
 
     /// Ends it at the next safe point. What the server hasn't taken yet is taken back.

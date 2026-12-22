@@ -11,6 +11,8 @@ struct Control {
     let value: String
     let isEnabled: Bool
     let canBePressed: Bool
+    /// On the screen, measured from its top left.
+    let frame: CGRect
     fileprivate let element: AXUIElement
 
     fileprivate init(_ element: AXUIElement) {
@@ -24,6 +26,10 @@ struct Control {
         value = read(kAXValueAttribute).map { "\($0)" } ?? ""
         isEnabled = read(kAXEnabledAttribute) as? Bool ?? true
         canBePressed = (actions as? [String])?.contains(kAXPressAction) == true
+        var place = CGPoint.zero, size = CGSize.zero
+        if let value = read(kAXPositionAttribute) { AXValueGetValue(value as! AXValue, .cgPoint, &place) }
+        if let value = read(kAXSizeAttribute) { AXValueGetValue(value as! AXValue, .cgSize, &size) }
+        frame = CGRect(origin: place, size: size)
     }
 
     fileprivate static func read(_ element: AXUIElement, _ attribute: String) -> Any? {
@@ -41,7 +47,7 @@ struct Control {
 extension HostedTests {
     /// A process may ask the system about itself without permission. It's answered on the
     /// thread that asks, inside whatever runs there. So ask on the main thread, in a turn of
-    /// its own: SwiftUI's answers crash inside a Swift task.
+    /// its own: inside a Swift task, SwiftUI's answer once crashed on macOS 26.
     private func ask<T>(_ question: @escaping @MainActor () -> T) async -> T {
         let answer = Answer<T>()
         await withCheckedContinuation { done in
@@ -123,6 +129,21 @@ extension HostedTests {
         XCTAssertTrue(found.contains(where: said), "Nothing says \(text)", file: file, line: line)
     }
 
+    /// Waits until the window no longer says something.
+    func hides(_ window: NSWindow, _ text: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+        func said(_ control: Control) -> Bool { control.name.contains(text) || control.value.contains(text) }
+        let found = await look(window, 6) { !$0.contains(where: said) }
+        XCTAssertFalse(found.contains(where: said), "It still says \(text)", file: file, line: line)
+    }
+
+    /// Whether a control is in view, not scrolled out of the window. Waits for it a moment.
+    func isInSight(_ window: NSWindow, _ name: String) async -> Bool {
+        let top = (NSScreen.screens.first?.frame.maxY ?? 0) - window.frame.maxY
+        let room = CGRect(origin: CGPoint(x: window.frame.minX, y: top), size: window.frame.size)
+        func seen(_ controls: [Control]) -> Bool { controls.contains { $0.name == name && room.contains($0.frame) } }
+        return seen(await look(window, 1.5, until: seen))
+    }
+
     /// Presses a control by its name.
     func activate(_ window: NSWindow, _ name: String, file: StaticString = #filePath, line: UInt = #line) async throws {
         let control = try await find(window, name, \.canBePressed, file: file, line: line)
@@ -151,10 +172,14 @@ extension HostedTests {
     }
 
     /// Return, for the main button of the page in front.
-    func proceed(_ window: NSWindow) async {
+    func proceed(_ window: NSWindow) async { await key(window, "\r", 36) }
+    /// Escape, for the way out of whatever is in front.
+    func escape(_ window: NSWindow) async { await key(window, "\u{1b}", 53) }
+
+    private func key(_ window: NSWindow, _ text: String, _ code: UInt16) async {
         let front = window.attachedSheet ?? window
         front.makeKeyAndOrderFront(nil)
         await settle(0.1)
-        await press(front, "\r", code: 36)
+        await press(front, text, code: code)
     }
 }

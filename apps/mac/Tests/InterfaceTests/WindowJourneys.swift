@@ -28,8 +28,8 @@ class WindowJourneys: HostedTests {
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 
-    func desk(_ name: String, service: SyncServer?) async throws -> Desk {
-        let desk = try await Desk(name, service: service)
+    func desk(_ name: String, service: SyncServer?, helper: String? = nil) async throws -> Desk {
+        let desk = try await Desk(name, service: service, helper: helper)
         desks.append(desk)
         return desk
     }

@@ -3,7 +3,7 @@ use formola_core::State;
 use formola_sync::{Error, RecoveryKit, Result, accounts::Grant};
 use serde_json::{Value, json};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     io::{Read, Write},
     os::unix::net::UnixStream,
     thread::sleep,
@@ -40,6 +40,8 @@ pub struct Host {
     socket: UnixStream,
     beat: Cell<Instant>,
     stopped: Cell<bool>,
+    /// The last thing it said about itself.
+    now: RefCell<Value>,
 }
 impl Host {
     pub fn new(socket: UnixStream) -> Self {
@@ -47,6 +49,7 @@ impl Host {
             socket,
             beat: Cell::new(Instant::now()),
             stopped: Cell::new(false),
+            now: RefCell::new(json!({"step":"working"})),
         }
     }
     fn write(&self, version: u8, kind: u8, bytes: &[u8]) -> Result<()> {
@@ -154,16 +157,18 @@ impl Host {
         if self.stopped.get() {
             return Err(Error::Cancelled);
         }
+        self.now.replace(view.clone());
         self.agree(STEP, view, APP)
     }
-    /// Whether the person stopped this run. The library asks between requests.
+    /// Whether the person stopped this run. The library asks between requests,
+    /// and the app hears the same step again, since that is still going on.
     /// An app that went away also stops it, at the next safe point.
     pub fn stopped(&self) -> bool {
-        if !self.stopped.get()
-            && self.beat.get().elapsed() >= BEAT
-            && self.step(&json!({"step":"working"})).is_err()
-        {
-            self.stopped.set(true);
+        if !self.stopped.get() && self.beat.get().elapsed() >= BEAT {
+            let now = self.now.borrow().clone();
+            if self.step(&now).is_err() {
+                self.stopped.set(true);
+            }
         }
         self.stopped.get()
     }

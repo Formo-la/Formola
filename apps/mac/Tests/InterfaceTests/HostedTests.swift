@@ -3,11 +3,21 @@ import SwiftUI
 import XCTest
 @testable import FormolaInterface
 
+/// Whether a window's page is there.
+@MainActor @Observable
+private final class Stage { var isOpen = true }
+
+private struct Staged<Content: View>: View {
+    let stage: Stage
+    let content: Content
+    var body: some View { if stage.isOpen { content } }
+}
+
 /// Puts real views in real windows, drives them by keyboard and mouse, and saves pictures
 /// for visual review. Pictures go to TEST_EVIDENCE.
 @MainActor
 class HostedTests: XCTestCase {
-    private var windows: [NSWindow] = []
+    private var windows: [(window: NSWindow, stage: Stage)] = []
 
     /// macOS answers questions about a window only for an app that finished launching.
     private static let launched: Void = {
@@ -20,7 +30,7 @@ class HostedTests: XCTestCase {
     override func setUp() async throws { Self.launched }
 
     override func tearDown() async throws {
-        for window in windows { window.orderOut(nil) }
+        for shown in windows { shown.window.orderOut(nil) }
         windows = []
     }
 
@@ -35,8 +45,8 @@ class HostedTests: XCTestCase {
     /// Puts a view in a real window, lets it settle, then saves a picture of it.
     @discardableResult
     func show<V: View>(_ view: V, _ size: CGSize, _ name: String, scheme: ColorScheme = .dark) async throws -> NSWindow {
-        let content = view.environment(\.look, Look()).preferredColorScheme(scheme)
-        let host = NSHostingView(rootView: content)
+        let stage = Stage()
+        let host = NSHostingView(rootView: Staged(stage: stage, content: view.environment(\.look, Look()).preferredColorScheme(scheme)))
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 80, y: 80), size: size),
                               styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
@@ -47,10 +57,17 @@ class HostedTests: XCTestCase {
         window.setAccessibilityIdentifier(UUID().uuidString)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        windows.append(window)
+        windows.append((window, stage))
         await settle(0.6)
         try snapshot(window, name)
         return window
+    }
+
+    /// Closes a window as a person does, so its page goes away and hears about it.
+    func shut(_ window: NSWindow) async {
+        windows.first { $0.window === window }?.stage.isOpen = false
+        await settle(0.1)
+        window.orderOut(nil)
     }
 
     func snapshot(_ window: NSWindow, _ name: String) throws {

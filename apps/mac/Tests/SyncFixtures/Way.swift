@@ -128,6 +128,24 @@ final class Way: @unchecked Sendable {
     func set(_ act: @escaping @Sendable (String) -> Act) { rule.set(act) }
     func clear() { set { _ in .pass } }
 
+    /// The first request with this name and all that follow reach the server, and nobody
+    /// hears back.
+    func lose(from name: String) {
+        let mark = Mark()
+        set { now in mark.stays(now == name) ? .lose : .pass }
+    }
+
+    private final class Mark: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isSet = false
+        func stays(_ now: Bool) -> Bool {
+            lock.withLock {
+                isSet = isSet || now
+                return isSet
+            }
+        }
+    }
+
     /// Holds the first request with this name until the test lets it `go`. Then nobody
     /// answers that one, and everything after it passes.
     func hold(_ name: String) -> Held {

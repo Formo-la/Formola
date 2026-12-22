@@ -7,11 +7,19 @@ import SwiftUI
 struct SyncWindow: View {
     let app: AppModel
     let ui: SyncUI
+    /// The workspace these pages are about. It closes for a moment when it leaves its
+    /// group, and what happened then has to outlive them.
+    @State private var about: String?
+    @State private var isLeaving = false
+    @State private var problem: String?
 
     var body: some View {
         Group {
-            if let workspace = app.workspace {
-                SyncPages(app: app, workspace: workspace, ui: ui).id(workspace.engine.workspace)
+            if isLeaving {
+                LeavingPage()
+            } else if let workspace = app.workspace {
+                SyncPages(app: app, workspace: workspace, ui: ui, problem: problem) { leave(workspace) }
+                    .id(workspace.engine.workspace)
             } else {
                 Quiet(text: "Open a workspace to sync it.")
             }
@@ -19,6 +27,30 @@ struct SyncWindow: View {
         .workspaceFrame(WindowSize.sync, minimumHeight: 460)
         .background(Palette.floor)
         .navigationTitle(app.workspace.map { "Sync · \($0.name)" } ?? "Sync")
+        // Another workspace starts on its first page. The same one coming back doesn't.
+        .onChange(of: app.workspace?.engine.workspace, initial: true) { _, now in
+            guard let now, now != about else { return }
+            if about != nil { startAgain() }
+            about = now
+        }
+        .onDisappear {
+            startAgain()
+            about = nil
+        }
+    }
+
+    private func startAgain() {
+        ui.page = .overview
+        problem = nil
+    }
+
+    private func leave(_ workspace: WorkspaceModel) {
+        isLeaving = true
+        Task {
+            problem = await app.separate(workspace.engine.workspace)
+            isLeaving = false
+            if problem == nil { startAgain() }
+        }
     }
 }
 
@@ -26,10 +58,12 @@ private struct SyncPages: View {
     let app: AppModel
     let workspace: WorkspaceModel
     let ui: SyncUI
+    /// Why this Mac couldn't leave the group.
+    let problem: String?
+    let leave: () -> Void
     @State private var signIn: SyncRun?
     /// Someone chose a new group with a new key over finishing the one that was started.
     @State private var startingOver = false
-    @State private var problem: String?
 
     private var sync: SyncModel { workspace.sync }
 
@@ -37,13 +71,12 @@ private struct SyncPages: View {
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .onChange(of: sync.isShared) { startingOver = false }
-            // Without this window nobody can answer. What was started stops at its next
-            // safe point, and the footer says how to go on.
+            // Without this window nobody can answer. What someone agreed to goes on by
+            // itself, everything else stops, and the footer says how things stand.
             .onDisappear {
-                sync.run?.stop()
+                if let run = sync.run { sync.dismiss(run) }
                 if let signIn { app.account.dismiss(signIn) }
                 signIn = nil
-                ui.page = .overview
             }
     }
 
@@ -59,9 +92,12 @@ private struct SyncPages: View {
         } else if let run = followed {
             VStack(spacing: 0) {
                 if run.purpose == .turnOn { steps(run.isSending ? 4 : 3) }
-                RunView(run: run, name: workspace.name, handle: sync.status?.handle, person: name(of:),
-                        close: { close(run) }, again: run.isInvitation ? { close(run); ui.invite(sync) } : nil)
+                RunView(run: run, name: workspace.name, handle: sync.status?.handle, origin: sync.status?.origin,
+                        person: name(of:), isNew: sync.isNew, close: { close(run) },
+                        again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil)
             }
+        } else if ui.page == .leave, sync.isSetUp {
+            LeavePage(name: workspace.name, status: sync.status, problem: problem, stay: { ui.page = .overview }, leave: leave)
         } else {
             switch sync.state {
             case .unavailable:
@@ -72,12 +108,13 @@ private struct SyncPages: View {
                 message("The sample stays on this Mac", "Create a workspace of your own to use it on more devices.")
             case .off, .halted: setup
             case .on(let status) where startingOver || (status.retired && ui.page == .server): setup
-            case .on(let status) where status.retired: ended(status)
+            case .on(let status) where status.retired: ended
             case .on(let status) where status.publishedGeneration == 0: unfinished(status)
             case .on(let status):
                 switch ui.page {
                 case .person, .device: InvitePage(app: app, workspace: workspace, ui: ui, status: status)
-                case .overview, .server: ManagePage(app: app, workspace: workspace, ui: ui, status: status, signIn: startSignIn)
+                case .overview, .server, .leave:
+                    ManagePage(app: app, workspace: workspace, ui: ui, status: status, signIn: startSignIn)
                 }
             case .blocked(let failure): blocked(failure)
             }
@@ -147,6 +184,7 @@ private struct SyncPages: View {
                      color: Palette.progress)
             }
             Note(text: "If you no longer have the key's file, start over with a new one. Nothing was shared, so nothing is lost.", color: Palette.ink3)
+            Button("Never mind, keep \(workspace.name) on this Mac only") { ui.page = .leave }.buttonStyle(Aside())
         } actions: {
             Button("Start over") { ui.page = .server; startingOver = true }.buttonStyle(Secondary())
             Button(sync.needsSignIn ? "Sign in with GitHub" : "Continue") { if sync.needsSignIn { startSignIn() } else { turnOn(nil) } }
@@ -156,24 +194,23 @@ private struct SyncPages: View {
 
     // MARK: Afterwards
 
-    private func ended(_ status: SyncStatus) -> some View {
-        FlowPage(title: "Sync is off for \(workspace.name)",
-                 detail: status.owner ? "It was turned off for every device. Each keeps its own full copy."
-                    : "Its owner turned it off for every device. Everything here stays on this Mac. Keep it as a workspace of your own to sync it again.") {
-            if let problem { Note(text: problem, color: Palette.signal) }
+    /// Only the Mac that turned it off knows this. The others hear that they are out.
+    private var ended: some View {
+        FlowPage(title: "Sync is off for \(workspace.name)", detail: "It was turned off for every device. Each keeps its own full copy.") {
+            EmptyView()
         } actions: {
-            if status.owner {
-                Button("Turn on sync again") { ui.page = .server }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            } else { KeepAsOwn(app: app, workspace: workspace, problem: $problem) }
+            Button("Turn on sync again") { ui.page = .server }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
         }
     }
 
     private func blocked(_ failure: SyncFailure) -> some View {
         FlowPage(title: "Sync is paused",
                  detail: SyncWords.failure(failure) + " Your issues stay on this Mac and you can go on working.") {
-            if let problem { Note(text: problem, color: Palette.signal) }
+            EmptyView()
         } actions: {
-            if [.continuity, .revoked].contains(failure.reason) { KeepAsOwn(app: app, workspace: workspace, problem: $problem) }
+            if [.continuity, .revoked].contains(failure.reason) {
+                Button("Keep as my own…") { ui.page = .leave }.buttonStyle(Secondary())
+            }
             Button("Try again") { Task { await sync.retry() } }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
         }
     }
@@ -195,30 +232,41 @@ private extension SyncRun {
     var isSending: Bool {
         if question == .ticket { return true }
         switch step {
-        case .sending, .syncing, .finishing, .kit: return true
+        case .sending, .syncing, .kit: return true
         default: return false
         }
     }
 }
 
-/// Leaves the group with everything this Mac has.
-struct KeepAsOwn: View {
-    let app: AppModel
-    let workspace: WorkspaceModel
-    /// What stood in the way, for the page to show.
-    @Binding var problem: String?
-    @State private var working = false
+// MARK: Going on alone
+
+/// Asks before this Mac leaves the group with everything it has.
+struct LeavePage: View {
+    let name: String
+    /// Nil while this Mac can't tell what it is in the group.
+    let status: SyncStatus?
+    let problem: String?
+    let stay: () -> Void
+    let leave: () -> Void
+
+    private var isUnfinished: Bool { status?.publishedGeneration == 0 }
 
     var body: some View {
-        Button("Keep as my own workspace") {
-            working = true
-            Task {
-                problem = await app.separate(workspace.engine.workspace)
-                working = false
-            }
+        FlowPage(title: isUnfinished ? "Keep \(name) on this Mac only?" : "Leave the group and keep your copy?",
+                 detail: SyncWords.leaving(status), news: problem) {
+            if let problem { Note(text: problem, color: Palette.signal) }
+        } actions: {
+            Button(isUnfinished ? "Back" : "Stay", action: stay).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+            Button("Keep my own copy", action: leave).buttonStyle(Secondary(danger: true))
         }
-        .buttonStyle(Secondary()).disabled(working)
-        .help("Everything on this Mac stays, sent or not, in a workspace of its own")
+    }
+}
+
+struct LeavingPage: View {
+    var body: some View {
+        FlowPage(title: "Keeping your own copy", detail: "Everything on this Mac stays.") {
+            Working(text: "Making it a workspace of its own")
+        } actions: { EmptyView() }
     }
 }
 
@@ -237,7 +285,8 @@ private struct BeforeSyncPage: View {
             HStack(alignment: .top, spacing: Gap.panel) {
                 Facts(title: "THE SERVER SEES", icon: "eye", facts:
                     ["That a workspace exists"] + (app.account.server == nil ? [] : ["Your GitHub account"])
-                    + ["Your network address", "Sizes and times of changes", "Which devices connect"])
+                    + ["Your network address", "Sizes and times of changes", "Which devices connect, join and leave",
+                       "Which one adds and removes them"])
                 Facts(title: "ENCRYPTED ON THIS MAC", icon: "lock", facts:
                     ["Titles and descriptions", "Comments and labels", "Names, people, branches"])
             }
@@ -316,24 +365,20 @@ struct ServerPage: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Server")
             if usesOwn {
-                ServerField(app: app, draft: server)
+                ServerField(app: app, draft: server, first: app.introduction.values.server == nil, submit: go)
             } else {
                 Note(text: "Signing in links your GitHub account number to workspace and device numbers. The service keeps that link while you're connected, sign-ins for up to 30 days, and the encrypted workspace until you replace or remove it.",
                      color: Palette.ink3)
             }
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName)
+                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName, submit: go)
                 Note(text: "Other people and devices in \(name) see it. The server doesn't.", color: Palette.ink3)
             }
         } actions: {
             Button("Back", action: back).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            if usesOwn, server.origin == nil {
-                Button("Check address") { Task { await server.check(app) } }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-                    .disabled(!server.canCheck)
-            } else {
-                Button("Continue") { go() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            }
+            Button(isUnchecked ? "Check address" : "Continue", action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                .disabled(isUnchecked && !server.canCheck)
         }
         .onAppear {
             device = app.deviceName
@@ -343,9 +388,15 @@ struct ServerPage: View {
         .task { await app.account.refresh() }
     }
 
+    private var isUnchecked: Bool { usesOwn && server.origin == nil }
+
     private func go() {
+        if isUnchecked {
+            Task { await server.check(app) }
+            return
+        }
         app.setDeviceName(device)
-        if usesOwn { if let origin = server.origin { choose(.own(origin)) } }
+        if usesOwn { if let origin = server.origin { choose(app.account.server(at: origin)) } }
         else if let service = app.account.server { choose(service) }
     }
 }
@@ -358,6 +409,7 @@ final class ServerDraft {
     private(set) var problem: SyncFailure?
     private(set) var checking = false
 
+    var news: String? { problem.map(SyncWords.failure) }
     var canCheck: Bool { !checking && !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     /// Sends nothing about anyone. The address it settles on is the one that is used.
@@ -373,7 +425,7 @@ final class ServerDraft {
         case .success(let found):
             address = found.origin
             origin = found.origin
-            app.introduction.update { $0.server = found.origin }
+            if !app.account.server(at: found.origin).isHosted { app.introduction.update { $0.server = found.origin } }
         case .failure(let failure): problem = failure
         }
     }
@@ -382,25 +434,31 @@ final class ServerDraft {
 struct ServerField: View {
     let app: AppModel
     @Bindable var draft: ServerDraft
+    var first = false
+    /// What Return does. It is the same as the page's main button.
+    let submit: () -> Void
     @Environment(\.look) private var look
 
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.inset) {
-            Text("Its address").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-            Field(label: "Server address", text: $draft.address, prompt: "https://sync.example.com", mono: true) {
-                Task { await draft.check(app) }
-            }
+            Text("The server's address").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+            Field(label: "The server's address", text: $draft.address, prompt: "https://sync.example.com", mono: true,
+                  first: first, submit: submit)
             if draft.checking { Working(text: "Checking the address") }
             if draft.origin != nil {
                 HStack(spacing: Gap.inset) {
                     StatusMark(status: .done, size: 13)
-                    Note(text: "Formola's sync runs here. This is the exact address this Mac will use.")
+                    Note(text: Self.found)
                 }
                 .accessibilityElement(children: .combine)
             }
-            if let problem = draft.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+            if let news = draft.news { Note(text: news, color: Palette.signal) }
         }
+        .onChange(of: draft.origin) { if draft.origin != nil { announce(Self.found) } }
+        .onChange(of: draft.news) { if let news = draft.news { announce(news) } }
     }
+
+    private static let found = "Formola's sync runs here. This is the exact address this Mac will use."
 }
 
 // MARK: Letting someone in
@@ -426,7 +484,8 @@ private struct InvitePage: View {
 
     var body: some View {
         FlowPage(title: known.map { "Add a device for \($0.name)" } ?? "Add a person to \(workspace.name)",
-                 detail: "They get their own copy of \(workspace.name) and can see and change everything in it. Every device they use is added from this Mac.") {
+                 detail: "They get their own copy of \(workspace.name) and can see and change everything in it. Every device they use is added from this Mac.",
+                 news: problem) {
             if needsMyName {
                 field("Your name", $mine, "How others see you in \(workspace.name)", first: true)
             }
@@ -440,6 +499,11 @@ private struct InvitePage: View {
             Button("Back") { ui.page = .overview }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
             Button("Make invitation") { invite() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
                 .disabled(!ready || saving)
+        }
+        // An earlier try is still here, so only what was wrong with it needs typing.
+        .onAppear {
+            guard let earlier = ui.invitee, earlier.page == ui.page else { return }
+            (name, account) = (earlier.name, SyncWords.grouped(earlier.account ?? ""))
         }
     }
 
@@ -482,17 +546,16 @@ private struct ManagePage: View {
     @Environment(\.openWindow) private var openWindow
     @State private var asking: Asking?
     @State private var newKey = false
-    @State private var problem: String?
 
-    private enum Asking: Equatable { case remove(SyncStatus.Member), disconnect, end, leave }
+    private enum Asking: Equatable { case remove(SyncStatus.Member), disconnect, end }
 
     private var sync: SyncModel { workspace.sync }
-    private var busy: Bool { sync.run?.isOver == false }
+    private var busy: Bool { sync.isBusy }
     private var full: Bool { status.deviceLimit.map { status.members.count >= $0 } ?? false }
     private var server: String { SyncWords.server(status.origin, hosted: status.hosted) }
 
     var body: some View {
-        ScrollView {
+        Scroll {
             VStack(alignment: .leading, spacing: 18) {
                 standing
                 devices
@@ -501,7 +564,6 @@ private struct ManagePage: View {
             }
             .padding(.horizontal, 22).padding(.vertical, 18)
         }
-        .scrollBounceBehavior(.basedOnSize)
         .animation(look.fade(FadeMs.feedback), value: asking)
     }
 
@@ -529,8 +591,9 @@ private struct ManagePage: View {
         switch action {
         case .reviewRecipients: _ = sync.reviewRecipients()
         case .finishChange: _ = sync.finish()
+        case .newKey: _ = sync.newKey()
         case .signIn: signIn()
-        case .separate: asking = .leave
+        case .separate: ui.page = .leave
         case .open(let issue):
             workspace.open(issue)
             openWindow(id: WindowID.issue)
@@ -544,7 +607,7 @@ private struct ManagePage: View {
         VStack(alignment: .leading, spacing: Gap.control) {
             SlabTitle(text: "Devices · \(status.members.count)" + (status.deviceLimit.map { " of \($0)" } ?? ""))
             VStack(spacing: 0) {
-                ForEach(status.members) { member in
+                ForEach(status.everyone) { member in
                     if member.device != status.members.first?.device { Palette.line.frame(height: 1) }
                     row(member)
                 }
@@ -553,7 +616,7 @@ private struct ManagePage: View {
             if status.owner {
                 HStack(spacing: Gap.control) {
                     Button("Add a device") { if let me = workspace.me { ui.addDevice(for: me, to: sync) } }.buttonStyle(Secondary())
-                    Button("Add a person") { ui.page = .person }.buttonStyle(Secondary())
+                    Button("Add a person") { ui.addPerson() }.buttonStyle(Secondary())
                 }
                 .disabled(busy || full || !sync.isConnected)
                 if full {
@@ -567,10 +630,9 @@ private struct ManagePage: View {
 
     @ViewBuilder private func row(_ member: SyncStatus.Member) -> some View {
         DeviceRow(label: member.label, detail: describe(member)) {
-            if status.owner, !member.owner {
-                Button { newKey = false; asking = .remove(member) } label: { Image(systemName: "trash").font(.system(size: 12)) }
-                    .buttonStyle(.plain).foregroundStyle(Palette.ink3).disabled(busy || !sync.isConnected)
-                    .help("Remove this device").accessibilityLabel("Remove \(member.label ?? "device")")
+            if status.owner, !member.owner, !status.isComing(member.device), !status.isLeaving(member.device) {
+                IconButton(icon: "trash", label: "Remove \(member.label ?? "this device")") { newKey = false; asking = .remove(member) }
+                    .disabled(busy || !sync.isConnected)
             }
         }
         if asking == .remove(member) {
@@ -588,7 +650,9 @@ private struct ManagePage: View {
     private func describe(_ member: SyncStatus.Member) -> String {
         [workspace.people.first { $0.person == member.person }.map { $0.me ? "You" : $0.name },
          member.device == sync.place.device ? "This Mac" : nil,
-         member.owner ? "Adds and removes devices" : nil].compactMap { $0 }.joined(separator: " · ")
+         member.owner ? "Adds and removes devices" : nil,
+         status.isComing(member.device) ? "Being added" : nil,
+         status.isLeaving(member.device) ? "Removal pending" : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     // MARK: The recovery key
@@ -597,13 +661,20 @@ private struct ManagePage: View {
         VStack(alignment: .leading, spacing: Gap.control) {
             SlabTitle(text: "Recovery key")
             VStack(alignment: .leading, spacing: Gap.section) {
-                Note(text: "If every device is lost, this key opens the encrypted copy of \(workspace.name)"
-                     + (status.publishedSeconds.map { ", last finished \(SyncWords.when(Date(timeIntervalSince1970: Double($0))))." }
-                         ?? ". This Mac hasn't confirmed one yet."))
+                Note(text: status.keyLost
+                     ? "The file of the current key is lost, so nobody can open the encrypted copy of \(workspace.name) if every device is gone. Make a new one."
+                     : SyncWords.key(workspace.name, hosted: status.hosted) + (status.publishedSeconds.map {
+                         " It was last finished \(SyncWords.when(Date(timeIntervalSince1970: Double($0)))). Edits after that aren't in it."
+                     } ?? " This Mac hasn't confirmed one yet."))
                 HStack(spacing: Gap.control) {
-                    Button("Check a saved key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
-                    Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
-                    Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                    if status.keyLost {
+                        Button("Make a new key…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                    } else {
+                        Button("Check a saved key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
+                        Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
+                        Button("Replace…") { _ = sync.newKey() }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                            .accessibilityLabel("Replace the recovery key")
+                    }
                 }
                 .disabled(busy)
             }
@@ -625,7 +696,7 @@ private struct ManagePage: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .toggleStyle(.switch).disabled(busy || status.unlinked)
+                .toggleStyle(.switch).disabled(!sync.canPause)
                 if status.paused, !status.unlinked {
                     Button("Sync once") { sync.syncNow() }.buttonStyle(Secondary()).disabled(busy || !sync.isConnected)
                 }
@@ -656,14 +727,15 @@ private struct ManagePage: View {
             if status.owner {
                 Button("Turn off sync…") { asking = .end }.buttonStyle(Secondary()).disabled(!sync.isConnected)
             } else {
-                Button("Leave with my own copy…") { asking = .leave }.buttonStyle(Secondary())
+                Button("Leave with my own copy…") { ui.page = .leave }.buttonStyle(Secondary())
             }
         }
         .disabled(busy)
         switch asking {
         case .disconnect:
             ConfirmCard(title: "Disconnect this Mac?",
-                        detail: "It stops sending and reading changes. Everything in \(workspace.name) stays here, and \(server) keeps its encrypted copy. Other devices go on. You can reconnect any time.",
+                        detail: "It stops sending and reading changes. Everything in \(workspace.name) stays here, and \(server) keeps its encrypted copy. Other devices go on. You can reconnect any time."
+                            + (status.owner ? " Until you do, nobody can add or remove devices." : ""),
                         keep: "Stay connected", act: "Disconnect", cancel: { asking = nil }) {
                 asking = nil
                 Task { await sync.disconnect() }
@@ -675,16 +747,6 @@ private struct ManagePage: View {
                 asking = nil
                 _ = sync.end()
             }
-        case .leave:
-            VStack(alignment: .leading, spacing: Gap.control) {
-                Note(text: "This Mac keeps everything it has as a workspace of its own, sent or not. It stops getting changes from the others, and its owner can remove this Mac from the list.")
-                HStack(spacing: Gap.control) {
-                    Button("Stay") { asking = nil }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-                    KeepAsOwn(app: app, workspace: workspace, problem: $problem)
-                }
-                if let problem { Note(text: problem, color: Palette.signal) }
-            }
-            .padding(13).slab(Palette.raised, radius: 11)
         case .remove, nil: EmptyView()
         }
     }

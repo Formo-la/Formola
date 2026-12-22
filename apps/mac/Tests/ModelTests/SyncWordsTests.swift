@@ -142,6 +142,7 @@ final class SyncWordsTests: XCTestCase {
                        "Nobody can open the newest encrypted copy until you make a new key.")
         XCTAssertTrue(try ended(.turnOn, .cancelled).detail.hasPrefix("Your recovery key is saved, but the encrypted copy isn't complete"))
         XCTAssertEqual(try ended(.turnOn, .cancelled, nil).detail, "Nothing was sent. Core is only on this Mac.")
+        XCTAssertEqual(try ended(.turnOn, .cancelled, ["retired": .bool(true)]).detail, "Nothing was sent, and sync stays off.")
         XCTAssertEqual(try ended(.end, .unknown).title, "Formola couldn't confirm this")
         XCTAssertEqual(try ended(.recover, nil, nil) { $0.late = true }.detail,
                        "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
@@ -156,6 +157,57 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertTrue(own.detail.hasPrefix("The server didn't accept that. Codes work once"), own.detail)
         XCTAssertTrue(try ended(.turnOn, .limit) { $0.hosted = true }.detail.contains("An account can have two workspaces"))
         XCTAssertFalse(try ended(.turnOn, .limit).detail.contains("account"))
+    }
+
+    /// A change to the group that isn't finished shows on the device it is about.
+    func testDevicesOnTheirWayInAndOut() async throws {
+        let coming: Value = .object(["device": .string("d3"), "person": .string("p1"), "label": .string("Laptop"), "owner": .bool(false)])
+        let calm = try status()
+        XCTAssertEqual(calm.everyone.map(\.device), ["d1", "d2"])
+        XCTAssertFalse(calm.everyone.contains { calm.isComing($0.device) || calm.isLeaving($0.device) })
+        let adding = try status(["change": .object(["adds": coming])])
+        XCTAssertEqual(adding.everyone.map(\.device), ["d1", "d2", "d3"])
+        XCTAssertEqual(adding.everyone.map { adding.isComing($0.device) }, [false, false, true])
+        let removing = try status(["change": .object(["removes": Self.laptop])])
+        XCTAssertEqual(removing.everyone.map(\.device), ["d1", "d2"])
+        XCTAssertEqual(removing.everyone.map { removing.isLeaving($0.device) }, [false, true])
+    }
+
+    /// What someone reads before this Mac goes on alone depends on what it is in the group.
+    func testLeavingSaysWhatItCosts() async throws {
+        let keys = "Old issues keep their keys, and new ones get a longer key."
+        XCTAssertEqual(SyncWords.leaving(try status(["publishedGeneration": .integer(0)])),
+                       "Everything here stays, and nothing was shared. You can turn on sync again later. \(keys)")
+        XCTAssertEqual(SyncWords.leaving(try status()),
+                       "Everything here stays, sent or not. This Mac gets no more changes. Only it can add and remove devices, so nobody can do that afterwards. \(keys)")
+        XCTAssertEqual(SyncWords.leaving(try status(["owner": .bool(false)])),
+                       "Everything here stays, sent or not. This Mac gets no more changes, and coming back needs a new invitation. \(keys)")
+        XCTAssertEqual(SyncWords.leaving(nil),
+                       "Everything here stays, sent or not. This Mac gets no more changes, and coming back needs a new invitation. If sync was turned on here, nobody can add or remove devices afterwards. \(keys)")
+    }
+
+    func testPrivacySaysWhoHasTheKeyAndTheIssues() async throws {
+        let use = "opens the last encrypted copy if every device is lost."
+        let locked = SyncModel.State.blocked(SyncFailure(.locked))
+        let states: [(SyncModel.State, String, String)] = [
+            (.unavailable, "This build can't sync, so there is no encrypted copy to open.", "Only this Mac."),
+            (.off, "You save one when you turn on sync. It \(use)", "Only this Mac."),
+            (.halted, "You save one when you turn on sync. It \(use)", "Only this Mac."),
+            (.on(try status(["publishedGeneration": .integer(0)])), "The key you saved \(use)", "Only this Mac."),
+            (.on(try status()), "The key you saved \(use)", "Desk and Bo's Mac."),
+            (.on(try status(["keyLost": .bool(true)])), "The file of the current key is lost. Make a new one.", "Desk and Bo's Mac."),
+            (.on(try status(["owner": .bool(false)])), "Whoever turned on sync saved it, on Desk. It \(use)", "Desk and Bo's Mac."),
+            (.on(try status(["retired": .bool(true)])), "You save one when you turn on sync. It \(use)",
+             "Only this Mac gets changes now. Other devices keep the copy they had."),
+            (locked, "Formola needs its keys from your keychain. Unlock it, then try again.",
+             "Formola needs its keys from your keychain. Unlock it, then try again."),
+        ]
+        for (state, key, devices) in states {
+            XCTAssertEqual(SyncWords.keeper(state), key)
+            XCTAssertEqual(SyncWords.readers(state), devices)
+        }
+        XCTAssertTrue(SyncWords.key("Core", hosted: true).hasSuffix("You also sign in with the account that owns it."))
+        XCTAssertTrue(SyncWords.key("Core", hosted: false).hasSuffix("You also need a code from whoever runs the server."))
     }
 
     /// Every way a run can end reads as a sentence, whatever it was about.
@@ -211,6 +263,7 @@ final class SyncWordsTests: XCTestCase {
                        ["1 second", "60 seconds", "2 minutes", "90 minutes", "2 hours", "24 hours"])
         XCTAssertEqual(SyncWords.grouped("0123456789ab"), "0123 4567 89ab")
         XCTAssertEqual(SyncWords.grouped("01234"), "0123 4")
+        XCTAssertEqual(SyncWords.spelled("01a"), "0 1 a")
         XCTAssertEqual(SyncWords.server("https://sync.example.com:8443", hosted: false), "sync.example.com")
     }
 }

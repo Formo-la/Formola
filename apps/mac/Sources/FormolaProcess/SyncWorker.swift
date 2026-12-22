@@ -56,6 +56,9 @@ private final class SelectedSlot: AnchorStore {
     private var installing: Bool
     private(set) var observed = false
     var mayReplace: Bool
+    /// A set-up that starts over ends the earlier group first, and that one's own record
+    /// has to say so before anyone saved a new key.
+    var isEnding = false
 
     /// Without a binding the slot is chosen when the worker names its identity.
     init(_ vault: any Vault, _ binding: CustodyBinding?, installing: Bool, mayReplace: Bool) throws {
@@ -84,7 +87,7 @@ private final class SelectedSlot: AnchorStore {
     }
 
     func replace(expected: UUID?, next: Anchor) throws {
-        guard let place, mayReplace, observed, installing == (expected == nil)
+        guard let place, mayReplace || isEnding, observed, installing == (expected == nil)
         else { throw CustodyFailure.continuity }
         try place.store.replace(expected: expected, next: next)
         if installing { _ = try place.index.reserve(slot: place.slot) }
@@ -218,6 +221,7 @@ package final class SyncWorker: @unchecked Sendable {
             // Nothing of a new group is kept before its key is saved, and no unsent work
             // goes to new recipients before the person has seen them.
             if kind == 2 || kind == 3, !reply.isEmpty, reviewed { slot.mayReplace = true }
+            if kind == 6 { slot.isEnding = try JSONDecoder().decode(SyncStep.self, from: data) == .ending }
             return reply
         }
         guard slot.settled else { throw SyncFailure(.unknown) }
