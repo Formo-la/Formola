@@ -14,7 +14,6 @@ struct ViewFormula: View {
     @FocusState private var focused: Bool
     @State private var highlighted = 0
     @State private var editing: Int?
-    @State private var scope: ViewScope = .personal
 
     private var views: ViewsModel { workspace.views }
 
@@ -74,7 +73,8 @@ struct ViewFormula: View {
                     }
                     tokenView(token, index: index)
                 }
-                AddCondition(workspace: workspace, ui: ui, highlighted: focused && highlighted == tokens.count)
+                AddCondition(workspace: workspace, ui: ui, highlighted: focused && highlighted == tokens.count,
+                             worded: tokens.isEmpty)
             }
             if views.isEdited { unsaved }
         }
@@ -93,33 +93,39 @@ struct ViewFormula: View {
         .accessibilityLabel("Filters")
     }
 
-    /// Says in words that the view has changes, with both ways out side by side.
-    /// Says in words that the view has changes, with the ways out side by side. A new view
-    /// chooses who sees it and saves; an edited list becomes a new view, named in its tab.
+    /// One line: the view has changes, and the ways out side by side. A new view chooses who
+    /// sees it and saves; an edited list becomes a new view, named in its tab.
     @ViewBuilder private var unsaved: some View {
         let isNew = views.isFresh(views.selected)
         HStack(spacing: Gap.control) {
             Circle().fill(Palette.ink).frame(width: 5, height: 5).accessibilityHidden(true)
-            Text(views.saveRefusal ?? (isNew ? "New view, not saved yet" : "Changes to \(views.selectedName) aren't saved"))
-                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink2).lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(Words.unsaved(new: isNew, savable: views.canSave))
+                .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink2).lineLimit(1)
+                .help(views.saveRefusal ?? "")
+                .accessibilityHint(views.saveRefusal ?? "")
             Spacer(minLength: 6)
             if isNew, views.canSave {
                 Menu {
-                    Button { scope = .personal } label: { Text("Only Me, on This Mac") }
-                    Button { scope = .shared } label: { Text("Everyone in \(workspace.name)") }.disabled(!views.canShare)
+                    Button { ui.audience = .personal } label: { Text("Only Me, on This Mac") }
+                    Button { ui.audience = .shared } label: { Text("Everyone in \(workspace.name)") }.disabled(!views.canShare)
                     if !views.canShare { Text(Words.viewsShareRefused(workspace.name)) }
                 } label: {
-                    Text(scope == .shared ? "Everyone" : "Only me").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2)
+                    HStack(spacing: Gap.tight) {
+                        Text(ui.audience == .shared ? "Everyone" : "Only me").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink2)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Palette.ink3)
+                    }
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
                 }
-                .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
                 .help("Who sees this view")
+                .accessibilityLabel("Who sees this view, \(ui.audience == .shared ? "everyone" : "only me")")
             }
             Button(isNew ? "Discard" : "Revert") { Task { await views.revert() } }
                 .buttonStyle(Small())
                 .help(isNew ? "Drop this new view" : "Back to the saved \(views.name(views.selected))")
             if views.canSave {
-                Button(saveTitle) { save() }
+                Button(saveTitle) { ui.save(views) }
                     .buttonStyle(Small(primary: true))
                     .help(saveTitle == "Save" ? "Save the changes to this view" : "Name it in its tab, then save")
             }
@@ -133,17 +139,7 @@ struct ViewFormula: View {
 
     private var saveTitle: String {
         if views.isFresh(views.selected) { return "Save View" }
-        return views.selected.scope != .builtin && views.canWrite(views.selected) ? "Save" : "Save as View"
-    }
-
-    private func save() {
-        if views.isFresh(views.selected) {
-            Task { await views.saveFresh(scope: scope) }
-        } else if views.selected.scope != .builtin, views.canWrite(views.selected) {
-            Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
-        } else {
-            Task { await views.startNew(from: views.current) }
-        }
+        return views.canWrite(views.selected) ? "Save" : "Save as View"
     }
 
     @ViewBuilder private func tokenView(_ token: Token, index: Int) -> some View {
@@ -285,6 +281,8 @@ struct AddCondition: View {
     let workspace: WorkspaceModel
     let ui: ListUI
     var highlighted = false
+    /// With no conditions beside it, + says what it adds.
+    var worded = false
     /// Adds into an either-or group instead of the filters.
     var into: ((Clause) -> Void)?
     @Environment(\.look) private var look
@@ -292,8 +290,13 @@ struct AddCondition: View {
 
     var body: some View {
         Button { present(true) } label: {
-            Image(systemName: "plus").font(.system(size: 10, weight: .semibold)).foregroundStyle(Palette.ink2)
-                .frame(width: 24, height: 24)
+            HStack(spacing: 5) {
+                Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
+                if worded { Text("Add filter").font(look.ui(TypeSize.label)) }
+            }
+                .foregroundStyle(Palette.ink2)
+                .padding(.horizontal, worded ? 8 : 0)
+                .frame(minWidth: 24, minHeight: 24, maxHeight: 24)
                 .background {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(highlighted ? Color(nsColor: .keyboardFocusIndicatorColor) : Palette.line3,

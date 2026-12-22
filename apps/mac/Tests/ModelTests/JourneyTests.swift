@@ -364,6 +364,35 @@ final class JourneyTests: XCTestCase {
 
     /// dev.35: a new view starts from nothing and is named in place; a status pick always
     /// means "show"; an issue created in a view takes the view's values; pins and recents.
+    func testTabsKeepWholeNames() {
+        let presets = WorkspaceModel.Segment.allCases.map(ViewRef.builtin)
+        let first = ViewRef(.personal, "first"), second = ViewRef(.personal, "second"), third = ViewRef(.shared, "third")
+        var needs: [ViewRef: CGFloat] = [presets[0]: 35, presets[1]: 45, presets[2]: 60]
+        func widths(_ refs: [ViewRef], kept: ViewRef, room: CGFloat) -> [ViewRef: CGFloat] {
+            let tabs = TabLayout.arrange(refs, kept: [kept], room: room, needs: needs)
+            XCTAssertEqual(tabs.map(\.ref), refs.filter { ref in tabs.contains { $0.ref == ref } }, "Order never changes")
+            XCTAssertEqual(tabs.reduce(0) { $0 + $1.width }, room, accuracy: 0.01, "The tabs fill the line exactly")
+            return Dictionary(uniqueKeysWithValues: tabs.map { ($0.ref, $0.width) })
+        }
+        XCTAssertEqual(widths(presets, kept: presets[0], room: 330), [presets[0]: 110, presets[1]: 110, presets[2]: 110])
+
+        needs[first] = 110; needs[second] = 90; needs[third] = 60
+        let all = presets + [first, second, third]
+        // Two of three fit whole; the presets keep at least their names.
+        let resting = widths(all, kept: presets[0], room: 320)
+        XCTAssertEqual(resting[first], 110)
+        XCTAssertNil(resting[second], "What doesn't fit leaves the line rather than losing its name")
+        XCTAssertEqual(resting[third], 60)
+        for ref in presets { XCTAssertGreaterThanOrEqual(resting[ref] ?? 0, needs[ref] ?? 0) }
+        // The view shown always has its tab.
+        XCTAssertEqual(widths(all, kept: second, room: 320)[second], 90)
+        // A wider window fits them all.
+        XCTAssertEqual(widths(all, kept: presets[0], room: 700).count, 6)
+        // Only a name longer than the whole room is shortened.
+        needs[first] = 400
+        XCTAssertEqual(widths(all, kept: first, room: 320), [presets[0]: 35, presets[1]: 45, presets[2]: 60, first: 180])
+    }
+
     func testNewViewsPicksPrefillAndPins() async throws {
         let (app, workspace) = try await sample()
         let views = workspace.views

@@ -4,48 +4,87 @@ import FormolaProcess
 import SwiftUI
 
 /// Menu bar commands. Each key comes from the approved key map; nothing else has one.
+/// What the windows' own small controls do is here too, so nothing hides behind a button.
 struct FormolaCommands: Commands {
     let app: AppModel
     let ui: ListUI
-    let issueUI: ListUI
     @FocusedValue(\.issueTarget) private var issueTarget
+    @FocusedBinding(\.propertiesShown) private var propertiesShown
+    @FocusedBinding(\.addingSubIssue) private var addingSubIssue
     @Environment(\.openWindow) private var openWindow
 
     private var workspace: WorkspaceModel? { app.workspace }
 
-    /// The open issue when its window is key, otherwise the single selected row.
-    private var target: (IssueRow, ListUI)? {
-        guard let workspace else { return nil }
-        if let issueTarget, let row = workspace.documents.first(where: { $0.id == issueTarget })?.detail?.row {
-            return (row, issueUI)
+    /// The open issue when its window is key, otherwise the selected rows, with the state
+    /// of the window that shows them.
+    private var targets: (rows: [IssueRow], ui: ListUI) {
+        guard let workspace else { return ([], ui) }
+        if let issueTarget, let row = workspace.documents.first(where: { $0.id == issueTarget.issue })?.detail?.row {
+            return ([row], issueTarget.ui)
         }
-        return workspace.single.map { ($0, ui) }
+        return (workspace.selectedRows, ui)
     }
+
+    private var target: (IssueRow, ListUI)? {
+        let (rows, ui) = targets
+        return rows.count == 1 ? (rows[0], ui) : nil
+    }
+
+    private func reveal() { openWindow(id: WindowID.list) }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Issue") {
-                openWindow(id: WindowID.list)
+                reveal()
                 ui.capturing = true
             }
             .disabled(workspace?.canWrite != true)
         }
+        CommandGroup(before: .toolbar) {
+            ViewCommands(workspace: workspace, ui: ui, reveal: reveal)
+            Divider()
+            Button(propertiesShown == true ? "Hide Properties" : "Show Properties") {
+                if let shown = propertiesShown { propertiesShown = !shown }
+            }
+            .disabled(propertiesShown == nil)
+            Divider()
+        }
         CommandMenu("Issue") {
             Button("Find and Commands…") {
-                openWindow(id: WindowID.list)
+                reveal()
                 ui.commands.toggle()
             }
             .keyboardShortcut("k", modifiers: .command)
             .disabled(workspace == nil)
             Divider()
+            Button("Open") {
+                guard let workspace, let row = target?.0 else { return }
+                workspace.open(row.issue)
+                openWindow(id: WindowID.issue)
+            }
+            .disabled(target == nil || issueTarget != nil)
+            Button("Open in New Window") { if let row = target?.0 { openWindow(id: WindowID.single, value: row.issue) } }
+                .disabled(target == nil)
+            Divider()
+            if let workspace {
+                IssueFields(workspace: workspace, ui: targets.ui, rows: targets.rows)
+                    .disabled(targets.rows.isEmpty || !workspace.canWrite)
+                Button("Add Sub-issue") { addingSubIssue = true }
+                    .disabled(addingSubIssue == nil || !workspace.canWrite)
+                Divider()
+            }
             Button("Start Work…") { if case let (row, ui)? = target { ui.sheet = .startWork(row) } }
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(target == nil)
-            Button("Agent availability…") { if case let (row, ui)? = target { ui.sheet = .agent(row) } }
+            Button("Agent Availability…") { if case let (row, ui)? = target { ui.sheet = .agent(row) } }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(target == nil)
             Button("Share…") { if case let (row, ui)? = target { ui.sheet = .share(row) } }
                 .keyboardShortcut("l", modifiers: .command)
+                .disabled(target == nil)
+            Button("Copy Key") { if let row = target?.0 { Pasteboard.copy(row.key) } }
+                .disabled(target == nil)
+            Button("Copy Link") { if let workspace, let row = target?.0 { Pasteboard.copy(workspace.link(row)) } }
                 .disabled(target == nil)
             Divider()
             Button("Delete…") {
@@ -61,40 +100,98 @@ struct FormolaCommands: Commands {
             .disabled(target == nil || workspace?.canWrite != true)
         }
         CommandMenu("Workspace") {
-            // The tabs in order, ⌘1 to ⌘9: All, Mine, Urgent, then pinned and open views.
-            let tabs = Array((workspace?.views.tabs ?? WorkspaceModel.Segment.allCases.map(ViewRef.builtin)).prefix(9))
-            ForEach(Array(tabs.enumerated()), id: \.element) { index, ref in
-                Button("Show \(workspace?.views.name(ref).nilIfEmpty ?? Words.untitledView)") {
-                    openWindow(id: WindowID.list)
-                    Task { await workspace?.select(ref) }
-                }
-                .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-                .disabled(workspace == nil)
+            Button("Changes to Check…") {
+                reveal()
+                ui.sheet = .pending
             }
-            Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
-                guard let workspace else { return }
-                Task { await workspace.setShowDone(!workspace.showsClosed) }
-            }
-            .disabled(workspace == nil)
-            Divider()
+            .disabled(workspace?.pending.isEmpty != false)
             Button("Trash") { openWindow(id: WindowID.trash) }.disabled(workspace == nil)
             Divider()
             Menu("Switch Workspace") {
                 ForEach(app.registrations, id: \.workspace) { registration in
                     Toggle(registration.name, isOn: Binding(
                         get: { app.workspace?.engine.workspace == registration.workspace },
-                        set: { on in if on { openWindow(id: WindowID.list); Task { await app.open(registration) } } }))
+                        set: { on in if on { reveal(); Task { await app.open(registration) } } }))
                 }
             }
             .disabled(app.busy || app.registrations.isEmpty)
-            Button("New Workspace…") { openWindow(id: WindowID.list); Task { await app.closeToFirstRun() } }
+            Button("New Workspace…") { reveal(); Task { await app.closeToFirstRun() } }
                 .disabled(app.busy)
             Menu("Open a Copy") {
-                Button("Formola Export…") { openWindow(id: WindowID.list); CopyPanel.open(app, archive: false) }
-                Button("Formola Archive…") { openWindow(id: WindowID.list); CopyPanel.open(app, archive: true) }
+                Button("Formola Export…") { reveal(); CopyPanel.open(app, archive: false) }
+                Button("Formola Archive…") { reveal(); CopyPanel.open(app, archive: true) }
             }
             .disabled(app.busy)
         }
+    }
+}
+
+/// The View menu: the tabs in order with ⌘1 to ⌘9, then everything the view controls in
+/// the window do, for the view shown. While a workspace is open, what doesn't apply is
+/// dimmed, never missing.
+struct ViewCommands: View {
+    let workspace: WorkspaceModel?
+    let ui: ListUI
+    /// Brings the list window forward, where every one of these acts.
+    let reveal: @MainActor () -> Void
+
+    private var views: ViewsModel? { workspace?.views }
+    /// As in the window: views need the helper's support and issues to show.
+    private var ready: Bool { views?.supported == true && workspace?.hasNoIssues == false }
+
+    var body: some View {
+        let edited = ready && views?.isEdited == true
+        let fresh = views.map { $0.isFresh($0.selected) } == true
+        let savable = views?.canSave == true
+        let tabs = Array((views?.tabs ?? WorkspaceModel.Segment.allCases.map(ViewRef.builtin)).prefix(9))
+        ForEach(Array(tabs.enumerated()), id: \.element) { index, ref in
+            Toggle(name(ref), isOn: Binding(get: { views?.selected == ref }, set: { _ in
+                reveal()
+                Task { await workspace?.select(ref) }
+            }))
+            .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+            .disabled(workspace == nil)
+        }
+        Menu("Saved Views") { if let workspace { SavedViews(workspace: workspace, reveal: reveal) } }.disabled(!ready)
+        Divider()
+        Button("Filter…") { reveal(); ui.adding = true }.disabled(!ready)
+        Menu("Group By") {
+            ForEach(ViewDefinition.Grouping.allCases, id: \.self) { grouping in
+                choice(Words.grouping(grouping), on: views?.current?.grouping == grouping) { $0.grouping = grouping }
+            }
+        }
+        .disabled(!ready)
+        Menu("Layout") {
+            choice("List", on: views?.current?.layout != "board") { $0.layout = $0.layout == nil ? nil : "list" }
+            choice("Board", on: views?.current?.layout == "board") { $0.layout = "board" }
+        }
+        .disabled(!ready)
+        Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
+            guard let workspace else { return }
+            reveal()
+            Task { await workspace.setShowDone(!workspace.showsClosed) }
+        }
+        .disabled(workspace == nil)
+        Button("Display…") { reveal(); ui.display = true }.disabled(!ready)
+        Divider()
+        Button("New View") { reveal(); Task { await views?.startNew() } }.disabled(!ready || !savable)
+        Button("Save View") { reveal(); if let views { ui.save(views) } }.disabled(!edited || !savable)
+        Button("Save as New View") { reveal(); Task { await views?.startNew(from: views?.current) } }
+            .disabled(!edited || fresh || !savable)
+        Button(fresh ? "Discard New View" : "Revert View") { reveal(); Task { await views?.revert() } }.disabled(!edited)
+        if let workspace {
+            Divider()
+            ViewActions(workspace: workspace, ui: ui, ref: workspace.views.selected, reveal: reveal).disabled(!ready)
+        }
+    }
+
+    private func name(_ ref: ViewRef) -> String { views?.name(ref).nilIfEmpty ?? ref.segment?.title ?? Words.untitledView }
+
+    private func choice(_ title: String, on: Bool, _ change: @escaping @MainActor (inout ViewDefinition) -> Void) -> some View {
+        Toggle(title, isOn: Binding(get: { on }, set: { _ in
+            reveal()
+            Task { await views?.edit { change(&$0) } }
+        }))
     }
 }
 
@@ -109,6 +206,11 @@ struct CommandField: View {
     @State private var query = ""
     @State private var issues: [IssueRow] = []
     @State private var highlighted = 0
+    /// The words `issues` answers, and the height while newer ones are still being looked up.
+    @State private var answered: String?
+    @State private var held: CGFloat = 0
+    /// The row the arrow keys moved to, kept in sight.
+    @State private var followed: String?
     @FocusState private var focused: Bool
 
     private struct Action: Identifiable {
@@ -152,8 +254,6 @@ struct CommandField: View {
             if workspace.settings?.cycles.enabled == true {
                 list.append(Action(id: "cycle", title: "Move to cycle…", key: nil) { ui.menu = .cycle })
             }
-            list += [
-            ]
         }
         if let row = workspace.single {
             list += [
@@ -191,15 +291,7 @@ struct CommandField: View {
             Action(id: "newView", title: "New view", key: nil) { Task { await views.startNew() } },
         ]
         if views.isEdited {
-            list.append(Action(id: "saveView", title: "Save view", key: nil) {
-                if views.isFresh(views.selected) {
-                    Task { await views.saveFresh(scope: .personal) }
-                } else if views.selected.scope != .builtin, views.canWrite(views.selected) {
-                    Task { if await views.save() == .stale { ui.viewSheet = .conflict } }
-                } else {
-                    Task { await views.startNew(from: views.current) }
-                }
-            })
+            list.append(Action(id: "saveView", title: "Save view", key: nil) { ui.save(views) })
             if !views.isFresh(views.selected) {
                 list.append(Action(id: "saveNewView", title: "Save as new view", key: nil) {
                     Task { await views.startNew(from: views.current) }
@@ -214,7 +306,7 @@ struct CommandField: View {
                 if views.isPinned(selected) { views.unpin(selected) } else { views.pin(selected) }
             })
             if views.canWrite(selected) {
-                list.append(Action(id: "renameView", title: "Rename view…", key: nil) { ui.viewSheet = .rename(selected) })
+                list.append(Action(id: "renameView", title: "Rename view", key: nil) { ui.rename(selected, in: workspace) })
                 list.append(Action(id: "deleteView", title: "Delete view…", key: nil) { ui.viewSheet = .delete(selected) })
             }
             if selected.scope == .personal, views.canShare {
@@ -231,9 +323,31 @@ struct CommandField: View {
         return list
     }
 
-    private var count: Int { issues.count + actions.count }
+    // MARK: Height
+
+    private static let rowHeight: CGFloat = 30
+    private static let headingHeight: CGFloat = 24
+    private static let emptyHeight: CGFloat = 40
+    private static let inset: CGFloat = 6
+    private static let gap: CGFloat = 1
+    static let tallest: CGFloat = 320
+
+    /// What the results need, up to the tallest. Rows and headings are fixed, so the panel
+    /// knows its height as soon as it knows its results.
+    static func height(issues: Int, actions: Int) -> CGFloat {
+        let headings = [issues, actions].filter { $0 > 0 }.count
+        guard headings > 0 else { return emptyHeight + inset * 2 }
+        let rows = issues + actions
+        let content = CGFloat(rows) * rowHeight + CGFloat(headings) * headingHeight + CGFloat(rows + headings - 1) * gap
+        return min(tallest, content + inset * 2)
+    }
 
     var body: some View {
+        let actions = self.actions
+        // Until the issues for the typed words arrive the panel can grow but not shrink, so
+        // it settles once instead of twice.
+        let needed = Self.height(issues: issues.count, actions: actions.count)
+        let height = answered == query ? needed : max(held, needed)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Gap.control) {
                 Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(Palette.ink3)
@@ -242,44 +356,53 @@ struct CommandField: View {
                     .font(look.ui(TypeSize.input))
                     .focused($focused)
                     .onSubmit(invoke)
-                    .onKeyPress(.downArrow) { highlighted = min(count - 1, highlighted + 1); return .handled }
-                    .onKeyPress(.upArrow) { highlighted = max(0, highlighted - 1); return .handled }
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
                     .accessibilityLabel("Find and commands")
                 KeyCap(text: "esc")
             }
             .padding(.horizontal, 12)
             .frame(height: 40)
             Palette.line2.frame(height: 1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    if !issues.isEmpty { heading("Issues") }
-                    ForEach(Array(issues.enumerated()), id: \.element.id) { index, row in
-                        item(index) {
-                            HStack(spacing: Gap.row) {
-                                StatusMark(status: row.state)
-                                Text(row.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).lineLimit(1)
-                                Spacer()
-                                Text(row.key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Self.gap) {
+                        if !issues.isEmpty { heading("Issues") }
+                        ForEach(Array(issues.enumerated()), id: \.element.id) { index, row in
+                            item(index) {
+                                HStack(spacing: Gap.row) {
+                                    StatusMark(status: row.state)
+                                    Text(row.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).lineLimit(1)
+                                    Spacer()
+                                    Text(row.key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3)
+                                }
                             }
                         }
-                    }
-                    if !actions.isEmpty { heading("Do something") }
-                    ForEach(Array(actions.enumerated()), id: \.element.id) { offset, action in
-                        item(issues.count + offset) {
-                            HStack {
-                                Text(action.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
-                                Spacer()
-                                if let key = action.key { Text(key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3) }
+                        if !actions.isEmpty { heading("Do something") }
+                        ForEach(Array(actions.enumerated()), id: \.element.id) { offset, action in
+                            item(issues.count + offset) {
+                                HStack {
+                                    Text(action.title).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                                    Spacer()
+                                    if let key = action.key { Text(key).font(look.mono(TypeSize.caption)).foregroundStyle(Palette.ink3) }
+                                }
                             }
                         }
+                        if issues.isEmpty, actions.isEmpty, answered == query {
+                            Text(Words.noMatches).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink3)
+                                .padding(.horizontal, 12).frame(height: Self.emptyHeight)
+                        }
                     }
-                    if count == 0 {
-                        Text(Words.noMatches).font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink3).padding(12)
-                    }
+                    .padding(Self.inset)
+                    // Only the panel's edge moves; the rows answer at once.
+                    .transaction { $0.animation = nil }
                 }
-                .padding(6)
+                .onChange(of: followed) { _, id in if let id { proxy.scrollTo(id) } }
             }
-            .frame(maxHeight: 320)
+            // The panel is as tall as its results and eases to the next height as they change.
+            .frame(height: height)
+            .animation(look.animation(MotionMs.selection), value: height)
+            .onChange(of: height, initial: true) { held = height }
         }
         .slab(Palette.panel, radius: 12)
         .shadow(color: .black.opacity(0.7), radius: 24, y: 10)
@@ -298,13 +421,16 @@ struct CommandField: View {
             let found = await workspace.find(query)
             guard !Task.isCancelled else { return }
             issues = found
+            answered = query
             highlighted = 0
+            followed = nil
         }
     }
 
     private func heading(_ text: String) -> some View {
         Text(text).font(look.ui(TypeSize.caption, .medium)).foregroundStyle(Palette.ink3)
-            .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 2)
+            .padding(.horizontal, 8).padding(.bottom, 2)
+            .frame(height: Self.headingHeight, alignment: .bottom)
             .accessibilityAddTraits(.isHeader)
     }
 
@@ -312,7 +438,7 @@ struct CommandField: View {
         Button { highlighted = index; invoke() } label: {
             content()
                 .padding(.horizontal, 8)
-                .frame(height: 30)
+                .frame(height: Self.rowHeight)
                 .background(RoundedRectangle(cornerRadius: 7).fill(index == highlighted ? Palette.raised : .clear))
                 .contentShape(Rectangle())
         }
@@ -320,8 +446,15 @@ struct CommandField: View {
         .onHover { if $0 { highlighted = index } }
     }
 
+    private func move(_ step: Int) {
+        let ids = issues.map(\.id) + actions.map(\.id)
+        guard !ids.isEmpty else { return }
+        highlighted = max(0, min(ids.count - 1, highlighted + step))
+        followed = ids[highlighted]
+    }
+
     private func invoke() {
-        if highlighted < issues.count {
+        if issues.indices.contains(highlighted) {
             let row = issues[highlighted]
             ui.commands = false
             open(row.issue)

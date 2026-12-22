@@ -3,13 +3,33 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
-struct IssueTargetKey: FocusedValueKey { typealias Value = String }
+/// The issue whose window is key and that window's state, so a sheet opens over it.
+struct IssueTarget: Equatable {
+    let issue: String
+    let ui: ListUI
+    static func == (a: IssueTarget, b: IssueTarget) -> Bool { a.issue == b.issue && a.ui === b.ui }
+}
+
+struct IssueTargetKey: FocusedValueKey { typealias Value = IssueTarget }
+struct PropertiesShownKey: FocusedValueKey { typealias Value = Binding<Bool> }
+struct AddingSubIssueKey: FocusedValueKey { typealias Value = Binding<Bool> }
 
 extension FocusedValues {
-    /// The issue whose window is key, so menu commands act on it.
-    var issueTarget: String? {
+    var issueTarget: IssueTarget? {
         get { self[IssueTargetKey.self] }
         set { self[IssueTargetKey.self] = newValue }
+    }
+
+    /// Whether the key issue window shows its Properties.
+    var propertiesShown: Binding<Bool>? {
+        get { self[PropertiesShownKey.self] }
+        set { self[PropertiesShownKey.self] = newValue }
+    }
+
+    /// Whether the key issue window is taking a sub-issue's title.
+    var addingSubIssue: Binding<Bool>? {
+        get { self[AddingSubIssueKey.self] }
+        set { self[AddingSubIssueKey.self] = newValue }
     }
 }
 
@@ -37,7 +57,8 @@ struct IssueWindow: View {
                     }
                 }
                 .navigationTitle(document.key)
-                .focusedSceneValue(\.issueTarget, document.id)
+                .focusedSceneValue(\.issueTarget, IssueTarget(issue: document.id, ui: ui))
+                .focusedSceneValue(\.propertiesShown, $properties)
                 .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
                     ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
                 }
@@ -156,6 +177,7 @@ struct DocumentView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var subIssue = ""
     @State private var addingSubIssue = false
+    @FocusState private var namingSubIssue: Bool
     /// Shows every recorded change on its own, without comments: the history-only view.
     @State private var historyOnly = false
     /// Plan items opened in place to show their own sub-issues.
@@ -203,6 +225,7 @@ struct DocumentView: View {
             .padding(.vertical, 22)
             .frame(maxWidth: .infinity)
         }
+        .focusedSceneValue(\.addingSubIssue, $addingSubIssue)
     }
 
     /// Stale, failed or uncertain saves keep the text and offer the next step.
@@ -311,6 +334,8 @@ struct DocumentView: View {
                             .textFieldStyle(.plain).font(look.ui(TypeSize.input))
                             .onSubmit { Task { if await document.addSubIssue(title: subIssue) { subIssue = "" } } }
                             .onExitCommand { addingSubIssue = false; subIssue = "" }
+                            .focused($namingSubIssue)
+                            .task { namingSubIssue = true }
                             .accessibilityLabel("New sub-issue title")
                     }
                     .frame(height: 30)

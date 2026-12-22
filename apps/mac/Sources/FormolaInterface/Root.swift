@@ -39,7 +39,11 @@ final class ListUI {
     var viewSheet: ViewSheet?
     var display = false
     var adding = false
-    /// A new view's name is being typed; window-wide keys stand back.
+    /// The saved view whose name is being edited in its tab.
+    var renaming: ViewRef?
+    /// Who a new view is saved for, chosen beside Save View.
+    var audience: ViewScope = .personal
+    /// A view's name is being typed; window-wide keys stand back.
     var naming = false
     /// Keys for an open menu arrive through the list, which keeps focus.
     var menuCommand: MenuCommand?
@@ -106,7 +110,7 @@ public struct FormolaScenes: Scene {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: WindowSize.list.width, height: WindowSize.list.height)
         .windowResizability(.contentMinSize)
-        .commands { FormolaCommands(app: app, ui: ui, issueUI: issueUI) }
+        .commands { FormolaCommands(app: app, ui: ui) }
 
         Window("Issue", id: WindowID.issue) {
             Themed(app: app) { IssueWindow(app: app, ui: issueUI) }.environment(\.build, build)
