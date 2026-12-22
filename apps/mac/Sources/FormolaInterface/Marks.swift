@@ -174,8 +174,9 @@ struct AgentIcon: View {
     }
 }
 
-/// Initials in a small circle. Yours is a bright disc with dark initials, so issues
-/// assigned to you stand out at a glance. The full name is the accessible label.
+/// Initials in a small circle, in the color that person chose for themselves. Until you
+/// choose one, yours is a bright disc, so issues assigned to you stand out at a glance.
+/// The full name is the accessible label.
 struct Avatar: View {
     let person: Person?
     var size: CGFloat = 20

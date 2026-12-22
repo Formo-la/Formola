@@ -492,6 +492,10 @@ private struct RecoveryPage: View {
                      color: Palette.progress)
             }
             Note(text: "It opens as a new workspace that only this Mac has. The people, issues and history stay as they were. The encrypted copy on the server stays as it is, and so do other devices.")
+            if run.hosted {
+                Note(text: "The old workspace keeps one of the two places your account has on Formola's server. Only a device that still has it can turn it off there.",
+                     color: Palette.ink3)
+            }
         } actions: {
             DeclineButton(run: run)
             AgreeButton(run: run, title: "Open it")

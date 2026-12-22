@@ -90,15 +90,21 @@ struct JoinWindow: View {
     /// The copy a key opens is on Formola's service, which hands it only to its owner, and
     /// only just after they proved who they are.
     private func needsSignIn(_ run: SyncRun) -> Bool {
-        guard run.purpose == .recover, let service, run.origin == service else { return false }
-        if case .failed(let failure)? = run.outcome { return failure.reason == .expired || run.signedOut }
+        guard run.purpose == .recover, run.hosted else { return false }
+        if case .failed(let failure)? = run.outcome { return [.expired, .revoked].contains(failure.reason) || run.signedOut }
         return run.question == .ticket
     }
 
     private func signInFirst(_ run: SyncRun) -> some View {
-        FlowPage(title: app.account.signedIn == nil ? "Sign in first" : "Sign in again",
-                 detail: "The encrypted copy is on Formola's server. It hands it out only to the account that owns it, within five minutes of signing in. Sign in with that account, then open your key again.") {
-            EmptyView()
+        let refused = run.outcome == .failed(SyncFailure(.revoked)) && app.account.signedIn != nil
+        let login = app.account.signedIn?.login.map { "@\($0)" } ?? "this account"
+        return FlowPage(title: refused ? "Not with \(login)" : app.account.signedIn == nil ? "Sign in first" : "Sign in again",
+                        detail: refused ? SyncWords.ending(of: run, in: "")?.detail ?? ""
+                            : "The encrypted copy is on Formola's server. It hands it out only to the account that owns it, within five minutes of signing in. Sign in with that account, then open your key again.") {
+            if refused, !app.shared.isEmpty {
+                Note(text: "This Mac is signed in with one account at a time. What syncs through \(login) here waits until it signs in again. Your issues stay on this Mac.",
+                     color: Palette.ink3)
+            }
         } actions: {
             Button("Cancel") {
                 run.decline()

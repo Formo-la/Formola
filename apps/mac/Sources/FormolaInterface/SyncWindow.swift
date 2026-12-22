@@ -29,6 +29,7 @@ private struct SyncPages: View {
     @State private var signIn: SyncRun?
     /// Someone chose a new group with a new key over finishing the one that was started.
     @State private var startingOver = false
+    @State private var problem: String?
 
     private var sync: SyncModel { workspace.sync }
 
@@ -159,20 +160,20 @@ private struct SyncPages: View {
         FlowPage(title: "Sync is off for \(workspace.name)",
                  detail: status.owner ? "It was turned off for every device. Each keeps its own full copy."
                     : "Its owner turned it off for every device. Everything here stays on this Mac. Keep it as a workspace of your own to sync it again.") {
-            EmptyView()
+            if let problem { Note(text: problem, color: Palette.signal) }
         } actions: {
             if status.owner {
                 Button("Turn on sync again") { ui.page = .server }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            } else { KeepAsOwn(app: app, workspace: workspace) }
+            } else { KeepAsOwn(app: app, workspace: workspace, problem: $problem) }
         }
     }
 
     private func blocked(_ failure: SyncFailure) -> some View {
         FlowPage(title: "Sync is paused",
                  detail: SyncWords.failure(failure) + " Your issues stay on this Mac and you can go on working.") {
-            EmptyView()
+            if let problem { Note(text: problem, color: Palette.signal) }
         } actions: {
-            if [.continuity, .revoked].contains(failure.reason) { KeepAsOwn(app: app, workspace: workspace) }
+            if [.continuity, .revoked].contains(failure.reason) { KeepAsOwn(app: app, workspace: workspace, problem: $problem) }
             Button("Try again") { Task { await sync.retry() } }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
         }
     }
@@ -204,11 +205,11 @@ private extension SyncRun {
 struct KeepAsOwn: View {
     let app: AppModel
     let workspace: WorkspaceModel
-    @State private var problem: String?
+    /// What stood in the way, for the page to show.
+    @Binding var problem: String?
     @State private var working = false
 
     var body: some View {
-        if let problem { Note(text: problem, color: Palette.signal) }
         Button("Keep as my own workspace") {
             working = true
             Task {
@@ -291,9 +292,15 @@ struct ServerPage: View {
     @State private var server = ServerDraft()
     @Environment(\.look) private var look
 
-    private var usesOwn: Bool { own ?? (app.account.server == nil || isFull || app.introduction.values.server != nil) }
-    /// Formola's service said it takes no new workspaces now.
-    private var isFull: Bool { app.account.facts?.available == false }
+    private var usesOwn: Bool { own ?? (app.account.server == nil || full != nil || app.introduction.values.server != nil) }
+    /// Why Formola's service takes no new workspace now, when it said so.
+    private var full: String? {
+        if app.account.ownsItsShare {
+            return "Your account already has the two workspaces it can have there. Turn sync off in one, use your own server, or go on working on this Mac."
+        }
+        return app.account.facts?.available == false
+            ? "It has no room for more workspaces right now. Use your own server, or go on working on this Mac." : nil
+    }
 
     var body: some View {
         FlowPage(title: "Choose where encrypted sync data is kept",
@@ -301,9 +308,8 @@ struct ServerPage: View {
             VStack(spacing: Gap.inset) {
                 ChoiceRow(title: "Formola's server",
                           detail: app.account.server == nil ? "It isn't running yet. Sync works with a server of your own meanwhile."
-                            : isFull ? "It has no room for more workspaces right now. Use your own server, or go on working on this Mac."
-                            : "Free. You sign in with GitHub, so your devices can find each other.",
-                          on: !usesOwn, enabled: app.account.server != nil && !isFull) { own = false }
+                            : full ?? "Free. You sign in with GitHub, so your devices can find each other.",
+                          on: !usesOwn, enabled: app.account.server != nil && full == nil) { own = false }
                 ChoiceRow(title: "Your own server", detail: "A computer that runs formola-self-host. No account needed.",
                           on: usesOwn) { own = true }
             }
@@ -476,6 +482,7 @@ private struct ManagePage: View {
     @Environment(\.openWindow) private var openWindow
     @State private var asking: Asking?
     @State private var newKey = false
+    @State private var problem: String?
 
     private enum Asking: Equatable { case remove(SyncStatus.Member), disconnect, end, leave }
 
@@ -591,7 +598,8 @@ private struct ManagePage: View {
             SlabTitle(text: "Recovery key")
             VStack(alignment: .leading, spacing: Gap.section) {
                 Note(text: "If every device is lost, this key opens the encrypted copy of \(workspace.name)"
-                     + (status.publishedSeconds.map { ", last finished \(SyncWords.when(Date(timeIntervalSince1970: Double($0))))." } ?? "."))
+                     + (status.publishedSeconds.map { ", last finished \(SyncWords.when(Date(timeIntervalSince1970: Double($0))))." }
+                         ?? ". This Mac hasn't confirmed one yet."))
                 HStack(spacing: Gap.control) {
                     Button("Check a saved key…") { _ = sync.checkKey() }.buttonStyle(Secondary())
                     Button("Save updated file…") { _ = sync.updateKey() }.buttonStyle(Secondary())
@@ -672,8 +680,9 @@ private struct ManagePage: View {
                 Note(text: "This Mac keeps everything it has as a workspace of its own, sent or not. It stops getting changes from the others, and its owner can remove this Mac from the list.")
                 HStack(spacing: Gap.control) {
                     Button("Stay") { asking = nil }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-                    KeepAsOwn(app: app, workspace: workspace)
+                    KeepAsOwn(app: app, workspace: workspace, problem: $problem)
                 }
+                if let problem { Note(text: problem, color: Palette.signal) }
             }
             .padding(13).slab(Palette.raised, radius: 11)
         case .remove, nil: EmptyView()

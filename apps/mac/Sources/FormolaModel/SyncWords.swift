@@ -78,10 +78,10 @@ package enum SyncWords {
     package static func closure(_ answer: AccountClosure) -> String {
         if answer.closed { return "Your account is closed. Everything on this Mac stays. You can sign up again in about a day." }
         if answer.owned > 0 {
-            return "You still own \(answer.owned == 1 ? "a workspace" : "\(answer.owned) workspaces") on Formola's server. Turn off sync there first. Every device keeps its copy."
+            return "You still own \(answer.owned == 1 ? "a workspace" : "\(answer.owned) workspaces") on Formola's server. Turn off sync there first, on a device that has it. Every device keeps its copy."
         }
         if answer.copies { return "Published copies of your issues are still online. Unpublish them first." }
-        return "Formola needs a fresh sign-in for this. Sign out, sign in again, then close it within 5 minutes."
+        return "Formola needs a fresh sign-in for this. Sign in again, then close it within 5 minutes."
     }
 
     package static func span(_ seconds: Int) -> String {
@@ -177,7 +177,8 @@ extension SyncWords {
             "That account is in eight workspaces on Formola's server, which is the most. An owner has to remove them from one first."
         case (.join, .revoked):
             "The server refused this invitation. It may be used, stopped or too old, or made for another account. Ask for a new one."
-        case (.recover, .revoked): "This account doesn't own the workspace the key is for. Sign in with the one that does."
+        case (.recover, .revoked):
+            "Either another account owns the workspace this key is for, or its sync was turned off, so the server no longer hands out the copy. If another account owns it, sign in with that one and open your key again."
         // Between two devices it is about them, and not about the account.
         case (.device, .authentication), (.person, .authentication), (.join, .authentication), (.signIn, .authentication): nil
         case (_, .authentication): "This belongs to a different account than the one signed in now. Sign in with that one, then try again."

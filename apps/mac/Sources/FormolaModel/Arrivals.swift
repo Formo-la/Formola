@@ -42,6 +42,9 @@ extension AppModel {
                         _ body: @escaping @Sendable (SyncWorker, Line) throws -> Registration) -> SyncRun? {
         guard let sync, arrival?.isOver ?? true else { return nil }
         let run = SyncRun(purpose)
+        // A recovery key names its own server, whoever is signed in.
+        if purpose == .recover, case .hosted(_, let relay)? = account.server { run.relay = relay }
+        else if case .hosted? = server { run.hosted = true }
         arrival = run
         arriving = Task {
             switch await run.perform(on: Self.arrivals, { try body(sync, $0) }) {
@@ -50,8 +53,6 @@ extension AppModel {
                 // Formola is quitting. It is here, and opens next time.
                 run.end(run.stopping ? SyncFailure(.cancelled) : await open(registration) ? nil : SyncFailure(.storage))
             case .failure(let failure):
-                // A recovery key names its own server, whoever is signed in.
-                if case .hosted(_, let relay)? = server { run.hosted = purpose == .join || run.origin == relay }
                 if run.hosted { await account.explain(failure, to: run) }
                 run.end(failure)
             }

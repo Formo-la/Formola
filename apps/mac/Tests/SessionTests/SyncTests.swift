@@ -166,15 +166,8 @@ final class SyncTests: XCTestCase {
         let ws = place.workspace
         let binding = try CustodyBinding(home: desk.home, workspace: ws, incarnation: place.incarnation,
                                          person: place.person, device: place.device)
-        // The app itself stops between its two entries: nothing refers to the first.
         let index = desk.vault.slot(index: binding)
-        index.error = .locked
-        desk.person.onSave = { [index] kit in
-            index.error = nil
-            defer { index.race = false }
-            return (try? kit.save(to: desk.drawer.appendingPathComponent("lost.key"))) != nil
-        }
-        index.error = nil
+        desk.person.onSave = { kit in (try? kit.save(to: desk.drawer.appendingPathComponent("lost.key"))) != nil }
         index.afterWrite = { [index] in
             index.afterWrite = nil
             // The worker dies before it can store anything about the group.
@@ -214,6 +207,9 @@ final class SyncTests: XCTestCase {
         let here = try desk.read(ws, "issue.get", ["issue": .string(first)])
         XCTAssertEqual(here["title"], try laptop.read(ws, "issue.get", ["issue": .string(first)])["title"])
         XCTAssertEqual(here["conflicts"], .array([.string("title")]))
+        let unsettled = try desk.act(.status, ws).conflicts
+        XCTAssertEqual(unsettled?.total, 1)
+        XCTAssertEqual(unsettled?.first.map(\.issue), [first])
         XCTAssertEqual(try desk.title(ws, made), "Only on the laptop")
         XCTAssertEqual(try desk.read(ws, "issue.get", ["issue": .string(made)])["key"],
                        try laptop.read(ws, "issue.get", ["issue": .string(made)])["key"])
@@ -311,7 +307,7 @@ final class SyncTests: XCTestCase {
         block("register", true)
         let done = Pairing.run(desk, ws, laptop, on: relay, as: "Ada")
         XCTAssertEqual(try done.owner.get().members.count, 2)
-        XCTAssertNotNil(done.guest.failure as Any?)
+        XCTAssertThrowsError(try done.guest.get())
         XCTAssertTrue(try laptop.installation.list().items.isEmpty)
         XCTAssertEqual(try leftovers(laptop).count, 1)
         XCTAssertTrue(try laptop.worker.finishInterrupted().isEmpty)

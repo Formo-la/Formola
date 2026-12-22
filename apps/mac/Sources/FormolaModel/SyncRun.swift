@@ -61,6 +61,8 @@ package final class SyncRun: Identifiable {
     package internal(set) var status: SyncStatus?
     /// It asked Formola's service and not a server of one's own.
     package internal(set) var hosted = false
+    /// Where Formola's relay is, for a run whose key says only on the way which server it needs.
+    @ObservationIgnored var relay: String?
     /// That service no longer accepts this Mac's sign-in, so nothing was done.
     package internal(set) var signedOut = false
     /// Who the person agreed to sign in as.
@@ -122,6 +124,7 @@ package final class SyncRun: Identifiable {
         guard !isOver else { return }
         self.step = step
         if case .invited = step { invited = true }
+        if let relay, let origin { hosted = origin == relay }
         deadline = end
     }
 

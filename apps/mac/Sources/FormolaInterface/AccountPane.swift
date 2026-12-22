@@ -22,7 +22,7 @@ struct AccountPane: View {
             case .overview: overview
             case .people:
                 if let workspace = app.workspace { PeoplePage(app: app, workspace: workspace) { page = .overview } }
-            case .service: ServicePage(app: app) { page = .overview }
+            case .service: ServicePage(app: app, signIn: { signIn = app.account.signIn() }) { page = .overview }
             }
         }
         .onChange(of: app.workspace?.engine.workspace) { if page == .people { page = .overview } }
@@ -329,9 +329,12 @@ private struct PeoplePage: View {
 
 private struct ServicePage: View {
     let app: AppModel
+    let signIn: () -> Void
     let back: () -> Void
     @State private var note: String?
     @State private var closing = false
+    /// Closing wants proof that it's really them, from minutes ago.
+    @State private var stale = false
     @State private var working = false
     @Environment(\.look) private var look
 
@@ -365,7 +368,9 @@ private struct ServicePage: View {
                     SettingRow(icon: "square.stack", title: here[workspace.handle]?.name ?? "A workspace that isn't on this Mac",
                                detail: (workspace.owner ? "Yours" : "You're a member")
                                    + " · \(workspace.devices) \(workspace.devices == 1 ? "device" : "devices")"
-                                   + (here[workspace.handle] == nil ? ". Add this Mac from a device that has it." : ""))
+                                   + (here[workspace.handle] != nil ? "" : workspace.owner
+                                       ? ". Add this Mac from a device that has it. If they're all lost, recover it with its key."
+                                       : ". Ask its owner to add this Mac."))
                 }
                 ForEach(account.facts?.invitations ?? []) { invitation in
                     SettingRow(icon: "envelope", title: "An invitation is waiting",
@@ -399,8 +404,15 @@ private struct ServicePage: View {
                 Button("Close account…") { closing = true }.buttonStyle(Secondary())
             }
             .disabled(working)
-            Note(text: "Signing out stops sync with Formola's server on this Mac until you sign in again. Your issues stay here, and the server keeps its encrypted copy.", color: Palette.ink3)
+            Note(text: "Signing out stops sync with Formola's server on this Mac until you sign in again. Your issues stay here, and the server keeps its encrypted copy. To keep a copy outside Formola too, export one first under Workspace.", color: Palette.ink3)
             if let note { Note(text: note, color: Palette.progress) }
+            if stale {
+                Button("Sign in again") {
+                    (note, stale) = (nil, false)
+                    signIn()
+                }
+                .buttonStyle(Secondary())
+            }
             if closing {
                 ConfirmCard(title: "Close your Formola account?",
                             detail: "You leave every workspace of other people on Formola's server, and every sign-in ends. Your issues stay on your devices. Copies on your own servers and in backups stay where they are. Formola deletes the account's records within a day.",
@@ -432,6 +444,7 @@ private struct ServicePage: View {
             let answer = await account.close()
             working = false
             note = answer.map(SyncWords.closure)
+            stale = answer.map { !$0.closed && !$0.fresh && $0.owned == 0 && !$0.copies } ?? false
         }
     }
 }

@@ -16,6 +16,8 @@ package final class AccountModel {
     package var signedIn: AccountFacts.Identity? { hasEnded ? nil : identity }
     /// What the service said when someone last looked.
     package private(set) var facts: AccountFacts?
+    /// Whether this account has as many workspaces of its own there as it can.
+    package var ownsItsShare: Bool { (facts?.workspaces?.count { $0.owner } ?? 0) >= 2 }
     package private(set) var run: SyncRun?
     package private(set) var problem: SyncFailure?
     /// The public name GitHub gave at this sign-in. Offered for a workspace, stored nowhere.

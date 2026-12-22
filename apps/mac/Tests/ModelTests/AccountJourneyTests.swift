@@ -279,7 +279,10 @@ final class AccountJourneyTests: Journeys {
         // Formola's server wants its owner to sign in. There is no code to ask for.
         var place: String?
         let early = try await follow(next.recover()) { run, question in
-            if question == .ticket { place = run.origin }
+            if question == .ticket {
+                place = run.origin
+                XCTAssertTrue(run.hosted)
+            }
             return question == .findKey ? .file(key) : nil
         }
         XCTAssertEqual(early?.reason, .cancelled)
@@ -288,7 +291,7 @@ final class AccountJourneyTests: Journeys {
         let found = finder.recover()
         let refused = try await follow(found) { _, question in question == .findKey ? .file(key) : nil }
         XCTAssertEqual(refused?.reason, .revoked)
-        XCTAssertEqual(ending(found), "This account doesn't own the workspace the key is for. Sign in with the one that does.")
+        XCTAssertEqual(ending(found)?.hasPrefix("Either another account owns the workspace this key is for,"), true)
         XCTAssertEqual(finder.phase, .firstRun)
 
         try await signIn([(next, ada)])
@@ -309,9 +312,12 @@ final class AccountJourneyTests: Journeys {
         try await until("the copy is only here") { copy.sync.state == .off }
 
         // It can sync again next to the first. A third is one too many, and says so.
+        await next.account.refresh()
+        XCTAssertFalse(next.account.ownsItsShare)
         _ = try await turnOn(next, fresh)
         await next.account.refresh()
         XCTAssertEqual(next.account.facts?.workspaces?.filter(\.owner).count, 2)
+        XCTAssertTrue(next.account.ownsItsShare)
         let third = try await create(next, name: "Third")
         let extra = third.turnOn(server, label: "A new Mac")
         let full = try await follow(extra) { _, _ in nil }
@@ -320,18 +326,14 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(third.state, .off)
     }
 
-    func testAnInterruptedSetUpWaitsForItsAccount() async throws {
-        let ada = someone(7141, "Ada")
-        let (owner, desk) = try await mac("Desk")
+    /// Turning sync on stops once the key is saved, because this Mac's session ends elsewhere.
+    private func interrupt(_ desk: AppModel, _ sync: SyncModel, _ key: URL, as someone: Cloud.Someone) async throws {
         let (_, other) = try await mac("Another Mac")
-        try await signIn([(desk, ada), (other, ada)])
-        let sync = try await create(desk)
-        let key = owner.drawer.appendingPathComponent("Core.key")
+        try await signIn([(desk, someone), (other, someone)])
         let run = try XCTUnwrap(sync.turnOn(server, label: "Desk"))
         try await until("there is a key to save") { run.isAsking && run.question == .saveKey(nil) }
         run.answer(.file(key))
         try await until("it is saved") { if case .saveKey(.some)? = run.question { run.isAsking } else { false } }
-        // Meanwhile this Mac's session ends elsewhere.
         await other.account.refresh()
         await other.account.end(try XCTUnwrap(other.account.facts?.sessions?.first { $0.current != true }))
         let failure = try await follow(run, careful(key, sync))
@@ -339,15 +341,47 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(ending(run), "Your sign-in on this Mac ended, so nothing was done. Sign in again, then go on.")
         XCTAssertTrue(sync.isUnfinished)
         XCTAssertTrue(sync.needsSignIn)
+        try await signIn([(desk, someone)])
+        XCTAssertFalse(sync.needsSignIn)
+    }
+
+    func testAnInterruptedSetUpWaitsForItsAccount() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let sync = try await create(desk)
+        try await interrupt(desk, sync, owner.drawer.appendingPathComponent("Core.key"), as: someone(7141, "Ada"))
 
         // After signing in only the sending is left. Nobody asks for the key again.
-        try await signIn([(desk, ada)])
-        XCTAssertFalse(sync.needsSignIn)
         let handle = sync.status?.handle
         let done = try await follow(sync.turnOn(nil, label: "Desk")) { _, _ in nil }
         XCTAssertNil(done)
         XCTAssertTrue(sync.isShared)
         XCTAssertEqual(sync.status?.handle, handle)
+    }
+
+    func testStartingOverLeavesNothingBehind() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let sync = try await create(desk)
+        let lost = owner.drawer.appendingPathComponent("Lost.key")
+        try await interrupt(desk, sync, lost, as: someone(7171, "Ada"))
+        let first = sync.status?.handle
+
+        // They can't find that key any more. A new one makes a new group.
+        let key = owner.drawer.appendingPathComponent("Core.key")
+        let done = try await follow(sync.turnOn(server, label: "Desk", again: true), careful(key, sync))
+        XCTAssertNil(done)
+        XCTAssertTrue(sync.isShared)
+        XCTAssertNotEqual(sync.status?.handle, first)
+        let wrong = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(lost) : nil }
+        XCTAssertNotNil(wrong)
+        await desk.account.refresh()
+        XCTAssertEqual(desk.account.facts?.workspaces?.count, 1)
+
+        // The set-up that was given up takes no place from the next workspace.
+        _ = try await create(desk, name: "Second")
+        _ = try await turnOn(desk, owner)
+        await desk.account.refresh()
+        XCTAssertEqual(desk.account.facts?.workspaces?.count, 2)
+        XCTAssertTrue(desk.account.ownsItsShare)
     }
 
     func testClosingAnAccountLeavesEverythingHere() async throws {
@@ -357,7 +391,7 @@ final class AccountJourneyTests: Journeys {
         let (sync, _) = try await share(desk, owner)
         _ = try await issue(desk, "Still here afterwards")
         let early = await desk.account.close()
-        XCTAssertEqual(early.map(SyncWords.closure), "You still own a workspace on Formola's server. Turn off sync there first. Every device keeps its copy.")
+        XCTAssertEqual(early.map(SyncWords.closure), "You still own a workspace on Formola's server. Turn off sync there first, on a device that has it. Every device keeps its copy.")
         XCTAssertNotNil(desk.account.signedIn)
 
         let off = try await follow(sync.end()) { _, _ in nil }

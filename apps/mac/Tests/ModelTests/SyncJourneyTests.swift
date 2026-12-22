@@ -280,6 +280,63 @@ final class SyncJourneyTests: Journeys {
         XCTAssertEqual(guest.registrations.count, 2)
     }
 
+    func testAPersonLeavesWithEveryDevice() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, first) = try await mac("Bo's Mac")
+        let (_, second) = try await mac("Bo's laptop")
+        let (sync, old) = try await share(desk, owner)
+        try await pair(desk, first, person: nil, name: "Bo")
+        let bo = try XCTUnwrap(first.workspace?.me?.person)
+        try await until("the desk sees Bo") { desk.workspace?.people.contains { $0.person == bo } == true }
+        try await pair(desk, second, person: bo, name: "Bo")
+        XCTAssertEqual(second.workspace?.me?.person, bo)
+        let devices = try XCTUnwrap(sync.status?.members.filter { $0.person == bo }.map(\.device))
+        XCTAssertEqual(devices.count, 2)
+
+        // Each leaves in a step of its own. Only the last one asks for a new key.
+        let key = owner.drawer.appendingPathComponent("Without Bo.key")
+        var asked = 0
+        let careful = careful(key, sync)
+        let failure = try await follow(sync.remove(devices, newKey: true)) { run, question in
+            if question == .saveKey(nil) { asked += 1 }
+            return try careful(run, question)
+        }
+        XCTAssertNil(failure)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(sync.status?.members.map(\.label), ["Desk"])
+        for app in [first, second] {
+            app.workspace?.sync.syncNow()
+            try await until("this Mac hears about it") { app.workspace?.sync.problem?.reason == .revoked }
+        }
+        // Who left stays in the list, and the key they may have opens nothing new.
+        XCTAssertEqual(desk.workspace?.people.first { $0.person == bo }?.active, false)
+        let stale = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(old) : nil }
+        XCTAssertNotNil(stale)
+        let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(key) : nil }
+        XCTAssertNil(right)
+    }
+
+    func testQuittingDuringAnInvitationSharesNothing() async throws {
+        let (owner, desk) = try await mac("Desk")
+        let (_, guest) = try await mac("Guest's Mac")
+        let (_, _) = try await share(desk, owner)
+        _ = try await issue(desk, "Still here")
+        let run = try XCTUnwrap(desk.workspace?.sync.add(person: nil, name: "Bo"))
+        let text = try await invitation(run)
+        let again = try await relaunch(desk)
+        XCTAssertTrue(run.isOver)
+
+        // The invitation went with the window it was in, and the next one works.
+        let late = try await follow(guest.join(text, at: server)) { _, _ in .yes }
+        XCTAssertNotNil(late)
+        XCTAssertEqual(guest.phase, .firstRun)
+        let sync = try XCTUnwrap(again.workspace?.sync)
+        try await until("sync goes on") { sync.isShared && sync.background == nil && sync.waiting == 0 }
+        XCTAssertEqual(sync.status?.members.count, 1)
+        try await pair(again, guest, person: nil, name: "Bo")
+        XCTAssertEqual(guest.workspace?.rows.map(\.title), ["Still here"])
+    }
+
     func testARecoveryKeyOpensTheEncryptedCopy() async throws {
         let (owner, desk) = try await mac("Desk")
         let (sync, key) = try await share(desk, owner)
