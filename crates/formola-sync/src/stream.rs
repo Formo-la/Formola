@@ -739,6 +739,7 @@ mod tests {
             stage: None,
             owed: None,
             asked: false,
+            lost: false,
             skipped: 0,
             skipped_handshakes: 0,
             paused: false,

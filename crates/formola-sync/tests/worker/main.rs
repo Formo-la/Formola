@@ -239,6 +239,50 @@ impl App {
         assert_eq!(live["result"]["checkpointPending"], false);
         kit
     }
+    /// A change that comes with a new recovery key, and the file of it.
+    fn rekey(&mut self, workspace: &str, action: Value) -> (Value, Vec<u8>) {
+        let scope = self.scope(workspace);
+        let mut kit = vec![];
+        let done = self.run(&scope, None, action, |ask| match ask {
+            Ask::Save(bytes) => {
+                kit = bytes.clone();
+                bytes
+            }
+            Ask::Step(_) => YES.to_vec(),
+            other => panic!("{other:?}"),
+        });
+        (done, kit)
+    }
+    /// Bring back what the key opens, as a workspace of its own.
+    fn recover(&mut self, relay: &Operator, kit: &[u8]) -> String {
+        let (slot, mut handle, mut named) = (id(), String::new(), Value::Null);
+        let action = json!({"recover":{"slot":slot}});
+        let back = self.run("recovery", None, action, |ask| match ask {
+            Ask::Kit => kit.to_vec(),
+            Ask::Step(step) => {
+                if step["step"] == "kit" {
+                    handle = step["handle"].as_str().unwrap().into();
+                    assert_eq!(step["origin"], relay.origin());
+                }
+                YES.to_vec()
+            }
+            Ask::Ticket => relay.secret("recovery", &handle),
+            Ask::Confirm(view) => {
+                assert_eq!(view["review"], "recovery");
+                assert_eq!(view["name"], "Synthetic");
+                YES.to_vec()
+            }
+            Ask::Named(ids) => {
+                named = ids;
+                YES.to_vec()
+            }
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(back, json!({"result":{"recovered":true}}));
+        // It is still the person whose key it was, in a workspace of its own.
+        assert!(!self.slots.contains_key("recovery"));
+        self.adopt(&slot, &named)
+    }
     /// What the command-line helper does with a store that arrived complete.
     fn adopt(&mut self, slot: &str, joined: &Value) -> String {
         let workspace = joined["workspace"].as_str().unwrap();
@@ -713,16 +757,8 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
 
     // Removing with a new recovery key, saved before anything depends on it.
     let scope = desk.scope(&workspace);
-    let mut kit = vec![];
     let action = json!({"remove":{"device":device,"rotate":true}});
-    let gone = desk.run(&scope, None, action, |ask| match ask {
-        Ask::Save(bytes) => {
-            kit = bytes.clone();
-            bytes
-        }
-        Ask::Step(_) => YES.to_vec(),
-        other => panic!("{other:?}"),
-    });
+    let (gone, kit) = desk.rekey(&workspace, action);
     assert_eq!(gone["result"]["members"].as_array().unwrap().len(), 1);
     assert!(!kit.is_empty() && kit != old);
     let later = issue(&mut desk.open(&workspace), "After they left");
@@ -751,35 +787,7 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
     // Every device is gone. The key alone brings the synced copy back as a
     // separate workspace, after a look at what it holds.
     let mut fresh = App::new();
-    let slot = id();
-    let mut handle = String::new();
-    let mut named = Value::Null;
-    let action = json!({"recover":{"slot":slot}});
-    let back = fresh.run("recovery", None, action, |ask| match ask {
-        Ask::Kit => kit.clone(),
-        Ask::Step(step) => {
-            if step["step"] == "kit" {
-                handle = step["handle"].as_str().unwrap().into();
-                assert_eq!(step["origin"], relay.origin());
-            }
-            YES.to_vec()
-        }
-        Ask::Ticket => relay.secret("recovery", &handle),
-        Ask::Confirm(view) => {
-            assert_eq!(view["review"], "recovery");
-            assert_eq!(view["name"], "Synthetic");
-            YES.to_vec()
-        }
-        Ask::Named(ids) => {
-            named = ids;
-            YES.to_vec()
-        }
-        other => panic!("{other:?}"),
-    });
-    assert_eq!(back, json!({"result":{"recovered":true}}));
-    // It is still the person whose key it was, in a workspace of its own.
-    assert!(!fresh.slots.contains_key("recovery"));
-    let copy = fresh.adopt(&slot, &named);
+    let copy = fresh.recover(&relay, &kit);
     assert_ne!(copy, workspace);
     let mut copy = fresh.open(&copy);
     assert_eq!(copy.person(), desk.open(&workspace).person());

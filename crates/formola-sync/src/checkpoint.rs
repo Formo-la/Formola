@@ -447,6 +447,7 @@ impl Enrollment {
             stage: Some(Stage::new(manifest_head(0), seconds)?),
             owed: None,
             asked: false,
+            lost: false,
             skipped: 0,
             skipped_handshakes: 0,
             paused: false,
@@ -1022,6 +1023,30 @@ impl Device {
             edit.apply(profile, &roster, s)
         })
     }
+    /// The person lost the file of a new recovery key before it came into use.
+    /// Nothing waits for it any more. A copy not made yet is one for the key
+    /// before. The server may have begun to take one for the lost key, and then
+    /// takes no other in its place, so another key has to follow that one.
+    pub fn forget_key(&mut self, w: &mut Workspace) -> Result<()> {
+        let _lock = crate::SyncLease::take(w)?;
+        let mut r = self.load(w)?;
+        r.owner()?;
+        if let Some(owed) = &mut r.owed {
+            owed.key = None;
+        }
+        r.owed = r.owed.take().filter(|owed| owed.remove.is_some());
+        if let (Some(stage), Some(signer)) = (&mut r.stage, &mut r.signer)
+            && std::mem::take(&mut stage.rotated)
+        {
+            if let Some(before) = &stage.before {
+                signer.recipient.clone_from(&before.recipient);
+                signer.version = before.version;
+            } else {
+                r.lost = true;
+            }
+        }
+        self.flush(w, &mut r)
+    }
     /// Progress or retry an activation or a later cut. On a rotation, read back
     /// the provisional kit. Return its new independently verifiable publication receipt.
     pub fn publish(
@@ -1052,6 +1077,7 @@ impl Device {
         } else {
             None
         };
+        let rotated = saved.is_some();
         if r.stage.as_ref().is_none_or(|s| !s.accepted) {
             self.accept(w, &mut r, relay, cancel)?;
         }
@@ -1142,6 +1168,7 @@ impl Device {
                 && (head.at.head != 0 || head.at.prev == r.at.prev),
         )?;
         r.floor = Floor { r#gen: g, digest };
+        r.lost &= !rotated;
         r.seconds = stage.seconds;
         let expanded = stage.welcome.is_some();
         r.stage = None;

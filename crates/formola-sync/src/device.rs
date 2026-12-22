@@ -59,6 +59,9 @@ pub(crate) struct Record {
     /// it, whatever became of the answer.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub asked: bool,
+    /// The person lost the only file of the key that the newest copy is for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
     pub skipped: usize,
     pub skipped_handshakes: usize,
     pub paused: bool,
@@ -576,6 +579,8 @@ pub struct LocalStatus {
     pub change: Option<RosterChange>,
     /// That checkpoint carries a new recovery key the person has saved.
     pub rotation_pending: bool,
+    /// Nobody can open the newest checkpoint from outside. A new key is due.
+    pub key_lost: bool,
     pub published_generation: u32,
     /// Some only if the owner must review unsent work against these
     /// recipients before dispatch. Use with the published generation.
@@ -642,6 +647,7 @@ impl Device {
             checkpoint_pending: r.changing(),
             change: r.change(),
             rotation_pending: r.awaited().is_some(),
+            key_lost: r.lost,
             published_generation: r.floor.r#gen,
             recipient_review_head,
             published_seconds: (r.floor.r#gen > 0).then_some(r.seconds),

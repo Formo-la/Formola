@@ -149,11 +149,7 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
                 Action::Remove { device, rotate } => {
                     group.remove(link.relay()?, device, *rotate)?;
                 }
-                Action::RotateKit => {
-                    group.settle(link.relay()?)?;
-                    let done = group.cut_and_rotate(link.relay()?, formola_sync::Change::Refresh);
-                    group.unless_stopped(link.relay()?, done)?;
-                }
+                Action::RotateKit => group.rotate(link.relay()?)?,
                 Action::Retire => group.retire(link.relay()?)?,
                 _ => return Err(Error::Invalid),
             }

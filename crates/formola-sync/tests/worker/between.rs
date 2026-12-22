@@ -214,14 +214,8 @@ fn a_changed_byte_changes_nothing_here() {
     assert!(p.on_desk(&theirs));
 
     // The whole copy after a change to the group is checked the same way.
-    let scope = p.desk.scope(&p.workspace);
-    let kit = p
-        .desk
-        .run(&scope, None, json!("rotateKit"), |ask| match ask {
-            Ask::Save(bytes) => bytes,
-            _ => YES.to_vec(),
-        });
-    assert_eq!(kit["result"]["publishedGeneration"], 3, "{kit}");
+    let (done, _) = p.desk.rekey(&p.workspace, json!("rotateKit"));
+    assert_eq!(done["result"]["publishedGeneration"], 3, "{done}");
     p.relay.way.once("checkpoint", Act::Spoil);
     let refused = p.laptop.sync(&p.workspace);
     assert_eq!(refused, json!({"error":"unverified"}));
@@ -254,6 +248,51 @@ fn stop_takes_a_removal_back_until_the_server_has_it() {
     let status = p.status();
     assert_eq!((members(&status), &status["change"]), (1, &Value::Null));
     assert_eq!(p.laptop.sync(&p.workspace), json!({"error":"revoked"}));
+}
+
+/// The server gives out before it has the change, or in the middle of its copy.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_new_key_can_get_lost_before_it_is_in_use() {
+    for (last, lost) in [("transition", false), ("stage", true)] {
+        let mut p = Pair::new();
+        let kept = issue(&mut p.desk.open(&p.workspace), "Everything is in the copy");
+        p.relay.way.set(move |op| match op {
+            _ if op == last => Act::Refuse(429, r#"{"v":1,"error":"throttled"}"#),
+            _ => Act::Pass,
+        });
+        let action = json!({"remove":{"device":p.device,"rotate":true}});
+        let (left, first) = p.desk.rekey(&p.workspace, action);
+        assert_eq!(left, json!({"error":"throttled","seconds":0}));
+        let status = p.status();
+        assert_eq!(status["rotationPending"], true);
+        assert_eq!(status["keyLost"], false);
+        p.relay.way.clear();
+
+        // Its file is gone. The removal must not wait for it, and stopping
+        // before another key is saved says what is missing.
+        let scope = p.desk.scope(&p.workspace);
+        let action = json!("rotateKit");
+        let stopped = (p.desk).run(&scope, None, action.clone(), |ask| match ask {
+            Ask::Save(_) => STOP.to_vec(),
+            Ask::Step(_) => YES.to_vec(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(stopped, json!({"error":"cancelled"}));
+        let status = p.status();
+        assert_eq!(members(&status), 1);
+        assert_eq!(status["checkpointPending"], false);
+        assert_eq!(status["rotationPending"], false);
+        assert_eq!(status["keyLost"], lost);
+
+        let (done, second) = p.desk.rekey(&p.workspace, action);
+        assert_eq!(done["result"]["keyLost"], false, "{done}");
+        assert_eq!(done["result"]["rotationPending"], false);
+        assert_ne!(first, second);
+        let mut fresh = App::new();
+        let copy = fresh.recover(&p.relay, &second);
+        get(&mut fresh.open(&copy), &kept);
+    }
 }
 
 #[test]

@@ -64,7 +64,7 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
             RosterChange::Adds(m) => json!({"adds":member(m)}),
             RosterChange::Removes(m) => json!({"removes":member(m)}),
         }),
-        "rotationPending":s.rotation_pending,
+        "rotationPending":s.rotation_pending,"keyLost":s.key_lost,
         "publishedGeneration":s.published_generation,"publishedSeconds":s.published_seconds,
         "progress":progress.map(Progress::view)})
 }
@@ -332,7 +332,7 @@ impl<'a> Group<'a> {
     }
     /// The same cut with a new recovery key. The person saves the key before
     /// anything depends on it.
-    pub fn cut_and_rotate(&mut self, relay: &Relay, change: Change) -> Result<()> {
+    fn cut_and_rotate(&mut self, relay: &Relay, change: Change) -> Result<()> {
         let host = self.host;
         let stop = || host.stopped();
         let mut saved = None;
@@ -343,6 +343,16 @@ impl<'a> Group<'a> {
         self.d
             .prepare_checked(&mut self.w, relay, change, now()?, Some(&mut save), &stop)?;
         self.publish(relay, None, saved.as_ref().map(|b| b.as_slice()))
+    }
+    /// Also when the file of a key that isn't in use yet got lost. Whatever came
+    /// with that key goes on without it.
+    pub fn rotate(&mut self, relay: &Relay) -> Result<()> {
+        if self.status()?.rotation_pending {
+            self.d.forget_key(&mut self.w)?;
+        }
+        self.settle(relay)?;
+        let done = self.cut_and_rotate(relay, Change::Refresh);
+        self.unless_stopped(relay, done)
     }
     /// A person can stop their own change to the group while the server has not
     /// taken it. Afterwards the next run completes it. The status says which.
