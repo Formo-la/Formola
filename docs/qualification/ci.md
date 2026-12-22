@@ -119,7 +119,7 @@ The repeat and private-edit observations fit their provisional limits. The clean
 
 ## Journeys between devices and accounts
 
-22 December 2026, with [decisions 53 to 60](../genesis/decisions.md). The selector has a tenth lane, `journeys`: [the Mac model's account journeys](../../apps/mac/Tests/ModelTests/AccountJourneyTests.swift) on Linux, through the real helper, the real worker and the account and relay Workers in a local runtime. It sits in the Rust group, which already builds those programs. Edits to windows alone select only the Mac lane. The services group, when it holds all three services, also runs [the worker's hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs). [The controls](../../tools/ci_test.py) cover all 1,024 lane sets.
+22 December 2026, with [decisions 53 to 66](../genesis/decisions.md). The selector has a tenth lane, `journeys`: [the Mac model's account journeys](../../apps/mac/Tests/ModelTests/AccountJourneyTests.swift) on Linux, through the real helper, the real worker and the account and relay Workers in a local runtime. It sits in the Rust group, which already builds those programs. Edits to windows alone select only the Mac lane. The services group, when it holds all three services, also runs [the worker's hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs). [The controls](../../tools/ci_test.py) cover all 1,024 lane sets.
 
 [`tests/native.py`](../../tests/native.py) runs the journeys between devices side by side, because they mostly wait for each other, and everything else in one process as before. On four Linux cores the whole driver takes about a minute.
 

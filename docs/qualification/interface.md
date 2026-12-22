@@ -266,15 +266,17 @@ Tabs share the line as Safari's do: equal when the names fit, otherwise each as 
 
 ## Accounts, people and sync, 22 December 2026
 
-The owner assigned the complete account, identity, synchronization and collaboration experience, across the engine, the services and the app. The Account panel was a placeholder. Decisions 53 to 60. Branch `interface/accounts-and-sync`, [PR 29](https://github.com/Formo-la/Formola/pull/29).
+The owner assigned the complete account, identity, synchronization and collaboration experience, across the engine, the services and the app. The Account panel was a placeholder. Decisions 53 to 66. Branch `interface/accounts-and-sync`, [PR 29](https://github.com/Formo-la/Formola/pull/29).
 
 | Where | What it does |
 | --- | --- |
 | Settings, Account | Your name and color in this workspace, this Mac's name, sync, people, an own server, the Formola account with its sessions, sign-out and closing it. Joining and recovering a workspace start here too |
-| Sync window | Turns sync on in five steps: what the server sees, where the data is kept, the recovery key, the first copy, the next device. Then devices and people, invitations, the recovery key, pause, disconnect, turn off, and keeping a copy of your own |
+| Sync window | Turns sync on in five steps: what the server sees, where the data is kept, the recovery key, the first copy, the next device. Then devices and people, invitations, the recovery key, pause, disconnect, turn off, and a page for leaving with a copy of your own |
+| Settings, Privacy | Who has the recovery key and which copy it opens, the devices that read the workspace, published copies, and that Formola doesn't encrypt what stays on this Mac |
 | Join window, also from first run | Takes an invitation as text, as 52 typed characters or from the Mac's camera. Both screens show six words and what they stand for before anything is shared. Opens a recovery key too |
 | List window | The footer says how sync stands and opens a small panel with the last check, the changes waiting and the one thing to do next |
-| Issue window | A card for each disagreement shows every version, who wrote it and what each choice keeps |
+| Issue window | A card for each disagreement shows every version, who wrote it and what each choice keeps. Typing goes on while others change the rest of the issue |
+| Trash | Your own text of an issue that another device deleted for good waits on top. Make a new issue of it, add the comments again or throw it away |
 
 A person, an account, a device and a membership stay four things. Naming yourself needs no account. Signing in uploads nothing. Turning on sync names its server and readers first. Every refusal has its own words, and a run that stops says where things stand and how to go on.
 
@@ -284,10 +286,26 @@ A person, an account, a device and a membership stay four things. Naming yoursel
 
 | Tests | What they go through |
 | --- | --- |
-| [The worker](../../crates/formola-sync/tests/worker), 6 with an own server and 7 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, one account on two devices, sign-out, a full account, recovery, closing |
+| [The worker](../../crates/formola-sync/tests/worker), 16 with an own server and 9 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, one account on two devices, sign-out, a full account, recovery, closing. A server in between cuts, delays or changes single answers |
 | [The Swift process layer](../../apps/mac/Tests/SessionTests/SyncTests.swift), 8, and [the preview's keychain](../../apps/mac/Tests/SessionTests/DevelopmentCustodyTests.swift), 3 on macOS | Protected slots, saved keys, separated and joined copies, helpers whose digest differs |
-| [The Mac model](../../apps/mac/Tests/ModelTests), 9 with an own server and 8 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, quitting in the middle, recovery, sign-out and closing without losing work |
-| [The windows](../../apps/mac/Tests/InterfaceTests), 3 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
+| [The Mac model](../../apps/mac/Tests/ModelTests), 25 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Sixteen of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
+| [The windows](../../apps/mac/Tests/InterfaceTests), 7 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
+
+**Independent review.** Four reviewers read `c6f930e` on their own, one each for the engine with sync, the services, the Mac's process and model layers, and the windows. The first two also ran their own probes against the real programs. All 64 findings are resolved. These changed the most.
+
+| Finding | Resolution | Evidence |
+| --- | --- | --- |
+| A change cut short was called "nothing happened" and went ahead later | The app reads the state after every run and names what is pending, who may still read and what finishes it. Only Stop takes a change back | [Interrupted runs](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift), `testARemovalThatGotCutOff` |
+| An edit that waited across a new encrypted copy stopped that device's sync for good | An observed value nobody has any more counts as replaced. Text of something deleted for good stays with its writer | [Cuts](../../crates/formola-core/tests/cuts.rs), [two devices](../../crates/formola-sync/src/e2e/cuts.rs), `testTextThatLostItsIssue` |
+| One wrong clock could empty Trash for everyone, and small deletions caused a copy a day | Two clocks have to agree, and an unasked copy comes once a month at most | [Trash](../../crates/formola-sync/src/e2e/trash.rs) |
+| Whoever runs the server could learn an invited person's name before words were compared | The first message proves that its sender has the whole code | [Pairing](../../crates/formola-sync/src/pairing.rs) |
+| Adding a device the day of a large first upload could end sync for good | The server is asked for the pause before anything is stored. A paired device can be admitted ten minutes longer, and a refused addition is withdrawn | [Accounts](../../services/accounts), [hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs) |
+| Closing an account lifted a block, a report and the day's allowance | The closed record stays while they need it, and signing in opens the same account again | [Closure](../../services/accounts/src/closure.ts) |
+| A server that restarted, a locked keychain or a sign-in page of a network switched automatic sync off | Each has its own words and its own next try | [Words](../../apps/mac/Tests/ModelTests/SyncWordsTests.swift) |
+| Two workspace switches in a row left one running without a window | Opening and closing happen one after another | [Model journeys](../../apps/mac/Tests/ModelTests/JourneyTests.swift) |
+| Any change to an issue interrupted typing in it, and 64 edited issues blocked the 65th | Decision 65 | [Engine](../../crates/formola-core/tests/drafts.rs) and [store](../../crates/formola-store/tests/drafts.rs) cases, browser reloads |
+| Pages promised more than was true about history, the recovery key and who can still read | Rewritten and tested word for word where a journey reaches them | Window journeys |
+| Return agreed to things that need a look, Escape did two things, and VoiceOver never heard why something failed | Those two agreements take a click, Escape does one thing, and every outcome is announced | Window journeys |
 
 **Kept for a person at a real Mac.** Comparing six words on two screens, reading an invitation with a camera, the keychain question a new preview build asks, VoiceOver and keyboard use of these windows, and how the new motion feels.
 
@@ -335,7 +353,7 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | --- | --- | --- |
 | Start work creates a branch, Connect GitHub | `github.*` methods are reserved, not advertised by the local helper | Start work sets In progress and assigns you; branch creation is explained as unavailable |
 | Agent | `session.*` methods are reserved, not advertised | Agent opens a sheet that says it isn't available. Nothing is sent |
-| Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
+| Publish a read-only copy | No publication path for the native host | Shown in Share and in Settings, Privacy as unavailable |
 | Sync in a release build | SY-08's independent review and a signed build's protected keychain are outstanding | Settings and first run leave it out or say so. Development builds offer it as a preview |
 | An account | Formola's service isn't deployed and has no registered GitHub app | Account says the service isn't running yet and that nothing here needs it |
 | Photos as avatars | No replicated kind of asset for them | Initials on one of eight colors, as the canvas draws them |

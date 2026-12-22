@@ -2235,7 +2235,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
               method: "issue.update",
               params: { issue, incarnation, op: crypto.randomUUID(), expected, patch },
             }),
-            (reply) => unwrap(reply).result.revision,
+            (reply) => String(unwrap(reply).result.revision),
           );
         const typed = { ...entry, composing: false, text: "Typed on" };
         const moved = yield* change(resumed.draft?.base, { status: "review" });

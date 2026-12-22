@@ -27,7 +27,10 @@ For layout four, use the [paged sync operations](src/sync.rs) to commit opaque a
 - `maintenance` reports database and WAL sizes, pending operations, retained history gaps, conflict counts, imported policy count and retention state. Values are advisory across racing calls. `retention_review_on_open` tells the host to check its time evidence. `purge` requires independently established elapsed time and refuses an enrolled workspace. Defer if wall time is uncertain. A fresh native import starts a new grace period. Retention is logical. Prior exports, backups, journals, file-system snapshots and copies can survive it.
 - `backup` uses the SQLite online backup API in bounded steps with a 30-second copy deadline. It verifies the staged copy and flushes before no-clobber publication. `restore` and `fork` recover only portable records into a new local workspace. Reconcile before changing the registry. Keep the original backup. A backup can contain local plaintext, sealed state and protected records.
 
-- A copy that left its group is separated in place. [The removal](src/removal.rs) carries issues, comments, people, history, retired keys and the person's saved views, with every local change, sent or not. It verifies the new file before it takes the old one's place and finishes an interrupted attempt when asked again. An unsettled draft stops it before anything changes.
+- Text that this installation wrote for an issue another device deleted for good is [kept](../formola-core/src/kept.rs) beside the workspace's local state. `kept` pages through it and discards one issue's text. It never enters an encrypted copy, an export or a restored backup. Adoption and separation carry it along.
+- A full disk at commit is a definite rejection, because SQLite rolled back. Every other storage failure at that point stays unknown.
+- A full folder of drafts first lets go of entries with nothing left to save.
+- A copy that left its group is separated in place. [The removal](src/removal.rs) carries issues, comments, people, history, retired keys, kept text and the person's saved views, with every local change, sent or not. It verifies the new file before it takes the old one's place and finishes an interrupted attempt when asked again. An unsettled draft stops it before anything changes.
 
 ## Transfer format
 
