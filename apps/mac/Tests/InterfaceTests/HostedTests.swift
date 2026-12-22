@@ -64,7 +64,8 @@ class HostedTests: XCTestCase {
         try? await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
     }
 
-    func wait(_ timeout: Double = 6, until condition: () -> Bool) async -> Bool {
+    // XCTest offers its subclasses' methods to Objective-C, which can't take this closure.
+    @nonobjc func wait(_ timeout: Double = 6, until condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }
