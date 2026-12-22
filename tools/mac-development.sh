@@ -71,8 +71,18 @@ notarized, so macOS asks before opening it the first time. It keeps its data in
 Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
 
 Sync is a preview for test workspaces. Nobody independent has reviewed its encryption
-yet. It works with a server you run yourself (services/self-host in the source). Its
-keys are one item in your login keychain. Every new build asks once before reading it.
+yet. It works with a server you run yourself. Its keys are one item in your login
+keychain. Every new build asks once before reading it.
+
+To try it, start a server from the source:
+
+  cargo build --locked --release -p formola-self-host
+  target/release/formola-self-host serve formola-test.db 127.0.0.1:9090
+
+Turn on sync in Settings, Account, and choose your own server at http://127.0.0.1:9090.
+Formola shows the command that makes the code it asks for. DATABASE is formola-test.db.
+Another account on this Mac can be the second device. Another Mac reaches the same
+address through a tunnel, ssh -L 9090:127.0.0.1:9090 THIS-MAC.
 TEXT
 
 # Ad-hoc signatures only. They let macOS run the arm64 code; they are not an identity.
