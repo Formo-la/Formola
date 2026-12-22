@@ -167,6 +167,7 @@ struct ViewCommands: View {
         .disabled(!ready)
         Button(workspace?.showsClosed == true ? "Hide Done" : "Show Done") {
             guard let workspace else { return }
+            reveal()
             Task { await workspace.setShowDone(!workspace.showsClosed) }
         }
         .disabled(workspace == nil)

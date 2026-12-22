@@ -237,6 +237,20 @@ Owner direction: extend the authoritative layer where an approved feature needs 
 
 Engine `cargo test -p formola-core` and Clippy. Model journey `testRecurringCycles`; preference test `testShortcutsRecordStandsApart`; Mac tests `testCyclesInTheWindow` and `testQuickCaptureShortcut` with pictures 60 to 63. Physical keyboard and VoiceOver review of the recorder is still owed.
 
+## Owner review of dev.49, 22 December 2026
+
+The owner tested `0.1.0-dev.49` and reported five problems. Decision 51. Branch `interface/view-menu`.
+
+| Problem | Fix |
+| --- | --- |
+| 1 · "New view, not saved yet" wrapped to two lines | One word for a new view, "Unsaved", and "Unsaved changes" for an edited one. It can't wrap. Where saving isn't possible it says so in one line, with the full reason in its help text. "Only me" now has the arrow of a menu, and the lone + reads "Add filter" until there is a condition beside it |
+| 2 · A double-click on a tab did nothing | It edits a saved view's name in its tab, with the field a new view uses and the whole name selected. Return saves, Escape cancels, a click elsewhere keeps what was typed. Rename in the tab's menu, ⌄, ⌘K and the menu bar opens the same field; the rename sheet is gone |
+| 3 · Pinned names were cut off | Tabs are as wide as their names. All, Mine, Urgent and the view shown always have a tab; pinned views follow while they fit, and the others wait under More tabs at the top of ⌄ with their ⌘ number. A wider window shows more. Only one name longer than the whole room is shortened |
+| 4 · The menu bar was barely used | View: the views with ⌘1 to ⌘9, Saved Views, Filter, Group By, Layout, Show or Hide Done, Display, New, Save, Save as New, Revert, Pin, Rename, Duplicate, Share, Delete and Properties. Issue: Open, Open in New Window, Status, Priority, Assignee, Due, Label, Cycle, Add Sub-issue, Copy Key and Copy Link join the four tools. Workspace gains Changes to Check. A sheet opened from the menu bar appears over the window it is about |
+| 5 · ⌘K stayed tall for one result | The panel's height comes from its results, up to 320 points, and eases to the next height in 160 ms, or at once with Reduce Motion. While issues are being looked up it can grow but not shrink, so it settles once and "No matching issues" never flashes. The arrow keys now keep the chosen row in sight |
+
+The tab arithmetic is `TabLayout`, a presentation helper with its own model test, `testTabsKeepWholeNames`. Mac tests `testTabNamesAreWholeAndEditedInPlace` (real clicks and keys), `testUnsavedRowIsOneLine`, `testViewMenuHasEveryViewControl` (reads and presses the hosted menu) and `testCommandsFitTheirResults` (records every height the panel passes through), pictures 64 to 74. The development build lists its real menu bar beside the icon evidence. ⌘1 to ⌘9 on hardware and a VoiceOver pass over naming a tab are still owed.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
