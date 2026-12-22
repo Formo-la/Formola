@@ -4,7 +4,7 @@ fn scope() -> Result<(Keys, Signer, RecoveryKit)> {
     let keys = Keys::generate()?;
     let scope = Scope {
         handle: random()?,
-        origin: Relay::loopback(42).origin(),
+        origin: Relay::loopback(42).origin().into(),
         verifier: signer.verifier()?,
         owner: keys.fingerprint(),
     };

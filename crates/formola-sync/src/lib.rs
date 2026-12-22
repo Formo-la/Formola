@@ -1,10 +1,12 @@
 #![forbid(unsafe_code)]
-//! Offline encrypted replica and deterministic relay codec. Never enroll live data.
+//! Offline encrypted replica, its relay client and hosted account client.
+//! Enrollment stays closed in release builds until independent review.
 #[cfg(unix)]
 mod custody;
 #[cfg(unix)]
 pub use custody::ChannelProtector;
 mod mls;
+mod origin;
 mod pairing;
 mod recovery;
 mod wire;
@@ -30,6 +32,8 @@ pub enum Error {
     Conflict,
     Review,
     Offline,
+    /// The server answered with a certificate this computer does not trust.
+    Untrusted,
     Cancelled,
     Revoked,
     Expired,
@@ -98,6 +102,7 @@ fn check(ok: bool) -> Result<()> {
 const FRAME: usize = 128 * 1024;
 const PAGE: usize = 4 * FRAME;
 const ARCHIVE: usize = 32 * 1024 * 1024;
+pub use origin::normalize;
 pub use pairing::{Admission, Comparison, Joiner, Mailbox, Pairing};
 pub use recovery::RecoveryKit;
 pub use wire::Relay;
@@ -133,3 +138,5 @@ impl From<formola_store::Error> for Error {
 }
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod secure;

@@ -421,6 +421,47 @@ fn loopback_replication() -> Result<()> {
     Ok(())
 }
 
+/// An operator terminates HTTPS and removes the base path in front of the
+/// same relay. Every pinned address must carry both through pairing and use.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn https_base_path_carries_a_whole_group() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, local) = Server::start(dir.path());
+    let port = local.origin().rsplit(':').next().unwrap().parse().unwrap();
+    let front = secure::Front::start("/team", secure::forward(port));
+    front.trust();
+    let relay = Relay::at(&format!("https://localhost:{}/team", front.port))?;
+    let mut a = Workspace::create(&dir.path().join("a.db"), "Synthetic")?;
+    let issue = new(&mut a, "Before sync")?;
+    let (enroll, mut kit) = Enrollment::prepare(&a, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    kit.advance(&owner.publish(&mut a, &relay, Some(&ticket), None, &|| false)?)?;
+    let (admit, join) = confirm(&mut owner, &a, &kit.handle(), &relay)?;
+    owner.prepare(&mut a, &relay, admit.into(), 15, false)?;
+    kit.advance(&owner.publish(&mut a, &relay, None, None, &|| false)?)?;
+    let (mut guest, mut b) = join.install(&dir.path().join("b.db"), &relay, guard(), &|| false)?;
+    assert_eq!(guest.status(&b, 16)?.origin, relay.origin());
+    edit(&mut b, &issue, "From the second device")?;
+    current(&mut guest, &mut b, &relay)?;
+    current(&mut owner, &mut a, &relay)?;
+    assert_eq!(get(&mut a, &issue)?["title"], "From the second device");
+    // The same server under its other address is a different destination.
+    assert_eq!(
+        guest.sync(&mut b, &local, 20, false, &|| false),
+        Err(Error::Authentication)
+    );
+    let ticket = server.ticket("recovery", &kit.handle());
+    assert!(matches!(
+        kit.retrieve_view(&local, 2, &ticket, &|| false),
+        Err(Error::Authentication)
+    ));
+    let view = kit.retrieve_view(&relay, 2, &ticket, &|| false)?;
+    assert_eq!(view.name(), "Synthetic");
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn lease_release_does_not_wait_for_an_inherited_descriptor() -> Result<()> {

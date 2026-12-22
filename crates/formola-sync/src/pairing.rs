@@ -238,7 +238,7 @@ impl Pairing {
             slot: access.slot,
             alias: alias.unwrap_or(access.slot),
             digest: hash(&access.bearer),
-            origin: relay.origin(),
+            origin: relay.origin().into(),
         });
         side.join = Some((access, candidate));
         Ok(side)
@@ -433,7 +433,7 @@ impl Mailbox {
         relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
         Ok(Self {
             access,
-            origin: relay.origin(),
+            origin: relay.origin().into(),
             index: 0,
             deadline: p.deadline,
         })

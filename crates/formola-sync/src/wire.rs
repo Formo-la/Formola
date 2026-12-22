@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::Value;
-use std::{collections::BTreeSet, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
+use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
 const HEADER: usize = 32768;
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,9 +214,53 @@ fn pack(header: &Value, frames: &[Frame], payload: bool) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Loopback-only synthetic transport. No DNS, redirects, proxies or automatic mutation retries.
+/// The bounded client every service call uses. Certificates are judged by the
+/// operating system, including roots the person installed for their own server.
+/// No redirects, proxies, cookies, compression or automatic mutation retries.
+pub(crate) fn client(origin: &str) -> ureq::Agent {
+    #[cfg(test)]
+    let roots = ROOTS
+        .with_borrow(Clone::clone)
+        .unwrap_or(RootCerts::PlatformVerifier);
+    #[cfg(not(test))]
+    let roots = RootCerts::PlatformVerifier;
+    let secure = origin.starts_with("https://");
+    let tls = TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(roots)
+        .unversioned_rustls_crypto_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .build();
+    ureq::Agent::config_builder()
+        .https_only(secure)
+        .tls_config(tls)
+        .max_redirects(0)
+        .proxy(None)
+        .http_status_as_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(if secure { 30 } else { 15 })))
+        .build()
+        .into()
+}
+/// An untrusted certificate, a server without HTTPS and an unreachable one
+/// need different next steps. None falls back to an open connection.
+pub(crate) fn unreachable(error: &ureq::Error) -> Error {
+    let secure = match error {
+        ureq::Error::Rustls(e) => Some(e),
+        ureq::Error::Io(e) => e.get_ref().and_then(|e| e.downcast_ref()),
+        _ => None,
+    };
+    match secure {
+        Some(rustls::Error::InvalidCertificate(_)) => Error::Untrusted,
+        Some(_) => Error::Incompatible,
+        None => Error::Offline,
+    }
+}
+
+/// One pinned relay. Every request goes to this origin alone.
 pub struct Relay {
-    port: u16,
+    origin: String,
     team_capability: std::cell::Cell<Option<bool>>,
     agent: ureq::Agent,
     session: Option<zeroize::Zeroizing<String>>,
@@ -224,20 +269,27 @@ pub struct Relay {
 thread_local! {
     /// Ciphertexts up/down and framed binary bodies up/down, before HTTP.
     pub(crate) static TRAFFIC: std::cell::Cell<[usize;4]> = const { std::cell::Cell::new([0;4]) };
+    /// Trust one disposable certificate in this test thread only.
+    pub(crate) static ROOTS: std::cell::RefCell<Option<RootCerts>> = const { std::cell::RefCell::new(None) };
 }
 
 impl Relay {
+    /// Use an address that was already normalized and shown to the person.
+    pub fn at(origin: &str) -> Result<Self> {
+        if normalize(origin)? != origin {
+            return Err(Error::Invalid);
+        }
+        Ok(Self::pinned(origin.into()))
+    }
+    /// A relay on this computer.
     pub fn loopback(port: u16) -> Self {
-        let cfg = ureq::Agent::config_builder()
-            .max_redirects(0)
-            .proxy(None)
-            .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_secs(15)))
-            .build();
+        Self::pinned(format!("http://127.0.0.1:{port}"))
+    }
+    fn pinned(origin: String) -> Self {
         Self {
-            port,
+            agent: client(&origin),
+            origin,
             team_capability: std::cell::Cell::new(None),
-            agent: cfg.into(),
             session: None,
         }
     }
@@ -253,10 +305,10 @@ impl Relay {
         }
         let mut response = self
             .agent
-            .post(format!("{}/v1/capabilities", self.origin()))
+            .post(format!("{}/v1/capabilities", self.origin))
             .header("content-type", "application/octet-stream")
             .send_empty()
-            .map_err(|_| Error::Offline)?;
+            .map_err(|e| unreachable(&e))?;
         if response.status().as_u16() != 200
             || response.headers().contains_key("content-encoding")
             || response
@@ -330,8 +382,8 @@ impl Relay {
         }
         Ok(())
     }
-    pub(crate) fn origin(&self) -> String {
-        format!("http://127.0.0.1:{}", self.port)
+    pub fn origin(&self) -> &str {
+        &self.origin
     }
     pub(crate) fn send(
         &self,
@@ -407,7 +459,7 @@ impl Relay {
         self.verify()?;
         let mut req = self
             .agent
-            .post(format!("{}/v1/{op}", self.origin()))
+            .post(format!("{}/v1/{op}", self.origin))
             .header("content-type", "application/octet-stream");
         if op != "recovery" {
             req = req.header(
@@ -423,7 +475,7 @@ impl Relay {
             unhex::<32>(t)?;
             req = req.header("x-formola-ticket", t)
         }
-        let mut response = req.send(body).map_err(|_| Error::Offline)?;
+        let mut response = req.send(body).map_err(|e| unreachable(&e))?;
         let status = response.status().as_u16();
         if response.headers().contains_key("content-encoding") {
             return Err(Error::Invalid);

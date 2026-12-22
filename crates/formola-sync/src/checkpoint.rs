@@ -336,7 +336,7 @@ impl Enrollment {
         let keys = Keys::generate()?;
         let (signer, secret) = Signer::new()?;
         let scope = Scope {
-            origin: relay.origin(),
+            origin: relay.origin().into(),
             handle: access.handle,
             owner: keys.fingerprint(),
             verifier: signer.verifier()?,
