@@ -134,6 +134,16 @@ pub struct Pairing {
     count: u8,
     pub(crate) failed: bool,
     pub(crate) opened: bool,
+    // The next shared message position and a flight not yet known to be there.
+    next: usize,
+    out: Vec<u8>,
+}
+/// One bounded, ordered list of opaque flights both devices append to.
+pub(crate) trait Post {
+    /// `Conflict` when this position is already taken.
+    fn put(&mut self, index: usize, flight: &[u8]) -> Result<()>;
+    /// `Waiting` while this position is empty.
+    fn get(&mut self, index: usize) -> Result<Vec<u8>>;
 }
 const MAX: usize = 16384;
 impl Pairing {
@@ -153,6 +163,8 @@ impl Pairing {
             count: 0,
             failed: false,
             opened: false,
+            next: 0,
+            out: vec![],
         }
     }
     pub(crate) fn invite(offer: Offer) -> Result<Self> {
@@ -337,6 +349,65 @@ impl Pairing {
         self.failed = false;
         Ok(out)
     }
+    /// Read at most one flight and write at most one. A connection problem
+    /// keeps the exact flight for another try before the invitation expires.
+    /// Any other failure ends this pairing for good.
+    pub(crate) fn advance(&mut self, post: &mut impl Post) -> Result<()> {
+        self.live()?;
+        let result = self.step(post);
+        if !matches!(
+            result,
+            Ok(())
+                | Err(Error::Waiting
+                    | Error::Offline
+                    | Error::Unknown
+                    | Error::Throttled(_)
+                    | Error::Cancelled)
+        ) {
+            self.failed = true;
+        }
+        result
+    }
+    fn step(&mut self, post: &mut impl Post) -> Result<()> {
+        if self.out.is_empty() {
+            self.out = self.exchange(&[])?;
+        }
+        if self.out.is_empty() {
+            let flight = post.get(self.next)?;
+            self.next += 1;
+            self.out = self.exchange(&flight)?;
+        }
+        while !self.out.is_empty() {
+            match post.put(self.next, &self.out) {
+                Ok(()) => self.out.clear(),
+                Err(Error::Conflict) => {
+                    let flight = post.get(self.next)?;
+                    if flight == self.out {
+                        // This flight arrived earlier and only its reply was lost.
+                        self.out.clear();
+                    } else {
+                        // Both sides spoke at once. Each direction keeps its own order.
+                        let more = self.exchange(&flight)?;
+                        self.out.extend(more);
+                        if self.out.len() > MAX {
+                            return Err(Error::Limit);
+                        }
+                    }
+                }
+                Err(other) => return Err(other),
+            }
+            self.next += 1;
+        }
+        Ok(())
+    }
+    /// Both people confirmed and this side's confirmation was delivered.
+    pub fn agreed(&self) -> bool {
+        self.ready().is_ok()
+    }
+    /// Time left before the invitation expires.
+    pub fn remaining(&self) -> std::time::Duration {
+        self.deadline.saturating_duration_since(Instant::now())
+    }
     pub fn compare(&self) -> Result<Comparison> {
         self.live()?;
         let (offer, hello) = self
@@ -390,7 +461,13 @@ impl Pairing {
     }
     fn ready(&self) -> Result<()> {
         self.live()?;
-        check(self.confirmed && self.other && self.read.is_empty() && !self.tls.wants_write())
+        check(
+            self.confirmed
+                && self.other
+                && self.read.is_empty()
+                && self.out.is_empty()
+                && !self.tls.wants_write(),
+        )
     }
     pub fn admission(self) -> Result<Admission> {
         self.ready()?;
@@ -415,64 +492,50 @@ impl Pairing {
     }
 }
 
-/// A single current, bounded mailbox. Read and write in global message order
-/// during an explicit pairing attempt. A missing next message is `Waiting`.
-pub struct Mailbox {
+/// The independent server's mailbox. One is open per workspace at a time.
+pub struct Mailbox<'a> {
+    relay: &'a Relay,
     access: Access,
-    origin: String,
-    index: u8,
-    deadline: Instant,
 }
-impl Mailbox {
-    fn open(relay: &Relay, auth: &Access, handle: Hash, p: &Pairing, op: &str) -> Result<Self> {
+impl Post for Mailbox<'_> {
+    fn put(&mut self, index: usize, flight: &[u8]) -> Result<()> {
+        self.relay
+            .mail(&self.access, "send", index as u8, None, flight)?;
+        Ok(())
+    }
+    fn get(&mut self, index: usize) -> Result<Vec<u8>> {
+        self.relay
+            .mail(&self.access, "receive", index as u8, None, &[])
+    }
+}
+impl<'a> Mailbox<'a> {
+    fn open(relay: &'a Relay, auth: &Access, handle: Hash, p: &Pairing, op: &str) -> Result<Self> {
         let access = Access {
             handle,
             slot: auth.slot,
             bearer: auth.bearer,
         };
         relay.mail(&access, op, 0, Some(&hex::encode(p.mailbox())), &[])?;
-        Ok(Self {
-            access,
-            origin: relay.origin().into(),
-            index: 0,
-            deadline: p.deadline,
-        })
+        Ok(Self { relay, access })
     }
-    fn check(&self, relay: &Relay) -> Result<()> {
-        if Instant::now() >= self.deadline {
-            return Err(Error::Expired);
-        }
-        check(relay.origin() == self.origin)
+    /// Advance at most one incoming and one outgoing flight. Call after each
+    /// explicit confirmation too.
+    pub fn advance(&mut self, p: &mut Pairing) -> Result<()> {
+        p.advance(self)
     }
-    /// Send a previously generated TLS flight, retrying with exactly those bytes only.
-    pub fn send(&mut self, relay: &Relay, flight: &[u8]) -> Result<()> {
-        self.check(relay)?;
-        if flight.is_empty() {
-            return Err(Error::Invalid);
-        }
-        relay.mail(&self.access, "send", self.index, None, flight)?;
-        self.index += 1;
-        Ok(())
-    }
-    pub fn receive(&mut self, relay: &Relay) -> Result<Vec<u8>> {
-        self.check(relay)?;
-        let raw = relay.mail(&self.access, "receive", self.index, None, &[])?;
-        self.index += 1;
-        Ok(raw)
-    }
-    pub fn abort(self, relay: &Relay) -> Result<()> {
-        self.check(relay)?;
-        relay.mail(&self.access, "abort", 0, None, &[])?;
+    /// Release the workspace's one mailbox before it expires by itself.
+    pub fn abort(self) -> Result<()> {
+        self.relay.mail(&self.access, "abort", 0, None, &[])?;
         Ok(())
     }
 }
 impl Device {
-    pub fn mailbox(
+    pub fn mailbox<'a>(
         &mut self,
         w: &formola_store::Workspace,
-        relay: &Relay,
+        relay: &'a Relay,
         invitation: &mut Pairing,
-    ) -> Result<Mailbox> {
+    ) -> Result<Mailbox<'a>> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
         r.active(relay)?;
@@ -487,7 +550,7 @@ impl Device {
 }
 impl Pairing {
     /// Open the recipient's mailbox using the separately transferred opaque handle.
-    pub fn mailbox_join(&mut self, relay: &Relay, handle: &str) -> Result<Mailbox> {
+    pub fn mailbox_join<'a>(&mut self, relay: &'a Relay, handle: &str) -> Result<Mailbox<'a>> {
         self.live()?;
         check(
             !self.opened
@@ -526,4 +589,80 @@ fn dictionary_and_bit_order() {
         compare_words(&bytes),
         ["abandon", "amount", "liar", "amount", "expire", "adjust"]
     );
+}
+
+#[test]
+fn a_lost_reply_or_two_answers_at_once_keep_one_channel() -> Result<()> {
+    use std::{cell::RefCell, rc::Rc};
+    /// A mailbox that stores a message, then loses every second reply to it.
+    struct Flaky(Rc<RefCell<Vec<Vec<u8>>>>, u8);
+    impl Post for Flaky {
+        fn put(&mut self, index: usize, flight: &[u8]) -> Result<()> {
+            let mut all = self.0.borrow_mut();
+            if index != all.len() {
+                return Err(Error::Conflict);
+            }
+            all.push(flight.into());
+            self.1 += 1;
+            if self.1.is_multiple_of(2) {
+                return Err(Error::Unknown);
+            }
+            Ok(())
+        }
+        fn get(&mut self, index: usize) -> Result<Vec<u8>> {
+            self.0.borrow().get(index).cloned().ok_or(Error::Waiting)
+        }
+    }
+    let relay = Relay::loopback(1234);
+    let (signer, _) = recovery::Signer::new()?;
+    let mut owner = Pairing::invite(Offer {
+        profile: Default::default(),
+        scope: Scope {
+            origin: relay.origin().into(),
+            handle: [1; 32],
+            owner: [2; 32],
+            verifier: signer.verifier()?,
+        },
+        at: Head {
+            r#gen: 1,
+            head: 0,
+            prev: [3; 32],
+        },
+        slot: [4; 16],
+        alias: [4; 16],
+        person: id(),
+        name: "Second device".into(),
+    })?;
+    let mut guest = Pairing::join(&owner.code(), &relay, None)?;
+    let shared = Rc::new(RefCell::new(vec![]));
+    let mut left = Flaky(shared.clone(), 0);
+    let mut right = Flaky(shared.clone(), 1);
+    let mut turns = 0;
+    while owner.compare().is_err() || guest.compare().is_err() {
+        for (side, post) in [(&mut guest, &mut right), (&mut owner, &mut left)] {
+            match side.advance(post) {
+                Ok(()) | Err(Error::Waiting | Error::Unknown) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        turns += 1;
+        assert!(turns < 12);
+    }
+    let words = owner.compare()?.words;
+    owner.confirm(&words)?;
+    guest.confirm(&words)?;
+    while !(owner.agreed() && guest.agreed()) {
+        for (side, post) in [(&mut owner, &mut left), (&mut guest, &mut right)] {
+            match side.advance(post) {
+                Ok(()) | Err(Error::Waiting | Error::Unknown) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        turns += 1;
+        assert!(turns < 24);
+    }
+    assert!(shared.borrow().len() <= 8);
+    owner.admission()?;
+    guest.finish()?;
+    Ok(())
 }

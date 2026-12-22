@@ -228,9 +228,7 @@ pub(crate) fn client(origin: &str) -> ureq::Agent {
     let tls = TlsConfig::builder()
         .provider(TlsProvider::Rustls)
         .root_certs(roots)
-        .unversioned_rustls_crypto_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
+        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .build();
     ureq::Agent::config_builder()
         .https_only(secure)
@@ -255,6 +253,20 @@ pub(crate) fn unreachable(error: &ureq::Error) -> Error {
         Some(rustls::Error::InvalidCertificate(_)) => Error::Untrusted,
         Some(_) => Error::Incompatible,
         None => Error::Offline,
+    }
+}
+
+/// As [unreachable], unless the request itself may have arrived.
+pub(crate) fn undelivered(error: &ureq::Error) -> Error {
+    use ureq::Timeout::{Connect, Resolve};
+    match error {
+        ureq::Error::HostNotFound
+        | ureq::Error::ConnectionFailed
+        | ureq::Error::Timeout(Connect | Resolve) => Error::Offline,
+        other => match unreachable(other) {
+            Error::Offline => Error::Unknown,
+            secure => secure,
+        },
     }
 }
 

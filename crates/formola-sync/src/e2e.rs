@@ -38,21 +38,20 @@ fn confirm(
     let mut left = d.mailbox(w, relay, &mut owner)?;
     let mut guest = Pairing::join(&owner.code(), relay, None)?;
     let mut right = guest.mailbox_join(relay, handle)?;
-    assert_eq!(left.receive(relay), Err(Error::Waiting));
-    right.send(relay, &guest.exchange(&[])?)?;
-    let message = left.receive(relay)?;
-    left.send(relay, &owner.exchange(&message)?)?;
-    let message = right.receive(relay)?;
-    right.send(relay, &guest.exchange(&message)?)?;
-    let message = left.receive(relay)?;
-    left.send(relay, &owner.exchange(&message)?)?;
-    guest.exchange(&right.receive(relay)?)?;
+    assert_eq!(left.advance(&mut owner), Err(Error::Waiting));
+    for _ in 0..2 {
+        right.advance(&mut guest)?;
+        left.advance(&mut owner)?;
+    }
+    right.advance(&mut guest)?;
+    // Both people answer before either device hears about the other.
     owner.confirm(&guest.compare()?.words)?;
     guest.confirm(&owner.compare()?.words)?;
-    left.send(relay, &owner.exchange(&[])?)?;
-    let message = right.receive(relay)?;
-    right.send(relay, &guest.exchange(&message)?)?;
-    owner.exchange(&left.receive(relay)?)?;
+    assert!(!owner.agreed() && !guest.agreed());
+    left.advance(&mut owner)?;
+    right.advance(&mut guest)?;
+    left.advance(&mut owner)?;
+    assert!(owner.agreed() && guest.agreed());
     Ok((owner.admission()?, guest.finish()?))
 }
 #[test]

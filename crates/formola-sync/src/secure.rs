@@ -43,7 +43,10 @@ impl Front {
         );
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
-        let (calls, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+        let (calls, stop) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
         let (seen, ended) = (calls.clone(), stop.clone());
         std::thread::spawn(move || {
             for socket in listener.incoming() {
@@ -51,7 +54,9 @@ impl Front {
                     return;
                 }
                 let socket = socket.unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
                 let tls = ServerConnection::new(config.clone()).unwrap();
                 let mut tls = StreamOwned::new(tls, socket);
                 // A refused certificate ends here, before any request exists.
@@ -95,7 +100,9 @@ fn request(peer: &mut impl Read) -> Option<Vec<u8>> {
         data.push(byte[0]);
         assert!(data.len() < 16384);
     }
-    let head = String::from_utf8(data.clone()).unwrap().to_ascii_lowercase();
+    let head = String::from_utf8(data.clone())
+        .unwrap()
+        .to_ascii_lowercase();
     let size = head
         .lines()
         .find_map(|l| l.strip_prefix("content-length: "))
@@ -120,8 +127,20 @@ pub(crate) fn forward(port: u16) -> impl Fn(&[u8]) -> Vec<u8> {
 }
 fn capabilities() -> Vec<u8> {
     let operations = [
-        "activate", "head", "append", "read", "receipt", "pause", "transition", "transitions",
-        "stage", "publish", "checkpoint", "recovery", "cleanup", "retire",
+        "activate",
+        "head",
+        "append",
+        "read",
+        "receipt",
+        "pause",
+        "transition",
+        "transitions",
+        "stage",
+        "publish",
+        "checkpoint",
+        "recovery",
+        "cleanup",
+        "retire",
     ];
     let header = serde_json::json!({"v":1,"auth":"operator","frame":FRAME,"page":PAGE,"frames":64,"header":32768,"operations":operations})
         .to_string();
@@ -144,7 +163,10 @@ fn https_requires_a_trusted_certificate_for_this_exact_address() {
     let address = |host: &str, base: &str| format!("https://{host}:{}{base}", front.port);
     let relay = |host: &str, base: &str| Relay::at(&address(host, base)).unwrap();
     // The operating system does not know this certificate.
-    assert_eq!(relay("localhost", "/formola").verify(), Err(Error::Untrusted));
+    assert_eq!(
+        relay("localhost", "/formola").verify(),
+        Err(Error::Untrusted)
+    );
     assert_eq!(front.calls.load(Ordering::SeqCst), 0);
     front.trust();
     let trusted = relay("localhost", "/formola");
@@ -152,7 +174,10 @@ fn https_requires_a_trusted_certificate_for_this_exact_address() {
     assert_eq!(trusted.verify(), Ok(true));
     assert_eq!(trusted.verify(), Ok(false));
     // Neither another name for the same host nor another base may stand in.
-    assert_eq!(relay("127.0.0.1", "/formola").verify(), Err(Error::Untrusted));
+    assert_eq!(
+        relay("127.0.0.1", "/formola").verify(),
+        Err(Error::Untrusted)
+    );
     assert_eq!(relay("localhost", "").verify(), Err(Error::Incompatible));
     assert_eq!(front.calls.load(Ordering::SeqCst), 2);
     for unpinned in [

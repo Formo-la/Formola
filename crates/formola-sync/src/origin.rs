@@ -52,10 +52,7 @@ pub fn normalize(input: &str) -> Result<String> {
         }
         return Ok(format!("http://127.0.0.1:{port}"));
     }
-    if scheme != "https"
-        || host.len() > 253
-        || !host.split('.').all(label)
-        || path.starts_with('/')
+    if scheme != "https" || host.len() > 253 || !host.split('.').all(label) || path.starts_with('/')
     {
         return Err(Error::Invalid);
     }

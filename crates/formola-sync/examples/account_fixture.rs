@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 use formola_store::Workspace;
 use formola_sync::{
-    Error, MemoryProtector, Result,
-    accounts::{Boundary, Delivery, DeviceFlow, Request, Response},
+    Error, MemoryProtector, Relay, Result,
+    accounts::{Boundary, DeviceFlow, Request, Response, SignIn},
 };
 use serde::Serialize;
 use std::{
@@ -32,70 +32,44 @@ impl Boundary for Pipe {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
     }
-    fn post(
-        &mut self,
-        r: Request<'_>,
-        cancel: &dyn Fn() -> bool,
-    ) -> std::result::Result<Response, Delivery> {
-        self.request(r, None, cancel)
+    fn origin(&self) -> &str {
+        "https://accounts.invalid"
     }
-    fn invite(
-        &mut self,
-        r: Request<'_>,
-        auth: &str,
-        cancel: &dyn Fn() -> bool,
-    ) -> std::result::Result<Response, Delivery> {
-        if r.path != "/v1/invite" {
-            return Err(Delivery::NotSent);
-        }
-        self.request(r, Some(auth), cancel)
-    }
-}
-impl Pipe {
-    fn request(
-        &mut self,
-        r: Request<'_>,
-        authorization: Option<&str>,
-        cancel: &dyn Fn() -> bool,
-    ) -> std::result::Result<Response, Delivery> {
+    fn post(&mut self, r: Request<'_>, cancel: &dyn Fn() -> bool) -> Result<Response> {
         if cancel() {
-            return Err(Delivery::CancelledBeforeSend);
+            return Err(Error::Cancelled);
         }
         let packet = Packet {
             path: r.path,
             content_type: r.content_type,
             credential: r.credential,
-            authorization,
-            body: std::str::from_utf8(r.body).map_err(|_| Delivery::NotSent)?,
+            authorization: r.authorization,
+            body: std::str::from_utf8(r.body).map_err(|_| Error::Invalid)?,
         };
         let mut out = io::stdout().lock();
-        serde_json::to_writer(&mut out, &packet).map_err(|_| Delivery::Indeterminate)?;
+        serde_json::to_writer(&mut out, &packet).map_err(|_| Error::Unknown)?;
         out.write_all(b"\n")
             .and_then(|()| out.flush())
-            .map_err(|_| Delivery::Indeterminate)?;
-        let limit = if r.path == "/v1/receive" {
-            24 * 33 * 1024
-        } else {
-            32768
-        };
+            .map_err(|_| Error::Unknown)?;
+        let limit = r.limit();
         let mut bytes = Zeroizing::new(String::new());
         io::stdin()
             .lock()
             .take((2 * limit + 1) as u64)
             .read_line(&mut bytes)
-            .map_err(|_| Delivery::Indeterminate)?;
+            .map_err(|_| Error::Unknown)?;
         if bytes.len() > 2 * limit || !bytes.ends_with('\n') {
-            return Err(Delivery::Indeterminate);
+            return Err(Error::Unknown);
         }
         let (status, body): (u16, String) =
-            serde_json::from_str(&bytes).map_err(|_| Delivery::Indeterminate)?;
+            serde_json::from_str(&bytes).map_err(|_| Error::Unknown)?;
         let body = Zeroizing::new(body.into_bytes());
         if r.path == "/v1/reserve" && !self.lost && status == 200 {
             self.lost = true;
-            return Err(Delivery::Indeterminate);
+            return Err(Error::Unknown);
         }
         if body.len() > limit {
-            return Err(Delivery::Indeterminate);
+            return Err(Error::Unknown);
         }
         Ok(Response { status, body })
     }
@@ -128,15 +102,17 @@ fn run() -> Result<()> {
     let issue = uuid::Uuid::new_v4().to_string();
     let canary = "checkpoint sky orchard";
     w.call("issue.create",&serde_json::json!({"incarnation":w.incarnation(),"op":uuid::Uuid::new_v4().to_string(),"issue":issue,"fields":{"title":canary}}),c)?;
-    let mut flow = DeviceFlow::start(Pipe { lost: false }, port, c)?;
+    let mut flow = DeviceFlow::start(Pipe { lost: false }, Relay::loopback(port), c)?;
     require(
         flow.challenge().0 == "https://github.com/login/device" && flow.challenge().1 == "test",
     )?;
     sleep(Duration::from_millis(1250));
     let p = flow.poll(c)?;
     require(p.account == "234" && p.revoked)?;
-    let mut hosted = flow.confirm("234", c)?;
-    require(hosted.discover(c)?.is_empty())?;
+    let SignIn::Done(mut hosted) = flow.confirm("234", None, c)? else {
+        return Err(Error::Limit);
+    };
+    require(hosted.discover(c)?.workspaces.is_empty())?;
     require(matches!(hosted.reserve(&w, c), Err(Error::Unknown)))?;
     let (enrollment, mut kit) = hosted.reserve(&w, c)?;
     require(matches!(
@@ -154,10 +130,10 @@ fn run() -> Result<()> {
         hosted.recovery_info(&kit, c),
         Err(Error::Authentication)
     ))?;
-    require(hosted.discover(c)?.is_empty())?;
+    require(hosted.discover(c)?.workspaces.is_empty())?;
     let fresh = hosted.initialize(&w, &mut d, c)?;
     kit.advance(&hosted.activate(&mut w, &mut d, fresh, c)?)?;
-    let linked = hosted.discover(c)?;
+    let linked = hosted.discover(c)?.workspaces;
     require(
         linked.len() == 1
             && linked[0].handle == kit.handle()
@@ -184,7 +160,7 @@ fn run() -> Result<()> {
         // Second device, same verified account and person. Stop after mutual
         // TLS confirmation to test cancellation before any membership effect.
         let person = w.person().to_owned();
-        let recipient = hosted.account().to_owned();
+        let recipient = hosted.grant().account().to_owned();
         let invitation = d.invite(&w, Some(&person), "Second device")?;
         let code = invitation.code();
         let reference = formola_sync::Pairing::reference(&code)?;
