@@ -294,20 +294,32 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
             method,
             params: { incarnation, op: crypto.randomUUID(), expected, ...patch },
           });
+        const settings = send(page, workspace, {
+          v: 2,
+          id: "status",
+          method: "workspace.settings",
+          params: {},
+        }).pipe(Effect.map((reply) => unwrap(reply).result));
         const calendar = (anchor: string) =>
           Effect.gen(function* () {
-            const settings = unwrap(
-              yield* send(page, workspace, {
-                v: 2,
-                id: "status",
-                method: "workspace.settings",
-                params: {},
-              }),
-            ).result;
-            return yield* edit("workspace.update", settings.revision, {
+            const { revision } = yield* settings;
+            return yield* edit("workspace.update", revision, {
               patch: { cycles: { enabled: true, anchor, length: 14 } },
             });
           });
+        // The browser offers the same engine windows as native hosts, from its own clock.
+        expect((yield* settings).cycleWindows).toEqual([]);
+        unwrap(yield* calendar("2020-01-06"));
+        const day = () => new Date().toISOString().slice(0, 10);
+        const from = day();
+        const windows = (yield* settings).cycleWindows as {
+          cycle: number;
+          start: string;
+          end: string;
+        }[];
+        expect(windows).toHaveLength(6);
+        expect(windows.some(({ start, end }) => start <= day() && from <= end)).toBe(true);
+        expect(windows[0]?.cycle).toBeGreaterThan(150);
         unwrap(yield* calendar("2028-02-18"));
         const assigned = unwrap(
           yield* edit("issue.update", row.revision, { issue, patch: { cycle: 1 } }),

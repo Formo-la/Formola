@@ -237,14 +237,11 @@ impl State {
                     ("issue.delete", "delete")
                 };
                 let (members, digest) = self.scope(record, action)?;
-                let mut remaining = event
-                    .changes
-                    .iter()
-                    .map(|c| (c.id.as_str(), c))
-                    .collect::<BTreeMap<_, _>>();
-                if remaining.len() != event.changes.len() || after["changed"] != json!(["life"]) {
+                if after["changed"] != json!(["life"]) {
                     return Err(CONFLICT);
                 }
+                // The reducer admits at most 64 changes and names each target once.
+                let mut remaining = event.changes.iter().collect::<Vec<_>>();
                 // A new child, independently changed sibling, different
                 // cascade or intervening discussion needs a new review.
                 for (kind, row) in members {
@@ -254,7 +251,8 @@ impl State {
                         } else {
                             derive_id(&record.revision, &row.id)
                         };
-                        let effect = remaining.remove(row.id.as_str()).ok_or(STALE)?;
+                        let found = remaining.iter().position(|c| c.id == row.id);
+                        let effect = remaining.swap_remove(found.ok_or(STALE)?);
                         if row.revision != expected
                             || row.disputed("life")
                             || row.sequence != record.sequence

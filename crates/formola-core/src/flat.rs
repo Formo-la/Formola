@@ -8,9 +8,11 @@ pub(super) struct Flat<V>(Vec<(String, V)>);
 
 impl Flat<Value> {
     pub(super) fn from_object(object: &serde_json::Map<String, Value>) -> Self {
-        let mut entries: Vec<_> = object.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        Self(entries)
+        let mut flat = Self::with_capacity(object.len());
+        for (key, value) in object {
+            flat.insert(key.clone(), value.clone());
+        }
+        flat
     }
 }
 
@@ -90,8 +92,25 @@ impl<V: Serialize> Serialize for Flat<V> {
 
 impl<'de, V: Deserialize<'de>> Deserialize<'de> for Flat<V> {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let map = BTreeMap::<String, V>::deserialize(d)?;
-        Ok(Self(map.into_iter().collect()))
+        struct Entries<V>(std::marker::PhantomData<V>);
+        impl<'de, V: Deserialize<'de>> serde::de::Visitor<'de> for Entries<V> {
+            type Value = Flat<V>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                // The wire is ascending, so each entry lands at the end.
+                let mut flat = Flat(Vec::new());
+                while let Some((key, value)) = map.next_entry()? {
+                    flat.insert(key, value);
+                }
+                Ok(flat)
+            }
+        }
+        d.deserialize_map(Entries(std::marker::PhantomData))
     }
 }
 

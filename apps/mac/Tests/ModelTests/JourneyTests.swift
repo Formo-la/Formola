@@ -466,6 +466,8 @@ final class JourneyTests: XCTestCase {
         XCTAssertNil(workspace.rows.first { $0.issue == row.issue }?.cycle)
         await workspace.setCycles(true, length: 7)
         XCTAssertEqual(workspace.settings?.cycles.length, 7)
+        await workspace.setCycles(true, anchor: "2020-01-06", length: 7)
+        XCTAssertGreaterThan(try XCTUnwrap(workspace.currentCycle).cycle, 300, "A long-running schedule still finds today")
         XCTAssertEqual(Words.dateRange("2026-12-09", "2026-12-22").hasSuffix("22"), true)
         await app.finish()
     }

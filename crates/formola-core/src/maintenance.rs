@@ -100,7 +100,7 @@ impl State {
             if key.is_empty() && self.retired.contains_key(id) {
                 continue;
             }
-            check(keys.insert(key))?;
+            check(keys.insert(key.as_str()))?;
             let (prefix, n) = key.split_once('-').ok_or(INVALID)?;
             let num = n.parse::<u64>().map_err(|_| INVALID)?;
             check(

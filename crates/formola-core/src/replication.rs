@@ -250,7 +250,7 @@ impl State {
         let mut staged = Vec::with_capacity(e.changes.len());
         let mut targets = BTreeSet::new();
         for c in &e.changes {
-            check(targets.insert((&c.kind, &c.id)))?;
+            check(targets.insert((c.kind.as_str(), c.id.as_str())))?;
             let mut r = match self.lookup(&c.kind, &c.id) {
                 Some(old) => {
                     if (e.method == "issue.create" && c.kind == "issue")

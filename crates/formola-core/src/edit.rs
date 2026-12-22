@@ -490,7 +490,6 @@ impl State {
         r: &'a Record,
         action: &str,
     ) -> Result<(Vec<(&'static str, &'a Record)>, String)> {
-        let mut rows = vec![("issue", r)];
         let mut ids = BTreeSet::from([r.id.as_str()]);
         match action {
             "restore" => {
@@ -498,12 +497,8 @@ impl State {
                     return Err(CONFLICT);
                 }
                 for peer in self.issues.values() {
-                    if r.group.is_some()
-                        && peer.group == r.group
-                        && peer.deleted()
-                        && ids.insert(&peer.id)
-                    {
-                        rows.push(("issue", peer));
+                    if r.group.is_some() && peer.group == r.group && peer.deleted() {
+                        ids.insert(&peer.id);
                     }
                 }
             }
@@ -527,7 +522,6 @@ impl State {
                     if let Some(kids) = children.get(head) {
                         for child in kids {
                             if ids.insert(&child.id) {
-                                rows.push(("issue", *child));
                                 open.push(&child.id);
                             }
                         }
@@ -536,14 +530,16 @@ impl State {
             }
             _ => return Err(INVALID),
         }
-        for row in self
-            .comments
-            .values()
-            .filter(|c| ids.contains(c.issue.as_str()))
-        {
-            rows.push(("comment", row));
+        // The digest covers comments, then issues. Both already run in ID order.
+        let mut rows = Vec::new();
+        for row in self.comments.values() {
+            if ids.contains(row.issue.as_str()) {
+                rows.push(("comment", row));
+            }
         }
-        rows.sort_by_key(|(kind, i)| (*kind, &i.id));
+        for id in ids {
+            rows.push(("issue", self.issues.get(id).ok_or(ABSENT)?));
+        }
         let mut h = Sha256::new();
         for v in [
             action,
@@ -605,9 +601,13 @@ impl State {
                     .cloned()
                     .collect(),
             );
-            out.push(c);
+            // The reviewed issue leads its own cascade.
+            if item.id == r.id {
+                out.insert(0, c);
+            } else {
+                out.push(c);
+            }
         }
-        out.sort_by_key(|c| c.id != r.id);
         Ok(out)
     }
 }
