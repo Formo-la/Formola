@@ -24,6 +24,7 @@ import {
 	slot,
 	stale,
 	token,
+	untilTomorrow,
 } from "../../boundary";
 import { authorization, claim, emergency } from "../../host-schema";
 import { publish, verify } from "./contract";
@@ -44,17 +45,17 @@ CREATE INDEX IF NOT EXISTS workspace ON pages(handle);
 CREATE INDEX IF NOT EXISTS creator ON pages(account);
 CREATE TABLE IF NOT EXISTS dead(ref TEXT PRIMARY KEY,removed INTEGER);
 CREATE TABLE IF NOT EXISTS receipts(op TEXT PRIMARY KEY,ref TEXT,account TEXT,device TEXT,fingerprint TEXT,response TEXT,at INTEGER);
-CREATE TABLE IF NOT EXISTS reports(link TEXT,reason TEXT,at INTEGER,PRIMARY KEY(link,reason));
+CREATE TABLE IF NOT EXISTS reports(link TEXT,reason TEXT,at INTEGER,account TEXT,PRIMARY KEY(link,reason));
 CREATE TABLE IF NOT EXISTS blocked(account TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS audits(id TEXT PRIMARY KEY,code TEXT,at INTEGER);
 CREATE TABLE IF NOT EXISTS spend(owner TEXT,day INTEGER,n INTEGER,PRIMARY KEY(owner,day));
-CREATE TABLE IF NOT EXISTS retiring(handle TEXT PRIMARY KEY, until INTEGER);
+CREATE TABLE IF NOT EXISTS retiring(subject TEXT PRIMARY KEY, until INTEGER);
 CREATE TABLE IF NOT EXISTS outage(id INTEGER PRIMARY KEY,at INTEGER);
 `;
 const report = S.Struct({ link: id, reason: S.Literals(["privacy", "abuse", "illegal", "spam"]) });
 const moderation = S.Struct({ link: id, action: S.Literals(["remove", "block", "dismiss"]) });
-const inventory = S.Union([S.Struct({ account: slot }), S.Struct({ handle: id })]);
-const retirement = S.Struct({ handle: id });
+const inventory = S.Struct({ account: slot });
+const retirement = S.Union([inventory, S.Struct({ handle: id })]);
 const status = S.Struct({ op: slot, ref: id });
 const retained = 86400 * 30;
 function charge(sql: SqlStorage, key: string, t: number, max: number) {
@@ -67,6 +68,16 @@ function remove(sql: SqlStorage, ref: string, now: number) {
 	sql.exec("DELETE FROM pages WHERE ref=?", ref);
 	sql.exec("INSERT OR IGNORE INTO dead VALUES(?,?)", ref, now);
 }
+/** Until when an account keeps its record after closing. A new one would get
+ * around a block, a report that waits for the operator and today's allowance. */
+function hold(sql: SqlStorage, account: string, t: number) {
+	if (one(sql, "SELECT 1 FROM blocked WHERE account=?", account)) return Number.MAX_SAFE_INTEGER;
+	const reported = one(sql, "SELECT MAX(at) at FROM reports WHERE account=?", account)?.at;
+	const spent = one(sql, "SELECT 1 FROM spend WHERE owner=? AND day=?", account, day(t));
+	return Math.max(reported ? Number(reported) + retained : 0, spent ? t + untilTomorrow(t) : 0);
+}
+const published = (sql: SqlStorage, account: string) =>
+	!!one(sql, "SELECT 1 FROM pages WHERE account=?", account);
 function sweep(sql: SqlStorage, t: number) {
 	const rows = sql
 		.exec("SELECT ref,expires FROM pages WHERE expires<=? ORDER BY expires LIMIT 32", t)
@@ -168,7 +179,7 @@ function write(env: Env, storage: DurableObjectStorage, req: Request) {
 			}
 			if (
 				env.ENABLE !== "open" ||
-				one(sql, "SELECT 1 FROM retiring WHERE handle=? AND until>?", handle, now) ||
+				one(sql, "SELECT 1 FROM retiring WHERE subject IN (?,?) AND until>?", handle, account, now) ||
 				one(sql, "SELECT 1 FROM outage") ||
 				one(sql, "SELECT 1 FROM blocked WHERE account=?", account) ||
 				one(sql, "SELECT 1 FROM pages WHERE expires<=?", now - 86400)
@@ -258,21 +269,24 @@ function handler(req: Request, env: Env, storage: DurableObjectStorage) {
 			const input = yield* decode(retirement, yield* body(req));
 			const started = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				const live = !!one(sql, "SELECT 1 FROM pages WHERE handle=?", input.handle);
 				// A permit could already have been consumed. Fence its final write
 				// past both the retirement deadline (15s) and permit lifetime (30s).
-				if (!live) sql.exec("INSERT OR REPLACE INTO retiring VALUES(?,?)", input.handle, started + 60);
+				const fence = (subject: string) =>
+					sql.exec("INSERT OR REPLACE INTO retiring VALUES(?,?)", subject, started + 60);
+				if ("account" in input) {
+					const live = published(sql, input.account);
+					if (!live) fence(input.account);
+					return json({ live, hold: hold(sql, input.account, started) });
+				}
+				const live = !!one(sql, "SELECT 1 FROM pages WHERE handle=?", input.handle);
+				if (!live) fence(input.handle);
 				return json({ live });
 			});
 		}
 		if (path === "/inventory") {
-			const input = yield* decode(inventory, yield* body(req));
+			const { account } = yield* decode(inventory, yield* body(req));
 			return yield* attempt(() =>
-				json({
-					live: !!("account" in input
-						? one(storage.sql, "SELECT 1 FROM pages WHERE account=?", input.account)
-						: one(storage.sql, "SELECT 1 FROM pages WHERE handle=?", input.handle)),
-				}),
+				json({ live: published(storage.sql, account), hold: hold(storage.sql, account, now) }),
 			);
 		}
 		if (path === "/v1/write") return yield* write(env, storage, req);
@@ -284,8 +298,14 @@ function handler(req: Request, env: Env, storage: DurableObjectStorage) {
 			const r = yield* decode(report, yield* body(req));
 			return yield* atomic(storage, (sql) => {
 				charge(sql, "reports", now, 250);
-				if (one(sql, "SELECT 1 FROM pages WHERE link=? AND (expires IS NULL OR expires>?)", r.link, now))
-					sql.exec("INSERT OR IGNORE INTO reports VALUES(?,?,?)", r.link, r.reason, now);
+				// The author stays with the report, because the page can go first.
+				sql.exec(
+					"INSERT OR IGNORE INTO reports SELECT link,?,?,account FROM pages WHERE link=? AND (expires IS NULL OR expires>?)",
+					r.reason,
+					now,
+					r.link,
+					now,
+				);
 				return json({ received: true });
 			});
 		}
@@ -303,19 +323,19 @@ function handler(req: Request, env: Env, storage: DurableObjectStorage) {
 				yield* decode(empty, yield* body(req));
 				return yield* attempt(() =>
 					json({
-						reports: storage.sql.exec("SELECT * FROM reports ORDER BY at LIMIT 50").toArray(),
+						reports: storage.sql
+							.exec("SELECT link,reason,at FROM reports ORDER BY at LIMIT 50")
+							.toArray(),
 						overdue: !!one(storage.sql, "SELECT 1 FROM outage"),
 					}),
 				);
 			}
 			const r = yield* decode(moderation, yield* body(req));
 			return yield* atomic(storage, (sql) => {
-				const item = one(sql, "SELECT ref,account FROM pages WHERE link=?", r.link);
-				if (item && r.action !== "dismiss") {
-					if (r.action === "block")
-						sql.exec("INSERT OR IGNORE INTO blocked VALUES(?)", item.account ?? null);
-					remove(sql, String(item.ref), now);
-				}
+				const page = one(sql, "SELECT ref,account FROM pages WHERE link=?", r.link);
+				const author = (page ?? one(sql, "SELECT account FROM reports WHERE link=?", r.link))?.account;
+				if (author && r.action === "block") sql.exec("INSERT OR IGNORE INTO blocked VALUES(?)", author);
+				if (page && r.action !== "dismiss") remove(sql, String(page.ref), now);
 				sql.exec("INSERT OR REPLACE INTO audits VALUES(?,?,?)", r.link, r.action, now);
 				sql.exec("DELETE FROM reports WHERE link=?", r.link);
 				return json({ processed: true });

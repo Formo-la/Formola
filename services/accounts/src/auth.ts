@@ -91,7 +91,9 @@ export function github(url: string, method: string, headers: Record<string, stri
 			Effect.timeout(4000),
 			Effect.mapError(unknown),
 		);
-		if (!response.ok) return yield* denied();
+		// GitHub refuses, or it cannot answer right now.
+		if (!response.ok)
+			return yield* response.status < 500 && response.status !== 429 ? denied() : unknown();
 		if (method === "DELETE") return null;
 		return yield* bytes(response, 65536).pipe(Effect.flatMap(parse));
 	});
@@ -145,8 +147,34 @@ function load(sql: SqlStorage, transaction: string, proof: string, now: number) 
 	if (!row) throw denied();
 	return row;
 }
+/** Tidy up after a failure or a timeout. The caller hears of that one alone. */
+const undo = (storage: DurableObjectStorage, query: string, transaction: string) =>
+	Effect.ignore(
+		atomic(storage, (sql) => {
+			sql.exec(query, transaction);
+		}),
+	);
+/** A sign-in that cannot go on gives back its place among the open ones. */
+const drop = (storage: DurableObjectStorage, transaction: string) =>
+	undo(storage, "DELETE FROM login WHERE transaction_id=?", transaction);
 function context(req: Request, env: Settings) {
 	if (req.headers.has("Origin") && req.headers.get("Origin") !== env.APP_ORIGIN) throw denied();
+}
+function deviceCode(env: Settings) {
+	return Effect.gen(function* () {
+		const provider = yield* github(`${login}device/code`, "POST", {}, { client_id: env.CLIENT_ID });
+		const code = yield* S.decodeUnknownEffect(codeReply)(provider).pipe(Effect.mapError(denied));
+		if (
+			code.verification_uri !== "https://github.com/login/device" ||
+			!Number.isInteger(code.interval) ||
+			code.interval < 1 ||
+			code.interval > 900 ||
+			!Number.isInteger(code.expires_in) ||
+			code.expires_in < 1
+		)
+			return yield* denied();
+		return code;
+	});
 }
 function start(req: Request, storage: DurableObjectStorage, env: Settings, web: boolean) {
 	return Effect.gen(function* () {
@@ -202,17 +230,7 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 			);
 			return res;
 		}
-		const provider = yield* github(`${login}device/code`, "POST", {}, { client_id: env.CLIENT_ID });
-		const code = yield* S.decodeUnknownEffect(codeReply)(provider).pipe(Effect.mapError(denied));
-		if (
-			code.verification_uri !== "https://github.com/login/device" ||
-			!Number.isInteger(code.interval) ||
-			code.interval < 1 ||
-			code.interval > 900 ||
-			!Number.isInteger(code.expires_in) ||
-			code.expires_in < 1
-		)
-			return yield* denied();
+		const code = yield* deviceCode(env).pipe(Effect.onError(() => drop(storage, transaction)));
 		const expires = now + Math.min(code.expires_in, 900);
 		yield* atomic(storage, (sql) => {
 			load(sql, transaction, initiator, now);
@@ -257,7 +275,7 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				url.searchParams.size !== 2)
 		)
 			return yield* denied();
-		const row = yield* atomic(storage, (sql) => {
+		const { row, asking } = yield* atomic(storage, (sql) => {
 			const r = callback
 				? one(
 						sql,
@@ -267,9 +285,12 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 						now,
 					)
 				: load(sql, transaction, proof, now);
-			if (!r || r.busy || (!r.code && !r.account)) throw denied();
+			if (!r || (r.busy && r.mode === "web") || (!r.code && !r.account)) throw denied();
 			if (!callback && r.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
-			if (!callback && r.account) return r;
+			// An earlier poll is still asking GitHub. No answer outlasts its time limit,
+			// so after that the poll was lost and this one takes over.
+			const asking = !!r.busy && now < Number(r.after) + 10;
+			if (!callback && (r.account || asking)) return { row: r, asking };
 			if (callback !== (r.mode === "web") || r.account) throw denied();
 			if (now < Number(r.after)) throw limit();
 			sql.exec(
@@ -277,9 +298,10 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				now + Number(r.wait),
 				transaction,
 			);
-			return r;
+			return { row: r, asking };
 		});
 		if (row.account) return json({ account: row.account, revoked: !!row.revoked });
+		if (asking) return json({ pending: true, interval: Number(row.wait) }, 202);
 		const fields = callback
 			? { code: url.searchParams.get("code"), code_verifier: row.code, redirect_uri: env.CALLBACK }
 			: { device_code: row.code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" };
@@ -288,6 +310,10 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 			"POST",
 			{},
 			{ client_id: env.CLIENT_ID, client_secret: env.CLIENT_SECRET, ...fields },
+		).pipe(
+			// Without an answer the code still counts, so the same sign-in can ask again.
+			Effect.mapError(unknown),
+			Effect.onError(() => undo(storage, "UPDATE login SET busy=0 WHERE transaction_id=?", transaction)),
 		);
 		const problem = S.decodeUnknownOption(authError)(reply);
 		if (problem._tag === "Some") {
@@ -304,13 +330,15 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				});
 				return json({ pending: true, interval }, 202);
 			}
-			yield* atomic(storage, (sql) => {
-				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
-			});
+			yield* drop(storage, transaction);
 			return yield* denied();
 		}
-		const a = yield* S.decodeUnknownEffect(access)(reply).pipe(Effect.mapError(denied));
-		const profile = yield* identify(env, a.access_token, a.scope);
+		// GitHub takes a code once. Without an identity this sign-in is over.
+		const profile = yield* S.decodeUnknownEffect(access)(reply).pipe(
+			Effect.mapError(denied),
+			Effect.flatMap((a) => identify(env, a.access_token, a.scope)),
+			Effect.onError(() => drop(storage, transaction)),
+		);
 		const done = yield* seconds;
 		const wait = yield* atomic(storage, (sql) => {
 			const same = load(sql, transaction, String(row.proof), done);
@@ -377,10 +405,16 @@ function admit(
 		const result = yield* atomic(storage, (sql) => {
 			verify(sql);
 			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
-			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
+			const user = one(
+				sql,
+				"SELECT *,account IN (SELECT owner FROM spaces) AS draining FROM users WHERE github=?",
+				input.account,
+			);
 			if (!user) throw denied();
 			// Closed, with a retired workspace still draining. The sweep ends this.
-			if (user.closed) throw stale();
+			if (user.closed && user.draining) throw stale();
+			// Closed, but kept for what closing cannot settle. It opens as it was.
+			if (user.closed) sql.exec("UPDATE users SET closed=0 WHERE github=?", input.account);
 			const rows = live(sql, String(user.account), now);
 			const replaced = rows.find((row) => row.digest === chosen);
 			if (rows.length >= places && !replaced) return rows;

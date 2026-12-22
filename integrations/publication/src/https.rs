@@ -143,7 +143,12 @@ fn send<X: Exchange>(
     }
     let refusal: Refusal = serde_json::from_slice(response.body()).map_err(|_| Error::Unknown)?;
     match (response.status().as_u16(), refusal.error.as_str()) {
-        (400, "invalid") | (403, "denied") | (409, "stale") | (429, "throttled")
+        // A relay that no longer knows the session has done nothing either.
+        (400, "invalid")
+        | (401, "session")
+        | (403, "denied")
+        | (409, "stale")
+        | (429, "throttled")
             if refusal.v == 1 =>
         {
             Err(Error::Rejected)

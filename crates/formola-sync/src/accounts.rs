@@ -313,14 +313,17 @@ impl<B: Boundary> DeviceFlow<B> {
             if now < self.next {
                 return Err(Error::Waiting);
             }
-            self.next = now.saturating_add(self.challenge.interval);
             let r = exchange(
                 &mut self.boundary,
                 "/v1/poll",
                 Some((INIT, &self.proof)),
                 json!({"transaction":self.challenge.transaction}),
                 cancel,
-            )?;
+            );
+            // Count from the answer, or from its absence. A poll that comes too
+            // early is refused, and that would end the sign-in.
+            self.next = (self.boundary.now()).saturating_add(self.challenge.interval);
+            let r = r?;
             expires(self.boundary.now(), self.challenge.expires, 900)?;
             if r.status == 202 {
                 let p: Interval = parse(&r, 202)?;

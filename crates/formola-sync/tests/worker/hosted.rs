@@ -1,7 +1,9 @@
 //! The same worker with an account, against the built account and relay
 //! Workers. `services/relay/journeys.mjs` runs these and invents GitHub.
 use super::*;
+use between::{Act, Way};
 
+#[derive(Clone)]
 struct Cloud {
     accounts: String,
     relay: String,
@@ -16,11 +18,28 @@ impl Cloud {
             github: at("TEST_GITHUB"),
         }
     }
-    /// What a person does in a browser with the code they were shown.
-    fn approve(&self, code: &str, someone: &Someone) {
-        let input = json!({"code":code,"id":someone.id,"login":someone.login,"name":someone.name});
+    /// The same services, with `way` between them and this computer.
+    fn behind(way: &Way) -> Self {
+        let here = Self::here();
+        let shown = |origin: &str| {
+            let port = origin.rsplit(':').next().unwrap().parse().unwrap();
+            format!("http://127.0.0.1:{}", way.open(port))
+        };
+        Self {
+            accounts: shown(&here.accounts),
+            relay: shown(&here.relay),
+            ..here
+        }
+    }
+    fn outside(&self, input: Value) {
         let reply = ureq::post(&self.github).send(input.to_string()).unwrap();
         assert_eq!(reply.status(), 204);
+    }
+    /// What a person does in a browser with the code they were shown.
+    fn approve(&self, code: &str, someone: &Someone) {
+        self.outside(
+            json!({"code":code,"id":someone.id,"login":someone.login,"name":someone.name}),
+        );
     }
     fn anyone<'a>(&'a self, account: &'a str) -> Invited<'a> {
         Invited(self, Some(account))
@@ -473,4 +492,94 @@ fn closing_an_account_first_needs_its_workspaces_turned_off() {
     // Its number stays taken until the service has erased the workspace.
     let again = desk.identify(&cloud, &ada, YES, |_| STOP.to_vec());
     assert_eq!(again, json!({"error":"conflict"}));
+}
+
+#[test]
+#[ignore = "Run by services/relay/journeys.mjs"]
+fn lost_answers_leave_neither_half_a_set_up_nor_half_an_account() {
+    let way = Way::new();
+    let cloud = Cloud::behind(&way);
+    let ada = Someone {
+        id: 7071,
+        login: "octo-ada",
+        name: ADA,
+    };
+    let mut desk = App::new();
+    let workspace = desk.create("Synthetic");
+    desk.sign_in(&cloud, &ada);
+    let (prepared, _) = desk.enroll(&workspace, cloud.server(), false);
+    // The relay has the copy, and from then on no answer comes back.
+    let mut there = false;
+    way.set(move |op| {
+        there |= op == "publish";
+        if there { Act::Lose } else { Act::Pass }
+    });
+    let lost = desk.quiet(&workspace, json!("activate"));
+    assert_eq!(lost, json!({"error":"offline"}));
+    way.clear();
+    // Looking tells the service that the workspace is live. It gives out no
+    // more tickets for it, and the device needs none.
+    let live = json!([{"handle":prepared["handle"],"owner":true,"devices":1}]);
+    assert_eq!(desk.found(&cloud)["workspaces"], live);
+    let done = desk.quiet(&workspace, json!("activate"));
+    assert_eq!(done["result"]["publishedGeneration"], 1, "{done}");
+    desk.synced(&workspace);
+
+    let off = desk.quiet(&workspace, json!("retire"));
+    assert_eq!(off["result"]["retired"], true, "{off}");
+    way.once("close", Act::Lose);
+    let closed = desk.ask(&cloud, json!("closeAccount"));
+    assert_eq!(closed["result"]["closed"], true, "{closed}");
+    assert!(desk.account.is_none());
+}
+
+#[test]
+#[ignore = "Run by services/relay/journeys.mjs"]
+fn an_admission_that_comes_too_late_is_taken_back() {
+    let way = Way::new();
+    let cloud = Cloud::behind(&way);
+    let ada = Someone {
+        id: 7081,
+        login: "octo-ada",
+        name: ADA,
+    };
+    let (mut desk, mut laptop) = (App::new(), App::new());
+    let workspace = desk.create("Synthetic");
+    let person = desk.open(&workspace).person().to_owned();
+    desk.sign_in(&cloud, &ada);
+    let (handle, _) = desk.publish(&workspace, &cloud);
+    laptop.sign_in(&cloud, &ada);
+    let mut meet = |desk: &mut App, late: u64| {
+        let (outside, handle) = (cloud.clone(), handle.clone());
+        way.set(move |op| {
+            if op == "transition" {
+                outside.outside(json!({"handle":handle,"seconds":late}));
+            }
+            Act::Pass
+        });
+        pair(
+            (desk, &workspace),
+            &mut laptop,
+            &cloud,
+            (Some(&person), "Me"),
+            (false, People::Agree),
+        )
+    };
+    // Both said yes a quarter of an hour ago, and only now the relay hears of it.
+    let done = meet(&mut desk, 901);
+    assert_eq!(done.owner, json!({"error":"expired"}));
+    assert_eq!(done.guest, json!({"error":"revoked"}));
+    let status = desk.quiet(&workspace, json!("status"))["result"].clone();
+    assert_eq!(status["members"].as_array().unwrap().len(), 1);
+    assert_eq!(status["change"], Value::Null);
+    assert_eq!(status["checkpointPending"], false);
+    issue(&mut desk.open(&workspace), "Nothing is stuck");
+    desk.synced(&workspace);
+
+    // The invitation has ended, but the yes counts a little longer.
+    let done = meet(&mut desk, 301);
+    let joined = &done.guest["result"]["joined"];
+    assert_eq!(joined["person"], person, "{} {}", done.owner, done.guest);
+    let copy = laptop.adopt(&done.slot, joined);
+    laptop.synced(&copy);
 }

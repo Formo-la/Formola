@@ -411,7 +411,9 @@ function route(req: Request, storage: DurableObjectStorage, env: Env) {
 				throw new Reject({ status, code: error.error, retryAfter: error.retryAfter });
 			}
 			if (op === "transition" || op === "retire") sql.exec("DELETE FROM permits");
-			return new Response(output.subarray(2), { headers });
+			// Devices compare this clock with their own before they empty Trash.
+			const date = new Date(now * 1000).toUTCString();
+			return new Response(output.subarray(2), { headers: { ...headers, Date: date } });
 		});
 	});
 }

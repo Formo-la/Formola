@@ -35,7 +35,7 @@ impl Way {
         self.set(|_| Act::Pass);
     }
     /// The first request for `op` meets this, all others pass.
-    fn once(&self, op: &'static str, act: Act) {
+    pub fn once(&self, op: &'static str, act: Act) {
         let mut act = Some(act);
         self.set(move |now| {
             if now == op {

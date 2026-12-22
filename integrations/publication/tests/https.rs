@@ -138,6 +138,9 @@ fn redirects_malformed_and_unbounded_replies_cannot_settle_intent() {
     let send = |r| hosted(Reply(Some(r))).post(MANAGER, Route::Status, &status());
     let stale = r#"{"v":1,"error":"stale"}"#;
     assert_eq!(send(reply(409, stale)), Err(Error::Rejected));
+    let session = r#"{"v":1,"error":"session"}"#;
+    assert_eq!(send(reply(401, session)), Err(Error::Rejected));
+    assert_eq!(send(reply(401, stale)), Err(Error::Unknown));
     for r in [
         reply(302, "{}"),
         reply(400, stale),

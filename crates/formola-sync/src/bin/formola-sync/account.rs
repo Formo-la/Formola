@@ -3,7 +3,7 @@
 use crate::{channel::Host, home::Request, home::Server, link::Link, now};
 use formola_sync::{
     Error, Relay, Result,
-    accounts::{DeviceFlow, Grant, Hosted, Service, Session, SignIn, capacity},
+    accounts::{Closure, DeviceFlow, Grant, Hosted, Service, Session, SignIn, capacity},
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -173,9 +173,24 @@ pub fn sign_out(host: &Host, req: &Request) -> Result<Value> {
     host.forget_account()?;
     Ok(json!({"signedOut":true,"confirmed":ended}))
 }
+/// Closing also ends this sign-in. Ask with it first, so that its end says what
+/// became of a request whose answer got lost.
 pub fn close(host: &Host, req: &Request) -> Result<Value> {
     let mut signed = hosted(host, req)?;
-    let answer = signed.close(&|| host.stopped())?;
+    let stop = || host.stopped();
+    signed.sessions(&stop)?;
+    let answer = match signed.close(&stop) {
+        Err(Error::Offline | Error::Unknown) => match signed.close(&stop) {
+            Err(Error::Authentication) => Closure {
+                closed: true,
+                owned: 0,
+                copies: false,
+                fresh: true,
+            },
+            again => again?,
+        },
+        answer => answer?,
+    };
     if answer.closed {
         host.forget_account()?;
     }

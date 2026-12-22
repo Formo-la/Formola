@@ -9,7 +9,7 @@ const secret = (n=32) => randomBytes(n).toString("hex")
 const proof = s => sha(Buffer.from(s,"hex"))
 const clock = () => Math.floor(Date.now()/1000)
 
-export async function accountControls({mf,workers,clients,accounts,relay,send,compete,sweep,as}) {
+export async function accountControls({mf,workers,clients,accounts,relay,send,compete,sweep,as,disturb}) {
  const open=(index,type,name)=>mf.unsafeGetDurableObjectStorage(workers[index].config.name,type,{name})
  const directory=await open(0,"Directory","directory-v1")
  const publications=await open(2,"Publications","publications-v1")
@@ -29,7 +29,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const begun=await rows("SELECT * FROM spaces ORDER BY handle")
 
  // Start every device flow together, because each has to wait before its first poll.
- const flows=await Promise.all(Array.from({length:25},async()=>{
+ const flows=await Promise.all(Array.from({length:32},async()=>{
   const seed=secret()
   const {transaction}=await send(accounts,"/v1/device",{initiator:proof(seed)})
   return {transaction,auth:{"x-formola-initiator":seed}}
@@ -74,6 +74,44 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  assert.deepEqual(unusual.seen,{account:"802",revoked:true})
  const outsider=place(await unusual.confirm())
  console.log("one-time login and name, absent from storage and from later polls passed")
+
+ // GitHub fails now and then. A sign-in that never got a code keeps no place, and one
+ // whose code still counts goes on. A code that was used up without a name is over.
+ const flowing=async()=>(await rows("SELECT COUNT(*) n FROM login"))[0].n
+ const waiting=await flowing()
+ const silence=()=>{throw new Error("no answer")}
+ for(const [answer,expected] of [[silence,503],[()=>502,503],[()=>404,403]]) {
+  disturb("/login/device/code",answer)
+  await send(accounts,"/v1/device",{initiator:proof(secret())},{},expected)
+ }
+ assert.equal(await flowing(),waiting)
+ const shaky=flows.pop()
+ const ask=(flow,expected)=>send(accounts,"/v1/poll",{transaction:flow.transaction},flow.auth,expected)
+ const due=()=>rows("UPDATE login SET after=? WHERE transaction_id=?",clock(),shaky.transaction)
+ as(811)
+ for(const answer of [silence,()=>502,()=>429]) {
+  disturb("/login/oauth/access_token",answer)
+  await ask(shaky,503)
+  await due()
+ }
+ // A caller that hung up asks again while GitHub is still busy with its first question.
+ let arrive,go
+ const arrived=new Promise(done=>{arrive=done}),released=new Promise(done=>{go=done})
+ disturb("/login/oauth/access_token",()=>{arrive();return released})
+ const asking=ask(shaky,503)
+ await arrived
+ assert.deepEqual(await ask(shaky,202),{pending:true,interval:1})
+ go(502)
+ await asking
+ // The service restarted in the middle of a question. Nothing waits for that one for ever.
+ await rows("UPDATE login SET busy=1,after=0 WHERE transaction_id=?",shaky.transaction)
+ assert.deepEqual(await ask(shaky),{account:"811",revoked:true})
+ const spent=flows.pop()
+ disturb("/user",()=>500)
+ await ask(spent,503)
+ await ask(spent,403)
+ assert.equal(await flowing(),waiting-1)
+ console.log("a sign-in outlasts a GitHub that fails and a second question at the same time passed")
 
  // The first place gets the latest time, so the order cannot come from insertion.
  const places=[]
@@ -130,7 +168,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
   const response=await clients.get(relay).fetch(relay+"/v1/"+op,{method:"POST",body:Buffer.concat([size,meta,data]),headers})
   assert.equal(response.status,expected,op)
   const reply=Buffer.from(await response.arrayBuffer())
-  if(response.ok) return JSON.parse(reply.subarray(4,4+reply.readUInt32BE(0)))
+  return JSON.parse(response.ok?reply.subarray(4,4+reply.readUInt32BE(0)):reply)
  }
  const registration=(bearer=secret())=>({op:secret(16),slot:secret(16),digest:proof(bearer)})
  async function reserve(who,expected) {
@@ -154,11 +192,18 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
   return space
  }
  // Changing the roster starts a new generation. It stays pending until published.
- async function change(space,roster) {
+ async function change(space,roster,refusal) {
   const {head,prev}=await packet(space,"head",{gen:space.gen}),cut=secret(16),commit=randomBytes(16)
   const base={gen:space.gen,head,prev,cut}
   await packet(space,"pause",base)
-  await packet(space,"transition",{...base,roster,frames:[{id:cut,size:16,digest:sha(commit)}]},commit)
+  const transition={...base,roster,frames:[{id:cut,size:16,digest:sha(commit)}]}
+  if(refusal) {
+   assert.equal((await packet(space,"transition",transition,commit,{expected:403})).error,refusal)
+   // All zeros give the change up, so that everyone can write again.
+   await packet(space,"pause",{...base,cut:"0".repeat(32)})
+   return
+  }
+  await packet(space,"transition",transition,commit)
   space.gen++
   return cut
  }
@@ -175,18 +220,44 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const first=await invite(space,member)
  assert.deepEqual(await discover(member),{workspaces:[],invitations:[{handle:space.handle,expires:first.expires}]})
  for(const who of [owner,guest]) assert.deepEqual(await invited(who),[])
- const device={slot:secret(16),bearer:secret()}
- await send(accounts,"/v1/pair",{ref:first.ref,slot:device.slot,digest:proof(device.bearer)},member.auth)
+ // The owner's next invitation ends this one, whomever it was for.
+ const rival=await invite(space,guest)
+ const join=async(ref,who,expected)=>{
+  const made={slot:secret(16),bearer:secret()}
+  return {...made,reply:await send(accounts,"/v1/pair",{ref,slot:made.slot,digest:proof(made.bearer)},who.auth,expected)}
+ }
+ await join(first.ref,member,403)
+ assert.deepEqual([await invited(member),await invited(guest)],[[],[{handle:space.handle,expires:rival.expires}]])
+ const chosen=await invite(space,member)
+ assert.deepEqual([await invited(member),await invited(guest)],[[{handle:space.handle,expires:chosen.expires}],[]])
+ const device=await join(chosen.ref,member)
+ assert.equal(device.reply.handle,space.handle)
+ assert(device.reply.seconds>290 && device.reply.seconds<=300)
  assert.deepEqual(await discover(member),{workspaces:[],invitations:[]})
- await send(accounts,"/v1/send",{ref:first.ref,seq:0,payload:"0102"},owner.auth)
+ await send(accounts,"/v1/send",{ref:chosen.ref,seq:0,payload:"0102"},owner.auth)
+ // The exchange ends on time. Whoever paired before that can still be let in for ten minutes.
+ const later=by=>rows("UPDATE invites SET expires=expires-? WHERE handle=?",by,space.handle)
+ const invitedAs=()=>rows("SELECT applied FROM invites WHERE handle=?",space.handle)
+ await later(301)
+ for(const who of [owner,member]) await send(accounts,"/v1/receive",{ref:chosen.ref},who.auth,403)
+ await sweep(accounts)
+ assert.deepEqual(await invitedAs(),[{applied:1}])
+ assert.deepEqual(await rows("SELECT * FROM mailbox WHERE ref=?",proof(chosen.ref)),[])
  const listing=[
   {slot:space.slot,digest:proof(space.bearer),alias:space.receipt.alias},
-  {slot:device.slot,digest:proof(device.bearer),alias:first.alias},
+  {slot:device.slot,digest:proof(device.bearer),alias:chosen.alias},
  ]
  await publish(space,await change(space,listing),["welcome"])
- assert.deepEqual(await discover(member),{workspaces:[{handle:space.handle,alias:first.alias,slots:[{slot:device.slot,owner:false}]}],invitations:[]})
+ assert.deepEqual(await discover(member),{workspaces:[{handle:space.handle,alias:chosen.alias,slots:[{slot:device.slot,owner:false}]}],invitations:[]})
+ // After that the relay names the reason, so the owner's device can withdraw the change.
+ const slow=await invite(space,member),tablet=await join(slow.ref,member)
+ await later(901)
+ await change(space,[...listing,{slot:tablet.slot,digest:proof(tablet.bearer),alias:chosen.alias}],"invitation")
+ await sweep(accounts)
+ assert.deepEqual(await invitedAs(),[])
+ assert.deepEqual((await discover(member)).workspaces.map(w=>w.handle),[space.handle])
  // The hidden rows below still exist, so the reply has to filter them itself.
- const waiting=()=>rows("SELECT applied,expires FROM invites WHERE handle=? AND recipient=?",space.handle,guest.account)
+ const stored=()=>rows("SELECT applied,expires FROM invites WHERE handle=? AND recipient=?",space.handle,guest.account)
  // Eight workspaces are the most for one account. Waiting makes no room, so the reply is no throttle.
  for(let i=0;i<8;i++) await rows("INSERT INTO links VALUES(?,?,?)",guest.account,`filler-${i}`,secret(16))
  const crowded=await snapshot()
@@ -198,7 +269,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const passed=clock()
  await rows("UPDATE invites SET expires=? WHERE handle=?",passed,space.handle)
  assert.deepEqual(await invited(guest),[])
- assert.deepEqual(await waiting(),[{applied:0,expires:passed}])
+ assert.deepEqual(await stored(),[{applied:0,expires:passed}])
  const next=await invite(space,guest)
  const visible=[{handle:space.handle,expires:next.expires}]
  assert.deepEqual(await invited(guest),visible)
@@ -206,8 +277,8 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  assert.deepEqual(await invited(guest),[])
  await publish(space,cut)
  assert.deepEqual(await invited(guest),[])
- assert.deepEqual(await waiting(),[{applied:0,expires:next.expires}])
- console.log("invitations reach only their recipient until pairing, expiry or a roster change passed")
+ assert.deepEqual(await stored(),[{applied:0,expires:next.expires}])
+ console.log("invitations reach only their recipient, one at a time, and admit a paired device late but not forever passed")
 
  const head=(by,expected)=>packet(space,"head",{gen:space.gen},undefined,{by,expected})
  const laptop=await signIn(804)
@@ -301,6 +372,40 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  assert.deepEqual(await close(await signIn(808)),{closed:true})
  console.log("interrupted reservations exchanged oldest first, never with a live ticket or relay state passed")
 
+ // Signing up again gets around neither a block, nor an open report, nor today's allowance.
+ let author=await signIn(810)
+ const {account:number}=author,forever=Number.MAX_SAFE_INTEGER
+ const record=async()=>(await rows("SELECT closed FROM users WHERE account=?",number))[0]?.closed
+ const over=()=>rows("UPDATE users SET closed=1 WHERE account=?",number)
+ const tomorrow=(Math.floor(clock()/86400)+1)*86400
+ const reasons=[
+  ["INSERT INTO spend VALUES(?,?,3)",tomorrow/86400-1,tomorrow],
+  ["INSERT INTO reports(account,at,link,reason) VALUES(?,?,'gone','abuse')",tomorrow,tomorrow+30*86400],
+  ["INSERT INTO blocked SELECT ? WHERE ? IS NULL",null,forever],
+ ]
+ for(const [reason,at,until] of reasons) {
+  await publications.exec(reason,number,at)
+  assert.deepEqual(await close(author),{closed:true})
+  assert.equal(await record(),until)
+  // A write whose permit was used before can still arrive. It finds the account closing.
+  const [fence]=await publications.exec("SELECT until FROM retiring WHERE subject=?",number)
+  assert(fence.until>clock()+50)
+  await send(accounts,"/v1/discover",{},author.auth,401)
+  author=await signIn(810)
+  assert.deepEqual([author.account,await record()],[number,0])
+  assert.deepEqual(await discover(author),{workspaces:[],invitations:[]})
+ }
+ assert.deepEqual(await close(author),{closed:true})
+ // Nothing is dropped before the publisher was asked once more.
+ await over()
+ await sweep(accounts)
+ assert.equal(await record(),forever)
+ for(const table of ["blocked","spend","reports"]) await publications.exec(`DELETE FROM ${table} WHERE ${table==="spend"?"owner":"account"}=?`,number)
+ await over()
+ await sweep(accounts)
+ await forgotten(number)
+ console.log("a closed account opens as it was while a block, a report or today's allowance holds it passed")
+
  // Relay state alone keeps both of these, before the directory has seen them active.
  const second=await workspace(owner)
  await rows("UPDATE spaces SET active=0,ticket=?,deadline=?,expires=? WHERE owner=?",secret(),clock()-600,clock()-600,owner.account)
@@ -374,11 +479,23 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  await send(accounts,"/v1/discover",{},owner.auth,401)
  assert.equal(await count(),begun.length+2)
  const early=await identify(804)
- for(let i=0;i<2;i++) {
-  await early.confirm(undefined,409)
-  await sweep(accounts)
- }
- for(const s of [space,second]) await (await open(1,"Workspace",s.handle)).exec("UPDATE drain SET started=started-86400")
+ const retired=await Promise.all([space,second].map(s=>open(1,"Workspace",s.handle)))
+ const erasing=()=>Promise.all(retired.map(async o=>(await o.exec("SELECT 1 FROM sqlite_master WHERE name='drain'")).length))
+ // An unreadable workspace fails the sweep, so that it runs again, and holds up no other.
+ const damaged=await open(1,"Workspace",begun[0].handle)
+ const [{value:intact}]=await damaged.exec("SELECT CAST(value AS TEXT) value FROM records WHERE key='state'")
+ const write=value=>damaged.exec("UPDATE records SET value=CAST(? AS BLOB) WHERE key='state'",value)
+ await write("{")
+ await early.confirm(undefined,409)
+ await sweep(accounts,false)
+ await write(intact)
+ // The relay starts erasing only what the directory has already noted as closing.
+ assert.deepEqual((await rows("SELECT handle FROM closing")).map(r=>r.handle).sort(),[space.handle,second.handle].sort())
+ assert.deepEqual(await erasing(),[0,0])
+ await sweep(accounts)
+ assert.deepEqual(await erasing(),[1,1])
+ await early.confirm(undefined,409)
+ for(const object of retired) await object.exec("UPDATE drain SET started=started-86400")
  await sweep(accounts)
  await forgotten(owner.account,space.handle,second.handle)
  const anew=place(await early.confirm())

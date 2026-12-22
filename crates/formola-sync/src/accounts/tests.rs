@@ -13,6 +13,7 @@ struct Directory {
     lose: &'static str,
     stale: bool,
     late_reply: bool,
+    takes: u64,
     calls: usize,
     messages: Vec<Value>,
     reference: String,
@@ -169,6 +170,7 @@ impl Boundary for Directory {
         if self.late_reply {
             self.time = 301;
         }
+        self.time += self.takes;
         if self.lose == r.path {
             return Err(Error::Unknown);
         }
@@ -194,6 +196,27 @@ fn profile() -> Result<DeviceFlow<Directory>> {
     assert_eq!(p.login.as_deref(), Some("octocat"));
     assert_eq!(f.boundary.polls, 2);
     Ok(f)
+}
+/// A question that comes too early is misuse, and the service ends the sign-in.
+#[test]
+fn the_next_question_counts_from_the_end_of_the_last_one() -> Result<()> {
+    for (lost, next) in [("/v1/poll", 1011), ("", 1016)] {
+        let mut f = DeviceFlow::start(Directory::default(), Relay::loopback(1234), &|| false)?;
+        f.boundary.time = 1;
+        f.boundary.takes = 9;
+        f.boundary.lose = lost;
+        let first = f.poll(&|| false);
+        assert!(matches!(first, Err(Error::Unknown)) != lost.is_empty());
+        assert_eq!(f.next_poll(), next);
+        f.boundary.takes = 0;
+        f.boundary.lose = "";
+        f.boundary.time = next - 1001;
+        assert!(matches!(f.poll(&|| false), Err(Error::Waiting)));
+        assert_eq!(f.boundary.polls, 1);
+        f.boundary.time = next - 1000;
+        assert_eq!(f.poll(&|| false)?.account, "123");
+    }
+    Ok(())
 }
 fn signed_in() -> Result<Hosted<Directory>> {
     match profile()?.confirm("123", None, &|| false)? {
