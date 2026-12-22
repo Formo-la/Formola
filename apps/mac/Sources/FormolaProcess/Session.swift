@@ -80,7 +80,8 @@ public final class Session {
 
     /// Read after transport loss, preserving the original incarnation and op.
     public func receipt(for op: String, incarnation: String) throws -> Receipt {
-        guard capabilities?.incarnation == incarnation else { throw ProcessFailure.incompatible }
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard caps.incarnation == incarnation else { throw ProcessFailure.incompatible }
         return try request("operation.get", ["op": .string(op), "incarnation": .string(incarnation)], as: Receipt.self)
     }
 

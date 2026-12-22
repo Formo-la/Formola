@@ -285,6 +285,27 @@ fn a_lost_save_is_settled_for_good() {
     }
 }
 
+/// Two running copies of Formola take turns. Neither fails because the other
+/// one is just at it.
+#[test]
+fn another_process_is_worth_a_short_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = Workspace::create(&dir.path().join("local.db"), "First").unwrap();
+    let (read, input) = setup(&mut db);
+    let view = db.edit_draft(&input).unwrap();
+    let lock = format!(".drafts-{}.lock", db.incarnation());
+    let other = fs::File::open(dir.path().join(lock)).unwrap();
+    other.lock().unwrap();
+    assert_eq!(db.edit_draft(&read).unwrap_err().code(), "busy");
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            other.unlock().unwrap();
+        });
+        assert_eq!(db.edit_draft(&read).unwrap(), view);
+    });
+}
+
 /// Someone else works on the same issue. Their other changes are in nobody's
 /// way, and where they wrote the same text, both stay until somebody chooses.
 #[test]

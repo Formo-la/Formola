@@ -193,28 +193,33 @@ with tempfile.TemporaryDirectory() as tmp:
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
     apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
-    shown = None
+    beside = {}
     if sys.platform == "darwin":
-        # Windows of such devices have the screen to themselves meanwhile. SwiftPM lets only
-        # one command into its build folder, so this starts the bundle as SwiftPM would.
+        # Windows of such devices have the screen to themselves meanwhile, and the journeys on
+        # one device need no screen. SwiftPM lets only one command into its build folder, so
+        # this starts the bundle as SwiftPM would.
         def ask(*command):
             return subprocess.check_output(command, cwd=ROOT, text=True).strip()
         platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
         paths = {"DYLD_FRAMEWORK_PATH": f"{platform}/Developer/Library/Frameworks",
                  "DYLD_LIBRARY_PATH": f"{platform}/Developer/usr/lib"}
         bundle = Path(ask(*build, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
-        log = open(home/"windows.log", "w+")
-        shown = subprocess.Popen([ask("xcrun", "--find", "xctest"), "-XCTest", "InterfaceTests.SyncInterfaceTests",
-                                  bundle], env={**env, **paths}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+        for tests in ["InterfaceTests.SyncInterfaceTests",
+                      "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests"]:
+            log = open(home/f"{tests}.log", "w+")
+            beside[tests] = log, subprocess.Popen([ask("xcrun", "--find", "xctest"), "-XCTest", tests, bundle],
+                                                  env={**env, **paths}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+    failed = []
     try:
         subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
     finally:
-        if shown:
-            code = shown.wait(timeout=600)
+        for tests, (log, child) in beside.items():
+            code = child.wait(timeout=600)
             log.seek(0)
             said = log.read()
             print(said, flush=True)
-    if shown:
-        assert code == 0 and re.search(r"Executed [1-9]\d* tests?, with 0 failures", said), "windows of devices that sync"
-        apart += "|SyncInterfaceTests"
+            if code or not re.search(r"Executed [1-9]\d* tests?, with 0 failures", said):
+                failed.append(tests)
+            apart += "|" + tests.replace(",", "|")
+    assert not failed, failed
     subprocess.run([*swift, "--skip", apart], env=env, check=True, cwd=ROOT)

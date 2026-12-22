@@ -211,7 +211,7 @@ extension IssueDocument {
             // It got there before Formola stopped.
             if comment?.body == plain(trimmed(note.text)) { continue }
             if let over = note.over {
-                if let comment, comment.life == "live", mine(comment) {
+                if comment?.life == "live" {
                     edits[note.comment] = CommentEdit(text: note.text, over: over)
                 } else { orphans.append(note.text) }
             } else {

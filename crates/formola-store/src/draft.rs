@@ -241,7 +241,7 @@ impl Workspace {
             )
         })?;
         let directory = directory(&self.path, self.incarnation())?;
-        let lease = sql::lease(&directory, true, ".lock")?;
+        let lease = sql::short_lease(&directory, ".lock")?;
         Ok(DraftScope {
             owner,
             directory,

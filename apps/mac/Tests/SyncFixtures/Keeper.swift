@@ -36,6 +36,12 @@ struct Keeper {
         if sys.argv[1:2] != ["serve"]:
             os.execv(real, [real, *sys.argv[1:]])
         child = subprocess.Popen([real, *sys.argv[1:]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        def write(path, value):
+            # Whoever reads it meanwhile finds all of the earlier one.
+            new = f"{path}.{os.getpid()}"
+            with open(new, "w") as out:
+                json.dump(value, out)
+            os.replace(new, path)
         lock = threading.Lock()
         def tell(line):
             with lock:
@@ -63,7 +69,7 @@ struct Keeper {
                 continue
             command, becomes = json.load(open(fate))
             if command in (ask.get("method"), ask.get("action"), ask.get("input", {}).get("action")):
-                json.dump(["", ""], open(fate, "w"))
+                write(fate, ["", ""])
                 if becomes == "stopped":
                     stop()
                 if becomes != "unanswered":
@@ -77,7 +83,7 @@ struct Keeper {
             rows = json.load(open(file))
             if "discard" in ask["input"]:
                 rows = [row for row in rows if row["issue"] != ask["input"]["discard"]]
-                json.dump(rows, open(file, "w"))
+                write(file, rows)
             start = ask["input"].get("from", 0)
             # Two at a time, as when they fill a frame.
             end = min(start + 2, len(rows))
@@ -92,9 +98,9 @@ struct Keeper {
     private static func quoted(_ text: String) -> String { "\"\(text)\"" }
 
     /// What waits on this Mac from now on.
-    func keep(_ rows: [[String: Value]]) throws { try JSONEncoder().encode(rows).write(to: file) }
+    func keep(_ rows: [[String: Value]]) throws { try JSONEncoder().encode(rows).write(to: file, options: .atomic) }
     /// Issues nobody can open any more.
-    func lose(_ issues: [String]) throws { try JSONEncoder().encode(issues).write(to: lost) }
+    func lose(_ issues: [String]) throws { try JSONEncoder().encode(issues).write(to: lost, options: .atomic) }
     /// The next command of this name fails. `commit` is the one that saves typed text.
     func next(_ command: String, _ becomes: Fate) throws {
         let word = switch becomes {
@@ -102,6 +108,6 @@ struct Keeper {
         case .stopped: "stopped"
         case .unanswered: "unanswered"
         }
-        try JSONEncoder().encode([command, word]).write(to: fate)
+        try JSONEncoder().encode([command, word]).write(to: fate, options: .atomic)
     }
 }

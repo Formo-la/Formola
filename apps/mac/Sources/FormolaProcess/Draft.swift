@@ -195,7 +195,8 @@ extension Session {
     /// Sends the stored intent of this generation and operation. A racing receipt is safe
     /// because it always keeps the exact original bytes.
     func commit(issue: String, generation: String, operation: String) throws -> DraftCheckpoint {
-        guard let caps = capabilities, caps.rights.contains("write"), caps.operations.contains("issue.update")
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard caps.rights.contains("write"), caps.operations.contains("issue.update")
         else { throw ProcessFailure.incompatible }
         guard [issue, generation, operation].allSatisfy(canonicalUUID) else { throw ProcessFailure.invalid }
         // The store checks generation and exact operation under the private
@@ -218,7 +219,8 @@ extension Session {
     /// evidence are handled by Rust, including when input races a confirmation.
     public func commitDraft(issue: String, generation: String, field: DraftField,
                             trigger: DraftTrigger, now: UInt64) throws -> DraftCheckpoint {
-        guard let caps = capabilities, caps.rights.contains("write"), caps.operations.contains("issue.update")
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard caps.rights.contains("write"), caps.operations.contains("issue.update")
         else { throw ProcessFailure.incompatible }
         let op = UUID().uuidString.lowercased()
         let submitted = try draft(issue: issue, .submit(generation: generation, field: field,

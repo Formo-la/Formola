@@ -145,6 +145,14 @@ final class PlaceholderTextView: NSTextView {
         coordinator?.compose(self)
     }
 
+    /// What an input method is still putting together stands as it is now, as if its writer had
+    /// left the field. It composes in one field at a time.
+    static func finishComposing() {
+        for window in NSApp.windows where (window.firstResponder as? PlaceholderTextView)?.hasMarkedText() == true {
+            window.makeFirstResponder(nil)
+        }
+    }
+
     /// Its tab or its window goes away. That ends the typing like leaving the field does.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil, let window, window.firstResponder === self { window.makeFirstResponder(nil) }

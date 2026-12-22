@@ -88,8 +88,6 @@ public final class IssueDocument: Identifiable {
 
     /// The engine's last word about everything typed here.
     var kept: DraftCheckpoint?
-    /// It may know more by now.
-    var outdated = false
     /// Fields that changed elsewhere, until this window has read what stands there.
     var unread: Set<DraftField> = []
     /// Nobody knows what became of the last command. The engine's next word says it.

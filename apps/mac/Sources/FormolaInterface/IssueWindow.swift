@@ -840,9 +840,10 @@ struct TabBar: View {
         .background { if selected { Color.clear.slab(Palette.raised, radius: 8) } }
     }
 
-    /// A click on the button leaves the cursor in the text, so this ends the typing there.
+    /// A click on the button leaves the cursor in the text, where an input method may still be
+    /// putting letters together.
     private func close(_ document: IssueDocument) {
-        if document.id == active.id { NSApp.keyWindow?.makeFirstResponder(nil) }
+        if document.id == active.id { PlaceholderTextView.finishComposing() }
         Task { await workspace.close(document.id) }
     }
 }

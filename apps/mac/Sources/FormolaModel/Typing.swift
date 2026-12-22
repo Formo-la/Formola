@@ -56,8 +56,9 @@ extension IssueDocument {
         isElsewhere(.field(field)) ? waiting(.field(field)) ?? "" : shown(field).text
     }
 
-    private var places: Set<Place> {
-        Set(typing.keys.map(Place.field) + ([replyID].compactMap { $0 } + edits.keys).map(Place.comment))
+    private var places: [Place] {
+        DraftField.allCases.filter { typing[$0] != nil }.map(Place.field)
+            + ([replyID].compactMap { $0 } + edits.keys).map(Place.comment)
     }
 
     /// What this window has at a place that isn't saved or sent.
@@ -171,7 +172,7 @@ extension IssueDocument {
         guard detail != nil else { return }
         for field in DraftField.allCases {
             let stored = shown(field).text
-            if !isElsewhere(.field(field)), plain(text(field)) == stored { end(field) }
+            if plain(text(field)) == stored { end(field) }
             if typing[field] == nil { set(field, to: stored) }
         }
     }
@@ -210,7 +211,7 @@ extension IssueDocument {
         kept = checkpoint
         let stale = checkpoint.draft?.stale ?? []
         unread = unread.union(stale.filter { !known.contains($0) }).intersection(stale)
-        (lost, outdated) = (false, false)
+        lost = false
         for (place, texts) in own {
             guard let waiting = waiting(place) else {
                 own[place] = nil
@@ -258,7 +259,7 @@ extension IssueDocument {
 
     /// Nothing may be unclear about an earlier save before anything else happens to the text.
     private func clear() async throws {
-        if lost || outdated || kept?.draft?.pending != nil { try await reread() }
+        if lost || kept?.draft?.pending != nil { try await reread() }
     }
 
     /// Sends one command. Another running copy or a lost answer can have moved the text on.
@@ -371,7 +372,6 @@ extension IssueDocument {
         if typed(place) != nil { trouble[place] = words(error, at: place) }
         if case ProcessFailure.unavailable = error { return workspace.stopped(engine) }
         // It certainly didn't happen. The engine says what it has of the text now.
-        outdated = true
         try? await reread()
         // Something else had it for a moment.
         guard failure?.code == "busy" else { return }
@@ -404,7 +404,7 @@ extension IssueDocument {
             // Whatever becomes of saving it, the engine has every letter first.
             try await clear()
             try await write(place)
-            guard typing[field]?.composing == false, let text = waiting(place), !isElsewhere(place), !isGone,
+            guard typing[field] != nil, let text = waiting(place), !isElsewhere(place),
                   let generation = kept?.generation else { return }
             isSaving = true
             defer { isSaving = false }
@@ -451,28 +451,21 @@ extension IssueDocument {
         rest(field)
         isSaving = true
         defer { isSaving = false }
-        guard await decide(conflict, .string(value)) else {
-            goOn()
-            return false
+        let done = await decide(conflict, .string(value))
+        if done {
+            typing[field]?.seen = DraftSeen(value)
+            await refresh()
+            if text(field) == typed { drop(field) }
         }
-        // That settles what the engine has of this field as well.
-        let place = Place.field(field)
-        try await tell { generation in
-            guard let generation, let waiting = self.waiting(place), self.isOwn(waiting, at: place) else { return nil }
-            return .escape(generation: generation, field: field)
-        }
-        typing[field]?.seen = DraftSeen(value)
-        await refresh()
-        if text(field) == typed { drop(field) }
         goOn()
-        return true
+        return done
     }
 
     /// Escape shows the stored text again, at once. Letters typed after it begin anew.
     public func escape(_ field: DraftField) async {
         guard typing[field] != nil else { return }
         // A save on its way can have got there first. Then its text is the stored one.
-        let unclear = isSaving || lost || outdated || kept?.draft?.pending != nil
+        let unclear = isSaving || lost || kept?.draft?.pending != nil
         drop(field)
         await store()
         if unclear { await refresh() }

@@ -8,60 +8,7 @@ import XCTest
 /// when the helper stops, when their tab, their window or the whole issue goes away, and when
 /// something else changed the same text. The engine is the real one.
 @MainActor
-final class TypingTests: Journeys {
-    private var folder: URL!
-    private var keeper: Keeper!
-
-    override func setUp() async throws {
-        guard let tools = Mac.tools else { throw XCTSkip("Set TEST_HELPER, TEST_SYNC_WORKER and TEST_SYNC_RELAY") }
-        folder = try privateFolder()
-        keeper = try Keeper(tools.helper, in: folder)
-    }
-
-    override func tearDown() async throws {
-        try await super.tearDown()
-        if let folder { try? FileManager.default.removeItem(at: folder) }
-    }
-
-    /// Someone with one open issue.
-    private func desk() async throws -> (Mac, AppModel, WorkspaceModel, IssueDocument) {
-        let (mac, app) = try await mac("Desk", helper: keeper.helper)
-        _ = try await create(app)
-        let workspace = try XCTUnwrap(app.workspace)
-        let document = workspace.open(try await issue(app, "Plan the trip"))
-        await document.load()
-        return (mac, app, workspace, document)
-    }
-
-    private func type(_ text: String, _ field: DraftField = .body, in document: IssueDocument, composing: Bool = false) {
-        if field == .title { document.title = text } else { document.body = text }
-        document.edit(field, composing: composing)
-    }
-
-    private func stored(_ document: IssueDocument) async throws -> IssueDetail {
-        try await document.engine.call("issue.get", ["issue": .string(document.id)])
-    }
-
-    /// What the engine keeps of the text nobody saved.
-    private func waiting(_ document: IssueDocument) async throws -> DraftCheckpoint.Text? {
-        let id = document.id
-        return try await document.engine.run { try $0.draft(issue: id) }.draft
-    }
-
-    /// The same issue after Formola was quit and opened again.
-    private func reopened(_ app: AppModel, _ id: String) async throws -> (WorkspaceModel, IssueDocument) {
-        let next = try await relaunch(app)
-        let workspace = try XCTUnwrap(next.workspace)
-        let document = workspace.open(id)
-        await document.load()
-        return (workspace, document)
-    }
-
-    private func change(_ document: IssueDocument, _ patch: [String: Value], in app: AppModel) async throws {
-        try await edit(app, "issue.update", ["issue": .string(document.id), "expected": .string(try await stored(document).revision),
-                                             "patch": .object(patch)])
-    }
-
+final class TypingTests: TypingDesk {
     // MARK: A save that fails
 
     func testASaveThatDidNotHappenIsTriedAgain() async throws {
@@ -97,6 +44,33 @@ final class TypingTests: Journeys {
         let next = try await relaunch(app)
         XCTAssertEqual(next.workspace?.rows.map(\.title), ["Plan the trip"])
         XCTAssertEqual(next.workspace?.documents.count, 0)
+    }
+
+    /// Leaving the field after Escape doesn't bring the text back, even if the engine still has it.
+    func testWhatWasDroppedIsNeverSaved() async throws {
+        let (_, _, _, document) = try await desk()
+        await leave("Wrong", in: document)
+        try keeper.next("escape", .refused("busy"))
+        await document.escape(.body)
+        await document.commit(.body, .blur)
+        let now = try await stored(document), kept = try await waiting(document)
+        XCTAssertEqual([document.body, now.body, kept?.body], ["", "", "Wrong"])
+        XCTAssertEqual(document.saveState, .saved)
+        try await until("the engine forgets it too") { document.kept?.draft?.unsaved.isEmpty != false }
+    }
+
+    /// Another running copy of Formola had begun to save it and never ended.
+    func testASaveThatWasLeftOpenIsSettledFirst() async throws {
+        let (_, _, _, document) = try await desk()
+        await leave("Day one", in: document)
+        let id = document.id, generation = try XCTUnwrap(document.kept?.generation)
+        document.adopt(try await document.engine.run {
+            try $0.draft(issue: id, .submit(generation: generation, field: .body, trigger: .blur, now: nowMilliseconds(), op: newID()))
+        })
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        let now = try await stored(document)
+        XCTAssertEqual(now.body, "Day one")
     }
 
     /// The helper saved it and stopped before it could say so.
@@ -150,6 +124,59 @@ final class TypingTests: Journeys {
         XCTAssertTrue(same && app.workspace === workspace)
     }
 
+    /// Nobody can tell the engine at that moment, or knows what it has. The text is gone all
+    /// the same.
+    func testEscapeWithoutAHelperStaysDone() async throws {
+        let (_, app, workspace, document) = try await desk()
+        await leave("Wrong", in: document)
+        workspace.engine.close()
+        await document.escape(.body)
+        XCTAssertEqual(document.body, "")
+        await app.reopen()
+        XCTAssertEqual(document.body, "")
+        let first = try await waiting(document)
+        XCTAssertEqual(first?.unsaved ?? [], [])
+        try keeper.next("draft", .unanswered)
+        await leave("Wrong again", in: document)
+        XCTAssertEqual(document.saveState, .uncertain)
+        await document.escape(.body)
+        await app.reopen()
+        XCTAssertEqual(document.body, "")
+        XCTAssertEqual(document.saveState, .saved)
+        let second = try await waiting(document)
+        XCTAssertEqual(second?.unsaved ?? [], [])
+    }
+
+    func testANewHelperGoesOnWithEverything() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let stopped = IssueDocument.SaveState.failed("Formola's helper stopped. Reopen the workspace to continue.")
+        await leave("Mine", in: document)
+        workspace.engine.close()
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, stopped)
+        await app.reopen()
+        XCTAssertEqual(document.saveState, .unsaved, "What was wrong is over")
+        // It is busy at the first look. What was typed meanwhile gets there all the same.
+        workspace.engine.close()
+        await leave("Mine, and more", in: document)
+        try keeper.next("issue.get", .refused("busy"))
+        await app.reopen()
+        let kept = try await waiting(document)
+        XCTAssertEqual(kept?.body, "Mine, and more")
+        // Someone decides while there is none. Nobody asks them again.
+        try await change(document, ["body": .string("Theirs")])
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .stale)
+        workspace.engine.close()
+        await document.keepDraft()
+        XCTAssertEqual(document.saveState, stopped)
+        await app.reopen()
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        let now = try await stored(document)
+        XCTAssertEqual(now.body, "Mine, and more")
+    }
+
     /// Someone chooses another workspace, and only the window has their last letters.
     func testLeavingAfterTheHelperStopped() async throws {
         let (_, app, workspace, document) = try await desk()
@@ -187,9 +214,23 @@ final class TypingTests: Journeys {
         type("Short enough", in: document)
         await document.commit(.body, .blur)
         XCTAssertEqual(document.saveState, .saved)
+        // A reply keeps its tab for the same reason.
+        document.reply = String(repeating: "x", count: 300_000)
+        await workspace.close(document.id)
+        XCTAssertEqual(workspace.documents.count, 1)
+        XCTAssertEqual(document.saveState, .failed(Words.refusedText))
+        document.reply = ""
         await workspace.close(document.id)
         XCTAssertTrue(workspace.documents.isEmpty)
         XCTAssertNil(workspace.toast, "What was said about it is over")
+    }
+
+    func testPastedLineEndingsAreNoChange() async throws {
+        let (_, _, _, document) = try await desk()
+        type("Day one\r\nDay two", in: document)
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.body, "Day one\nDay two")
     }
 
     func testABlankTitleSaysSo() async throws {
@@ -211,9 +252,49 @@ final class TypingTests: Journeys {
         await again.send()
         XCTAssertEqual(again.reply, "")
         XCTAssertEqual(again.comments.map(\.body), ["Three paragraphs I was about to send"])
-        await next.close(document.id)
+        await next.workspace?.close(document.id)
         let kept = try await waiting(again)
         XCTAssertNil(kept, "Nothing is kept of what was sent")
+    }
+
+    /// Pasted and sent at once, and the helper stops before it hears of it or can answer.
+    func testAReplyWhoseAnswerIsLostIsThereOnce() async throws {
+        let (_, app, _, document) = try await desk()
+        try keeper.next("comment.create", .stopped)
+        document.reply = "Who brings the tickets?"
+        await document.send()
+        let (next, again) = try await reopened(app, document.id)
+        XCTAssertEqual(again.reply, "Who brings the tickets?")
+        XCTAssertEqual(again.comments, [])
+        try keeper.next("comment.create", .unanswered)
+        await again.send()
+        XCTAssertEqual(again.reply, "Who brings the tickets?", "Nobody knows yet")
+        await next.reopen()
+        XCTAssertEqual(again.reply, "")
+        XCTAssertEqual(again.comments.map(\.body), ["Who brings the tickets?"])
+        try keeper.next("comment.create", .unanswered)
+        again.reply = "I do."
+        await again.send()
+        let (_, last) = try await reopened(next, document.id)
+        XCTAssertEqual(last.reply, "")
+        XCTAssertEqual(last.comments.map(\.body), ["Who brings the tickets?", "I do."])
+        try await until("nothing is kept of it") { last.kept?.draft?.notes.isEmpty != false }
+    }
+
+    /// Someone goes on writing before Formola shows what they wrote the last time.
+    func testAReplyThatWaitedComesFirst() async throws {
+        let (_, app, workspace, document) = try await desk()
+        document.reply = "Written before"
+        await workspace.close(document.id)
+        let next = try await relaunch(app)
+        let again = try XCTUnwrap(next.workspace).open(document.id)
+        XCTAssertNil(again.detail)
+        again.reply = "Written at once"
+        await again.load()
+        XCTAssertEqual(again.reply, "Written before\n\nWritten at once")
+        await again.store()
+        let kept = try await notes(again)
+        XCTAssertEqual(kept, ["Written before\n\nWritten at once"])
     }
 
     func testWhatIsWrittenForADeletedIssueIsKept() async throws {
@@ -255,26 +336,43 @@ final class TypingTests: Journeys {
         XCTAssertEqual(again.title, "Plan the trip to ky")
         await again.commit(.title, .blur)
         XCTAssertEqual(again.saveState, .saved)
-        await next.close(document.id)
-        XCTAssertTrue(next.documents.isEmpty)
+        // Whoever leaves the field is done composing.
+        type("Plan the trip to Kyoto", .title, in: again, composing: true)
+        await again.commit(.title, .blur)
+        XCTAssertEqual(again.saveState, .saved)
+        await next.workspace?.close(document.id)
+        XCTAssertEqual(next.workspace?.documents.count, 0)
     }
 
     // MARK: Letters typed while something runs
 
     func testLettersTypedMeanwhileStay() async throws {
-        let (_, app, _, document) = try await desk()
-        type("Wrong", in: document)
+        let (_, _, _, document) = try await desk()
+        await leave("Wrong", in: document)
+        var hold = await Hold(document.engine)
         let escaping = Task { await document.escape(.body) }
-        try await until("Escape showed the stored text") { document.body.isEmpty }
+        try await until("Escape shows the stored text at once") { document.body.isEmpty }
         type("Right this time", in: document)
+        hold.release()
         await escaping.value
         await document.commit(.body, .blur)
         let first = try await stored(document)
         XCTAssertEqual(first.body, "Right this time")
 
-        type("Mine", in: document)
-        await document.store()
-        try await change(document, ["body": .string("Theirs")], in: app)
+        await leave("Right this time, and", in: document)
+        hold = await Hold(document.engine)
+        let saving = Task { await document.commit(.body, .blur) }
+        await moment("it is being saved") { document.saveState == .saving }
+        type("Right this time, and once more", in: document)
+        hold.release()
+        await saving.value
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved, "It goes on from what was saved")
+        let more = try await stored(document)
+        XCTAssertEqual(more.body, "Right this time, and once more")
+
+        await leave("Mine", in: document)
+        try await change(document, ["body": .string("Theirs")])
         await document.commit(.body, .blur)
         XCTAssertEqual(document.saveState, .stale)
         let using = Task { await document.useLatest() }
@@ -294,7 +392,125 @@ final class TypingTests: Journeys {
         XCTAssertEqual(document.reply, "And bring the tickets")
     }
 
+    /// Escape comes too late for a save. What it saved is what stands there now.
+    func testEscapeDuringASave() async throws {
+        let (_, _, _, document) = try await desk()
+        await leave("Saved anyway", in: document)
+        let hold = await Hold(document.engine)
+        let saving = Task { await document.commit(.body, .blur) }
+        await moment("it is being saved") { document.saveState == .saving }
+        let escaping = Task { await document.escape(.body) }
+        hold.release()
+        await saving.value
+        await escaping.value
+        XCTAssertEqual(document.body, "Saved anyway")
+        XCTAssertEqual(document.saveState, .saved)
+        let kept = try await waiting(document)
+        XCTAssertEqual(kept?.unsaved ?? [], [])
+    }
+
+    // MARK: Something else stands there by now
+
+    /// Whoever has to choose sees what stands there now, and stays asked while they go on typing.
+    func testTheQuestionNeverShowsAnEarlierText() async throws {
+        let (_, _, _, document) = try await desk()
+        await leave("Mine", in: document)
+        let witness = Witness { document.saveState == .stale ? document.latest(.body) : "" }
+        try await change(document, ["body": .string("Theirs")])
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .stale)
+        await leave("Mine, and more", in: document)
+        XCTAssertEqual(witness.seen, ["", "Theirs"])
+        // It changes once more just before they decide.
+        try await change(document, ["body": .string("Theirs again")])
+        await document.keepDraft()
+        XCTAssertEqual(witness.seen, ["", "Theirs", "", "Theirs again"])
+        await document.keepDraft()
+        XCTAssertEqual(document.saveState, .saved)
+        let now = try await stored(document)
+        XCTAssertEqual(now.body, "Mine, and more")
+        // And once before their next letter, when this window hasn't heard of it yet.
+        try await change(document, ["body": .string("Theirs at last")])
+        await leave("Mine, and even more", in: document)
+        XCTAssertEqual(witness.seen, ["", "Theirs", "", "Theirs again", "", "Theirs at last"])
+    }
+
+    /// The same while an issue opens: it changes after the engine said what waits there.
+    func testAChangeWhileAnIssueOpens() async throws {
+        let (_, _, _, document) = try await desk()
+        await leave("Mine", in: document)
+        let revision = try await stored(document).revision, engine = document.engine
+        let theirs = engine.write(["issue": .string(document.id), "expected": .string(revision),
+                                   "patch": .object(["body": .string("Theirs")])], op: newID())
+        let hold = await Hold(engine)
+        let opening = Task { await document.load() }
+        for _ in 0..<50 { await Task.yield() }
+        let changing = Task { try await engine.run { try $0.request("issue.update", theirs, as: Receipt.self) } }
+        for _ in 0..<50 { await Task.yield() }
+        hold.release()
+        await opening.value
+        _ = try await changing.value
+        XCTAssertEqual(document.detail?.body, "Theirs")
+        XCTAssertEqual(document.body, "Mine")
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .stale)
+        XCTAssertEqual(document.latest(.body), "Theirs")
+    }
+
     // MARK: A comment
+
+    /// What someone says goes with whatever changed on the issue meanwhile.
+    func testCommentsDoNotWaitForOtherChanges() async throws {
+        let (_, _, _, document) = try await desk()
+        try await change(document, ["title": .string("Plan the trip to Rome")])
+        let comment = try await say("Who brings the tickets?", on: document)
+        XCTAssertEqual(document.reply, "")
+        XCTAssertEqual(document.title, "Plan the trip to Rome")
+        document.change(comment)
+        document.type("Who brings the tickets, and the map?", in: comment)
+        try await change(document, ["title": .string("Plan the trip to Rome and back")])
+        await document.save(comment)
+        XCTAssertEqual(document.comments.map(\.body), ["Who brings the tickets, and the map?"])
+        XCTAssertTrue(document.edits.isEmpty)
+    }
+
+    /// Someone opened a comment to change it and typed nothing yet.
+    func testAnUnchangedCommentIsNothingToKeep() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        try await change(comment, "comment.update", ["body": .string("From the laptop")], on: document, in: app)
+        XCTAssertEqual(document.edits[comment.comment]?.text, "From the laptop")
+        XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
+        await workspace.close(document.id)
+        XCTAssertTrue(workspace.documents.isEmpty)
+    }
+
+    func testWhatIsTypedInACommentMeanwhileStays() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type("First thoughts, and one more", in: comment)
+        await document.store()
+        let hold = await Hold(document.engine)
+        let saving = Task { await document.save(comment) }
+        await moment("it is being saved") { workspace.working.contains(document.id) }
+        document.type("First thoughts, one more, and a third", in: comment)
+        hold.release()
+        await saving.value
+        let saved = try XCTUnwrap(document.comments.first)
+        XCTAssertEqual(saved.body, "First thoughts, and one more")
+        XCTAssertEqual(document.edits[comment.comment]?.text, "First thoughts, one more, and a third")
+        XCTAssertNil(document.latest(saved), "It goes on from what was saved")
+        // Someone deletes the comment on their other device. What they typed here is still there.
+        try await change(saved, "comment.delete", on: document, in: app)
+        XCTAssertTrue(document.edits.isEmpty)
+        XCTAssertEqual(document.reply, "First thoughts, one more, and a third")
+        XCTAssertEqual(workspace.toast?.message, "A comment you were changing was deleted. Your text is in the reply.")
+        await document.store()
+        let kept = try await notes(document)
+        XCTAssertEqual(kept, ["First thoughts, one more, and a third"])
+    }
 
     func testACommentThatChangedMeanwhileIsNeverReplacedUnseen() async throws {
         let (_, app, _, document) = try await desk()
@@ -356,7 +572,8 @@ final class TypingTests: Journeys {
         XCTAssertTrue(workspace.documents.isEmpty)
         XCTAssertTrue(workspace.held(id) === document, "Its own window stays")
         // Changes from elsewhere still reach it.
-        try await change(document, ["title": .string("Plan the trip to Rome")], in: app)
+        try await change(document, ["title": .string("Plan the trip to Rome")])
+        await workspace.catchUp()
         XCTAssertEqual(document.title, "Plan the trip to Rome")
         XCTAssertTrue(workspace.open(id) === document, "The tab shows the very same text")
         type("Day one", in: document)
@@ -382,35 +599,5 @@ final class TypingTests: Journeys {
         let row = try XCTUnwrap(next.workspace?.rows.first)
         let after: IssueDetail = try await XCTUnwrap(next.workspace).engine.call("issue.get", ["issue": .string(row.issue)])
         XCTAssertEqual(after.body, "Day one, and day two")
-    }
-
-    /// Two running copies of Formola on one Mac.
-    func testTwoCopiesNeverReplaceEachOthersText() async throws {
-        let (mac, _, _, one) = try await desk()
-        let profile = folder.appendingPathComponent("second")
-        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let second = AppModel(installation: mac.installation, profile: profile, computer: "Desk", sync: mac.worker)
-        await second.start()
-        let two = try XCTUnwrap(second.workspace?.open(one.id))
-        await two.load()
-        type("Typed in the first copy", in: one)
-        await one.store()
-        type("Typed in the second copy", in: two)
-        await two.commit(.body, .blur)
-        XCTAssertEqual(two.saveState, .stale)
-        XCTAssertEqual(two.latest(.body), "Typed in the first copy")
-        XCTAssertEqual(two.body, "Typed in the second copy")
-        await two.keepDraft()
-        XCTAssertEqual(two.saveState, .saved)
-        // After its pause the first one asks as well. From the first moment on it shows what
-        // stands there now.
-        let end = Date(timeIntervalSinceNow: 20)
-        while one.saveState != .stale, Date() < end { await Task.yield() }
-        XCTAssertEqual(one.saveState, .stale)
-        XCTAssertEqual(one.latest(.body), "Typed in the second copy")
-        await one.useLatest()
-        XCTAssertEqual(one.body, "Typed in the second copy")
-        XCTAssertEqual(one.saveState, .saved)
-        await second.finish()
     }
 }

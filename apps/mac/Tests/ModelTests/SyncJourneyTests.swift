@@ -225,15 +225,30 @@ final class SyncJourneyTests: OwnServer {
 
         // The other device's words arrive while someone here is still writing about the same thing.
         for app in [desk, laptop] { await app.workspace?.sync.setPaused(true) }
-        let there: IssueDetail = try await XCTUnwrap(desk.workspace).engine.call("issue.get", ["issue": .string(written)])
-        try await edit(desk, "issue.update", ["issue": .string(written), "expected": .string(there.revision),
-                                              "patch": .object(["body": .string("Later on the desk")])])
+        let desks = try XCTUnwrap(desk.workspace).open(written)
+        await desks.load()
+        let first = try XCTUnwrap(desks.comments.first)
+        desks.change(first)
+        desks.type("Later on the desk", in: first)
+        await desks.save(first)
+        try await edit(desk, "issue.update", [
+            "issue": .string(written), "expected": .string(try XCTUnwrap(desks.detail).revision),
+            "patch": .object(["title": .string("The desk's title"), "body": .string("Later on the desk")])])
+        document.title = "The laptop's title"
+        document.edit(.title)
+        await document.commit(.title, .blur)
         document.body = "Later on the laptop"
         document.edit(.body)
         await document.commit(.body, .blur)
         XCTAssertEqual(document.saveState, .saved)
+        let again = try XCTUnwrap(document.comments.first)
+        document.change(again)
+        document.type("Later on the laptop", in: again)
+        await document.save(again)
         document.body = "Later on the laptop, still writing"
         document.edit(.body)
+        document.change(try XCTUnwrap(document.comments.first))
+        document.type("Later on the laptop, still writing", in: again)
         for app in [desk, laptop] {
             await app.workspace?.sync.setPaused(false)
             try await settled(app)
@@ -241,12 +256,33 @@ final class SyncJourneyTests: OwnServer {
         try await until("they are asked what to do with their text") { document.saveState == .stale }
         XCTAssertEqual(document.body, "Later on the laptop, still writing")
         XCTAssertEqual(document.staleFields, [.body])
-        let both = try XCTUnwrap(document.conflicts.first)
+        let both = try XCTUnwrap(document.conflicts.first { $0.field == "body" })
         XCTAssertEqual(Set(both.versions.map(\.words)), ["Later on the desk", "Later on the laptop"])
+
+        // They pick one of the titles after all. That replaces the one they had begun, and nothing else.
+        document.title = "A third title"
+        document.edit(.title)
+        await document.commit(.title, .pause)
+        let titles = try XCTUnwrap(document.conflicts.first { $0.field == "title" })
+        let picked = await document.settle(titles, with: .string("The desk's title"))
+        XCTAssertTrue(picked)
+        XCTAssertEqual(document.title, "The desk's title")
+        XCTAssertEqual(document.staleFields, [.body])
+        XCTAssertEqual(document.body, "Later on the laptop, still writing")
         await document.keepDraft()
         XCTAssertEqual(document.saveState, .saved)
         XCTAssertEqual(document.detail?.body, "Later on the laptop, still writing")
         XCTAssertTrue(document.conflicts.isEmpty)
+        try await until("the engine has nothing left of either") { document.kept?.draft?.unsaved.isEmpty != false }
+
+        // The same in their comment. Nobody settles it before they saw what the desk says.
+        let disputed = try XCTUnwrap(document.comments.first)
+        XCTAssertNotNil(document.latest(disputed))
+        await document.save(disputed)
+        XCTAssertNotNil(document.commentConflicts[comment])
+        await document.keepMine(disputed)
+        XCTAssertTrue(document.commentConflicts.isEmpty)
+        XCTAssertEqual(document.comments.first?.body, "Later on the laptop, still writing")
     }
 
     /// Returns while the document waits for the engine to save something.

@@ -125,8 +125,8 @@ public struct ChangeFeed: Sendable {
                                  apply: (Changes) throws -> Void) throws -> Bool {
         guard (1...32).contains(maxPages), (1...30_000).contains(timeout)
         else { throw ProcessFailure.invalid }
-        guard let caps = session.capabilities, caps.workspace == workspace, caps.incarnation == incarnation,
-              caps.person == person, caps.device == device
+        guard let caps = session.capabilities else { throw ProcessFailure.unavailable }
+        guard caps.workspace == workspace, caps.incarnation == incarnation, caps.person == person, caps.device == device
         else { throw ProcessFailure.incompatible }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(timeout))
         var seen: Set<String> = []
