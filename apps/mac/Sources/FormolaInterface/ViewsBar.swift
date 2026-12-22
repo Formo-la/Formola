@@ -96,14 +96,15 @@ struct ViewSegments: View {
                     .frame(width: Self.menuWidth)
             }
         }
-        .frame(maxWidth: .infinity)
+        // No minimum, so the line can measure less room than the tabs take now.
+        .frame(minWidth: 0, maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { room = $0 }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .onChange(of: ui.renaming, initial: true) { old, ref in
             guard let ref else { return }
             // Another view is being named: this one keeps what was typed.
-            if let old, old != ref { let typed = name; Task { await views.rename(old, to: typed) } }
+            if let old, old != ref, !saving { let typed = name; Task { await views.rename(old, to: typed) } }
             name = views.name(ref)
         }
         .onChange(of: views.selected) { _, shown in if let ref = ui.renaming, ref != shown { rename(ref) } }
@@ -223,6 +224,8 @@ struct ViewSegments: View {
         Task {
             let result = await views.rename(ref, to: typed)
             saving = false
+            // Another view may be being named by now; its field stays.
+            guard ui.renaming == ref else { return }
             switch result {
             case .saved, .uncertain: ui.renaming = nil
             case .stale, .failed: if slots.contains(ref) { naming = ref } else { ui.renaming = nil }

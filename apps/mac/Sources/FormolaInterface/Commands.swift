@@ -127,7 +127,8 @@ struct FormolaCommands: Commands {
 }
 
 /// The View menu: the tabs in order with ⌘1 to ⌘9, then everything the view controls in
-/// the window do, for the view shown. What doesn't apply is dimmed, never missing.
+/// the window do, for the view shown. While a workspace is open, what doesn't apply is
+/// dimmed, never missing.
 struct ViewCommands: View {
     let workspace: WorkspaceModel?
     let ui: ListUI

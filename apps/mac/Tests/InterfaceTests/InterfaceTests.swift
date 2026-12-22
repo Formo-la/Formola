@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 import XCTest
 @testable import FormolaInterface
@@ -139,6 +140,14 @@ final class InterfaceTests: XCTestCase {
             else if run.count >= 16 { break } else { run = [] }
         }
         return run.count >= 16 ? (run[0] + run[run.count - 1]) / 2 : nil
+    }
+
+    /// Where a panel that starts at the top of an otherwise empty window ends, as drawn.
+    private func bottom(_ window: NSWindow) throws -> CGFloat {
+        let rep = try picture(window)
+        let size = window.contentView?.bounds.size ?? .zero
+        for y in stride(from: size.height - 1, to: 0, by: -1) where color(rep, size.width / 2, y, width: size.width).r > 4 { return y + 1 }
+        return 0
     }
 
     /// What the status mark of the row at this height shows, read from its lower half.
@@ -567,6 +576,8 @@ final class InterfaceTests: XCTestCase {
         await settle(0.4)
         try snapshot(window, "65-pinned-tabs-wide")
         window.setContentSize(NSSize(width: 380, height: 680))
+        await settle(0.4)
+        XCTAssertEqual(window.contentView?.fittingSize.width ?? 0, 380, accuracy: 1, "The tabs give room back when the window narrows")
         await workspace.select(first)
         await settle(0.6)
 
@@ -737,29 +748,69 @@ final class InterfaceTests: XCTestCase {
         try snapshot(window, "71-commands-few-results")
         ui.commands = false
 
-        var heights: [CGFloat] = []
-        let probe = VStack(spacing: 0) {
+        let panel = try await show(VStack(spacing: 0) {
             CommandField(app: app, workspace: workspace, ui: ui) { _ in }
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights.append($0) }
             Spacer(minLength: 0)
-        }
-        let panel = try await show(probe, CGSize(width: 360, height: 420), "72-commands-panel")
-        XCTAssertEqual(heights.last, 41 + CommandField.tallest)
-        XCTAssertEqual(Set(heights).count, 1, "It opens at its height")
+        }.ignoresSafeArea(), CGSize(width: 360, height: 420), "72-commands-panel")
+        XCTAssertEqual(try bottom(panel), 41 + CommandField.tallest, accuracy: 2)
+
+        // Watch the drawn edge while the results narrow to one.
         let row = try XCTUnwrap(workspace.rows.first { $0.key == "COR-124" })
-        heights = []
+        var edges: [CGFloat] = []
+        let watch = Task { @MainActor in
+            while !Task.isCancelled {
+                if let edge = try? bottom(panel) { edges.append(edge) }
+                try? await Task.sleep(for: .milliseconds(4))
+            }
+        }
         await type(panel, row.title)
         await settle(0.8)
+        watch.cancel()
         try snapshot(panel, "73-commands-one-result")
         let found = await workspace.find(row.title).count
         XCTAssertEqual(found, 1)
-        XCTAssertEqual(heights.last, 41 + CommandField.height(issues: found, actions: 0))
-        XCTAssertGreaterThan(heights.count, 2, "It eases rather than jumps: \(heights)")
+        let short = 41 + CommandField.height(issues: found, actions: 0)
+        XCTAssertEqual(edges.last ?? 0, short, accuracy: 2)
+        let between = Set(edges.filter { $0 > short + 3 && $0 < 41 + CommandField.tallest - 3 })
+        XCTAssertGreaterThan(between.count, 1, "It eases rather than jumps: \(edges)")
+        XCTAssertTrue(zip(edges, edges.dropFirst()).allSatisfy { $0 >= $1 - 1 }, "It only gets shorter: \(edges)")
         await type(panel, " zzz")
         await settle(0.8)
         try snapshot(panel, "74-commands-nothing")
-        XCTAssertEqual(heights.last, 41 + CommandField.height(issues: 0, actions: 0))
+        XCTAssertEqual(try bottom(panel), 41 + CommandField.height(issues: 0, actions: 0), accuracy: 2)
         await app.finish()
+    }
+
+    func testZZProbe() async throws {
+        @Observable @MainActor final class Box { var height: CGFloat = 320 }
+        struct Scoped: View {
+            let box: Box
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollView { Color.white.frame(height: 900) }
+                        .animation(.easeOut(duration: 0.16)) { $0.frame(height: box.height) }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        struct Valued: View {
+            let box: Box
+            var body: some View {
+                VStack(spacing: 0) {
+                    ScrollView { Color.white.frame(height: 900) }
+                        .frame(height: box.height).animation(.easeOut(duration: 0.16), value: box.height)
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+        for (name, view) in [("scoped", { AnyView(Scoped(box: $0)) }), ("valued", { AnyView(Valued(box: $0)) })] as [(String, @MainActor (Box) -> AnyView)] {
+            let box = Box()
+            let window = try await show(view(box).ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
+            box.height = 60
+            var edges: [CGFloat] = []
+            for _ in 0..<60 { edges.append((try? bottom(window)) ?? -1); await settle(0.004) }
+            print("PROBE \(name) \(edges)")
+        }
     }
 
     /// Recurring cycles in the window: the Cycle menu, the issue header, the footer.
