@@ -788,44 +788,6 @@ final class InterfaceTests: XCTestCase {
         await app.finish()
     }
 
-    func testZZProbe() async throws {
-        struct Valued: View {
-            @State private var target: CGFloat = 320
-            @State private var held: CGFloat = 0
-            var body: some View {
-                VStack(spacing: 0) {
-                    ScrollView { Color.white.frame(height: 900) }
-                        .frame(height: target).animation(.easeOut(duration: 0.16), value: target)
-                        .onChange(of: target, initial: true) { held = target }
-                    Spacer(minLength: 0)
-                }.task { try? await Task.sleep(for: .seconds(1)); target = 60 }
-            }
-        }
-        struct Explicit: View {
-            @State private var target: CGFloat = 320
-            @State private var shown: CGFloat = 320
-            var body: some View {
-                VStack(spacing: 0) {
-                    ScrollView { Color.white.frame(height: 900) }.frame(height: shown)
-                        .onChange(of: target) { withAnimation(.easeOut(duration: 0.16)) { shown = target } }
-                    Spacer(minLength: 0)
-                }.task { try? await Task.sleep(for: .seconds(1)); target = 60 }
-            }
-        }
-        for name in ["valued", "explicit"] {
-            let view = name == "valued" ? AnyView(Valued()) : AnyView(Explicit())
-            let window = try await show(view.ignoresSafeArea(), CGSize(width: 360, height: 420), "zz-\(name)")
-            let results = scroll(window.contentView)
-            var heights: [CGFloat] = []
-            for _ in 0..<200 {
-                let height = results?.frame.height ?? -1
-                if heights.last != height { heights.append(height) }
-                await settle(0.005)
-            }
-            print("PROBE \(name) \(heights)")
-        }
-    }
-
     /// Recurring cycles in the window: the Cycle menu, the issue header, the footer.
     func testCyclesInTheWindow() async throws {
         let app = try await sample()
