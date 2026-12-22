@@ -60,7 +60,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - if: matrix.group == 'web' || matrix.group == 'services' || (matrix.group == 'rust' && contains(env.LANES, 'powers'))
+      - if: matrix.group == 'web' || matrix.group == 'services' || (matrix.group == 'rust' && (contains(env.LANES, 'powers') || contains(env.LANES, 'journeys')))
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: 24.22.3
@@ -94,7 +94,7 @@ jobs:
           rustfmt -V
           cargo clippy -V
           cargo -V
-      - if: matrix.group == 'web' || (matrix.group == 'services' && contains(env.LANES, 'relay'))
+      - if: matrix.group == 'web' || (matrix.group == 'services' && contains(env.LANES, 'relay')) || (matrix.group == 'rust' && contains(env.LANES, 'journeys'))
         run: |
           rustup target add wasm32-unknown-unknown
           bash tools/install-bindgen.sh
@@ -105,7 +105,8 @@ jobs:
           echo "$ImageOS $ImageVersion"
           python3 --version
           if command -v npm; then node --version && npm --version; fi
-          if [ "$RUNNER_OS" = macOS ]; then swift --version && xcodebuild -version; fi
+          if command -v swift; then swift --version; fi
+          if [ "$RUNNER_OS" = macOS ]; then xcodebuild -version; fi
       - name: Run selected systems checks
         env:
           CACHE_MATCH: ${{ github.event_name == 'schedule' && 'clean' || steps.downloads.outputs.cache-hit == 'true' && 'hit' || steps.downloads.outputs.cache-hit == 'false' && 'partial' || 'miss' }}

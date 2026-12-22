@@ -81,6 +81,23 @@ def plans():
     require(["python3","tests/qualification.py"] in
             [s["command"] for s in plan("rust", {"native"})], "missing independent consumer")
 
+    # The hosted journeys fail without the Workers that `journeys.mjs` serves.
+    hosted = ["node","services/relay/journeys.mjs"]
+    def served(steps):
+        return [c[2:] for c in (s["command"] for s in steps) if c[:2] == hosted]
+    joined = plan("services", placement(LANES)["services"])
+    require(served(joined) == [["cargo","test","--locked","-p","formola-sync","--test","worker",
+                                "--","--ignored","hosted::"]], "missing hosted worker journeys")
+    alone = [s["command"] for s in [*joined, *plan("rust", {"sync"})]]
+    require([c[-2:] for c in alone if c[:5] == ["cargo","test","--locked","-p","formola-sync"]]
+            == [["--skip","hosted::"]]*2, "hosted journeys without a service")
+    model = plan("rust", {"journeys"})
+    require([c[:2] + c[-2:] for c in served(model)] == [["swift","test","--filter","AccountJourneyTests"]]
+            and set(model[-1]["extra"]) == {"TEST_HELPER","TEST_SYNC_WORKER","TEST_SYNC_RELAY"},
+            "missing account journeys of the Mac model")
+    require({f"services/{name}" for name in ("accounts","publication","relay")} ==
+            {s["cwd"] for s in model if s["command"] == ["npm","run","build"]}, "missing Worker")
+
     apple = plan("mac", {"mac"})
     require([s["command"] for s in apple[-3:]] == [
         ["cargo","build","--locked","-p","formola-cli"],
@@ -227,4 +244,4 @@ if __name__ == "__main__":
     downloads()
     compiler_reports()
     budgets()
-    print("512 lane sets, rehashed command changes, byte limits and wrong count checked")
+    print(f"{2 ** len(LANES)} lane sets, rehashed command changes, byte limits and wrong count checked")
