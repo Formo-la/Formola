@@ -90,18 +90,20 @@ struct AccountPane: View {
             }
         }
         PaneSection("Formola account") { account }
-        PaneSection("More workspaces") {
-            SettingRow(icon: "arrow.down.to.line", title: "Join a workspace",
-                       detail: "With an invitation from someone, or from your other device.") {
-                Button("Join…") { show(WindowID.join) }.buttonStyle(Secondary()).disabled(!app.canSync)
-            }
-            SettingRow(icon: "key", title: "Recover a workspace",
-                       detail: "Opens the last encrypted copy with your recovery key, when every device is lost.") {
-                Button("Recover…") {
-                    show(WindowID.join)
-                    _ = app.recover()
+        if app.canSync {
+            PaneSection("More workspaces") {
+                SettingRow(icon: "arrow.down.to.line", title: "Join a workspace",
+                           detail: "With an invitation from someone, or from your other device.") {
+                    Button("Join…") { show(WindowID.join) }.buttonStyle(Secondary())
                 }
-                .buttonStyle(Secondary()).disabled(!app.canSync)
+                SettingRow(icon: "key", title: "Recover a workspace",
+                           detail: "Opens the last encrypted copy with your recovery key, when every device is lost.") {
+                    Button("Recover…") {
+                        show(WindowID.join)
+                        _ = app.recover()
+                    }
+                    .buttonStyle(Secondary())
+                }
             }
         }
     }
@@ -115,7 +117,9 @@ struct AccountPane: View {
     @ViewBuilder private var account: some View {
         if app.account.server == nil {
             SettingRow(icon: "person.crop.circle", title: "Not needed",
-                       detail: "Formola's own service isn't running yet. Everything works on this Mac without an account, and sync works with a server of your own.")
+                       detail: app.canSync
+                           ? "Formola's own service isn't running yet. Everything works on this Mac without an account, and sync works with a server of your own."
+                           : "Everything works on this Mac without an account. This build can't sync.")
         } else if let identity = app.account.signedIn {
             SettingRow(icon: "person.crop.circle", title: "Signed in with GitHub",
                        detail: identity.login.map { "@\($0)" } ?? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))") {

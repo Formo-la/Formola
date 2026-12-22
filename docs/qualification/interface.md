@@ -264,6 +264,33 @@ The owner tested `0.1.0-dev.57` and reported two problems. Decision 52. Branch `
 
 Tabs share the line as Safari's do: equal when the names fit, otherwise each as wide as its name and an equal part of the rest. Model tests `testStarterTabsComeOutAndBack`, `testEarlierTabsStillOpen` (tabs saved by earlier builds) and `testTabsKeepWholeNames`. Mac tests `testViewMenuHasEveryViewControl` and `testTabHighlightGlides`, which reads where the highlight is drawn as it moves. How it feels still needs a person at a real display.
 
+## Accounts, people and sync, 22 December 2026
+
+The owner assigned the complete account, identity, synchronization and collaboration experience, across the engine, the services and the app. The Account panel was a placeholder. Decisions 53 to 60. Branch `interface/accounts-and-sync`, [PR 29](https://github.com/Formo-la/Formola/pull/29).
+
+| Where | What it does |
+| --- | --- |
+| Settings, Account | Your name and color in this workspace, this Mac's name, sync, people, an own server, the Formola account with its sessions, sign-out and closing it. Joining and recovering a workspace start here too |
+| Sync window | Turns sync on in five steps: what the server sees, where the data is kept, the recovery key, the first copy, the next device. Then devices and people, invitations, the recovery key, pause, disconnect, turn off, and keeping a copy of your own |
+| Join window, also from first run | Takes an invitation as text, as 52 typed characters or from the Mac's camera. Both screens show six words and what they stand for before anything is shared. Opens a recovery key too |
+| List window | The footer says how sync stands and opens a small panel with the last check, the changes waiting and the one thing to do next |
+| Issue window | A card for each disagreement shows every version, who wrote it and what each choice keeps |
+
+A person, an account, a device and a membership stay four things. Naming yourself needs no account. Signing in uploads nothing. Turning on sync names its server and readers first. Every refusal has its own words, and a run that stops says where things stand and how to go on.
+
+**Preview.** Only development builds offer sync, for test workspaces and with an own server. `Launch.sync` holds that line until the review in [SY-08](../genesis/replication.md). Formola's own service has no address in any build, so the panel says it isn't running yet. The hosted windows are finished and tested against the real Workers on one machine.
+
+**Journeys.** Each layer runs the next one for real. Nothing is simulated but GitHub.
+
+| Tests | What they go through |
+| --- | --- |
+| [The worker](../../crates/formola-sync/tests/worker), 6 with an own server and 7 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, one account on two devices, sign-out, a full account, recovery, closing |
+| [The Swift process layer](../../apps/mac/Tests/SessionTests/SyncTests.swift), 8, and [the preview's keychain](../../apps/mac/Tests/SessionTests/DevelopmentCustodyTests.swift), 3 on macOS | Protected slots, saved keys, separated and joined copies, helpers whose digest differs |
+| [The Mac model](../../apps/mac/Tests/ModelTests), 9 with an own server and 8 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, quitting in the middle, recovery, sign-out and closing without losing work |
+| [The windows](../../apps/mac/Tests/InterfaceTests), 3 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
+
+**Kept for a person at a real Mac.** Comparing six words on two screens, reading an invitation with a camera, the keychain question a new preview build asks, VoiceOver and keyboard use of these windows, and how the new motion feels.
+
 ## Development builds
 
 Assigned 19 December 2026: automated development builds from `main`, downloadable without compiling, kept separate from production distribution.
@@ -309,8 +336,9 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Start work creates a branch, Connect GitHub | `github.*` methods are reserved, not advertised by the local helper | Start work sets In progress and assigns you; branch creation is explained as unavailable |
 | Agent | `session.*` methods are reserved, not advertised | Agent opens a sheet that says it isn't available. Nothing is sent |
 | Publish a read-only copy | No publication path for the native host | Shown in Share as unavailable |
-| Sync, join, add a device | Replica availability stays disabled | First run and Settings explain sync isn't available |
-| Add a person | No contract method to invite a person | Shown in Assign and Account as unavailable |
+| Sync in a release build | SY-08's independent review and a signed build's protected keychain are outstanding | Settings and first run leave it out or say so. Development builds offer it as a preview |
+| An account | Formola's service isn't deployed and has no registered GitHub app | Account says the service isn't running yet and that nothing here needs it |
+| Photos as avatars | No replicated kind of asset for them | Initials on one of eight colors, as the canvas draws them |
 | Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
 | Duplicate | No operation defines what a copy carries | Disabled in More |
 | Neutral sample project | The synthetic sample still uses the earlier Core titles | The interface shows what the engine returns |
@@ -318,8 +346,8 @@ Each item below stays visible and unavailable in the interface, with its reason.
 
 ## Remaining
 
-- Interface: conflict review with `issue.alternatives` and `issue.resolve` (no local fixture produces a conflict while sync is off, so it can't be verified yet) and remapping the Quick capture shortcut. Option-Space is the only binding; if another app holds it, Quick capture says so and stays off.
+- Interface: everything the canvas shows for the Mac that has an engine behind it is in place. What remains sits in the table above.
 - Added after the merge of PR 6: Quick capture. It is off by default, stored in the device's General record, registers Option-Space as a system hot key only while on, never monitors keystrokes, and opens a floating panel that takes typing without activating Formola, so focus returns to the previous app. Turning it off or quitting releases the shortcut.
 - Added 19 December: plan editing (add a sub-issue, move up and down, remove from the plan) through `issue.create` and `plan.move`, editing, deleting and restoring your own comments, the Properties inspector, Open in New Window. The engine refuses edits to someone else's comment, and the interface offers them only on your own.
 - Evidence: gate R record with macOS runner measurements, VoiceOver and keyboard review on Apple hardware, Japanese input composition, and human observation. A runner cannot replace these.
-- Next safe action: start from `main`, branch as `interface/<topic>`, and check the `Mac interface`, `Systems` and `Mac development build` workflows plus the uploaded pictures before merging. The interface work authorized so far is merged; what remains needs sync, the systems owner or a person on Apple hardware.
+- Next safe action: start from `main`, branch as `interface/<topic>`, and check the `Mac interface`, `Systems` and `Mac development build` workflows plus the uploaded pictures before merging. What remains needs an outside review, a deployed service, the systems owner or a person on Apple hardware.

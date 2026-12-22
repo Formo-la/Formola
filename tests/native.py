@@ -181,6 +181,11 @@ with tempfile.TemporaryDirectory() as tmp:
         peer = home / name
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\nhelper = {str(CLI)!r}\n" + PEER)
         peer.chmod(0o700)
-    subprocess.run(["swift", "test", "--jobs", "2", "--package-path", "apps/mac"],
-                   env={**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
-                        "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}, check=True, cwd=ROOT)
+    swift = ["swift", "test", "--jobs", "2", "--package-path", "apps/mac"]
+    env = {**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
+           "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}
+    # Devices that sync mostly wait for each other. Each of those tests has its own home and
+    # server, so several run at once. The others share the home above and the screen.
+    apart = "SyncTests|SyncJourneyTests"
+    subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
+    subprocess.run([*swift, "--skip-build", "--skip", apart], env=env, check=True, cwd=ROOT)

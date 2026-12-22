@@ -116,3 +116,11 @@ The same source completed six `feedback.py` iterations with one Cargo job, `--de
 | Public protocol edit and client | 2.315 | 2.214 | 2.503 | 2.941 | 2.936 | 2.503 |
 
 The repeat and private-edit observations fit their provisional limits. The clean trial remains a finding. The cache checker deliberately distinguishes priming from a cold trial with a separate empty check directory. Large ranges on the shared machine preclude timing ratification.
+
+## Journeys between devices and accounts
+
+22 December 2026, with [decisions 53 to 60](../genesis/decisions.md). The selector has a tenth lane, `journeys`: [the Mac model's account journeys](../../apps/mac/Tests/ModelTests/AccountJourneyTests.swift) on Linux, through the real helper, the real worker and the account and relay Workers in a local runtime. It sits in the Rust group, which already builds those programs. Edits to windows alone select only the Mac lane. The services group, when it holds all three services, also runs [the worker's hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs). [The controls](../../tools/ci_test.py) cover all 1,024 lane sets.
+
+[`tests/native.py`](../../tests/native.py) runs the journeys between devices side by side, because they mostly wait for each other, and everything else in one process as before. On four Linux cores the whole driver takes about a minute.
+
+GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. A failed step is a real failure.

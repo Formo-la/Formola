@@ -41,6 +41,15 @@ node services/relay/integration.mjs --account-fixture "${CARGO_TARGET_DIR:-targe
 node services/relay/integration.mjs --publication-fixture
 ```
 
+[`journeys.mjs`](relay/journeys.mjs) serves the same account and relay Workers on the loopback address for as long as one command runs, with 19 places and a GitHub that exists only there. The command gets `TEST_ACCOUNTS`, `TEST_RELAY` and `TEST_GITHUB`. A test approves a code by sending a made-up person to `TEST_GITHUB`. The exit code is the command's. The second line below needs the CLI, the worker and the own server from `target/debug` in `TEST_HELPER`, `TEST_SYNC_WORKER` and `TEST_SYNC_RELAY`.
+
+```sh
+node services/relay/journeys.mjs \
+  cargo test --locked -p formola-sync --test worker -- --ignored hosted::
+node services/relay/journeys.mjs \
+  swift test --package-path apps/mac --filter AccountJourneyTests
+```
+
 ## Ownership and failure behavior
 
 - Each Worker has a separate lock and build. Account owns short-lived OAuth state, numeric identity, sessions, admission and pairing. The GitHub login and name pass through it in a single reply and are neither stored nor logged. A session is listed and revoked under the hash of its stored digest. Neither hash works as a credential. Workspace owns its encrypted log, receipts, current roster and publication permissions. Publications stores only explicit plaintext projections and management metadata. Public routes return untrusted JSON under a separate origin with no authentication actions, CSP restrictions, no indexing, no sniffing and no-store. Public rendering, HTML and raster generation belong to the separate interface work. There is no renderer with an account or relay binding.

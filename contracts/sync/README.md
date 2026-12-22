@@ -15,7 +15,7 @@ W8 owns authenticated content. W9 owns the HTTP envelope. In the version 1 synth
 
 A change batch is one atomic append. Its encrypted records repeat a logical batch identity and SHA-256 over the ordered event encodings, each preceded by its unsigned four-byte length. Verify the complete batch before changing the base or cursor. A Commit binds the old head. A new authenticated group manifest seals a matching checkpoint identity and one of two decryption identities. Offline recovery uses the separately held identity and independent pinned verification key.
 
-The local proof excludes enrollment. The relay can lie about availability and omit newer records. Trust a single installation writer and an independent freshness witness. Fail closed on divergent prefixes, device identity, sealed records or missing continuity. Code and byte tests are in formola-sync. Recheck both adapters and obtain independent cryptographic, rollback and interoperability review before any live use.
+The relay can lie about availability and omit newer records. Trust a single installation writer and an independent freshness witness. Fail closed on divergent prefixes, device identity, sealed records or missing continuity. Code and byte tests are in formola-sync. Recheck both adapters and obtain independent cryptographic, rollback and interoperability review before any live use.
 
 ## Encrypted records
 
@@ -37,9 +37,9 @@ The [public ESP256 example](cose.json) was generated independently with Python c
 
 ## Accountability and limits
 
-The loopback adapter probes capabilities without any authorization header before sending bearer, session or ticket values. It requires version 1, the expected authentication mode, matching ceilings and all common operations. The check establishes compatibility only. A trusted, authenticated operator channel remains necessary outside the local harness.
+The client probes capabilities without any authorization header before sending bearer, session or ticket values. It requires version 1, the expected authentication mode, matching ceilings and all common operations. The check establishes compatibility only. Outside the loopback address the operator is authenticated by a TLS certificate the computer trusts, and the normalized address stays pinned to the workspace.
 
-In hosted integration, create `DeviceRegistration` before the account reservation or join handshake. Send its public slot and digest. Bind the returned handle and alias exactly once through `prepare_hosted` or `join_hosted`. The directory receives the opaque pairing reference through `Pairing::reference`. Contact with a directory or obtaining an account session cannot install a workspace. The current hosted account and mailbox lifecycle still needs cross-runtime verification.
+In hosted integration, create `DeviceRegistration` before the account reservation or join handshake. Send its public slot and digest. Bind the returned handle and alias exactly once through `prepare_hosted` or `join_hosted`. The directory receives the opaque pairing reference through `Pairing::reference`. Contact with a directory or obtaining an account session cannot install a workspace. [The hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs) run this lifecycle through the real account and relay Workers in a local runtime.
 
 ## Packed changes for new groups
 
@@ -71,3 +71,7 @@ Review extension for new self-hosted groups only. Use the v1 envelope and the sa
 | Native relay state | format 1, no team marker | format 2 and `team_devices` equal to 16 |
 
 A reader must agree on the negotiated profile, owner, complete roster, device identities and epoch. Refuse an unknown or mismatched profile. Old readers cannot write a team group. Use a capable server for recovery. A format change without its marker is invalid. Do not infer group rights from a capacity advertisement or a device count. Keep the legacy and ordinary Packed encodings pinned.
+
+## When a device asks
+
+[The trigger cases](triggers.json) fix when a device contacts its server, on one rising clock in milliseconds. Each step signals an event, starts or ends a run, or names when the next one is due. [Rust](../../crates/formola-sync/src/schedule.rs) and [the Mac](../../apps/mac/Sources/FormolaModel/SyncSchedule.swift) both run every case. Add a case here before changing the timing in either.
