@@ -182,6 +182,8 @@ struct ViewCommands: View {
         if let workspace {
             Divider()
             ViewActions(workspace: workspace, ui: ui, ref: workspace.views.selected, reveal: reveal).disabled(!ready)
+            Divider()
+            ResetTabs(views: workspace.views).disabled(!ready)
         }
     }
 
@@ -300,11 +302,17 @@ struct CommandField: View {
             list.append(Action(id: "revertView", title: "Revert view", key: nil) { Task { await views.revert() } })
         }
         let selected = views.selected
-        if selected.scope != .builtin, !views.isFresh(selected) {
-            list.append(Action(id: "pinView", title: views.isPinned(selected) ? "Unpin view from tabs" : "Pin view to tabs",
-                               key: nil) {
-                if views.isPinned(selected) { views.unpin(selected) } else { views.pin(selected) }
+        if views.canUnpin(selected) {
+            list.append(Action(id: "pinView", title: "Unpin \(views.name(selected)) from tabs", key: nil) {
+                Task { await views.unpin(selected) }
             })
+        } else if !views.isPinned(selected), !views.isFresh(selected) {
+            list.append(Action(id: "pinView", title: "Pin \(views.name(selected)) to tabs", key: nil) { views.pin(selected) })
+        }
+        if views.canResetTabs {
+            list.append(Action(id: "resetTabs", title: "Reset tabs", key: nil) { views.resetTabs() })
+        }
+        if selected.scope != .builtin, !views.isFresh(selected) {
             if views.canWrite(selected) {
                 list.append(Action(id: "renameView", title: "Rename view", key: nil) { ui.rename(selected, in: workspace) })
                 list.append(Action(id: "deleteView", title: "Delete view…", key: nil) { ui.viewSheet = .delete(selected) })
@@ -401,7 +409,7 @@ struct CommandField: View {
             }
             // The panel is as tall as its results and eases to the next height as they change.
             .frame(height: height)
-            .animation(look.animation(MotionMs.selection), value: height)
+            .animation(look.move(MoveMs.control), value: height)
             .onChange(of: height, initial: true) { held = height }
         }
         .slab(Palette.panel, radius: 12)

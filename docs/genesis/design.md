@@ -39,7 +39,7 @@ The resting view is the work. At rest a window shows content and one way to add 
 
 ### Find an issue
 
-Use All, Mine and Urgent over open work. Use [the same query model](views.md) for optional named views. Mine matches the person bound to this device. Group by In progress, In review, Todo, Backlog, in that order, latest change first within each per DATA-02. Show done appends Done. Reach Canceled through an explicit status filter. Allow exact label, status, priority, assignee and cycle filters. If Cycles is on, show the cycle number and dates with Move to cycle available. Default to off, then 14 days from the configured start. No percentage indicators.
+Start with All, Mine and Urgent over open work. All always has a tab. Mine and Urgent are starter views a person can take out of the tabs and put back (decision 52). Use [the same query model](views.md) for optional named views. Mine matches the person bound to this device. Group by In progress, In review, Todo, Backlog, in that order, latest change first within each per DATA-02. Show done appends Done. Reach Canceled through an explicit status filter. Allow exact label, status, priority, assignee and cycle filters. If Cycles is on, show the cycle number and dates with Move to cycle available. Default to off, then 14 days from the configured start. No percentage indicators.
 
 Each heading has the matching count at the query snapshot. Use store totals, never the loaded page length. Announce loading, failed reads and changed results separately. Refresh a stale cursor around the focused ID. At exhaustion distinguish an empty workspace (“No issues yet. Write down the first thing that needs doing.” and New issue) from no matches (“No matching issues”, optional “Nothing here. Breathe.” on Mac, then Clear filter). Show access and verification failures in place of misleading empty results.
 
@@ -214,21 +214,25 @@ Use an increasing count of small bars for Low, Medium and High, a red `#ff8484` 
 
 ### Motion tokens
 
-The supplied audit reports twelve timings without reproducing the table. Only the two-second working pulse is given for product motion. The other names and durations below are **P**, a testable allocation pending direct comparison with the motion board. Do not claim frame parity. Play each one-shot transition once per change in under a second. Avoid idle decoration. Apply the still immediately for reduced motion, terminal redraws and while typing except for text and necessary editing feedback. Do not delay input, focus, receipts or announcements for transitions.
+The supplied audit reports twelve timings without reproducing the table. Only the two-second working pulse is given for product motion. The other names and durations below are **P**, a testable allocation the owner reviews in development builds. Do not claim frame parity. Anything that moves or changes size uses a spring without a bounce, so it settles and can be sent elsewhere midway. A change of color or opacity in place fades (decision 52). Both live in [the roles](../../contracts/design/roles.json) as `moveMs` and `fadeMs`. Play each one-shot transition once per change in under a second. Avoid idle decoration. Apply the still immediately for reduced motion, terminal redraws and while typing except for text and necessary editing feedback. Do not delay input, focus, receipts or announcements for transitions.
 
 | Token | Trigger and duration | Still |
 | --- | --- | --- |
-| selection | Select or clear, 100 ms edge change | Final ring and selected state |
-| tools | Toolbar enters or leaves, 160 ms | Tools present or absent |
-| capture | Open inline capture, 120 ms | Focused title |
-| picker | Open a menu, 100 ms | Final list and highlighted choice |
-| drawer | Toggle Properties, 180 ms | Final pane with heading |
-| sheet | Show choices or dismiss, 200 ms | Final sheet or restored control |
-| status | Fill changes, 160 ms | New mark and name |
-| regroup | Move a row, 180 ms | Final group and restored focus |
-| feedback | Toast appears, 120 ms | Message with optional action |
-| conflict | Alternatives appear, 140 ms | Named alternatives beside field |
-| transfer | Sync phase changes, 120 ms | Text and waiting count |
+| selection | Select or clear a row, 150 ms fade | Final ring and selected state |
+| tabs | The highlight slides to the tab shown, and tabs close or open a gap, 300 ms spring | Final tabs and highlight |
+| filters | Chips and the unsaved row enter or leave and the list follows, 300 ms spring | Final line |
+| tools | Toolbar enters or leaves, 360 ms spring | Tools present or absent |
+| capture | Open inline capture, 300 ms spring | Focused title |
+| picker | Open a menu, 300 ms spring | Final list and highlighted choice |
+| commands | Open ⌘K, 150 ms fade, and follow its results, 300 ms spring. The rows change at once | Final results |
+| drawer | Toggle Properties, 360 ms spring | Final pane with heading |
+| sheet | Show choices or dismiss, the system sheet | Final sheet or restored control |
+| status | Fill changes, 300 ms spring | New mark and name |
+| regroup | Move a row, 360 ms spring | Final group and restored focus |
+| reorder | Make room for a dragged sub-issue, 320 ms spring | Final order |
+| feedback | Toast appears, 300 ms spring | Message with optional action |
+| conflict | Alternatives appear, 300 ms spring | Named alternatives beside field |
+| transfer | Sync phase changes, 200 ms fade | Text and waiting count |
 | agent | Pulse dot while observed working, 2,000 ms per cycle | Fixed agent dot and Working text |
 
 Stop continuous work indicators on completion, failure, cancellation, lost evidence, hidden or minimized window, or a request for still motion. Do not queue a replay. Offer a persistent motion-off choice. Verify zero idle redraws under PERF-03. Marketing motion has separate [brand limits](brand.md).
@@ -239,7 +243,7 @@ Under UI-10, Settings > General > Appearance holds local choices. The initial ex
 
 ### Resolve roles once
 
-[Roles v1](../../contracts/design/roles.json) binds the implemented subset of UX-02 and the approved Mac refinements. The design owner reviews changes with the affected renderer owner. Pairs are opaque sRGB in dark and light appearances. Gaps, type sizes and row heights are logical units (points on macOS). Motion durations are milliseconds. `python3 tools/design.py` regenerates the [Mac binding](../../apps/mac/Sources/FormolaInterface/Design.swift). `python3 tools/check.py` checks drift, defaults and reference contrast. Keep tokens out of the domain, workspace store and wire. Use native controls, fonts, scaling, focus and interaction. A new renderer maps the roles it actually needs and tests its native substitutions.
+[Roles v1](../../contracts/design/roles.json) binds the implemented subset of UX-02 and the approved Mac refinements. The design owner reviews changes with the affected renderer owner. Pairs are opaque sRGB in dark and light appearances. Gaps, type sizes and row heights are logical units (points on macOS). Fade and movement durations are milliseconds. `python3 tools/design.py` regenerates the [Mac binding](../../apps/mac/Sources/FormolaInterface/Design.swift). `python3 tools/check.py` checks drift, defaults and reference contrast. Keep tokens out of the domain, workspace store and wire. Use native controls, fonts, scaling, focus and interaction. A new renderer maps the roles it actually needs and tests its native substitutions.
 
 Label colors are the `labels` family, one pair per palette token the engine accepts in `workspace.update`. The generator rejects a token the contract doesn't name and any color under 3:1 on floor, panel or raised. A label keeps its name beside its dot and never stands in for status.
 

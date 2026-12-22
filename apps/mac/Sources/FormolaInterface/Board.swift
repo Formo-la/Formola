@@ -63,7 +63,9 @@ struct BoardView: View {
                 if let count = column.count { Text("\(count)").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3) }
                 Spacer()
                 if column.closed {
-                    Button { unfolded.remove(column.bucket) } label: { Image(systemName: "chevron.left.2") }
+                    Button { withAnimation(look.move(MoveMs.panel)) { _ = unfolded.remove(column.bucket) } } label: {
+                        Image(systemName: "chevron.left.2")
+                    }
                         .buttonStyle(.plain).foregroundStyle(Palette.ink3).help("Fold \(column.title)")
                 }
             }
@@ -83,6 +85,7 @@ struct BoardView: View {
                     }
                 }
                 .padding(.bottom, 6)
+                .animation(look.move(MoveMs.panel), value: column.rows.map(\.issue))
             }
         }
         .padding(6)
@@ -91,6 +94,7 @@ struct BoardView: View {
         .background {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .fill(target == column.bucket ? Palette.raised : Palette.panel.opacity(0.6))
+                .animation(look.fade(FadeMs.focus), value: target)
         }
         .dropDestination(for: String.self) { ids, _ in
             drop(ids, on: column)
@@ -101,7 +105,7 @@ struct BoardView: View {
 
     /// Done and Canceled fold to a narrow strip until asked for.
     private func strip(_ column: Column) -> some View {
-        Button { unfolded.insert(column.bucket) } label: {
+        Button { withAnimation(look.move(MoveMs.panel)) { _ = unfolded.insert(column.bucket) } } label: {
             VStack(spacing: Gap.control) {
                 StatusMark(status: IssueStatus(rawValue: column.bucket), size: 12)
                 Text(column.count.map { "\(column.title) · \($0)" } ?? column.title)
@@ -159,6 +163,8 @@ struct BoardView: View {
                                       lineWidth: ring ? 2 : 1)
                 }
         }
+        .animation(look.fade(FadeMs.focus), value: selected)
+        .animation(look.fade(FadeMs.focus), value: ring)
         .contentShape(Rectangle())
         .onTapGesture { tap(row) }
         .draggable(row.issue) {

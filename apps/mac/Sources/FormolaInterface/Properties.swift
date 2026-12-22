@@ -224,7 +224,7 @@ struct SingleIssueWindow: View {
                 }
                 .navigationTitle(document.key)
                 .focusedSceneValue(\.issueTarget, IssueTarget(issue: document.id, ui: ui))
-                .focusedSceneValue(\.propertiesShown, $properties)
+                .focusedSceneValue(\.propertiesShown, $properties.animation(look.move(MoveMs.panel)))
                 .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
                     ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
                 }

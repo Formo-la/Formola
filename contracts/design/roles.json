@@ -66,11 +66,13 @@
     "compact": 28,
     "standard": 32
   },
-  "motionMs": {
-    "focus": 100,
-    "feedback": 120,
-    "reorder": 140,
-    "selection": 160,
-    "expand": 180
+  "fadeMs": {
+    "focus": 150,
+    "feedback": 200
+  },
+  "moveMs": {
+    "control": 300,
+    "reorder": 320,
+    "panel": 360
   }
 }

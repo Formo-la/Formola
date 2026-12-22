@@ -378,19 +378,90 @@ final class JourneyTests: XCTestCase {
 
         needs[first] = 110; needs[second] = 90; needs[third] = 60
         let all = presets + [first, second, third]
-        // Two of three fit whole; the presets keep at least their names.
+        // Two of three fit whole, and what is left over is shared equally.
         let resting = widths(all, kept: presets[0], room: 320)
-        XCTAssertEqual(resting[first], 110)
-        XCTAssertNil(resting[second], "What doesn't fit leaves the line rather than losing its name")
-        XCTAssertEqual(resting[third], 60)
-        for ref in presets { XCTAssertGreaterThanOrEqual(resting[ref] ?? 0, needs[ref] ?? 0) }
+        XCTAssertEqual(resting, [presets[0]: 37, presets[1]: 47, presets[2]: 62, first: 112, third: 62],
+                       "What doesn't fit leaves the line rather than losing its name")
         // The view shown always has its tab.
-        XCTAssertEqual(widths(all, kept: second, room: 320)[second], 90)
+        XCTAssertEqual(widths(all, kept: second, room: 320)[second], 96)
         // A wider window fits them all.
         XCTAssertEqual(widths(all, kept: presets[0], room: 700).count, 6)
-        // Only a name longer than the whole room is shortened.
+        // Without the starters, All and the rest fill the line.
+        XCTAssertEqual(widths([presets[0], third], kept: presets[0], room: 320), [presets[0]: 160, third: 160])
+        XCTAssertEqual(widths([presets[0]], kept: presets[0], room: 320), [presets[0]: 320])
+        // Starters wait in ⌄ like any other view; only All and the view shown always stay.
+        XCTAssertEqual(widths(all, kept: second, room: 130), [presets[0]: 37.5, second: 92.5])
+        // Only a name longer than all the room beside All is shortened.
         needs[first] = 400
-        XCTAssertEqual(widths(all, kept: first, room: 320), [presets[0]: 35, presets[1]: 45, presets[2]: 60, first: 180])
+        XCTAssertEqual(widths(all, kept: first, room: 320), [presets[0]: 35, first: 285])
+    }
+
+    /// dev.57: Mine and Urgent are starter views. They leave the tabs like any pinned view,
+    /// stay everywhere else, and one step puts both back at the start.
+    func testStarterTabsComeOutAndBack() async throws {
+        let (app, workspace) = try await sample()
+        let views = workspace.views
+        let (all, mine, urgent) = (ViewRef.builtin(.all), ViewRef.builtin(.mine), ViewRef.builtin(.urgent))
+        XCTAssertEqual(views.tabs, [all, mine, urgent])
+        XCTAssertFalse(views.canResetTabs, "Nothing has been taken out")
+        XCTAssertFalse(views.canUnpin(all))
+        await views.unpin(all)
+        XCTAssertEqual(views.tabs, [all, mine, urgent], "The list goes back to All, so it always stays")
+
+        await views.edit { $0.grouping = .priority }
+        let saved = await views.saveNew(name: "By weight", scope: .personal)
+        XCTAssertEqual(saved, .saved)
+        let own = views.selected
+        views.pin(own)
+
+        // Taking out the view shown goes back to All; Mine is still a view.
+        await workspace.select(mine)
+        await views.unpin(mine)
+        XCTAssertEqual(views.tabs, [all, urgent, own])
+        XCTAssertEqual(views.selected, all)
+        XCTAssertTrue(views.canResetTabs)
+        await workspace.select(mine)
+        XCTAssertEqual(views.tabs, [all, urgent, own, mine], "The view shown always has a tab")
+        XCTAssertEqual(views.current?.name, "Mine")
+
+        // Unsaved changes are never thrown away to close a tab.
+        await workspace.select(urgent)
+        await views.edit { $0.grouping = .priority }
+        await views.unpin(urgent)
+        XCTAssertEqual(views.selected, urgent)
+        XCTAssertTrue(views.isEdited)
+        await views.revert()
+        await workspace.select(all)
+        XCTAssertEqual(views.tabs, [all, own])
+
+        // Remembered on this Mac, and each goes back to its own place.
+        await app.finish()
+        let again = await launch()
+        let reopened = try XCTUnwrap(again.workspace?.views)
+        XCTAssertEqual(reopened.tabs, [all, own])
+        reopened.pin(urgent)
+        XCTAssertEqual(reopened.tabs, [all, urgent, own])
+        XCTAssertTrue(reopened.canResetTabs)
+        reopened.resetTabs()
+        XCTAssertEqual(reopened.tabs, [all, mine, urgent, own], "Your own pins stay where they are")
+        XCTAssertFalse(reopened.canResetTabs)
+        await again.finish()
+    }
+
+    /// Tabs remembered by dev.57 and earlier open with both starters in place.
+    func testEarlierTabsStillOpen() async throws {
+        let (app, workspace) = try await sample()
+        await workspace.select(.builtin(.urgent))
+        let file = root.appendingPathComponent("profile/view-\(workspace.engine.workspace).json")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        await app.finish()
+        try Data(#"{"selected":{"scope":"builtin","id":"mine"},"pinned":[],"recent":[]}"#.utf8).write(to: file)
+        let again = await launch()
+        let views = try XCTUnwrap(again.workspace?.views)
+        XCTAssertEqual(views.selected, .builtin(.mine))
+        XCTAssertEqual(views.tabs, WorkspaceModel.Segment.allCases.map(ViewRef.builtin))
+        XCTAssertFalse(views.canResetTabs)
+        await again.finish()
     }
 
     func testNewViewsPicksPrefillAndPins() async throws {

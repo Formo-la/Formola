@@ -57,7 +57,7 @@ def generate(data):
                 if (b + 0.05) / (a + 0.05) < (4.5 if key.startswith("ink") else 3):
                     raise ValueError(f"insufficient contrast for {key} on {fill} in {scheme}")
     for group, kind in (("faces", "String"), ("typeSize", "CGFloat"), ("rowHeight", "CGFloat"),
-                        ("gap", "CGFloat"), ("motionMs", "Double")):
+                        ("gap", "CGFloat"), ("fadeMs", "Double"), ("moveMs", "Double")):
         lines.extend(["", "enum " + group[0].upper() + group[1:] + " {"])
         for key, value in data[group].items():
             valid = (isinstance(value, str) and re.fullmatch("[A-Za-z ]+", value) if kind == "String"

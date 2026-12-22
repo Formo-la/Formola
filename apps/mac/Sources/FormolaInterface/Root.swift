@@ -308,6 +308,7 @@ struct Primary: ButtonStyle {
             .frame(height: 32)
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Palette.ink.opacity(configuration.isPressed ? 0.85 : 1)))
             .opacity(enabled ? 1 : 0.4)
+            .animation(look.fade(FadeMs.focus), value: configuration.isPressed)
     }
 }
 
@@ -327,6 +328,7 @@ struct Secondary: ButtonStyle {
                 .fill(configuration.isPressed ? Palette.raised : Palette.panel))
             .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Palette.line3, lineWidth: 1))
             .opacity(enabled ? 1 : 0.4)
+            .animation(look.fade(FadeMs.focus), value: configuration.isPressed)
     }
 }
 
