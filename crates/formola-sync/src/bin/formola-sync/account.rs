@@ -51,19 +51,20 @@ pub fn sign_in(host: &Host, req: &Request) -> Result<Value> {
             Err(e) => return Err(e),
         }
     };
-    let signed = match flow.confirm(&reviewed, None, &stop)? {
-        SignIn::Done(signed) => signed,
-        SignIn::Full(flow, taken) => {
-            let id = match host.choose(&json!({"places":places(&taken)})) {
-                Ok(id) => id,
-                Err(e) => {
-                    let _ = flow.cancel(&|| false);
-                    return Err(e);
+    // Someone else can take the chosen place first, so this can ask again.
+    let mut replaced: Option<String> = None;
+    let signed = loop {
+        match flow.confirm(&reviewed, replaced.as_deref(), &stop)? {
+            SignIn::Done(signed) => break signed,
+            SignIn::Full(kept, taken) => {
+                flow = *kept;
+                match host.choose(&json!({"places":places(&taken)})) {
+                    Ok(id) => replaced = Some(id),
+                    Err(e) => {
+                        let _ = flow.cancel(&|| false);
+                        return Err(e);
+                    }
                 }
-            };
-            match flow.confirm(&reviewed, Some(&id), &stop)? {
-                SignIn::Done(signed) => signed,
-                SignIn::Full(..) => return Err(Error::Conflict),
             }
         }
     };
@@ -94,19 +95,23 @@ pub fn show(host: &Host, req: &Request) -> Result<Value> {
             let Some(Server::Hosted { accounts, .. }) = &req.server else {
                 return Err(Error::Invalid);
             };
-            let open = capacity(&mut Service::at(accounts)?, &|| host.stopped())?;
             let mut view = identity(None);
-            view["available"] = json!(open);
+            view["available"] = json!(open(host, accounts)?);
             Ok(view)
         }
         Err(e) => Err(e),
     }
 }
+/// Whether the service itself has room. The account's own limit shows in its
+/// workspaces, and an interrupted setup makes way for a new one.
+fn open(host: &Host, accounts: &str) -> Result<bool> {
+    capacity(&mut Service::at(accounts)?, &|| host.stopped())
+}
 fn describe(host: &Host, mut signed: Box<Hosted<Service>>) -> Result<Value> {
     let stop = || host.stopped();
     let found = signed.discover(&stop)?;
     let sessions = signed.sessions(&stop)?;
-    let available = signed.capacity(&stop)?;
+    let available = open(host, signed.grant().origins().0)?;
     let workspaces = found
         .workspaces
         .iter()

@@ -37,14 +37,17 @@ export const readAcl = (env: Admission, handle: string) =>
 	Effect.gen(function* () {
 		return yield* decode(S.NullOr(acl), yield* call(env.ACL, "acl", { handle }));
 	});
-export function owned(sql: SqlStorage, account: string) {
-	return Number(one(sql, "SELECT COUNT(*) n FROM spaces WHERE owner=?", account)?.n);
-}
+/** Every workspace an account holds a place for, reservations included. */
+export const owned = (sql: SqlStorage, account: string) =>
+	sql
+		.exec("SELECT handle FROM spaces WHERE owner=?", account)
+		.toArray()
+		.map((row) => String(row.handle));
 export function hasSpace(env: Admission, sql: SqlStorage, account?: string) {
 	return (
 		Number(one(sql, "SELECT COUNT(*) n FROM spaces")?.n) < pilotSlots(env.ADMISSION, env.PILOT_SLOTS) &&
 		(!account ||
-			(owned(sql, account) < ownedLimit &&
+			(owned(sql, account).length < ownedLimit &&
 				Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) < 8))
 	);
 }
@@ -67,11 +70,13 @@ export function idle(sql: SqlStorage, account: string, t: number) {
 		.toArray()
 		.map((row) => String(row.handle));
 }
-/** Keep the handles the relay has no state for. A failed read settles nothing. */
-export const unused = (env: Admission, handles: string[]) =>
-	Effect.filter(handles, (handle) => Effect.map(readAcl(env, handle), (state) => state === null), {
-		concurrency: 2,
-	});
+/** What the relay holds for each handle, or null. A failed read settles nothing. */
+export const inspect = (env: Admission, handles: string[]) =>
+	Effect.forEach(
+		handles,
+		(handle) => Effect.map(readAcl(env, handle), (state) => [handle, state] as const),
+		{ concurrency: 2 },
+	).pipe(Effect.map((states) => new Map(states)));
 /** An exact retry resolves to the reservation its operation already made. */
 function earlier(sql: SqlStorage, account: string, input: typeof request.Type) {
 	const old = one(
@@ -98,18 +103,18 @@ export function reserve(
 		// An interrupted setup leaves its reservation behind. Only an account that
 		// owns its full number has to give one up.
 		const abandoned = yield* attempt(() =>
-			earlier(storage.sql, account, input) || owned(storage.sql, account) < ownedLimit
+			earlier(storage.sql, account, input) || owned(storage.sql, account).length < ownedLimit
 				? []
 				: idle(storage.sql, account, t),
 		);
-		const spare = yield* unused(env, abandoned);
+		const states = yield* inspect(env, abandoned);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
 			login(sql, session, now);
 			const old = earlier(sql, account, input);
 			if (old) return json(old);
-			if (owned(sql, account) >= ownedLimit) {
-				const oldest = idle(sql, account, t).find((candidate) => spare.includes(candidate));
+			if (owned(sql, account).length >= ownedLimit) {
+				const oldest = idle(sql, account, t).find((candidate) => states.get(candidate) === null);
 				if (!oldest) throw limit();
 				discard(sql, oldest);
 			}

@@ -26,7 +26,7 @@ import {
 } from "../../boundary";
 import { acl } from "../../host-schema";
 import { type Settings, signIn } from "./auth";
-import { close } from "./closure";
+import { close, forget } from "./closure";
 import { type Caller, login, revoke, sessions } from "./sessions";
 import { type Admission, discard, hasSpace, initialize, readAcl, release, reserve } from "./spaces";
 
@@ -173,6 +173,7 @@ function reconcile(storage: DurableObjectStorage, env: Env, t: number) {
 							)
 								return;
 							discard(sql, handle);
+							forget(sql);
 							return;
 						}
 						if (state.retired) {

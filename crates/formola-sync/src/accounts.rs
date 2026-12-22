@@ -494,12 +494,6 @@ impl<B: Boundary> Hosted<B> {
     pub fn grant(&self) -> &Grant {
         &self.grant
     }
-    /// The account service adds the account's own limits to the open hint.
-    pub fn capacity(&mut self, cancel: Cancel<'_>) -> Result<bool> {
-        Ok(self
-            .call::<Capacity>("/v1/capacity", json!({}), cancel)?
-            .available)
-    }
     /// Every place this account is signed in, most recent first.
     pub fn sessions(&mut self, cancel: Cancel<'_>) -> Result<Vec<Session>> {
         listed(

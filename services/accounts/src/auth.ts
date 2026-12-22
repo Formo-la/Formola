@@ -17,6 +17,7 @@ import {
 	parse,
 	remote,
 	seconds,
+	stale,
 	token,
 	unknown,
 } from "../../boundary";
@@ -380,7 +381,9 @@ function admit(
 			verify(sql);
 			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
 			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
-			if (!user || user.closed) throw denied();
+			if (!user) throw denied();
+			// Closed, with a retired workspace still draining. The sweep ends this.
+			if (user.closed) throw stale();
 			const rows = live(sql, String(user.account), now);
 			const replaced = rows.find((row) => row.digest === chosen);
 			if (rows.length >= places && !replaced) return rows;

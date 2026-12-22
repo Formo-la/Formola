@@ -29,7 +29,7 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  const begun=await rows("SELECT * FROM spaces ORDER BY handle")
 
  // Start every device flow together, because each has to wait before its first poll.
- const flows=await Promise.all(Array.from({length:24},async()=>{
+ const flows=await Promise.all(Array.from({length:25},async()=>{
   const seed=secret()
   const {transaction}=await send(accounts,"/v1/device",{initiator:proof(seed)})
   return {transaction,auth:{"x-formola-initiator":seed}}
@@ -358,14 +358,26 @@ export async function accountControls({mf,workers,clients,accounts,relay,send,co
  await object.exec("DELETE FROM records")
  assert.deepEqual(await close(stuck),{closed:true})
  await forgotten(stuck.account,a.handle,f.handle)
- // A retired workspace counts until the sweep has removed it.
- for(const s of [space,second]) await packet(s,"retire",{gen:s.gen})
- await sweep(accounts)
- await blocked(owner,{owned:2})
+ // Turning a workspace off for good resolves it at once. Its place in the pilot and
+ // the closed owner's GitHub number stay taken until the sweep has drained it.
+ await packet(space,"retire",{gen:space.gen})
+ await blocked(owner,{owned:1})
+ await packet(second,"retire",{gen:second.gen})
+ assert.deepEqual(await close(owner),{closed:true})
+ await send(accounts,"/v1/discover",{},owner.auth,403)
+ assert.equal(await count(),begun.length+2)
+ const early=await identify(804)
+ for(let i=0;i<2;i++) {
+  await early.confirm(undefined,409)
+  await sweep(accounts)
+ }
  for(const s of [space,second]) await (await open(1,"Workspace",s.handle)).exec("UPDATE drain SET started=started-86400")
  await sweep(accounts)
- for(const who of [owner,guest]) assert.deepEqual(await close(who),{closed:true})
+ await forgotten(owner.account,space.handle,second.handle)
+ const anew=place(await early.confirm())
+ assert.notEqual(anew.account,owner.account)
+ for(const who of [anew,guest]) assert.deepEqual(await close(who),{closed:true})
  assert.deepEqual(await rows("SELECT * FROM spaces ORDER BY handle"),begun)
  as(123)
- console.log("closing waits for owned workspaces and releases unused reservations passed")
+ console.log("closing waits for workspaces in use, leaves retired ones to the sweep and releases unused reservations passed")
 }
