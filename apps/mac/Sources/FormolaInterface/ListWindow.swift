@@ -514,12 +514,12 @@ struct ListWindow: View {
             if build.isDevelopment {
                 // Where edits are comes first when there isn't room for both.
                 ViewThatFits(in: .horizontal) {
-                    Text("Development build")
-                    Text("Dev")
+                    Text(build.channel == .staging ? "Staging build" : "Development build")
+                    Text(build.channel == .staging ? "Staging" : "Dev")
                 }
                 .foregroundStyle(Palette.progress)
                 .help(build.label + ". Unsigned and not notarized. Not a release.")
-                .accessibilityLabel("Development build")
+                .accessibilityLabel(build.channel == .staging ? "Staging build" : "Development build")
             }
             if workspace.hasNoIssues {
                 EmptyView()

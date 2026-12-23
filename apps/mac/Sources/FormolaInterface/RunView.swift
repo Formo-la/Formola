@@ -302,6 +302,7 @@ private struct GitHubCodePage: View {
     let code: String
     @State private var opened = false
     @Environment(\.look) private var look
+    @Environment(\.build) private var build
 
     /// The page is GitHub's own, or the person is told where the code really goes.
     private var page: URL? {
@@ -309,10 +310,16 @@ private struct GitHubCodePage: View {
         return link
     }
 
+    private var instructions: String {
+        guard page != nil else { return "Open \(url) in your browser and type the code there." }
+        if build.channel == .staging {
+            return "At github.com/login/device, use your invited GitHub account. Approve only Formola Staging."
+        }
+        return "Formola opens github.com/login/device. Type the code there and approve."
+    }
+
     var body: some View {
-        FlowPage(title: "Enter this code on GitHub",
-                 detail: page == nil ? "Open \(url) in your browser and type the code there."
-                    : "Formola opens github.com/login/device. Type the code there and approve.") {
+        FlowPage(title: "Enter this code on GitHub", detail: instructions) {
             Text(code).font(look.mono(24, .medium)).tracking(3).foregroundStyle(Palette.ink)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity).frame(height: 60)
@@ -322,7 +329,7 @@ private struct GitHubCodePage: View {
                 .accessibilityValue(SyncWords.spelled(code))
             if let deadline = run.deadline { Countdown(end: deadline) }
             Working(text: SyncWords.step(of: run))
-            Note(text: "Only enter a code you asked for yourself. Formola reads your public GitHub profile and keeps its account number. It gets no access to repositories and stores no email address.",
+            Note(text: "Only enter a code you requested. Formola reads your public GitHub profile and keeps your account number. It requests no private repository access and stores no email address.",
                  color: Palette.ink3)
         } actions: {
             StopButton(run: run, title: "Cancel")

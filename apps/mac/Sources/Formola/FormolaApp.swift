@@ -31,15 +31,21 @@ enum Signing {
 /// - development (`-DFORMOLA_DEVELOPMENT`): an unsigned app bundle whose helper and sync
 ///   component are checked against the digests recorded when the bundle was built, with
 ///   its own data folder, or the one `FORMOLA_DEVELOPMENT_HOME` names. A second copy
-///   opened with another folder stands for another Mac;
+///   opened with another folder stands for another Mac. Staging previews have a
+///   fixed, separate home and login keychain item, even with that override set;
 /// - debug (`swift run`): a helper named by `FORMOLA_DEVELOPMENT_HELPER`, and a sync
 ///   component named by `FORMOLA_DEVELOPMENT_SYNC`.
 /// Release builds without the flag cannot compile the other two paths.
 enum Launch {
+    #if FORMOLA_DEVELOPMENT
+    private static var staging: Bool { Bundle.main.bundleIdentifier == "la.formo.formola.staging" }
+    private static var vault: String { staging ? "la.formo.formola.staging.sync" : DevelopmentVault.service }
+    #endif
+
     static var build: BuildInfo {
         let info = Bundle.main.infoDictionary ?? [:]
         #if FORMOLA_DEVELOPMENT
-        let channel = BuildInfo.Channel.development
+        let channel = staging ? BuildInfo.Channel.staging : .development
         #elseif DEBUG
         let channel = BuildInfo.Channel.debug
         #else
@@ -53,7 +59,13 @@ enum Launch {
         #if FORMOLA_DEVELOPMENT
         if let index = CommandLine.arguments.firstIndex(of: "--development-smoke"),
            CommandLine.arguments.indices.contains(index + 1) {
-            smoke(root: URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true))
+            if staging {
+                let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                let status = smoke(root: temporary)
+                try? FileManager.default.removeItem(at: temporary)
+                exit(status)
+            }
+            exit(smoke(root: URL(fileURLWithPath: CommandLine.arguments[index + 1], isDirectory: true)))
         }
         #endif
         let (home, profile) = folders(root: root)
@@ -73,7 +85,7 @@ enum Launch {
         #if FORMOLA_DEVELOPMENT
         guard let digest = Bundle.main.infoDictionary?["FormolaSyncSHA256"] as? String else { return nil }
         let worker = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/formola-sync")
-        return SyncWorker(development: installation, worker: worker, digest: digest)
+        return SyncWorker(development: installation, worker: worker, digest: digest, service: vault)
         #elseif DEBUG
         return ProcessInfo.processInfo.environment["FORMOLA_DEVELOPMENT_SYNC"].map {
             SyncWorker(development: installation, worker: URL(fileURLWithPath: $0), digest: nil)
@@ -83,12 +95,16 @@ enum Launch {
         #endif
     }
 
-    /// Where Formola's own service runs, as this build was told. None is running yet.
+    /// Only paired origins recorded in the development bundle can enable hosted access.
     private static var service: SyncServer? {
+        #if FORMOLA_DEVELOPMENT
         let info = Bundle.main.infoDictionary ?? [:]
         guard let accounts = info["FormolaAccountsOrigin"] as? String,
               let relay = info["FormolaRelayOrigin"] as? String else { return nil }
         return .hosted(accounts: accounts, relay: relay)
+        #else
+        return nil
+        #endif
     }
 
     /// What its owner calls this Mac. Shown to others only after they saw it themselves.
@@ -99,6 +115,9 @@ enum Launch {
     /// Development data never shares a folder with a production installation.
     private static var root: URL {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #if FORMOLA_DEVELOPMENT
+        if staging { return support.appendingPathComponent("Formola Staging", isDirectory: true) }
+        #endif
         #if FORMOLA_DEVELOPMENT || DEBUG
         if let custom = ProcessInfo.processInfo.environment["FORMOLA_DEVELOPMENT_HOME"] {
             return URL(fileURLWithPath: custom, isDirectory: true)
@@ -137,6 +156,7 @@ enum Launch {
     /// This detects a swapped or damaged helper. It is not production custody: the bundle
     /// is ad-hoc signed and not notarized.
     private static func developmentInstallation(home: URL) throws -> Installation {
+        if staging && service == nil { throw ProcessFailure.untrusted }
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/formola")
         guard let expected = Bundle.main.infoDictionary?["FormolaHelperSHA256"] as? String,
               let checked = try? DevelopmentHelper(file: helper, digest: expected).verifiedFile()
@@ -148,7 +168,7 @@ enum Launch {
     private final class Nobody: SyncDialogue {}
 
     /// Opens the sample through the bundled helper and exits. CI runs this on every build.
-    private static func smoke(root: URL) -> Never {
+    private static func smoke(root: URL) -> Int32 {
         let (home, _) = folders(root: root)
         do {
             let installation = try developmentInstallation(home: home)
@@ -162,10 +182,10 @@ enum Launch {
             guard let sync = sync(installation) else { throw ProcessFailure.untrusted }
             let read = try sync.read(invitation: String(repeating: "A", count: 52), with: Nobody())
             print("{\"smoke\":\"passed\",\"workspace\":\"\(registration.name)\",\"open\":\(page.counts?.open ?? -1),\"sync\":\(read.origin == nil)}")
-            exit(page.items.isEmpty ? 1 : 0)
+            return page.items.isEmpty ? 1 : 0
         } catch {
             print("{\"smoke\":\"failed\",\"error\":\"\(error)\"}")
-            exit(1)
+            return 1
         }
     }
     #endif
