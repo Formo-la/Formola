@@ -114,6 +114,7 @@ public struct FormolaScenes: Scene {
             RootView(app: app, ui: ui).environment(\.build, build).environment(syncUI)
         }
         .windowStyle(.hiddenTitleBar)
+        .handlesExternalEvents(matching: ["invite"])
         .defaultSize(width: WindowSize.list.width, height: WindowSize.list.height)
         .windowResizability(.contentMinSize)
         .commands { FormolaCommands(app: app, ui: ui, syncUI: syncUI) }
@@ -145,7 +146,7 @@ public struct FormolaScenes: Scene {
         .windowResizability(.contentMinSize)
 
         Window("Join a workspace", id: WindowID.join) {
-            Themed(app: app, titled: true) { JoinWindow(app: app) }
+            Themed(app: app, titled: true) { JoinWindow(app: app) }.environment(syncUI)
         }
         .defaultSize(width: WindowSize.join.width, height: WindowSize.join.height)
         .windowResizability(.contentMinSize)
@@ -177,6 +178,8 @@ struct Themed<Content: View>: View {
 struct RootView: View {
     let app: AppModel
     let ui: ListUI
+    @Environment(SyncUI.self) private var syncUI: SyncUI?
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Themed(app: app) {
@@ -184,9 +187,15 @@ struct RootView: View {
                 .workspaceFrame(WindowSize.list, minimumHeight: 480)
                 .background(Palette.floor)
         }
+        .handlesExternalEvents(preferring: ["invite"], allowing: ["invite"])
+        .onOpenURL { url in
+            guard syncUI?.receive(url) == true, app.phase != .starting else { return }
+            openWindow(id: WindowID.join)
+        }
         .task {
             if app.phase == .starting { await app.start() }
             QuickCapture.shared.update(app)
+            if syncUI?.incoming != nil { openWindow(id: WindowID.join) }
         }
     }
 
@@ -233,6 +242,7 @@ struct FirstRunView: View {
     @Environment(\.look) private var look
     @Environment(\.openWindow) private var openWindow
     @State private var name = ""
+    @State private var signIn: SyncRun?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -293,8 +303,21 @@ struct FirstRunView: View {
             .disabled(app.busy)
             if app.busy { ProgressView("Opening workspace").controlSize(.small) }
             if app.canSync {
+                if app.account.server != nil, app.account.signedIn == nil || signIn != nil {
+                    Button("Sign in to find your workspaces") { signIn = app.account.signIn() }
+                        .buttonStyle(Secondary())
+                        .sheet(item: $signIn) { run in
+                            RunView(run: run, name: "") {
+                                app.account.dismiss(run)
+                                signIn = nil
+                                if run.outcome == .done { openWindow(id: WindowID.join) }
+                            }
+                            .frame(width: 420, height: 400).background(Palette.panel)
+                            .interactiveDismissDisabled()
+                        }
+                }
                 Button { openWindow(id: WindowID.join) } label: {
-                    Text("Join a workspace from another device").underline()
+                    Text(app.account.signedIn == nil ? "Join or recover a workspace" : "Your workspaces and invitations").underline()
                         .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
                 }
                 .buttonStyle(.plain)

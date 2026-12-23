@@ -26,6 +26,19 @@ final class SyncUI {
         var page: Page { person.map(Page.device) ?? .person }
     }
     var page = Page.overview
+    /// The workspace selected in Settings for the Join window.
+    var discover: AccountFacts.Workspace?
+    /// Bounded, in-memory delivery from the app's URL handler to the Join window.
+    /// No parsing or network request. The worker inspects it on this Mac first.
+    var incoming: URL?
+
+    func receive(_ url: URL) -> Bool {
+        guard incoming == nil, url.absoluteString.utf8.count <= 6144,
+              url.absoluteString.hasPrefix("formola://invite/v1#") else { return false }
+        incoming = url
+        return true
+    }
+
     /// Transient selection, shared only by Settings and its entry points.
     var settingsTab = "general"
     /// Kept while its invitation is open, so a new one can be made after it ran out.
