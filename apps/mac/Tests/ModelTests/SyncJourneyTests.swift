@@ -248,6 +248,10 @@ final class SyncJourneyTests: OwnServer {
         await document.save(again)
         document.body = "Later on the laptop, still writing"
         document.edit(.body)
+        // Keep the draft actively edited while both devices exchange changes.
+        // A slow relay must not turn this case into an autosave before arrival.
+        document.pausing[.body]?.cancel()
+        await document.store()
         document.change(try XCTUnwrap(document.comments.first))
         document.type("Later on the laptop, still writing", in: again)
         for app in [desk, laptop] {
@@ -514,6 +518,25 @@ final class SyncJourneyTests: OwnServer {
 
 /// The one timing rule both this Mac and the sync crate follow.
 final class SyncScheduleTests: XCTestCase {
+    func testApprovalBelongsOnlyToThePendingRun() {
+        var schedule = SyncSchedule()
+        schedule.observe(paused: true, unlinked: false, at: 0)
+        schedule.hold(until: 10)
+        XCTAssertTrue(schedule.once(at: 1))
+        schedule.observe(paused: true, unlinked: false, at: 2)
+        XCTAssertNil(schedule.begin(at: 9))
+        XCTAssertEqual(schedule.begin(at: 10), .once)
+        schedule.finish(at: 11)
+        XCTAssertTrue(schedule.once(at: 12))
+        schedule.observe(paused: true, unlinked: true, at: 13)
+        XCTAssertNil(schedule.begin(at: 14))
+        schedule.observe(paused: false, unlinked: false, at: 15)
+        XCTAssertEqual(schedule.begin(at: 15), .automatic)
+        schedule.finish(at: 16)
+        schedule.signal(.commit, at: UInt64.max - 1)
+        XCTAssertEqual(schedule.due, UInt64.max)
+    }
+
     func testSharedCases() throws {
         let file = URL(fileURLWithPath: #filePath)
             .appendingPathComponent("../../../../../contracts/sync/triggers.json").standardized
@@ -528,7 +551,7 @@ final class SyncScheduleTests: XCTestCase {
                 if let name = step["signal"]?.string {
                     schedule.signal(try XCTUnwrap(SyncSchedule.Event(rawValue: name), "\(step)"), at: now)
                 } else if case .bool(let expected)? = step["begin"] {
-                    XCTAssertEqual(schedule.begin(at: now), expected, "\(step)")
+                    XCTAssertEqual(schedule.begin(at: now) != nil, expected, "\(step)")
                 } else if case .bool(let expected)? = step["once"] {
                     XCTAssertEqual(schedule.once(at: now), expected, "\(step)")
                 } else if let until = number(step["defer"]) {

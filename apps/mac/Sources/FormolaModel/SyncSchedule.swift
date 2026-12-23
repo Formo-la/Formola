@@ -15,6 +15,12 @@ struct SyncSchedule {
     private var wanted: UInt64?
     private var throttle: UInt64 = 0
 
+    /// Worker observations can repeat. Only an actual change is a new signal.
+    mutating func observe(paused: Bool, unlinked: Bool, at now: UInt64) {
+        if paused != self.paused { signal(paused ? .pause : .resume, at: now) }
+        if unlinked != self.unlinked { signal(unlinked ? .signOut : .relink, at: now) }
+    }
+
     mutating func signal(_ event: Event, at now: UInt64) {
         switch event {
         case .pause: paused = true
@@ -27,18 +33,20 @@ struct SyncSchedule {
         // while paused neither takes it back nor asks for more.
         if paused, !unlinked, event != .pause { return }
         if paused || unlinked {
-            wanted = nil
-            start = nil
-            followUp = false
+            forget()
         } else if busy {
             followUp = true
         } else if event == .commit {
             let first = start ?? now
             start = first
-            if wanted.map({ $0 > now }) ?? true { wanted = min(now + 2000, first + 10000) }
+            if wanted.map({ $0 > now }) ?? true { wanted = min(deadline(now, 2000), deadline(first, 10000)) }
         } else {
             wanted = now
         }
+    }
+
+    private func deadline(_ from: UInt64, _ delay: UInt64) -> UInt64 {
+        from + min(delay, UInt64.max - from)
     }
 
     /// One run the person asked for while paused.
@@ -60,12 +68,16 @@ struct SyncSchedule {
 
     var due: UInt64? { wanted.map { max($0, throttle) } }
 
-    mutating func begin(at now: UInt64) -> Bool {
-        guard !busy, let due, due <= now else { return false }
+    enum Run { case automatic, once }
+
+    /// While paused only an explicit one-shot can be due. A cancelled
+    /// request cannot carry approval into the next automatic run.
+    mutating func begin(at now: UInt64) -> Run? {
+        guard !busy, let due, due <= now else { return nil }
         start = nil
         wanted = nil
         busy = true
-        return true
+        return paused ? .once : .automatic
     }
 
     mutating func finish(at now: UInt64) {

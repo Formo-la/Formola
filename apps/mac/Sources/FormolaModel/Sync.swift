@@ -55,8 +55,6 @@ package final class SyncModel {
     /// When this Mac's own side last stood in the way.
     @ObservationIgnored private var refused: UInt64?
     @ObservationIgnored private var second: Task<Void, Never>?
-    @ObservationIgnored private var held = (paused: false, out: false)
-    @ObservationIgnored private var approved = false
     @ObservationIgnored private var newFaces = false
     /// Who was in the group when nothing here was last held back from someone new.
     @ObservationIgnored private var known: [String]?
@@ -178,10 +176,7 @@ package final class SyncModel {
         state = .on(status)
         waiting = status.pending
         if let conflicts = status.conflicts { self.conflicts = conflicts }
-        if status.paused != held.paused { schedule.signal(status.paused ? .pause : .resume, at: now) }
-        let out = status.unlinked || status.retired
-        if out != held.out { schedule.signal(out ? .signOut : .relink, at: now) }
-        held = (status.paused, out)
+        schedule.observe(paused: status.paused, unlinked: status.unlinked || status.retired, at: now)
         remember(status)
     }
 
@@ -254,7 +249,8 @@ package final class SyncModel {
         timer = nil
         guard !closing, background == nil, !isBusy, errand == nil, let wanted = schedule.due else { return }
         let due = max(wanted, rest)
-        let delay = due > now ? due - now : 0
+        let instant = now
+        let delay = due > instant ? due - instant : 0
         timer = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled else { return }
@@ -264,9 +260,7 @@ package final class SyncModel {
 
     private func begin() {
         timer = nil
-        guard !closing, background == nil, schedule.begin(at: now) else { return arm() }
-        let once = approved
-        approved = false
+        guard !closing, background == nil, let mode = schedule.begin(at: now) else { return arm() }
         let current = SyncRun()
         current.hosted = status?.hosted ?? false
         background = current
@@ -274,7 +268,7 @@ package final class SyncModel {
             var result: Result<SyncStatus, SyncFailure>
             // Everything known, in stages someone can stop.
             repeat {
-                result = await ask(.sync(once: once), current)
+                result = await ask(.sync(once: mode == .once), current)
                 if result.failure == nil { cameBack = false }
             } while !current.stopping && (try? result.get())?.progress?.state == .more
             settle(result)
@@ -404,7 +398,6 @@ package final class SyncModel {
         (rest, cameBack) = (0, false)
         if status.paused {
             guard schedule.once(at: now) else { return }
-            approved = true
             arm()
         } else { withAccount(.syncNow) { await $0.load() } }
         if let welcome, welcome.timeIntervalSinceNow > 1 { workspace?.show(SyncWords.welcome(welcome, server ?? "The server")) }
