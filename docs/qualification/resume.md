@@ -1,4 +1,10 @@
-# Tracker — accounts, people and sync
+# Tracker — architectural simplification after PR 29
+
+One integration editor on `interface/typed-recovery` from `971f936` and Bible `engineering/ownership` from `1ae939b` (5.1.0). Preserve public behavior and existing data while removing wording-dependent recovery, repeated draft and sync decisions, then revise the existing engineering rules and adopt the reviewed release. Own Rust engine and host integration, native model, tests, qualification and pin. Keep creative work and PR 30 separate. ARC-01/04/06, DATA-09, SY-01/08, decisions 53–67, CORE-01/03/05, SE-01/03/05/08/10, RS-01/03, QA-06/07, AG-03/05 and PIN-01/02 apply.
+
+Resume with `git status -sb`, `git fetch origin main` and `git diff 971f936`. Baseline in progress. Compare `python3 tests/native.py`, affected Rust suites, browser checks, build costs and Mac captures before integration. Review boundaries independently, verify the exact governance snapshot with `python3 tools/check.py --graph --upstream ../Bible` and check both remote main and the development artifact. No live data or services involved. No open Bible issues. Formola #3 applies to shared responsibilities only. Preserve #1, #4 and #5 and the external gates below.
+
+## Previous checkpoint — accounts, people and sync
 
 Owner assignment of 22 December 2026: complete the account, identity, synchronization and collaboration experience in every layer that needs it, verify whole journeys with made-up accounts on isolated services, review it independently, merge it and publish a development build. Branch `interface/accounts-and-sync` from `3ffd67b`, [PR 29](https://github.com/Formo-la/Formola/pull/29). One writer. IDs: DATA-06, DATA-08, SY-01 to SY-08, HOST-02, HOST-07, UX-07, W5, W8, W12 and Bible 5.1.0.
 
