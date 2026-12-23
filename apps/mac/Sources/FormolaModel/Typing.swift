@@ -464,7 +464,15 @@ extension IssueDocument {
     /// Saves a field when its writer leaves it, presses Return in the title, pauses or closes.
     public func commit(_ field: DraftField, _ trigger: DraftTrigger) async {
         guard !isClosed else { return }
-        await turns.take { await self.attempt(.field(field)) { try await self.save(field, trigger) } }
+        await turns.take {
+            await self.attempt(.field(field)) {
+                do { try await self.save(field, trigger) } catch let failure as Failure where failure.code == "limit" {
+                    // Everything typed on an issue shares one entry. Another text can be shorter by now.
+                    for other in self.places where other != .field(field) { try await self.write(other) }
+                    try await self.save(field, trigger)
+                }
+            }
+        }
     }
 
     private func save(_ field: DraftField, _ trigger: DraftTrigger) async throws {
@@ -478,11 +486,7 @@ extension IssueDocument {
         for last in [false, false, true] {
             // Whatever becomes of saving it, the engine has every letter first.
             try await clear()
-            do { try await write(place) } catch let failure as Failure where failure.code == "limit" {
-                // Everything typed on an issue shares one entry. Another text can be shorter by now.
-                for other in places where other != place { try await write(other) }
-                try await write(place)
-            }
+            try await write(place)
             guard typing[field] != nil, let text = waiting(place), !isElsewhere(place),
                   let generation = kept?.generation else { return }
             isSaving = true

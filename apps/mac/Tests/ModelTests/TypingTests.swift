@@ -278,6 +278,9 @@ final class TypingTests: TypingDesk {
         type("Plan the trip north", .title, in: document)
         await document.commit(.title, .blur)
         XCTAssertEqual(document.saveState, .failed("Formola can't keep this, because your reply is too long. Shorten the reply first."))
+        // Nothing else stores the shorter one first.
+        await document.turns.take {}
+        document.storing?.cancel()
         document.reply = "All is well"
         await document.commit(.title, .blur)
         XCTAssertEqual(document.saveState, .saved)
