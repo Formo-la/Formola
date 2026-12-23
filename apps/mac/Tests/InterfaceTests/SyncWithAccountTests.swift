@@ -86,10 +86,13 @@ final class SyncWithAccountTests: WindowJourneys {
 
         let other = try XCTUnwrap(KeychainHandoff(service: cloud.server, vault: vault, now: { Int(Date().timeIntervalSince1970) }))
         let second = try await desk("Laptop", service: cloud.server, handoff: other)
-        let root = try await open(RootView(app: second.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "199-first-run")
+        var discoveryRequested = false
+        let first = FirstRunView(app: second.app) { discoveryRequested = true }
+        let root = try await open(first, WindowSize.list, "199-first-run")
         try await activate(root, "Sign in to find your workspaces")
         try await signIn(second.app, in: root, as: ada)
         try await says(root, "Your workspaces and invitations")
+        XCTAssertTrue(discoveryRequested, "Signing in on a new Mac should open Join automatically")
         XCTAssertNil(second.app.workspace)
         // Sign-in survived, but no cached directory or window state did.
         await shut(root)
