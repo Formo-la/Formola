@@ -16,6 +16,21 @@ extension AppModel {
         return await setup { try $0.requestDevice(label: label, server: server, replace: replace, with: $1) }
     }
 
+    /// Checking a pending invitation needs no new material from its sender.
+    package func pendingInvite() async -> Result<PendingInvite?, SyncFailure> {
+        await setup { try $0.pendingInvite(with: $1) }
+    }
+
+    package func cancelInvite() async -> Result<Void, SyncFailure> {
+        await setup { try $0.cancelInvite(with: $1) }
+    }
+
+    package func apply(invitation: String, server: SyncServer, replace: Bool = false) async -> Result<PendingInvite, SyncFailure> {
+        let label = deviceName
+        guard !server.isHosted || account.signedIn != nil else { return .failure(SyncFailure(.authentication)) }
+        return await setup { try $0.apply(invitation: invitation, label: label, server: server, replace: replace, with: $1) }
+    }
+
     /// What an invitation names, read on this Mac alone.
     package func read(invitation: String) async -> Result<InvitationFacts, SyncFailure> {
         await setup { try $0.read(invitation: invitation, with: $1) }
@@ -35,18 +50,20 @@ extension AppModel {
     private static let arrivals = DispatchQueue(label: "la.formo.arrivals")
 
     /// Brings a workspace from another device onto this Mac and opens it.
-    package func join(_ invitation: String, at server: SyncServer, delayed: Bool = false) -> SyncRun? {
+    package func join(_ invitation: String, at server: SyncServer, route: SyncRun.Route = .live) -> SyncRun? {
         let label = deviceName
         let run = arrive(.join, server) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
-        run?.delayed = delayed
+        run?.route = route
         return run
     }
 
     /// Opens the encrypted copy a saved key fits as a new workspace. The one it came from
     /// stays as it is.
-    package func recover() -> SyncRun? {
+    package func recover(reusing previous: SyncRun? = nil) -> SyncRun? {
         let service = account.signedIn == nil ? nil : account.server
-        return arrive(.recover, service) { try $0.recover(server: service, with: $1) }
+        let run = arrive(.recover, service) { try $0.recover(server: service, with: $1) }
+        run?.reopenKey = previous?.selectedKey
+        return run
     }
 
     private func arrive(_ purpose: SyncRun.Purpose, _ server: SyncServer?,

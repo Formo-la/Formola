@@ -303,6 +303,9 @@ extension SyncWords {
             return Ending(title: run.purpose == .recover ? "Recovered" : "You're in",
                           detail: "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
         case .done:
+            if run.route == .invitation, run.status?.offer?.state == .delivery {
+                return Ending(title: "Access granted", detail: "Return to Sync and finish sending access so the other Mac can join.")
+            }
             return switch run.purpose {
             case .finish: finished(run, name)
             case .remove: removed(run)
@@ -317,7 +320,15 @@ extension SyncWords {
             if run.isUnclear || failure.reason == .unknown && earlier == nil {
                 return Ending(title: "Formola couldn't confirm this", detail: out(run) + unclear(failure, run))
             }
-            if run.delayed {
+            if run.route == .invitation {
+                if failure.reason == .recipient {
+                    return Ending(title: "Check the invitation", detail: "For someone already here, use Add a device for that person under Settings → Account → People. For someone new, use Add a person.")
+                }
+                if [.expired, .missed, .revoked, .unverified].contains(failure.reason) {
+                    return Ending(title: undone(run.purpose), detail: "Check that the invitation is still current. If access was granted but the device couldn’t join, remove it in Sync before inviting it again.")
+                }
+            }
+            if run.route == .privateReply {
                 if run.purpose == .join {
                     return Ending(title: "This Mac didn’t join",
                                   detail: "Try the same invitation on the requesting Mac. If it expired or was replaced, ask the owner to remove this device before inviting it again.")
