@@ -213,6 +213,82 @@ async function run(){
  const nextBearer=secret()
  const nextSlot=secret(16)
  const owner={slot,digest:proof(bearer),alias:reservation.alias}
+ // One asynchronously accepted link. Delivery crosses the same owner
+ // transition as a live invitation and cannot itself confer membership.
+ const enrollmentLink={handle,ticket:secret()}
+ const inspect={...enrollmentLink,owner:slot,action:"inspect"}
+ const expires=Math.floor(Date.now()/1000)+600
+ const offer={...inspect,action:"open",expires}
+ const collect={...enrollmentLink,slot:nextSlot,action:"check"}
+ const claim={...collect,action:"apply",ref:secret(),payload:"held_request-1"}
+ const answer={...inspect,action:"deliver",payload:"held_reply-1"}
+ const applicant={...guestHeaders,authorization:"Bearer "+nextBearer}
+ const enroll=(input,auth=device,status=200)=>send(accounts,"/v1/enroll",input,auth,status)
+ await enroll({...offer,extra:true},device,400)
+ await enroll(offer,headers,403)
+ await enroll(offer,{...device,...guestHeaders},403)
+ await enroll({...offer,expires:expires+604800},device,403)
+ await enroll(offer)
+ await enroll({...offer,expires:expires+1},device,403)
+ assert.deepEqual(await enroll(inspect),{})
+ await enroll(claim,applicant,403)
+ await send(accounts,"/v1/request",{ref:claim.ref,slot:nextSlot,digest:proof(nextBearer),expires},guestHeaders)
+ await enroll({...claim,payload:"a".repeat(12001)},applicant,400)
+ await enroll({...claim,payload:"="},applicant,400)
+ await enroll({...claim,ref:secret()},applicant,403)
+ await enroll(claim,{...applicant,...headers},403)
+ await enroll(claim,{...applicant,authorization:"Bearer "+secret()},403)
+ const otherClaim={...claim,slot:secret(16),ref:secret(),payload:"competing_request"}
+ const otherBearer=secret()
+ await send(accounts,"/v1/request",{ref:otherClaim.ref,slot:otherClaim.slot,digest:proof(otherBearer),expires},headers)
+ const [won]=await compete("/v1/enroll",[{input:claim,auth:applicant},{input:otherClaim,auth:{...headers,authorization:"Bearer "+otherBearer}}],403)
+ assert.deepEqual(await enroll(inspect),{payload:won.input.payload})
+ const replacement={...offer,ticket:secret()}
+ await enroll(replacement)
+ await enroll(claim,applicant,403)
+ await enroll({...inspect,action:"close"},device,403)
+ await directory.exec("UPDATE enrollments SET expires=0 WHERE handle=?",handle)
+ await enroll({...inspect,ticket:replacement.ticket},device,403)
+ await sweep(accounts)
+ assert.equal((await directory.exec("SELECT count(*) n FROM enrollments WHERE handle=?",handle))[0].n,0)
+ // Reopening on another signed-in session of the same account works.
+ // A prior application may already have consumed the first registration.
+ claim.ref=secret()
+ const heldDevice={ref:claim.ref,slot:nextSlot,digest:proof(nextBearer),expires}
+ const replacementSession=secret()
+ const replacementHeaders={"x-formola-session":replacementSession}
+ await directory.exec("INSERT INTO sessions SELECT ?,account,issued,expires FROM sessions WHERE digest=?",proof(replacementSession),proof(guest.session))
+ await send(accounts,"/v1/request",heldDevice,guestHeaders)
+ await send(accounts,"/v1/request",heldDevice,headers,403)
+ await send(accounts,"/v1/request",heldDevice,replacementHeaders)
+ // A retry after receipt loss must preserve the first ciphertext.
+ enrollmentLink.ticket=secret()
+ for(const message of [inspect,offer,claim,answer,collect])message.ticket=enrollmentLink.ticket
+ await enroll(offer)
+ await enroll(claim,{...applicant,...replacementHeaders})
+ await send(accounts,"/v1/request",heldDevice,replacementHeaders)
+ await enroll({...claim,payload:"retry"},applicant)
+ assert.equal((await directory.exec("SELECT count(*) n FROM requests WHERE ref=?",proof(claim.ref)))[0].n,0)
+ await enroll(offer)
+ assert.deepEqual(await enroll(inspect),{payload:claim.payload})
+ assert.deepEqual(await enroll(collect,applicant),{})
+ await enroll(answer,device,403)
+ await enroll(collect,{...applicant,...headers},403)
+ await enroll(collect,{...applicant,authorization:"Bearer "+secret()},403)
+ const [heldRequest]=await directory.exec("SELECT ticket,ref,digest FROM enrollments WHERE handle=?",handle)
+ assert.deepEqual([heldRequest.ticket,heldRequest.ref,heldRequest.digest],[proof(enrollmentLink.ticket),proof(claim.ref),proof(nextBearer)])
+ assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[],invitations:[]})
+ // The explicit claim survives sign-out. No signed-out session can
+ // collect its answer. Approval still needs the owner's device and cut.
+ await send(accounts,"/v1/signout",{},guestHeaders)
+ await send(accounts,"/v1/signout",{},replacementHeaders)
+ await enroll(collect,applicant,401)
+ const heldGrant=await send(accounts,"/v1/invite",{ref:claim.ref,handle,owner:slot},device)
+ const now=Math.floor(Date.now()/1000)
+ guestHeaders["x-formola-session"]=applicant["x-formola-session"]=secret()
+ await directory.exec("INSERT INTO sessions VALUES(?,?,?,?)",proof(guestHeaders["x-formola-session"]),guest.account,now,now+3600)
+ await send(accounts,"/v1/request",heldDevice,guestHeaders)
+ await enroll(claim,applicant)
  // Each invitation ends the one before, also when two are made at once.
  const offers=await Promise.all([1,2].map(async()=>{
   const input={handle,owner:slot,recipient:guest.account,ref:secret()}
@@ -220,6 +296,7 @@ async function run(){
  }))
  const [{ref:kept}]=await directory.exec("SELECT ref FROM invites WHERE handle=?",handle)
  const {input:invitation,value:grant}=offers.find(o=>proof(o.input.ref)===kept)
+ assert.equal(grant.alias,heldGrant.alias)
  const ended=offers.find(o=>proof(o.input.ref)!==kept).input
  await send(accounts,"/v1/pair",{ref:ended.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
  await send(accounts,"/v1/receive",{ref:ended.ref},headers,403)
@@ -282,6 +359,15 @@ async function run(){
  await generation(guestHeaders,403)
  assert.equal((await op("transitions",{gen})).cut,cut)
  if(gen===1){
+ await enroll(answer)
+ await enroll({...answer,payload:"retry"})
+ const freshSession=secret()
+ await directory.exec("INSERT INTO sessions SELECT ?,account,issued,expires FROM sessions WHERE digest=?",proof(freshSession),proof(guestHeaders["x-formola-session"]))
+ const again={...applicant,"x-formola-session":freshSession}
+ assert.deepEqual(await enroll(collect,again),{payload:answer.payload})
+ await send(accounts,"/v1/signout",{},again)
+ await enroll(collect,again,401)
+ assert.deepEqual(await enroll(collect,applicant),{payload:answer.payload})
  const page=await op("checkpoint",{gen:2,index:0},undefined,true)
  assert.equal(page.frames.at(-1).kind,"welcome")
  await op("recovery",{gen:2,index:0},undefined,true,403)
@@ -290,6 +376,12 @@ async function run(){
  }else await op("head",{gen:3},undefined,true,403)
  await op("cleanup",{gen:gen+1})
  }
+ await enroll(collect,applicant,403)
+ await enroll(answer,device,403)
+ await enroll({...inspect,action:"close"})
+ await enroll({...inspect,action:"close"})
+ await enroll(claim,applicant,403)
+ console.log("sealed enrollment claim race, first answer, account continuity, expiry and removal passed")
  // Seven authenticated owner lookups above, including both unpublished states.
  if(Math.floor((Date.now()+120_000)/86_400_000)===firstDay){
  for(let i=7;i<24;i++)assert.deepEqual(await generation(),{gen:3})

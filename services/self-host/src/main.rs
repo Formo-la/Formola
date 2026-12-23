@@ -66,7 +66,12 @@ async fn respond(s: Session, op: String, req: Request<Body>) -> Result<Vec<u8>> 
         .unwrap_or_default()
         .to_owned();
     let ticket = header(headers, "x-formola-ticket")?;
-    let data = axum::body::to_bytes(req.into_body(), 4 + HEADER + PAGE)
+    let limit = if op == "enroll" {
+        HEADER
+    } else {
+        4 + HEADER + PAGE
+    };
+    let data = axum::body::to_bytes(req.into_body(), limit)
         .await
         .map_err(|_| Fault::Capacity)?;
     // Every authenticated request already needs a SQLite write transaction

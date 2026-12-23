@@ -24,6 +24,12 @@ db=/var/lib/formola/relay.db
 
 Deliver the secret once and remove the temporary file immediately. It expires in 300 seconds. Activation consumes the ticket atomically with owner registration. If the response is lost, inspect the head with the device credential before retrying. Issuing a fresh ticket invalidates an earlier unused ticket. The operator can run `recovery "$db" "$handle"` only after separately verifying the original owner. This credential authorizes reads of finalized sealed recovery pages for five minutes. It cannot grant current membership, return a device secret or unwrap those pages. The person recovering needs only their saved kit. A kit from an earlier generation starts the read, and the server answers with the current one.
 
+## Invitation links
+
+The [sealed exchange](../README.md#invitation-links) needs neither a hosted account nor a new operator ticket. Allow `POST /v1/enroll` under the same private TLS origin and `application/octet-stream` policy as other relay requests. Its body is a JSON object of at most 32,768 bytes. Preserve the device bearer. Only the current owner device can open, inspect, answer or close a link. Collection uses the same device credential that submitted the request. Keep the device's saved state until access is confirmed.
+
+SQLite holds one bounded enrollment record per workspace. The relay checks expiry on every use. A matching expired read deletes the record. Replacement, explicit closure and retirement also remove the old exchange. Inactive workspaces and backups can retain sealed bytes after the seven-day access limit. Include those in retention and restore procedures. Failed or interrupted requests never justify opening a new link automatically.
+
 ## TLS and capacity
 
 Use a private TLS proxy on the same machine. Bind the Rust listener to loopback only. Isolate other local processes, restrict who may reach the listener and prevent proxy bypass. Issue a certificate with the actual endpoint hostname or IP in its subject alternative name. Install the CA through an independently trusted channel. Publish a stable HTTPS origin with no redirects. Mount the upstream at the selected prefix, strip only that prefix and preserve the fixed `/v1/` route and request bodies byte for byte.
