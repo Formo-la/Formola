@@ -58,6 +58,17 @@ struct Keeper {
                     stop()
                 tell(line)
         threading.Thread(target=back, daemon=True).start()
+        used = {}
+        def claim(name, times):
+            # The test can give the next instruction at any moment, so nothing here writes to it.
+            for n in range(used.get(name, 0), times):
+                used[name] = n + 1
+                try:
+                    os.close(os.open(f"{fate}.{name}.{n}", os.O_CREAT | os.O_EXCL))
+                    return True
+                except FileExistsError:
+                    pass
+            return False
         recovery = {"absent": "reread", "stale": "reread", "busy": "backoff", "storage": "recover"}
         def refuse(ask, code):
             error = {"code": code, "outcome": "unchanged", "retryable": code == "busy", "recovery": recovery[code]}
@@ -67,9 +78,8 @@ struct Keeper {
             if ask.get("method") == "issue.get" and ask["params"].get("issue") in json.load(open(lost)):
                 refuse(ask, "absent")
                 continue
-            command, becomes, times = json.load(open(fate))
-            if command in (ask.get("method"), ask.get("action"), ask.get("input", {}).get("action")):
-                write(fate, [command, becomes, str(int(times) - 1)] if int(times) > 1 else ["", "", "0"])
+            name, command, becomes, times = json.load(open(fate))
+            if command in (ask.get("method"), ask.get("action"), ask.get("input", {}).get("action")) and claim(name, int(times)):
                 if becomes == "stopped":
                     stop()
                 if becomes != "unanswered":
@@ -109,6 +119,6 @@ struct Keeper {
         case .stopped: "stopped"
         case .unanswered: "unanswered"
         }
-        try JSONEncoder().encode([command, word, String(times)]).write(to: fate, options: .atomic)
+        try JSONEncoder().encode([UUID().uuidString, command, word, String(times)]).write(to: fate, options: .atomic)
     }
 }
