@@ -8,7 +8,7 @@ export const secret = (n=32) => randomBytes(n).toString("hex")
 export const proof = s => createHash("sha256").update(Buffer.from(s,"hex")).digest("hex")
 export const accounts="https://accounts.invalid", relay="https://relay.invalid"
 export const settings = (slots, operator) => ({PILOT_SLOTS:String(slots),ADMISSION:"open",ENABLE:"open",
- CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:accounts+"/v1/callback",
+ LOGIN_MODE:"fixture",TESTER_IDS:"",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:accounts+"/v1/callback",
  OPERATOR_DIGEST:proof(operator)})
 
 function worker(service, vars, provider) {
@@ -28,6 +28,6 @@ function worker(service, vars, provider) {
 /** Accounts, relay and publication, in that order. */
 export function pilot(vars, provider) {
  const workers=["accounts","relay","publication"].map(name=>worker(name,vars,provider))
- const mf=new Miniflare({workers,unsafeInspectDurableObjects:true,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
- return {mf,workers}
+ const options={workers,unsafeInspectDurableObjects:true,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false}
+ return {mf:new Miniflare(options),workers,options}
 }

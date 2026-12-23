@@ -57,11 +57,15 @@ export function review(storage: DurableObjectStorage, env: Services, t: number) 
 }
 /** Close only when nothing remains to resolve. Otherwise report it all at once.
  * Nothing revives a retired workspace, so it does not wait for the sweep. */
-export function close(storage: DurableObjectStorage, env: Services, { session, account, t }: Caller) {
+export function close(
+	storage: DurableObjectStorage,
+	env: Services,
+	{ session, account, t, policy }: Caller,
+) {
 	return Effect.gen(function* () {
 		const states = yield* inspect(env, yield* attempt(() => owned(storage.sql, account)));
 		const standing = (sql: SqlStorage, now: number) => {
-			const { fresh } = login(sql, session, now);
+			const { fresh } = login(sql, session, now, policy);
 			const unused = idle(sql, account, t).filter((handle) => states.get(handle) === null);
 			const remaining = owned(sql, account).filter(
 				(handle) => !unused.includes(handle) && !states.get(handle)?.retired,

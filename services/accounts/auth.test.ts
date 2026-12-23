@@ -8,6 +8,8 @@ import { Platform } from "../boundary";
 import { identify, signIn } from "./src/auth";
 
 const config = {
+	LOGIN_MODE: "private-device",
+	TESTER_IDS: "12,13",
 	CLIENT_ID: "test",
 	CLIENT_SECRET: "synthetic",
 	APP_ORIGIN: "https://app.invalid",
@@ -18,6 +20,7 @@ function layer(calls: string[], profile: object, fail = false) {
 		now: () => 0,
 		random: (n) => new Uint8Array(n),
 		send: (req: Request) => {
+			expect(req.headers.get("Accept-Encoding")).toBe("identity");
 			calls.push(req.method);
 			return Promise.resolve(
 				req.url.endsWith("/access_token")
@@ -142,5 +145,17 @@ it.effect("shows the login and name in one poll and never stores them", () =>
 		expect(calls).toHaveLength(exchanged);
 		expect(written).toContain("12");
 		expect(JSON.stringify(written)).not.toMatch(/octo-cat|Synthetic Person/);
+	}),
+);
+
+it.effect("denies an unlisted provider identity after disposing of its token", () =>
+	Effect.gen(function* () {
+		const calls: string[] = [];
+		const result = yield* identify({ ...config, TESTER_IDS: "13" }, "ephemeral", "").pipe(
+			Effect.provide(layer(calls, { id: 12 })),
+			Effect.exit,
+		);
+		expect(Exit.isFailure(result)).toBe(true);
+		expect(calls).toEqual(["POST", "GET", "DELETE"]);
 	}),
 );

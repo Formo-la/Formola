@@ -563,12 +563,81 @@ async function run(){
   console.log("concurrent final-slot requests, exact replay, capacity refusal and hidden reservations passed")
  }
 }
+// Start separately with the real device-only policy. Changing a secret must also
+// fence an already issued session and a verified but unconfirmed sign-in.
+async function restrictedTrial() {
+ const vars={...settings(4,secret()),LOGIN_MODE:"private-device",TESTER_IDS:"123,456"}
+ const {mf,workers,options}=pilot(vars,provider)
+ const directory=()=>mf.unsafeGetDurableObjectStorage(workers[0].config.name,"Directory",{name:"directory-v1"})
+ const post=async(route,body,status,headers={})=>{
+  const res=await mf.dispatchFetch(accounts+"/v1/"+route,{method:"POST",body:JSON.stringify(body),
+   headers:{"content-type":"application/json",...headers},redirect:"manual"})
+  assert.equal(res.status,status,route)
+  return res.json()
+ }
+ const start=async()=>{
+  const proofKey=secret()
+  const {transaction}=await post("device",{initiator:proof(proofKey)},200)
+  const headers={"x-formola-initiator":proofKey}
+  return {
+   poll:status=>post("poll",{transaction},status,headers),
+   confirm:status=>post("confirm",{transaction,account:"123"},status,headers),
+  }
+ }
+ try {
+  await post("web",{initiator:secret()},403,{origin:vars.APP_ORIGIN})
+  const callback=await mf.dispatchFetch(accounts+"/v1/callback?state="+secret()+"&code=synthetic")
+  assert.equal(callback.status,403)
+  await callback.arrayBuffer()
+  const [denied,owner,pending]=await Promise.all([start(),start(),start()])
+  await sleep(1150)
+  providerAccount=1234
+  const before=revoked
+  assert.deepEqual(await denied.poll(403),{error:"denied",v:1})
+  assert.equal(revoked,before+1)
+  await denied.confirm(403)
+  const db=await directory()
+  for(const table of ["users","sessions","login_rate"]) assert.deepEqual(await db.exec("SELECT * FROM "+table),[])
+  providerAccount=123
+  await owner.poll(200)
+  await pending.poll(200)
+  const {session}=await owner.confirm(200)
+  const auth={"x-formola-session":session}
+  const slot=fixture.cases.activate.header.slot,bearer=secret()
+  const {handle}=await post("reserve",{op:secret(16),slot,digest:proof(bearer)},200,auth)
+  const {ticket}=await post("initialize",{handle,confirmed:true},200,auth)
+  const activate=async()=>{
+   const meta=fixture.cases.activate
+   const body=Buffer.from(Buffer.from(meta.hex,"hex").toString("latin1").replace(meta.header.handle,handle),"latin1")
+   const res=await (await mf.getWorker(workers[1].config.name)).fetch(relay+meta.route,{method:"POST",
+    headers:{...auth,"content-type":"application/octet-stream",authorization:"Bearer "+bearer,"x-formola-ticket":ticket},body})
+   await res.arrayBuffer()
+   return res.status
+  }
+  assert.equal(await activate(),200)
+  await post("sessions",{},200,auth)
+  // Exercise the operator's real action with the same SQLite Durable Objects.
+  workers[0].config.env.TESTER_IDS.value="456"
+  await mf.setOptions(options)
+  await pending.poll(403)
+  await pending.confirm(403)
+  await post("discover",{},401,auth)
+  assert.equal(await activate(),401)
+  const changed=await directory()
+  assert.equal((await changed.exec("SELECT COUNT(*) n FROM sessions"))[0].n,1)
+  const hour=Math.floor(Date.now()/3600000)
+  // Include the next hour so crossing the boundary during the check is harmless.
+  for(const key of [hour,hour+1]) await changed.exec("INSERT OR REPLACE INTO device_starts VALUES(?,24)",key)
+  const {retryAfter}=await post("device",{initiator:secret()},429)
+  assert(retryAfter>=1 && retryAfter<=3600)
+  console.log("private tester identities, device-only login, start budget, directory and relay exclusion passed")
+ } finally {await mf.dispose()}
+}
 try {
- await run()
+ try {await run()} finally {await mf.dispose()}
+ if(!smallPilot)await restrictedTrial()
 } catch {
  // Do not print requests, dynamic callback parameters or assertion payloads.
  console.error("Synthetic Worker integration failed")
  process.exitCode=1
-} finally {
- await mf.dispose()
 }

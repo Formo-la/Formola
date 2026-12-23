@@ -29,6 +29,7 @@ import {
 	untilTomorrow,
 } from "../../boundary";
 import { acl } from "../../host-schema";
+import { type Testers, testers } from "./admission";
 import { type Settings, signIn } from "./auth";
 import { close, review } from "./closure";
 import { enroll } from "./enroll";
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS invite_epoch(ref TEXT PRIMARY KEY REFERENCES invites(
 CREATE TABLE IF NOT EXISTS login_rate(github TEXT, at INTEGER);
 CREATE INDEX IF NOT EXISTS login_window ON login_rate(github,at);
 CREATE TABLE IF NOT EXISTS mailbox(ref TEXT,author TEXT,seq INTEGER,payload TEXT,PRIMARY KEY(ref,seq));
+CREATE TABLE IF NOT EXISTS device_starts(hour INTEGER PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS usage(day INTEGER PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS recovery_reads(handle TEXT PRIMARY KEY,day INTEGER,n INTEGER);
 `;
@@ -95,8 +97,8 @@ function trim(sql: SqlStorage, t: number) {
 	sql.exec("DELETE FROM usage WHERE day<?", day(t));
 	sql.exec("DELETE FROM recovery_reads WHERE day<?", day(t));
 }
-function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: string) {
-	const { account, fresh } = login(sql, session, t);
+function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: string, policy: Testers) {
+	const { account, fresh } = login(sql, session, t, policy);
 	if (!fresh) throw denied();
 	const row = one(
 		sql,
@@ -108,8 +110,8 @@ function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: stri
 	if (!row) throw denied();
 	return row;
 }
-function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
-	const { account, fresh, freshUntil, expires } = login(sql, input.session, t);
+function gate(sql: SqlStorage, input: typeof check.Type, t: number, policy: Testers) {
+	const { account, fresh, freshUntil, expires } = login(sql, input.session, t, policy);
 	const row = one(
 		sql,
 		"SELECT alias,spaces.* FROM links JOIN spaces USING(handle) WHERE account=? AND handle=?",
@@ -143,11 +145,11 @@ function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 	if (input.op === "transition") {
 		const slot = one(
 			sql,
-			"SELECT gen,alias,slot,digest,invites.expires FROM invites JOIN invite_epoch USING(ref) JOIN links ON links.account=invites.recipient AND links.handle=invites.handle WHERE invites.handle=? AND applied=1 AND expires>?",
+			"SELECT gen,alias,slot,digest,invites.expires,github FROM invites JOIN invite_epoch USING(ref) JOIN links ON links.account=invites.recipient AND links.handle=invites.handle JOIN users ON users.account=invites.recipient WHERE invites.handle=? AND applied=1 AND expires>?",
 			input.handle,
 			t - grace,
 		);
-		if (slot) {
+		if (slot && policy.allows(slot.github)) {
 			deadline = Math.min(deadline, Number(slot.expires) + grace);
 			admitted.push([slot.gen, slot.alias, slot.slot, slot.digest].join(":"));
 		}
@@ -265,7 +267,7 @@ function admits(
 ): state is typeof acl.Type {
 	return !!state && !state.retired && !state.pending && state.gen === gen;
 }
-function discover(storage: DurableObjectStorage, env: Env, { session, account }: Caller) {
+function discover(storage: DurableObjectStorage, env: Env, { session, account, policy }: Caller) {
 	return Effect.gen(function* () {
 		const links = yield* attempt(() =>
 			storage.sql.exec("SELECT handle,alias FROM links WHERE account=? LIMIT 8", account).toArray(),
@@ -285,7 +287,7 @@ function discover(storage: DurableObjectStorage, env: Env, { session, account }:
 		});
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			login(sql, session, now);
+			login(sql, session, now, policy);
 			for (const { handle } of workspaces)
 				if (one(sql, "SELECT 1 FROM spaces WHERE handle=? AND active=0", handle))
 					sql.exec("UPDATE spaces SET active=1,ticket=NULL WHERE handle=?", handle);
@@ -311,10 +313,16 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		const internal = url.pathname === "/verify";
 		const op = url.pathname.substring(4);
 		const started = yield* seconds;
+		if (url.pathname === "/sweep") return yield* reconcile(storage, env, started);
+		const policy = testers(env);
+		if (!policy) {
+			if (op === "capacity") return json({ available: false });
+			return yield* denied();
+		}
 		if (internal) {
 			const input = yield* decode(check, yield* body(req));
 			const now = yield* seconds;
-			const proof = yield* attempt(() => gate(storage.sql, input, now));
+			const proof = yield* attempt(() => gate(storage.sql, input, now, policy));
 			if (input.op === "retire") {
 				const status = yield* decode(
 					S.Struct({ live: S.Boolean }),
@@ -324,7 +332,6 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			}
 			return proof;
 		}
-		if (url.pathname === "/sweep") return yield* reconcile(storage, env, started);
 		if (!url.pathname.startsWith("/v1/")) return yield* invalid();
 		yield* atomic(storage, (sql) => {
 			const today = day(started);
@@ -342,13 +349,13 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		}
 		const session = yield* digest(req.headers.get("x-formola-session") ?? "");
 		const t = yield* seconds;
-		const { account } = yield* attempt(() => login(storage.sql, session, t));
-		const caller = { session, account, t };
+		const { account } = yield* attempt(() => login(storage.sql, session, t, policy));
+		const caller = { session, account, t, policy };
 		if (op === "recovery-info") {
 			const { handle } = yield* decode(hw, payload);
 			// Authenticate before touching a workspace. A lost device cannot supply its bearer.
 			yield* atomic(storage, (sql) => {
-				recoveryOwner(sql, session, t, handle);
+				recoveryOwner(sql, session, t, handle, policy);
 				const today = day(t);
 				const reads = one(sql, "SELECT n FROM recovery_reads WHERE handle=? AND day=?", handle, today);
 				if (Number(reads?.n ?? 0) >= 24) throw limit(untilTomorrow(t));
@@ -362,7 +369,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			const state = yield* readAcl(env, handle);
 			const now = yield* seconds;
 			return yield* attempt(() => {
-				const owner = recoveryOwner(storage.sql, session, now, handle);
+				const owner = recoveryOwner(storage.sql, session, now, handle, policy);
 				if (
 					!state ||
 					state.retired ||
@@ -379,7 +386,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		if (op === "remove") {
 			const input = yield* decode(S.Struct({ handle: id, ref: id }), payload);
 			const owner = yield* attempt(() => {
-				if (!login(storage.sql, session, t).fresh) throw denied();
+				if (!login(storage.sql, session, t, policy).fresh) throw denied();
 				return !!one(
 					storage.sql,
 					"SELECT 1 FROM spaces WHERE owner=? AND handle=?",
@@ -404,7 +411,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			const reference = yield* digest(input.ref);
 			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				login(sql, session, now);
+				login(sql, session, now, policy);
 				// One opaque request per signed-in session. No device key, name or workspace.
 				if (!Number.isSafeInteger(input.expires) || input.expires <= now || input.expires > now + 604800)
 					throw denied();
@@ -447,7 +454,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			const alias = yield* token(16);
 			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				login(sql, session, now);
+				login(sql, session, now, policy);
 				trim(sql, now);
 				// trim() removed expired sessions, invitations and requests.
 				const pending = input.recipient === undefined ? reservedDevice(sql, input.ref) : undefined;
@@ -464,7 +471,9 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 
 				if (
 					!one(sql, "SELECT 1 FROM spaces WHERE handle=? AND owner=?", input.handle, account) ||
-					!one(sql, "SELECT 1 FROM users WHERE account=? AND closed=0", recipient)
+					!policy.allows(
+						one(sql, "SELECT github FROM users WHERE account=? AND closed=0", recipient)?.github,
+					)
 				)
 					throw denied();
 				// The owner's new invitation ends the one before. A workspace has one at most.
@@ -513,7 +522,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			const state = yield* readAcl(env, String(original.handle));
 			const now = yield* seconds;
 			return yield* atomic(storage, (sql) => {
-				login(sql, session, now);
+				login(sql, session, now, policy);
 				const r = mailbox(sql, reference, account, now);
 				if (r.handle !== original.handle || r.gen !== original.gen) throw denied();
 				if (!admits(state, r.gen)) {
