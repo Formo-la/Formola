@@ -16,9 +16,12 @@ struct KeychainAnchorStore: AnchorStore {
         try self.init(service: "formola.sync.anchor.v1", account: slot.uuidString.lowercased())
     }
 
-    init(binding: CustodyBinding) throws {
-        let key = Data(SHA256.hash(data: binding.material)).base64EncodedString()
-        try self.init(service: "formola.sync.binding.v1", account: key)
+    init(index binding: CustodyBinding) throws {
+        try self.init(service: "formola.sync.binding.v1", account: binding.digest)
+    }
+
+    init(account binding: CustodyBinding) throws {
+        try self.init(service: "formola.account.v1", account: binding.digest)
     }
 
     private init(service: String, account: String) throws {
@@ -144,27 +147,25 @@ private struct SignedCustodyWorker: CustodyIdentity {
     }
 }
 
-enum DeviceCustody {
-    private static func worker(_ installation: Installation) throws -> ReplicaWorker {
-        try ReplicaWorker(identity: SignedCustodyWorker(installation),
-            index: { CustodyIndex(entry: try KeychainAnchorStore(binding: $0)) },
-            anchor: { try KeychainAnchorStore(slot: $0) })
-    }
+/// One protected item for each entry. Only a signed release carries the entitlement.
+private struct KeychainVault: Vault {
+    func index(_ binding: CustodyBinding) throws -> any AnchorStore { try KeychainAnchorStore(index: binding) }
+    func anchor(_ slot: UUID) throws -> any AnchorStore { try KeychainAnchorStore(slot: slot) }
+    func account(_ binding: CustodyBinding) throws -> any AnchorStore { try KeychainAnchorStore(account: binding) }
+}
 
-    static func perform(_ session: Session, port: UInt16, action: ReplicaAction) throws -> ReplicaStatus {
-        try worker(session.installation).perform(session, port: port, action: action)
+extension SyncWorker {
+    /// The verified worker and protected storage of a signed release. Without either
+    /// there is no sync, and nothing weaker takes their place.
+    package convenience init(signed installation: Installation) throws {
+        do {
+            self.init(installation, identity: try SignedCustodyWorker(installation), vault: KeychainVault())
+        } catch let failure as CustodyFailure { throw SyncFailure(failure) }
     }
+}
 
-    /// Retain the binding to the tombstone. Complete group removal independently.
-    static func retire(_ session: Session) throws {
-        try worker(session.installation).retireLocal(session)
-    }
-
-    static func recover(_ installation: Installation, port: UInt16, generation: UInt32,
-                        kit: @escaping ReadSecret, ticket: @escaping ReadSecret,
-                        approve: @escaping (RecoveryReview) throws -> Bool) throws -> Registration {
-        try worker(installation).recover(installation, port: port, generation: generation,
-            kit: kit, ticket: ticket, approve: approve)
-    }
+extension CustodyBinding {
+    /// Names an entry without writing identities or a folder into the keychain.
+    var digest: String { Data(SHA256.hash(data: material)).base64EncodedString() }
 }
 #endif

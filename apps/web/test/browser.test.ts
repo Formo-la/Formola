@@ -274,6 +274,59 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
     90000,
   );
   it.effect(
+    "a person names and pictures themselves in this browser and keeps both",
+    () =>
+      Effect.gen(function* () {
+        const { page, origin } = yield* launch;
+        yield* visit(page, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() => page.evaluate(() => window.client.create({ name: "Core" }))),
+        );
+        const people = send(page, workspace, {
+          v: 2,
+          id: "people",
+          method: "people.list",
+          params: {},
+        }).pipe(Effect.map((reply) => unwrap(reply).result));
+        const change = (row: Record<string, unknown>, patch: object) =>
+          send(page, workspace, {
+            v: 2,
+            id: "profile",
+            method: "person.update",
+            params: {
+              incarnation,
+              op: crypto.randomUUID(),
+              person: row.person,
+              expected: row.revision,
+              patch,
+            },
+          });
+        const first = yield* people;
+        const [me] = first.items as Record<string, unknown>[];
+        const [, choice] = first.avatars as { avatar: string; color: string }[];
+        if (!me || !choice) return yield* Effect.die("profile");
+        expect(me).toMatchObject({ name: "Me", me: true, avatar: null, color: null });
+        unwrap(yield* change(me, { name: "Ada Example", avatar: choice.avatar }));
+        // What someone saw before their last change can't undo it.
+        expect(yield* change(me, { name: "Me" })).toMatchObject({
+          ok: false,
+          error: { code: "stale" },
+        });
+        yield* visit(page, origin);
+        const [kept] = (yield* people).items as Record<string, unknown>[];
+        expect(kept).toMatchObject({ ...choice, name: "Ada Example", person: me.person });
+        if (!kept) return yield* Effect.die("profile");
+        // No picture ever comes from an address. One that only a newer app knows shows initials.
+        expect(yield* change(kept, { avatar: "https://pictures.invalid/ada.png" })).toMatchObject({
+          ok: false,
+          error: { code: "invalid" },
+        });
+        unwrap(yield* change(kept, { avatar: crypto.randomUUID() }));
+        expect((yield* people).items).toMatchObject([{ name: "Ada Example", color: null }]);
+      }),
+    90_000,
+  );
+  it.effect(
     "calendar changes use the first surviving witness even in Trash",
     () =>
       Effect.gen(function* () {
@@ -763,7 +816,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 encode({
                   ...prefix,
                   action: "input",
-                  base,
+                  over: "Latest",
                   generation: null,
                   text: "Original draft",
                   composing: false,
@@ -968,7 +1021,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Chromium", (it) =
                 encode({
                   ...prefix,
                   action: "input",
-                  base: commit.value.result.revision,
+                  over: "Synthetic",
                   generation: null,
                   text: "Only in this draft",
                   composing: false,
@@ -2004,7 +2057,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
         const entry = {
           action: "input",
           generation: null,
-          base,
+          over: "Synthetic",
           field: "title",
           text: "編",
           editedAt: "0",
@@ -2156,7 +2209,7 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
             ...entry,
             session: crypto.randomUUID(),
             composing: false,
-            base: committed.draft?.base,
+            over: "Keep later input",
             text: "Retry once",
           }),
         );
@@ -2172,6 +2225,149 @@ layer(engine, { timeout: 90_000, excludeTestServices: true })("Draft recovery", 
           ok: false,
           error: { code: "stale" },
         });
+      }),
+    90_000,
+  );
+
+  it.effect(
+    "typed text outlives what other tabs do to the issue and is saved only over the text its writer saw",
+    () =>
+      Effect.gen(function* () {
+        const { origin, page, context } = yield* launch;
+        yield* visit(page, origin);
+        const other = yield* Effect.promise(() => context.newPage());
+        yield* visit(other, origin);
+        const { workspace, incarnation } = unwrap(
+          yield* Effect.promise(() =>
+            page.evaluate(() => window.client.create({ name: "Together" })),
+          ),
+        );
+        const call = (method: string, params: object) =>
+          Effect.map(send(other, workspace, { v: 2, id: "a", method, params }), unwrap);
+        const make = Effect.gen(function* () {
+          const create = createPayload(incarnation);
+          unwrap(yield* send(other, workspace, create));
+          return create.params.issue;
+        });
+        const issue = yield* make;
+        const look = Effect.map(call("issue.get", { issue }), (reply) => reply.result);
+        const change = (method: string, extra: object) =>
+          Effect.gen(function* () {
+            const { revision } = yield* look;
+            const params = { issue, incarnation, op: crypto.randomUUID(), expected: revision };
+            return (yield* call(method, { ...params, ...extra })).result.revision;
+          });
+        const draft = (command: object, about = issue) =>
+          Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, raw }) =>
+                window.adapter.editDraft(window.client, workspace, new TextEncoder().encode(raw)),
+              {
+                workspace,
+                raw: JSON.stringify({ v: 1, incarnation, issue: about, ...command }),
+              },
+            ),
+          );
+        const save = (generation: string | null, about = issue) =>
+          Effect.promise(() =>
+            page.evaluate(
+              ({ workspace, options }) =>
+                window.adapter.commitDraft(window.client, workspace, options),
+              {
+                workspace,
+                options: {
+                  incarnation,
+                  issue: about,
+                  generation: generation ?? "",
+                  field: "title" as const,
+                  trigger: "blur" as const,
+                  now: "2200",
+                },
+              },
+            ),
+          );
+        const read = { action: "read" };
+        const typed = (text: string, generation: string | null, over?: string) => ({
+          action: "input",
+          field: "title",
+          text,
+          generation,
+          composing: false,
+          editedAt: "2000",
+          session: crypto.randomUUID(),
+          ...(over === undefined ? {} : { over }),
+        });
+        // Another status is in nobody's way, before the first letter or after it.
+        yield* change("issue.update", { patch: { status: "progress" } });
+        const first = unwrap(yield* draft(typed("Mine", null, "Synthetic")));
+        const moved = yield* change("issue.update", { patch: { status: "review" } });
+        expect(unwrap(yield* draft(read)).draft).toMatchObject({ base: moved, stale: [] });
+        const saved = unwrap(yield* save(first.generation));
+        expect(saved.draft).toMatchObject({ settled: true, title: "Mine" });
+        expect(yield* look).toMatchObject({ title: "Mine", status: "review" });
+
+        // Their title is: both stay until somebody chooses.
+        yield* change("issue.update", { patch: { title: "Theirs" } });
+        const over = unwrap(yield* draft(typed("Mine too", saved.generation, "Mine")));
+        expect(over.draft).toMatchObject({ title: "Mine too", stale: ["title"] });
+        const on = unwrap(yield* draft(typed("Mine too, longer", over.generation)));
+        const held = unwrap(yield* save(on.generation));
+        expect(held.draft).toMatchObject({ pending: null, stale: ["title"], unsaved: ["title"] });
+        expect((yield* look).title).toBe("Theirs");
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(read))).toEqual(held);
+        const kept = unwrap(yield* draft(typed("Mine too, longer", held.generation, "Theirs")));
+        expect(kept.draft?.stale).toEqual([]);
+        const chosen = unwrap(yield* save(kept.generation));
+        expect(chosen.draft).toMatchObject({ settled: true, title: "Mine too, longer" });
+
+        // It goes to Trash while somebody types, and comes back.
+        const scope = (action: string) =>
+          Effect.map(call("issue.deletePreview", { issue, action }), ({ result }) => ({
+            viewSequence: result.viewSequence,
+            scopeDigest: result.scopeDigest,
+          }));
+        yield* change("issue.delete", yield* scope("delete"));
+        const late = unwrap(
+          yield* draft(typed("Typed late", chosen.generation, "Mine too, longer")),
+        );
+        expect(yield* save(late.generation)).toMatchObject({
+          ok: false,
+          error: { code: "absent", outcome: "unchanged" },
+        });
+        expect(unwrap(yield* draft(read))).toEqual(late);
+        yield* change("issue.restore", yield* scope("restore"));
+        expect(unwrap(yield* save(late.generation)).draft).toMatchObject({ settled: true });
+        expect((yield* look).title).toBe("Typed late");
+
+        // A reply waits like any other text, under the identity its comment will have.
+        const reply = { field: "comment", comment: crypto.randomUUID() };
+        const { generation } = unwrap(yield* draft(read));
+        const text = "Half a reply";
+        const half = unwrap(yield* draft({ action: "input", ...reply, text, generation }));
+        const notes = [{ comment: reply.comment, text }];
+        expect(half.draft).toMatchObject({ unsaved: [], settled: false, notes });
+        yield* visit(page, origin);
+        expect(unwrap(yield* draft(read))).toEqual(half);
+        const gone = { action: "escape", ...reply, generation: half.generation };
+        expect(unwrap(yield* draft(gone)).draft).toMatchObject({ settled: true, notes: [] });
+
+        // Sixty-four issues can hold unsaved text. A finished one takes no place.
+        let next = yield* make;
+        for (let held = 1; held < 64; held++) {
+          unwrap(yield* draft(typed(`Unsaved ${held}`, null, "Synthetic"), next));
+          next = yield* make;
+        }
+        unwrap(yield* draft(typed("The last place", null, "Synthetic"), next));
+        const full = yield* make;
+        expect(yield* draft(typed("One too many", null, "Synthetic"), full)).toMatchObject({
+          ok: false,
+          error: { code: "limit", outcome: "unchanged" },
+        });
+        expect(unwrap(yield* draft(read)).draft).toBeNull();
+        const history = unwrap(yield* draft({ action: "history" })).history;
+        expect(history?.items.some((item) => "group" in item)).toBe(true);
+        expect(unwrap(yield* draft(read, next)).draft?.title).toBe("The last place");
       }),
     90_000,
   );

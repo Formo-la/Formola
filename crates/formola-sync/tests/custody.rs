@@ -157,12 +157,9 @@ fn cycle(vault: ChannelProtector) -> Result<()> {
     check_files(dir.path(), [&first, &second]);
     let mut workspace = Workspace::open(&path, &expected)?;
     let mut device = Device::resume(&workspace, vault)?;
-    assert!(device.status(&workspace, 12)?.paused);
+    assert!(device.status(&workspace)?.paused);
     workspace.sync_cas(version + 1, &sealed)?;
-    assert!(matches!(
-        device.status(&workspace, 13),
-        Err(Error::Continuity)
-    ));
+    assert!(matches!(device.status(&workspace), Err(Error::Continuity)));
     Ok(())
 }
 

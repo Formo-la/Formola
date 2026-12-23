@@ -1,10 +1,42 @@
 import Foundation
 
-public enum DraftField: String, Decodable, Sendable { case title, body }
+public enum DraftField: String, Decodable, Sendable, CaseIterable { case title, body }
 public enum DraftTrigger: String, Sendable { case pause, enter, blur, close }
 
-/// Opaque generation is the local draft compare-and-set token.
-/// Base is the revision of the issue the writer originally observed.
+/// What stood in a field when its writer began. Rust keeps whatever is typed there, and
+/// never lets it replace anything else without a choice.
+public struct DraftSeen: Sendable, Equatable {
+    public let text: String
+    /// The digest `issue.get` gives of every version there. Nobody needs one for a text
+    /// they have just saved themselves.
+    public let observed: String?
+    public init(_ text: String, observed: String? = nil) {
+        self.text = text
+        self.observed = observed
+    }
+}
+
+/// Text for the discussion that isn't sent yet, under the identity of its comment: a new
+/// one, or what its author makes of one that is there.
+public struct DraftNote: Decodable, Sendable, Hashable {
+    public let comment: String
+    public let text: String
+    /// What the comment said when its author began to change it, and the digest of its
+    /// versions if several stood there. A new one has none.
+    public let over, observed: String?
+    /// What they last asked to save. If that answer got lost, the comment can say it already.
+    public let asked: String?
+    public init(comment: String, text: String, over: String? = nil, observed: String? = nil, asked: String? = nil) {
+        self.comment = comment
+        self.text = text
+        self.over = over
+        self.observed = observed
+        self.asked = asked
+    }
+}
+
+/// Opaque generation is the local draft compare-and-set token. Base is the
+/// revision the draft goes on from.
 public struct DraftCheckpoint: Decodable, Sendable {
     public let generation: String?
     public let draft: Text?
@@ -19,7 +51,12 @@ public struct DraftCheckpoint: Decodable, Sendable {
         public let base: String
         public let title: String
         public let body: String
+        /// The fields somebody typed in that nothing has confirmed yet.
+        public let unsaved: [DraftField]
+        /// Of these, the ones written where something else stands by now.
+        public let stale: [DraftField]
         public let composing: [DraftField]
+        public let notes: [DraftNote]
         public let pending: [String: Value]?
         public let settled: Bool
         public let group: Group?
@@ -36,7 +73,8 @@ public struct DraftCheckpoint: Decodable, Sendable {
 
     fileprivate func valid(issue: String, incarnation: String) -> Bool {
         guard let draft else { return generation == nil }
-        guard generation.map(canonicalUUID) == true, canonicalUUID(draft.base) else { return false }
+        guard generation.map(canonicalUUID) == true, canonicalUUID(draft.base),
+              draft.notes.allSatisfy({ canonicalUUID($0.comment) }) else { return false }
         if let group = draft.group {
             guard canonicalUUID(group.session), canonicalUUID(group.op),
                   decimal(group.sequence) != nil else { return false }
@@ -55,12 +93,20 @@ public struct DraftCheckpoint: Decodable, Sendable {
 public enum DraftAction: Sendable {
     case read
     case history(selected: String? = nil)
-    case input(generation: String?, base: String, field: DraftField, text: String,
+    /// `over` is needed unless text of theirs already waits in this field.
+    case input(generation: String?, over: DraftSeen?, field: DraftField, text: String,
                composing: Bool, editedAt: UInt64, session: String? = nil)
+    /// Keeps the whole text of one comment. The same as what stands there is none.
+    case note(generation: String?, DraftNote)
     case submit(generation: String, field: DraftField, trigger: DraftTrigger, now: UInt64, op: String)
     case acknowledge(generation: String, op: String)
-    case rejected(generation: String, op: String, unchanged: Failure)
+    /// Clears up a save whose answer was lost. On this host a save keeps everyone else out
+    /// until its receipt is stored, so one without a receipt never happened. Its text waits
+    /// again.
+    case settle(generation: String, op: String)
     case escape(generation: String, field: DraftField)
+    /// Forgets the text of one comment.
+    case drop(generation: String, comment: String)
     case discard(generation: String)
 
     fileprivate func parameters() throws -> [String: Value] {
@@ -73,12 +119,24 @@ public enum DraftAction: Sendable {
                 request["selected"] = .string(selected)
             }
             return request
-        case let .input(generation, base, field, text, composing, editedAt, session):
+        case let .input(generation, over, field, text, composing, editedAt, session):
             var input: [String: Value] = ["action": .string("input"),
-                "generation": generation.map(Value.string) ?? .null, "base": .string(base),
+                "generation": generation.map(Value.string) ?? .null,
                 "field": .string(field.rawValue), "text": .string(text), "composing": .bool(composing),
                 "editedAt": .string(String(editedAt))]
+            if let over {
+                input["over"] = .string(over.text)
+                if let observed = over.observed { input["observed"] = .string(observed) }
+            }
             if let session { input["session"] = .string(session) }
+            return input
+        case let .note(generation, note):
+            var input: [String: Value] = ["action": .string("input"), "field": .string("comment"),
+                "generation": generation.map(Value.string) ?? .null,
+                "comment": .string(note.comment), "text": .string(note.text)]
+            for (key, text) in [("over", note.over), ("observed", note.observed), ("asked", note.asked)] {
+                if let text { input[key] = .string(text) }
+            }
             return input
         case let .submit(generation, field, trigger, now, op):
             return ["action": .string("submit"), "generation": .string(generation),
@@ -86,12 +144,14 @@ public enum DraftAction: Sendable {
                     "now": .string(String(now)), "op": .string(op)]
         case let .acknowledge(generation, op):
             return ["action": .string("acknowledge"), "generation": .string(generation), "op": .string(op)]
-        case let .rejected(generation, op, unchanged):
-            guard unchanged.rejectedUpdate == op else { throw ProcessFailure.invalid }
-            return ["action": .string("rejected"), "generation": .string(generation), "op": .string(op)]
+        case let .settle(generation, op):
+            return ["action": .string("settle"), "generation": .string(generation), "op": .string(op)]
         case let .escape(generation, field):
             return ["action": .string("escape"), "generation": .string(generation),
                     "field": .string(field.rawValue)]
+        case let .drop(generation, comment):
+            return ["action": .string("escape"), "generation": .string(generation),
+                    "field": .string("comment"), "comment": .string(comment)]
         case let .discard(generation):
             return ["action": .string("discard"), "generation": .string(generation)]
         }
@@ -126,24 +186,24 @@ extension Session {
         return result
     }
 
-    /// Read the durable intent without replay. The Rust acknowledgement
-    /// checks the complete stored intent against the original operation.
-    /// An absent receipt keeps the intent pending for explicit review.
-    public func reconcileDraft(issue: String) throws -> DraftCheckpoint {
+    /// Where the text of an issue stands, with nothing unclear about it any more. Another
+    /// running copy can settle the same save first.
+    public func settledDraft(issue: String) throws -> DraftCheckpoint {
         let stored = try draft(issue: issue)
         guard let op = stored.draft?.pending?["op"]?.string,
               let generation = stored.generation else { return stored }
         do {
-            return try draft(issue: issue, .acknowledge(generation: generation, op: op))
-        } catch let failure as Failure where failure.code == "absent" && failure.outcome == "unchanged" {
-            return stored
+            return try draft(issue: issue, .settle(generation: generation, op: op))
+        } catch let failure as Failure where failure.code == "stale" {
+            return try draft(issue: issue)
         }
     }
 
-    /// Only after explicit review of this generation and operation. A racing
-    /// receipt is safe because retries always retain the exact original bytes.
-    public func retryDraft(issue: String, generation: String, operation: String) throws -> DraftCheckpoint {
-        guard let caps = capabilities, caps.rights.contains("write"), caps.operations.contains("issue.update")
+    /// Sends the stored intent of this generation and operation. A racing receipt is safe
+    /// because it always keeps the exact original bytes.
+    func commit(issue: String, generation: String, operation: String) throws -> DraftCheckpoint {
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard caps.rights.contains("write"), caps.operations.contains("issue.update")
         else { throw ProcessFailure.incompatible }
         guard [issue, generation, operation].allSatisfy(canonicalUUID) else { throw ProcessFailure.invalid }
         // The store checks generation and exact operation under the private
@@ -162,17 +222,18 @@ extension Session {
     }
 
     /// Dispatch only a freshly persisted intent. A prior pending op is returned
-    /// unchanged for reconciliation. Draft transitions, grouping and receipt
+    /// unchanged and has to be settled first. Draft transitions, grouping and receipt
     /// evidence are handled by Rust, including when input races a confirmation.
     public func commitDraft(issue: String, generation: String, field: DraftField,
                             trigger: DraftTrigger, now: UInt64) throws -> DraftCheckpoint {
-        guard let caps = capabilities, caps.rights.contains("write"), caps.operations.contains("issue.update")
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard caps.rights.contains("write"), caps.operations.contains("issue.update")
         else { throw ProcessFailure.incompatible }
         let op = UUID().uuidString.lowercased()
         let submitted = try draft(issue: issue, .submit(generation: generation, field: field,
                                                         trigger: trigger, now: now, op: op))
         guard submitted.draft?.pending?["op"] == .string(op),
               let token = submitted.generation else { return submitted }
-        return try retryDraft(issue: issue, generation: token, operation: op)
+        return try commit(issue: issue, generation: token, operation: op)
     }
 }

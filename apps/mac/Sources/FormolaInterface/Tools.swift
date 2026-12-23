@@ -428,9 +428,15 @@ struct IssueFields: View {
 }
 
 enum Pasteboard {
-    @MainActor static func copy(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+    /// `secret` asks clipboard managers not to keep it, by the convention they follow.
+    @MainActor static func copy(_ text: String, secret: Bool = false) {
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.setString(text, forType: .string)
+        guard secret else { return }
+        for kind in ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType"] {
+            board.setString("", forType: NSPasteboard.PasteboardType(kind))
+        }
     }
 }
 
@@ -444,7 +450,9 @@ struct ToastView: View {
 
     var body: some View {
         HStack(spacing: Gap.panel) {
-            Text(toast.message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink).lineLimit(2)
+            Text(toast.message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink).lineLimit(4)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, Gap.control)
             Spacer(minLength: 6)
             if let title = toast.actionTitle {
                 Button(title) { act() }.buttonStyle(Secondary())
@@ -469,7 +477,7 @@ struct ToastView: View {
         switch toast.action {
         case .undo(let intents): Task { await workspace.undo(intents) }
         case let .restoreComment(issue, comment, revision):
-            Task { await workspace.documents.first { $0.id == issue }?.restore(comment: comment, revision: revision) }
+            Task { await workspace.opened(issue)?.restore(comment: comment, revision: revision) }
         case .open(let issue): open(issue)
         case .check(let op): Task { await workspace.check(op) }
         case let .restoreView(ref, definition): Task { await workspace.views.restoreDeleted(ref, definition) }

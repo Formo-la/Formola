@@ -34,7 +34,7 @@ impl Quota {
             self.control = 0;
         }
         let (pool, reads, writes) = match op {
-            "activate" | "pause" | "publish" | "retire" => (2, 2, 1),
+            "activate" | "pause" | "resume" | "publish" | "retire" => (2, 2, 1),
             "transition" => (2, 2, 3),
             // Publication routes also run in this object's transaction. Include
             // scanned operation/permit windows, index writes and actual deletions.
@@ -49,7 +49,7 @@ impl Quota {
         };
         if matches!(
             op,
-            "activate" | "pause" | "transition" | "publish" | "retire" | "policy"
+            "activate" | "pause" | "resume" | "transition" | "publish" | "retire" | "policy"
         ) && self.control < 12
         {
             self.control += 1

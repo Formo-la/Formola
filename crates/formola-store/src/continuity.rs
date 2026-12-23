@@ -5,7 +5,6 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Seek, Write};
-use std::time::Instant;
 
 pub(super) struct Floor {
     path: PathBuf,
@@ -61,24 +60,7 @@ impl Floor {
             .read(true)
             .write(writer)
             .open(&self.path)?;
-        let start = Instant::now();
-        loop {
-            let acquired = if writer {
-                file.try_lock()
-            } else {
-                file.try_lock_shared()
-            };
-            match acquired {
-                Ok(()) => break,
-                Err(std::fs::TryLockError::WouldBlock)
-                    if start.elapsed() < Duration::from_millis(250) =>
-                {
-                    std::thread::sleep(Duration::from_millis(1))
-                }
-                Err(std::fs::TryLockError::WouldBlock) => return Err(Error::new("busy")),
-                Err(_) => return Err(Error::storage()),
-            }
-        }
+        sql::lock_soon(&file, writer)?;
         let mut bytes = [0u8; 40];
         file.read_exact(&mut bytes)?;
         let n = u64::from_be_bytes(bytes[..8].try_into().map_err(|_| Error::storage())?);

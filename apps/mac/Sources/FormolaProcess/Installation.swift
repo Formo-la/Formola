@@ -138,6 +138,21 @@ public struct Installation {
         return registration
     }
 
+    /// Shows a complete store the private worker left in an unused slot. Safe to repeat.
+    func register(workspace: String, slot: String) throws -> Registration {
+        guard canonicalUUID(workspace), canonicalUUID(slot) else { throw ProcessFailure.invalid }
+        let registration = try register(["workspace", "register", slot, "--workspace", workspace])
+        guard registration.workspace == workspace else { throw ProcessFailure.unknown(operation: nil) }
+        return registration
+    }
+
+    /// Keeps a copy that left its group as a workspace of its own, in the same place of
+    /// the list. Close its session first. Asking again finishes an interrupted attempt.
+    func separate(workspace: String) throws -> Registration {
+        guard canonicalUUID(workspace) else { throw ProcessFailure.invalid }
+        return try register(["workspace", "separate", "--workspace", workspace], timeout: Self.transferTimeout)
+    }
+
     private func register(_ arguments: [String], input: [String: Value]? = nil,
                           timeout: Duration = .seconds(30)) throws -> Registration {
         let entry: Registration = try once(arguments, input: input, timeout: timeout)

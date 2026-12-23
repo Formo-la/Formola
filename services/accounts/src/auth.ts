@@ -17,9 +17,11 @@ import {
 	parse,
 	remote,
 	seconds,
+	stale,
 	token,
 	unknown,
 } from "../../boundary";
+import { listed, live, places, resolve } from "./sessions";
 
 export interface Settings {
 	CLIENT_ID: string;
@@ -34,7 +36,7 @@ const sessionLifetime = 30 * 86400;
 const text = S.String;
 const flow = S.Struct({ initiator: id });
 const check = S.Struct({ transaction: id });
-const confirm = S.Struct({ transaction: id, account: text });
+const confirm = S.Struct({ transaction: id, account: text, replace: S.optional(id) });
 const codeReply = S.Struct({
 	device_code: text,
 	user_code: text,
@@ -44,6 +46,12 @@ const codeReply = S.Struct({
 });
 const access = S.Struct({ access_token: text, scope: text });
 const self = S.Struct({ id: S.Finite });
+// Every other field GitHub returns, an email address included, stops here.
+const person = S.Struct({ id: S.Finite, login: S.optional(S.Unknown), name: S.optional(S.Unknown) });
+const username = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+// One visible line. A broken surrogate would make the whole reply unreadable
+// and a bidirectional control could disguise the text beside it.
+const caption = /^[^\p{Cc}\p{Cs}\p{Zl}\p{Zp}\p{Bidi_Control}]{1,80}$/u;
 const details = S.Struct({ user: self, app: S.Struct({ client_id: text }), scopes: S.Array(text) });
 const authError = S.Struct({ error: text });
 const pkce = (s: string) =>
@@ -51,6 +59,17 @@ const pkce = (s: string) =>
 		.replaceAll("+", "-")
 		.replaceAll("/", "_")
 		.replaceAll("=", "");
+/** Values to show once beside the number that identifies the account. An
+ * unusable one is left out and never prevents sign-in. */
+function display(profile: typeof person.Type) {
+	const name = typeof profile.name === "string" ? profile.name.trim() : "";
+	return {
+		...(typeof profile.login === "string" && username.test(profile.login)
+			? { login: profile.login }
+			: {}),
+		...(caption.test(name) ? { name } : {}),
+	};
+}
 export function github(url: string, method: string, headers: Record<string, string>, params?: object) {
 	return Effect.gen(function* () {
 		const platform = yield* Platform;
@@ -72,7 +91,9 @@ export function github(url: string, method: string, headers: Record<string, stri
 			Effect.timeout(4000),
 			Effect.mapError(unknown),
 		);
-		if (!response.ok) return yield* denied();
+		// GitHub refuses, or it cannot answer right now.
+		if (!response.ok)
+			return yield* response.status < 500 && response.status !== 429 ? denied() : unknown();
 		if (method === "DELETE") return null;
 		return yield* bytes(response, 65536).pipe(Effect.flatMap(parse));
 	});
@@ -83,7 +104,7 @@ export function identify(env: Settings, credential: string, scope: string) {
 		const auth = { Authorization: `Basic ${btoa(`${env.CLIENT_ID}:${env.CLIENT_SECRET}`)}` };
 		const payload = { access_token: credential };
 		let revoked = false;
-		const account = yield* Effect.scoped(
+		const verified = yield* Effect.scoped(
 			Effect.gen(function* () {
 				yield* Effect.addFinalizer(() =>
 					github(url, "DELETE", auth, payload).pipe(
@@ -100,15 +121,15 @@ export function identify(env: Settings, credential: string, scope: string) {
 					yield* github(url, "POST", auth, payload),
 				).pipe(Effect.mapError(denied));
 				if (info.app.client_id !== env.CLIENT_ID || info.scopes.length !== 0) return yield* denied();
-				const profile = yield* S.decodeUnknownEffect(self)(
+				const profile = yield* S.decodeUnknownEffect(person)(
 					yield* github("https://api.github.com/user", "GET", { Authorization: `Bearer ${credential}` }),
 				).pipe(Effect.mapError(denied));
 				if (!Number.isSafeInteger(profile.id) || profile.id < 1 || profile.id !== info.user.id)
 					return yield* denied();
-				return String(profile.id);
+				return { account: String(profile.id), ...display(profile) };
 			}),
 		);
-		return { account, revoked };
+		return { ...verified, revoked };
 	});
 }
 function initiator(req: Request) {
@@ -126,8 +147,34 @@ function load(sql: SqlStorage, transaction: string, proof: string, now: number) 
 	if (!row) throw denied();
 	return row;
 }
+/** Tidy up after a failure or a timeout. The caller hears of that one alone. */
+const undo = (storage: DurableObjectStorage, query: string, transaction: string) =>
+	Effect.ignore(
+		atomic(storage, (sql) => {
+			sql.exec(query, transaction);
+		}),
+	);
+/** A sign-in that cannot go on gives back its place among the open ones. */
+const drop = (storage: DurableObjectStorage, transaction: string) =>
+	undo(storage, "DELETE FROM login WHERE transaction_id=?", transaction);
 function context(req: Request, env: Settings) {
 	if (req.headers.has("Origin") && req.headers.get("Origin") !== env.APP_ORIGIN) throw denied();
+}
+function deviceCode(env: Settings) {
+	return Effect.gen(function* () {
+		const provider = yield* github(`${login}device/code`, "POST", {}, { client_id: env.CLIENT_ID });
+		const code = yield* S.decodeUnknownEffect(codeReply)(provider).pipe(Effect.mapError(denied));
+		if (
+			code.verification_uri !== "https://github.com/login/device" ||
+			!Number.isInteger(code.interval) ||
+			code.interval < 1 ||
+			code.interval > 900 ||
+			!Number.isInteger(code.expires_in) ||
+			code.expires_in < 1
+		)
+			return yield* denied();
+		return code;
+	});
 }
 function start(req: Request, storage: DurableObjectStorage, env: Settings, web: boolean) {
 	return Effect.gen(function* () {
@@ -183,17 +230,7 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 			);
 			return res;
 		}
-		const provider = yield* github(`${login}device/code`, "POST", {}, { client_id: env.CLIENT_ID });
-		const code = yield* S.decodeUnknownEffect(codeReply)(provider).pipe(Effect.mapError(denied));
-		if (
-			code.verification_uri !== "https://github.com/login/device" ||
-			!Number.isInteger(code.interval) ||
-			code.interval < 1 ||
-			code.interval > 900 ||
-			!Number.isInteger(code.expires_in) ||
-			code.expires_in < 1
-		)
-			return yield* denied();
+		const code = yield* deviceCode(env).pipe(Effect.onError(() => drop(storage, transaction)));
 		const expires = now + Math.min(code.expires_in, 900);
 		yield* atomic(storage, (sql) => {
 			load(sql, transaction, initiator, now);
@@ -238,7 +275,7 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				url.searchParams.size !== 2)
 		)
 			return yield* denied();
-		const row = yield* atomic(storage, (sql) => {
+		const { row, asking } = yield* atomic(storage, (sql) => {
 			const r = callback
 				? one(
 						sql,
@@ -248,9 +285,12 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 						now,
 					)
 				: load(sql, transaction, proof, now);
-			if (!r || r.busy || (!r.code && !r.account)) throw denied();
+			if (!r || (r.busy && r.mode === "web") || (!r.code && !r.account)) throw denied();
 			if (!callback && r.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
-			if (!callback && r.account) return r;
+			// An earlier poll is still asking GitHub. No answer outlasts its time limit,
+			// so after that the poll was lost and this one takes over.
+			const asking = !!r.busy && now < Number(r.after) + 10;
+			if (!callback && (r.account || asking)) return { row: r, asking };
 			if (callback !== (r.mode === "web") || r.account) throw denied();
 			if (now < Number(r.after)) throw limit();
 			sql.exec(
@@ -258,9 +298,10 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				now + Number(r.wait),
 				transaction,
 			);
-			return r;
+			return { row: r, asking };
 		});
 		if (row.account) return json({ account: row.account, revoked: !!row.revoked });
+		if (asking) return json({ pending: true, interval: Number(row.wait) }, 202);
 		const fields = callback
 			? { code: url.searchParams.get("code"), code_verifier: row.code, redirect_uri: env.CALLBACK }
 			: { device_code: row.code, grant_type: "urn:ietf:params:oauth:grant-type:device_code" };
@@ -269,6 +310,10 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 			"POST",
 			{},
 			{ client_id: env.CLIENT_ID, client_secret: env.CLIENT_SECRET, ...fields },
+		).pipe(
+			// Without an answer the code still counts, so the same sign-in can ask again.
+			Effect.mapError(unknown),
+			Effect.onError(() => undo(storage, "UPDATE login SET busy=0 WHERE transaction_id=?", transaction)),
 		);
 		const problem = S.decodeUnknownOption(authError)(reply);
 		if (problem._tag === "Some") {
@@ -285,30 +330,29 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				});
 				return json({ pending: true, interval }, 202);
 			}
-			yield* atomic(storage, (sql) => {
-				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
-			});
+			yield* drop(storage, transaction);
 			return yield* denied();
 		}
-		const a = yield* S.decodeUnknownEffect(access)(reply).pipe(Effect.mapError(denied));
-		const profile = yield* identify(env, a.access_token, a.scope);
+		// GitHub takes a code once. Without an identity this sign-in is over.
+		const profile = yield* S.decodeUnknownEffect(access)(reply).pipe(
+			Effect.mapError(denied),
+			Effect.flatMap((a) => identify(env, a.access_token, a.scope)),
+			Effect.onError(() => drop(storage, transaction)),
+		);
 		const done = yield* seconds;
-		const admitted = yield* atomic(storage, (sql) => {
+		const wait = yield* atomic(storage, (sql) => {
 			const same = load(sql, transaction, String(row.proof), done);
 			if (same.busy !== 1) throw denied();
 			// Sign-out and cancellation cannot replenish the hourly login allowance.
-			if (
-				Number(
-					one(
-						sql,
-						"SELECT COUNT(*) n FROM login_rate WHERE github=? AND at>?",
-						profile.account,
-						done - 3600,
-					)?.n,
-				) >= 5
-			) {
+			const recent = one(
+				sql,
+				"SELECT COUNT(*) n,MIN(at) first FROM login_rate WHERE github=? AND at>?",
+				profile.account,
+				done - 3600,
+			);
+			if (Number(recent?.n) >= 5) {
 				sql.exec("DELETE FROM login WHERE transaction_id=?", transaction);
-				return false;
+				return Number(recent?.first) + 3600 - done;
 			}
 			sql.exec("INSERT INTO login_rate VALUES(?,?)", profile.account, done);
 			sql.exec(
@@ -317,9 +361,10 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				+profile.revoked,
 				transaction,
 			);
-			return true;
+			return 0;
 		});
-		if (!admitted) return yield* limit();
+		if (wait) return yield* limit(wait);
+		// Only the row above survives this reply, so later polls repeat the account alone.
 		if (!callback) return json(profile);
 		return new Response(null, {
 			status: 303,
@@ -330,6 +375,55 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 				"Set-Cookie": `${storeCookie}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
 			},
 		});
+	});
+}
+/** Exchange a verified identity for a session. With every place taken, answer
+ * with the list and keep the transaction, so that the same identity can confirm
+ * again and name the one to replace. */
+function admit(
+	req: Request,
+	storage: DurableObjectStorage,
+	env: Settings,
+	{ proof, payload, now }: { proof: string; payload: unknown; now: number },
+) {
+	return Effect.gen(function* () {
+		const input = yield* decode(confirm, payload);
+		const secret = yield* token();
+		const hashed = yield* digest(secret);
+		const key = yield* token(16);
+		const verify = (sql: SqlStorage) => {
+			const row = load(sql, input.transaction, proof, now);
+			if (row.account !== input.account || row.busy) throw denied();
+			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
+		};
+		const held = yield* attempt(() => {
+			verify(storage.sql);
+			const user = one(storage.sql, "SELECT account FROM users WHERE github=?", input.account);
+			return user && input.replace ? live(storage.sql, String(user.account), now) : [];
+		});
+		const chosen = yield* resolve(held, input.replace ?? "");
+		const result = yield* atomic(storage, (sql) => {
+			verify(sql);
+			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
+			const user = one(
+				sql,
+				"SELECT *,account IN (SELECT owner FROM spaces) AS draining FROM users WHERE github=?",
+				input.account,
+			);
+			if (!user) throw denied();
+			// Closed, with a retired workspace still draining. The sweep ends this.
+			if (user.closed && user.draining) throw stale();
+			// Closed, but kept for what closing cannot settle. It opens as it was.
+			if (user.closed) sql.exec("UPDATE users SET closed=0 WHERE github=?", input.account);
+			const rows = live(sql, String(user.account), now);
+			const replaced = rows.find((row) => row.digest === chosen);
+			if (rows.length >= places && !replaced) return rows;
+			if (replaced) sql.exec("DELETE FROM sessions WHERE digest=?", replaced.digest);
+			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);
+			sql.exec("DELETE FROM login WHERE transaction_id=?", input.transaction);
+			return json({ session: secret, expires: now + sessionLifetime, account: user.account });
+		});
+		return result instanceof Response ? result : json({ sessions: yield* listed(result) }, 202);
 	});
 }
 export function signIn(req: Request, storage: DurableObjectStorage, env: Settings, op: string) {
@@ -350,27 +444,6 @@ export function signIn(req: Request, storage: DurableObjectStorage, env: Setting
 			});
 		}
 		if (op !== "confirm") return yield* invalid();
-		const input = yield* decode(confirm, payload);
-		const secret = yield* token();
-		const hashed = yield* digest(secret);
-		const key = yield* token(16);
-		return yield* atomic(storage, (sql) => {
-			const row = load(sql, input.transaction, proof, now);
-			if (row.account !== input.account || row.busy) throw denied();
-			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
-			sql.exec("INSERT OR IGNORE INTO users VALUES(?,?,0)", input.account, key);
-			const user = one(sql, "SELECT * FROM users WHERE github=?", input.account);
-			if (!user || user.closed) throw denied();
-			if (
-				Number(
-					one(sql, "SELECT COUNT(*) n FROM sessions WHERE account=? AND expires>?", user.account, now)
-						?.n,
-				) >= 8
-			)
-				throw limit();
-			sql.exec("INSERT INTO sessions VALUES(?,?,?,?)", hashed, user.account, now, now + sessionLifetime);
-			sql.exec("DELETE FROM login WHERE transaction_id=?", input.transaction);
-			return json({ session: secret, expires: now + sessionLifetime, account: user.account });
-		});
+		return yield* admit(req, storage, env, { proof, payload, now });
 	});
 }

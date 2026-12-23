@@ -1,70 +1,14 @@
 import Foundation
 import XCTest
 @testable import FormolaProcess
+@testable import SyncFixtures
 #if os(macOS)
 import Darwin
 #else
 import Glibc
 #endif
 
-private final class Slot: AnchorStore {
-    var anchor: Anchor?
-    var error: CustodyFailure?
-    var writes = 0
-    var race = false
-    var afterRead: (() -> Void)?
-
-    func read() throws -> Anchor? {
-        if let error { throw error }
-        defer { afterRead?() }
-        return anchor
-    }
-
-    private func check(_ expected: UUID?) throws {
-        if let error { throw error }
-        if race { anchor = Anchor(revision: UUID(), bytes: Data([4])) }
-        guard expected == anchor?.revision else { throw CustodyFailure.continuity }
-    }
-
-    func replace(expected: UUID?, next: Anchor) throws {
-        try check(expected)
-        anchor = next
-        writes += 1
-    }
-
-    func revoke(expected: UUID) throws {
-        try check(expected)
-        anchor = nil
-        error = .revoked
-    }
-}
-
 final class CustodyTests: XCTestCase {
-    func testAdoptionReviewNamesRecipientsAndUnsentWork() throws {
-        let body = try JSONSerialization.data(withJSONObject: [
-            "handle": "test", "generation": 3, "previous": 2, "seconds": 41,
-            "localHead": 112, "unsent": 66, "acknowledged": 32,
-            "members": [["device": "one", "person": "test", "owner": true],
-                        ["device": "two", "person": "guest", "owner": false]]
-        ])
-        var seen = 0
-        let inspect: (AdoptionReview) -> Bool = { view in
-            XCTAssertEqual(view.unsent, 66)
-            XCTAssertEqual(view.acknowledged, 32)
-            XCTAssertEqual(view.localHead, 112)
-            XCTAssertEqual(view.members.map(\.device), ["one", "two"])
-            seen += 1
-            return seen == 2
-        }
-        let action = ReplicaAction.adopt(generation: 3, approve: inspect)
-        XCTAssertThrowsError(try ReplicaAction.adopt(generation: 4, approve: inspect).exchange(3, body))
-        XCTAssertThrowsError(try action.exchange(2, body))
-        XCTAssertThrowsError(try action.exchange(3, Data()))
-        XCTAssertEqual(try action.exchange(3, body), Data())
-        XCTAssertEqual(try action.exchange(3, body), Data([1]))
-        XCTAssertEqual(seen, 2)
-    }
-
     private let read: [UInt8] = [1, 1, 0, 0]
     private let write: [UInt8] = [1, 2, 0, 1, 9]
     private let missing: [UInt8] = [1, 1, 0, 0]
@@ -139,38 +83,10 @@ final class CustodyTests: XCTestCase {
     }
 }
 
-private struct FixtureIdentity: CustodyIdentity {
-    let executable: URL
-    let fileOK: Bool
-    let processOK: Bool
-    var started: ((Int32) -> Void)? = nil
-
-    func verifiedFile() throws -> URL {
-        guard fileOK else { throw CustodyFailure.revoked }
-        return executable
-    }
-
-    func verifyRunning(_ pid: Int32) throws {
-        guard pid > 0, processOK else { throw CustodyFailure.revoked }
-        started?(pid)
-    }
-}
-
 extension CustodyTests {
-    private func privateDirectory() throws -> URL {
-        guard let resolved = realpath(FileManager.default.temporaryDirectory.path, nil)
-        else { throw CustodyFailure.unavailable }
-        defer { free(resolved) }
-        let home = URL(fileURLWithPath: String(cString: resolved), isDirectory: true)
-            .appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false,
-                                               attributes: [.posixPermissions: 0o700])
-        return home
-    }
-
     func testPrivateHomeAndSessionBinding() throws {
-        let home = try privateDirectory()
-        let other = try privateDirectory()
+        let home = try privateFolder()
+        let other = try privateFolder()
         let files = FileManager.default
         defer {
             try? files.removeItem(at: home)
@@ -219,16 +135,18 @@ extension CustodyTests {
     }
 
     func testWorkerRequiresStaticAndRunningIdentityBeforeRelease() throws {
-        let home = try privateDirectory()
+        let home = try privateFolder()
         defer { try? FileManager.default.removeItem(at: home) }
         let executable = home.appendingPathComponent("fixture")
         let script = #"""
         #!/bin/sh
         test "$#" -eq 0 || exit 7
         test -z "$HOME" || exit 8
+        take() { set -- $(/usr/bin/od -An -tu1 -N5 <&0); echo "$*"; }
+        test "$(take)" = "2 0 0 1 7" || exit 9
         printf '\001\001\000\000' >&0
-        set -- $(/usr/bin/od -An -tu1 -N5 <&0)
-        test "$*" = "1 0 0 1 9"
+        test "$(take)" = "1 0 0 1 9" || exit 10
+        printf '\002\001\000\001\011' >&0
         """#
         try Data(script.utf8).write(to: executable)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
@@ -236,276 +154,172 @@ extension CustodyTests {
         var reads = 0
         row.afterRead = { reads += 1 }
         row.anchor = Anchor(revision: UUID(), bytes: Data([9]))
+        func control() -> WorkerControl {
+            WorkerControl(request: Data([7]), limit: 20) { _, _ in
+                XCTFail("nothing was asked")
+                return Data()
+            }
+        }
         for (file, process) in [(false, true), (true, false)] {
             let denied = FixtureIdentity(executable: executable, fileOK: file, processOK: process)
-            XCTAssertThrowsError(try CustodyWorker.run(identity: denied, store: row)) {
+            let run = control()
+            XCTAssertThrowsError(try CustodyWorker.invoke(identity: denied, store: row, control: run)) {
                 XCTAssertEqual($0 as? CustodyFailure, .revoked)
             }
+            XCTAssertFalse(run.dispatched)
             XCTAssertEqual(reads, 0)
         }
         let valid = FixtureIdentity(executable: executable, fileOK: true, processOK: true)
-        try CustodyWorker.run(identity: valid, store: row)
+        let run = control()
+        try CustodyWorker.invoke(identity: valid, store: row, control: run)
+        XCTAssertEqual(run.response, Data([9]))
         XCTAssertEqual(reads, 1)
-        row.anchor = nil
-        XCTAssertThrowsError(try CustodyWorker.run(identity: valid, store: row)) {
-            XCTAssertEqual($0 as? CustodyFailure, .continuity)
-        }
         XCTAssertEqual(row.writes, 0)
-    }
-}
-
-private final class LocalRelay {
-    let process = Process()
-    let port: UInt16
-    let executable: URL
-    let db: URL
-
-    private static func loopback(_ port: UInt16, reserve: Bool) throws -> UInt16 {
-        #if os(macOS)
-        let kind = SOCK_STREAM
-        #else
-        let kind = Int32(SOCK_STREAM.rawValue)
-        #endif
-        let fd = socket(AF_INET, kind, 0)
-        guard fd >= 0 else { throw CustodyFailure.unavailable }
-        defer { _ = close(fd) }
-        var address = sockaddr_in()
-        address.sin_family = sa_family_t(AF_INET)
-        address.sin_port = port.bigEndian
-        address.sin_addr.s_addr = inet_addr("127.0.0.1")
-        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-        let ok = withUnsafeMutablePointer(to: &address) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                if reserve { return bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0 }
-                return connect(fd, $0, size) == 0
-            }
-        }
-        guard ok else { throw CustodyFailure.unavailable }
-        return UInt16(bigEndian: address.sin_port)
-    }
-
-    init(path: String, home: URL) throws {
-        executable = URL(fileURLWithPath: path)
-        db = home.appendingPathComponent("synthetic-relay.db")
-        port = try Self.loopback(0, reserve: true)
-        process.executableURL = executable
-        process.arguments = ["serve", db.path, "127.0.0.1:\(port)"]
-        process.environment = [:]
-        try process.run()
-        for _ in 0..<300 {
-            guard process.isRunning else { break }
-            if (try? Self.loopback(port, reserve: false)) == port { return }
-            Thread.sleep(forTimeInterval: 0.02)
-        }
-        stop()
-        throw CustodyFailure.unavailable
-    }
-
-    func ticket(_ mode: String, _ handle: String) throws -> Data {
-        let pipe = Pipe()
-        let child = Process()
-        child.executableURL = executable
-        child.arguments = [mode, db.path, handle]
-        child.standardOutput = pipe
-        child.environment = [:]
-        try child.run()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        child.waitUntilExit()
-        guard child.terminationStatus == 0, data.count < 8192 else { throw CustodyFailure.unavailable }
-        return Data(data.prefix { $0 != 10 && $0 != 13 })
-    }
-
-    func stop() {
-        if process.isRunning { process.terminate() }
-        process.waitUntilExit()
+        // A worker that ends badly did not do what it said.
+        row.anchor = Anchor(revision: UUID(), bytes: Data([8]))
+        XCTAssertThrowsError(try CustodyWorker.invoke(identity: valid, store: row, control: control()))
     }
 }
 
 extension CustodyTests {
-    func testRealWorkerOwnsTheDeviceThroughRestartAndRecovery() throws {
-        let env = ProcessInfo.processInfo.environment
-        guard env["TEST_SYNC_WORKER"] != nil || env["TEST_SYNC_RELAY"] != nil else {
-            throw XCTSkip("Set TEST_SYNC_WORKER and TEST_SYNC_RELAY for the private worker boundary.")
-        }
-        let helper = try XCTUnwrap(env["TEST_HELPER"])
-        let executable = URL(fileURLWithPath: try XCTUnwrap(env["TEST_SYNC_WORKER"]))
-        let home = try privateDirectory()
-        defer { try? FileManager.default.removeItem(at: home) }
-        let installation = Installation(executable: URL(fileURLWithPath: helper), home: home)
-        let registration = try installation.create(name: "Private synthetic")
-        let session = try installation.connect(workspace: registration.workspace)
-        defer { session.close() }
-        let portSource = try LocalRelay(path: XCTUnwrap(env["TEST_SYNC_RELAY"]), home: home)
-        defer { portSource.stop() }
-        let port = portSource.port
-        let binding = try ReplicaWorker.binding(session)
-        let index = Slot()
-        let store = Slot()
-        var pid: Int32 = -1
-        let identity = FixtureIdentity(executable: executable, fileOK: true, processOK: true, started: { pid = $0 })
-        let worker = ReplicaWorker(identity: identity, index: {
-            XCTAssertEqual($0, binding)
-            return CustodyIndex(entry: index)
-        }, anchor: { _ in store })
-        @discardableResult func act(_ action: ReplicaAction) throws -> ReplicaStatus {
-            try worker.perform(session, port: port, action: action)
-        }
-        let components = String(decoding: binding.material, as: UTF8.self).split(separator: "/").dropLast()
-        let stale = components.joined(separator: "/") + "/" + UUID().uuidString.lowercased()
-        var reads = 0
-        store.afterRead = { reads += 1 }
-        let request = try JSONSerialization.data(withJSONObject: [
-            "home": home.path, "binding": stale, "port": port, "action": ["method": "status"]
-        ])
-        let probe = WorkerControl(request: request) { _, _ in XCTFail("unexpected request"); return Data() }
-        try CustodyWorker.invoke(identity: identity, store: store, control: probe)
-        let failure = try JSONDecoder().decode(ReplicaFailure.self, from: XCTUnwrap(probe.response))
-        XCTAssertEqual(failure.error, "continuity")
-        let unapproved = try JSONSerialization.data(withJSONObject: [
-            "home": home.path, "binding": String(decoding: binding.material, as: UTF8.self),
-            "port": port, "action": ["method": "acceptPeer"]
-        ])
-        let denied = WorkerControl(request: unapproved) { _, _ in XCTFail("unapproved peer"); return Data() }
-        XCTAssertThrowsError(try CustodyWorker.invoke(identity: identity, store: store, control: denied))
-        XCTAssertEqual(reads, 0)
-        store.afterRead = nil
-        XCTAssertThrowsError(try act(.status))
-        XCTAssertThrowsError(try act(.enroll { _ in Data() })) {
-            XCTAssertEqual(($0 as? ReplicaFailure)?.error, "cancelled")
-        }
-        XCTAssertThrowsError(try act(.enroll { _ in Data([1]) })) {
-            XCTAssertEqual(($0 as? ReplicaFailure)?.error, "review")
-        }
-        // Terminate the actual child while it is blocked on save. Losing
-        // the result is uncertain. No initial anchor can have been approved.
-        XCTAssertThrowsError(try act(.enroll { data in
-            guard pid > 0 else { throw CustodyFailure.unavailable }
-            XCTAssertEqual(kill(pid, SIGKILL), 0)
-            return data
-        })) {
-            guard case ProcessFailure.unknown(operation: nil) = $0 else {
-                return XCTFail("lost worker must preserve an uncertain result")
+    /// The account record is separate from every workspace slot, and only a run that
+    /// was given one can reach it.
+    func testAccountRecordIsSeparateAndForgettable() throws {
+        let slot = Slot()
+        let account = Slot()
+        func talk(_ frames: [UInt8], account: Slot?) throws -> [UInt8] {
+            let control = WorkerControl(request: Data([7]), account: account) { _, _ in
+                XCTFail("nothing was asked")
+                return Data()
             }
+            var peer: FileHandle?
+            // The peer answers last, as a worker does, and then hangs up.
+            try CustodyChannel.run(store: slot, control: control) { endpoint in
+                let mine = FileHandle(fileDescriptor: dup(endpoint.fileDescriptor), closeOnDealloc: true)
+                peer = mine
+                try mine.write(contentsOf: Data(frames + [2, 1, 0, 1, 9]))
+                XCTAssertEqual(shutdown(mine.fileDescriptor, Int32(SHUT_WR)), 0)
+            }
+            XCTAssertEqual(control.response, Data([9]))
+            return Array(try XCTUnwrap(peer).readToEnd() ?? Data())
         }
-        XCTAssertEqual(index.writes + store.writes, 0)
-
-        let vault = try privateDirectory()
-        defer { try? FileManager.default.removeItem(at: vault) }
-        func media(_ name: String) throws -> KitCopy {
-            try KitCopy(installation: installation, selectedFile: vault.appendingPathComponent(name))
-        }
-        let initial = try media("initial")
-        let replacement = try media("new")
-        let current = try media("published")
-        let first = try act(.enroll(save: initial.save { true }))
-        XCTAssertFalse(try initial.read().isEmpty)
-        XCTAssertTrue(first.owner && first.checkpointPending)
-        XCTAssertEqual(first.publishedGeneration, 0)
-        XCTAssertEqual(first.deviceLimit, 8)
-        XCTAssertNil(first.tailFrames)
-        XCTAssertEqual(index.writes, 1)
-        XCTAssertEqual(store.writes, 1)
-        XCTAssertThrowsError(try act(.enroll { _ in XCTFail("second enrollment"); return Data() }))
-        let initialAnchor = store.anchor
-        store.error = .locked
-        XCTAssertThrowsError(try act(.status)) { XCTAssertEqual($0 as? CustodyFailure, .locked) }
-        store.error = nil
-        XCTAssertTrue(try act(.pause(true)).paused)
-        let live = store.anchor
-        store.anchor = initialAnchor
-        XCTAssertThrowsError(try act(.status)) { XCTAssertEqual(($0 as? ReplicaFailure)?.error, "continuity") }
-        store.anchor = nil
-        XCTAssertThrowsError(try act(.status)) { XCTAssertEqual($0 as? CustodyFailure, .continuity) }
-        store.anchor = live
-        XCTAssertFalse(try act(.pause(false)).paused)
-        let published = try act(.publish(activationTicket: {
-            try portSource.ticket("ticket", first.handle)
-        }, rotatedKit: nil))
-        XCTAssertEqual(published.publishedGeneration, 1)
-        XCTAssertFalse(published.checkpointPending)
-        let checked = try act(.checkKit(read: initial.read))
-        XCTAssertEqual(checked.verifiedKitFloor, 1)
-        XCTAssertEqual(checked.tailFrames, 0)
-        XCTAssertTrue(try act(.pause(true)).paused)
-        let one = try act(.sync(once: true))
-        XCTAssertTrue(one.paused)
-        XCTAssertEqual(one.progress?.state, .current)
-        XCTAssertTrue(try act(.status).paused)
-        XCTAssertFalse(try act(.pause(false)).paused)
-        XCTAssertEqual(try act(.sync(once: false)).progress?.state, .current)
-        XCTAssertTrue(try act(.signOut).unlinked)
-        XCTAssertFalse(try act(.relink).unlinked)
-
-        XCTAssertThrowsError(try act(.prepare(removing: nil, rotate: { _ in Data() }))) {
-            XCTAssertEqual(($0 as? ReplicaFailure)?.error, "cancelled")
-        }
-        XCTAssertFalse(try act(.status).checkpointPending)
-        try act(.prepare(removing: nil, rotate: replacement.save { true }))
-        XCTAssertTrue(try act(.status).checkpointPending)
-        XCTAssertThrowsError(try act(.publish(activationTicket: nil, rotatedKit: initial.read)))
-        XCTAssertEqual(try act(.publish(activationTicket: nil, rotatedKit: replacement.read)).publishedGeneration, 2)
-        XCTAssertThrowsError(try act(.checkKit(read: initial.read)))
-        XCTAssertEqual(try act(.checkKit(read: replacement.read)).publishedGeneration, 2)
-        try act(.updateKit(read: replacement.read, save: current.save { true }))
-
-        func recover(accept: Bool) throws -> Registration {
-            try worker.recover(installation, port: port, generation: 2, kit: current.read,
-                ticket: { try portSource.ticket("recovery", first.handle) }, approve: { view in
-                    XCTAssertEqual(view.handle, first.handle)
-                    XCTAssertEqual(view.name, registration.name)
-                    XCTAssertFalse(view.includesTail)
-                    XCTAssertFalse(view.gap)
-                    return accept
-                })
-        }
-        XCTAssertThrowsError(try recover(accept: false)) {
-            XCTAssertEqual(($0 as? ReplicaFailure)?.error, "cancelled")
-        }
-        XCTAssertEqual(try installation.list().items.count, 1)
-        let fresh = try recover(accept: true)
-        XCTAssertNotEqual(fresh.workspace, registration.workspace)
-        XCTAssertNotEqual(fresh.incarnation, registration.incarnation)
-        XCTAssertEqual(try installation.list().items.count, 2)
-        try installation.verifyStore(workspace: fresh.workspace)
-        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: home.path)
-            .contains(where: { $0.hasPrefix(".recovery-") }))
-        XCTAssertTrue(try act(.retireGroup).retired)
-        try worker.retireLocal(session)
-        XCTAssertThrowsError(try act(.status)) { XCTAssertEqual($0 as? CustodyFailure, .revoked) }
-        XCTAssertThrowsError(try act(.enroll { _ in Data() }))
-        XCTAssertEqual(index.writes, 1)
-        session.close()
-        XCTAssertThrowsError(try act(.status))
+        let request: [UInt8] = [2, 0, 0, 1, 7]
+        let ask: [UInt8] = [3, 1, 0, 0], keep: [UInt8] = [3, 2, 0, 2, 5, 6], clear: [UInt8] = [3, 3, 0, 0]
+        XCTAssertEqual(try talk(ask + keep + ask, account: account),
+                       request + [3, 1, 0, 0] + [3, 0, 0, 0] + [3, 0, 0, 2, 5, 6])
+        // Signing out leaves the record in place, holding nothing.
+        XCTAssertEqual(try talk(clear + ask + clear, account: account),
+                       request + [3, 0, 0, 0] + [3, 1, 0, 0] + [3, 0, 0, 0])
+        XCTAssertEqual(account.anchor?.bytes, Data([0]))
+        XCTAssertEqual(try talk(keep + ask, account: account), request + [3, 0, 0, 0] + [3, 0, 0, 2, 5, 6])
+        // A locked record is an answer here. The run goes on without an account.
+        account.error = .locked
+        XCTAssertEqual(try talk(ask, account: account), request + [3, 2, 0, 0])
+        XCTAssertThrowsError(try talk(ask, account: nil))
+        XCTAssertEqual(slot.writes, 0)
     }
-}
 
-extension CustodyTests {
-    func testKitMediumRequiresNewPrivateIndependentCopy() throws {
+    func testVocabularyOfThePrivateWorker() throws {
+        let decoder = JSONDecoder()
+        func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
+            try decoder.decode(type, from: Data(json.utf8))
+        }
+        func text(_ action: SyncAction, again: Bool = false) throws -> String {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return String(decoding: try encoder.encode(action.body(again: again)), as: UTF8.self)
+        }
+        XCTAssertEqual(try text(.rotateKit), #""rotateKit""#)
+        XCTAssertEqual(try text(.enroll(label: "Desk"), again: true),
+                       #"{"enroll":{"again":true,"label":"Desk","team":false}}"#)
+        XCTAssertEqual(try text(.invite(person: nil, name: "Ada")),
+                       #"{"invite":{"name":"Ada","person":null,"recipient":null}}"#)
+        XCTAssertEqual(try text(.confirmRecipients(generation: 3, head: 9)),
+                       #"{"confirmRecipients":{"generation":3,"head":9}}"#)
+
+        XCTAssertEqual(try decode(SyncStep.self, #"{"step":"invited","invitation":"a","code":"b","seconds":9}"#),
+                       .invited(invitation: "a", code: "b", seconds: 9))
+        XCTAssertEqual(try decode(SyncStep.self, #"{"step":"something later"}"#), .working)
+        XCTAssertThrowsError(try decode(SyncStep.self, #"{"step":"code","url":"a"}"#))
+
+        // A question this build can't show in full is never answered with yes.
+        XCTAssertThrowsError(try decode(SyncReview.self, #"{"review":"something later"}"#))
+        XCTAssertThrowsError(try decode(SyncReview.self, #"{"review":"words","words":["a"]}"#))
+        let recipients = try decode(SyncReview.self, #"""
+        {"review":"recipients","handle":"test","generation":3,"previous":2,"seconds":41,"localHead":112,
+         "unsent":66,"acknowledged":32,"members":[{"device":"one","person":"test","label":"Desk","owner":true},
+         {"device":"two","person":"guest","label":null,"owner":false}]}
+        """#)
+        guard case .recipients(let view) = recipients else { return XCTFail("expected recipients") }
+        XCTAssertEqual([view.unsent, view.acknowledged, view.localHead], [66, 32, 112])
+        XCTAssertEqual(view.members.map(\.label), ["Desk", nil])
+
+        XCTAssertEqual(try decode(SyncFailure.self, #"{"error":"throttled","seconds":30}"#),
+                       SyncFailure(.throttled, seconds: 30))
+        XCTAssertEqual(try decode(SyncFailure.self, #"{"error":"domain","code":"absent"}"#), SyncFailure(.domain))
+        XCTAssertEqual(try decode(SyncFailure.self, #"{"error":"something later"}"#), SyncFailure(.incompatible))
+    }
+
+    func testRecoveryKeyIsANewPrivateFileElsewhere() throws {
         let files = FileManager.default
-        let home = try privateDirectory()
-        let vault = try privateDirectory()
+        let home = try privateFolder()
+        let drawer = try privateFolder()
         defer {
             try? files.removeItem(at: home)
-            try? files.removeItem(at: vault)
+            try? files.removeItem(at: drawer)
         }
         let installation = Installation(executable: home.appendingPathComponent("never-used"), home: home)
-        XCTAssertThrowsError(try KitCopy(installation: installation, selectedFile: home.appendingPathComponent("inside")))
-        let path = vault.appendingPathComponent("offline")
-        let medium = try KitCopy(installation: installation, selectedFile: path)
-        let synthetic = Data([7, 8, 9])
-        XCTAssertThrowsError(try medium.save { true }(Data(count: 8193)))
-        XCTAssertTrue(try medium.save { false }(synthetic).isEmpty)
-        XCTAssertThrowsError(try medium.save { true }(Data([6])))
-        XCTAssertTrue(try medium.read() == synthetic)
-        let alias = vault.appendingPathComponent("alias")
+        let key = Data([7, 8, 9])
+        func place(_ url: URL) throws -> KitCopy { try KitCopy(installation: installation, selectedFile: url) }
+        func refused(_ reason: SyncFailure.Reason, _ body: () throws -> Void) {
+            XCTAssertThrowsError(try body()) { XCTAssertEqual($0 as? SyncFailure, SyncFailure(reason)) }
+        }
+        // Not beside the data it has to survive.
+        refused(.kitPlace) { _ = try place(home.appendingPathComponent("inside")) }
+        let inner = home.appendingPathComponent("folder")
+        try files.createDirectory(at: inner, withIntermediateDirectories: false)
+        refused(.kitPlace) { _ = try place(inner.appendingPathComponent("inside")) }
+
+        let path = drawer.appendingPathComponent("offline")
+        let copy = try place(path)
+        refused(.kit) { _ = try copy.save(Data(count: 8193)) }
+        refused(.kit) { _ = try copy.save(Data()) }
+        XCTAssertEqual(try copy.save(key), key)
+        XCTAssertEqual(try files.attributesOfItem(atPath: path.path)[.posixPermissions] as? Int, 0o600)
+        refused(.kitExists) { _ = try copy.save(Data([6])) }
+        XCTAssertEqual(try copy.read(), key)
+        XCTAssertFalse(copy.portable)
+
+        // A link could point anywhere, for saving and for reading.
+        let alias = drawer.appendingPathComponent("alias")
         try files.createSymbolicLink(at: alias, withDestinationURL: path)
-        let link = try KitCopy(installation: installation, selectedFile: alias)
-        XCTAssertThrowsError(try link.read())
-        XCTAssertThrowsError(try link.save { true }(synthetic))
+        let link = try place(alias)
+        refused(.kit) { _ = try link.read() }
+        refused(.kitExists) { _ = try link.save(key) }
+        refused(.kit) { _ = try place(inner.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent(UUID().uuidString)).read() }
+
+        // Others may look at the folder, as they may at Documents. They may not change it.
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: drawer.path)
+        XCTAssertEqual(try place(drawer.appendingPathComponent("second")).save(key), key)
+        for mode in [0o775, 0o757] {
+            try files.setAttributes([.posixPermissions: mode], ofItemAtPath: drawer.path)
+            refused(.kitPlace) { _ = try place(drawer.appendingPathComponent("shared")).save(key) }
+        }
+        XCTAssertFalse(files.fileExists(atPath: drawer.appendingPathComponent("shared").path))
+        // A key that came back from somewhere else keeps its own permissions.
         try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path.path)
-        XCTAssertThrowsError(try medium.read())
-        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: vault.path)
-        XCTAssertThrowsError(try KitCopy(installation: installation, selectedFile:
-            vault.appendingPathComponent("unsafe")).save { true }(synthetic))
+        XCTAssertEqual(try copy.read(), key)
+        try Data(count: 8193).write(to: drawer.appendingPathComponent("large"))
+        refused(.kit) { _ = try place(drawer.appendingPathComponent("large")).read() }
+
+        // What the worker gets back is what the file holds, once.
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: drawer.path)
+        let kit = NewKit(key, installation: installation)
+        refused(.kitExists) { _ = try kit.save(to: path) }
+        XCTAssertFalse(try kit.save(to: drawer.appendingPathComponent("third")))
+        XCTAssertEqual(kit.readBack(), key)
+        XCTAssertTrue(kit.readBack().isEmpty)
+        XCTAssertTrue(NewKit(key, installation: installation).readBack().isEmpty)
     }
 }

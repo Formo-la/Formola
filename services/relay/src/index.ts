@@ -24,6 +24,7 @@ import {
 	slot,
 	stale,
 	token,
+	unknown,
 } from "../../boundary";
 import { acl, claim, identity, permit } from "../../host-schema";
 import { debit, execute, initSync } from "./generated/relay";
@@ -102,7 +103,8 @@ function policyAction(
 	now: number,
 	key: string,
 ) {
-	if (now >= verified.deadline) throw denied();
+	// It waited too long in front of this workspace. That says nothing about access.
+	if (now >= verified.deadline) throw unknown();
 	const state = decodeAcl(sql);
 	if (!state || state.pending || state.retired || state.gen < 1) throw denied();
 	const slotProof = (device: string) =>
@@ -207,7 +209,10 @@ function consume(env: Env, storage: DurableObjectStorage, req: Request) {
 				op: "consume",
 				digest: "",
 				ticket: "",
-			}),
+			}).pipe(
+				// The publisher holds a permit and no session. This permit is over.
+				Effect.mapError((e) => (e.status === 401 ? denied() : e)),
+			),
 		);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
@@ -384,7 +389,7 @@ function route(req: Request, storage: DurableObjectStorage, env: Env) {
 		const b = yield* bytes(req, 557060);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			if (now >= auth.deadline) throw denied();
+			if (now >= auth.deadline) throw unknown();
 			if (!checkSQL(sql)) {
 				if (!auth.initialize || op !== "activate") throw denied();
 				sql.exec("CREATE TABLE records(key TEXT PRIMARY KEY,value BLOB NOT NULL)");
@@ -408,7 +413,9 @@ function route(req: Request, storage: DurableObjectStorage, env: Env) {
 				throw new Reject({ status, code: error.error, retryAfter: error.retryAfter });
 			}
 			if (op === "transition" || op === "retire") sql.exec("DELETE FROM permits");
-			return new Response(output.subarray(2), { headers });
+			// Devices compare this clock with their own before they empty Trash.
+			const date = new Date(now * 1000).toUTCString();
+			return new Response(output.subarray(2), { headers: { ...headers, Date: date } });
 		});
 	});
 }

@@ -15,8 +15,13 @@ export class Reject extends Data.TaggedError("Reject")<{
 }> {}
 export const invalid = () => new Reject({ status: 400, code: "invalid" });
 export const denied = () => new Reject({ status: 403, code: "denied" });
+/** This account session ended. Its owner has to sign in again and lost nothing else. */
+export const signedOut = () => new Reject({ status: 401, code: "session" });
 export const stale = () => new Reject({ status: 409, code: "stale" });
-export const limit = () => new Reject({ status: 429, code: "throttled" });
+/** No place left. Waiting alone does not help. Something has to make room first. */
+export const full = () => new Reject({ status: 413, code: "capacity" });
+/** Too much for now. `retryAfter` says how many seconds to wait, where that is known. */
+export const limit = (retryAfter?: number) => new Reject({ status: 429, code: "throttled", retryAfter });
 export const unknown = () => new Reject({ status: 503, code: "unknown" });
 export class Platform extends Context.Service<
 	Platform,
@@ -138,6 +143,7 @@ export function call(binding: Fetcher, path: string, data: unknown) {
 		if (!reply.ok) {
 			yield* remote(() => reply.body?.cancel() ?? Promise.resolve());
 			if (reply.status === 429) return yield* limit();
+			if (reply.status === 401) return yield* signedOut();
 			return yield* reply.status === 403 ? denied() : reply.status === 409 ? stale() : unknown();
 		}
 		return yield* bytes(reply, 8192).pipe(Effect.flatMap(parse));
@@ -165,6 +171,8 @@ export function atomic<T>(storage: DurableObjectStorage, fn: (sql: SqlStorage) =
 export const one = (q: SqlStorage, sql: string, ...values: SqlStorageValue[]) =>
 	q.exec(sql, ...values).toArray()[0];
 export const day = (t: number) => Math.floor(t / 86400);
+/** Daily allowances start over with the UTC day. */
+export const untilTomorrow = (t: number) => 86400 - (t % 86400);
 
 // A rejected maintenance task must be visible to the scheduler for retry.
 export async function scheduledSweep(db: Fetcher) {

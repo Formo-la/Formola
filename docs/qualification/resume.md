@@ -1,4 +1,29 @@
-# Tracker — architecture and integration
+# Tracker — accounts, people and sync
+
+Owner assignment of 22 December 2026: complete the account, identity, synchronization and collaboration experience in every layer that needs it, verify whole journeys with made-up accounts on isolated services, review it independently, merge it and publish a development build. Branch `interface/accounts-and-sync` from `3ffd67b`, [PR 29](https://github.com/Formo-la/Formola/pull/29). One writer. IDs: DATA-06, DATA-08, SY-01 to SY-08, HOST-02, HOST-07, UX-07, W5, W8, W12 and Bible 5.1.0.
+
+**Resume.** `git status -sb`, `git fetch origin main`, `git log --first-parent -8`, `python3 tools/check.py --graph`. Read [decisions 53 to 67](../genesis/decisions.md), then [what the windows do and which journeys prove it](interface.md#accounts-people-and-sync-22-december-2026). Other hosts start from [the handoff](handoff.md#accounts-and-encrypted-sync). No service, account or workspace outside temporary folders was touched, so nothing needs recovery.
+
+| Part | State |
+| --- | --- |
+| People, conflicts, the queue and separated copies | In the engine and [the store](../../crates/formola-store/README.md), for every host |
+| [The encrypted replica and its worker](../../crates/formola-sync/README.md) | Own servers over HTTPS and Formola's service: set up, invite, join, change the group, rotate the key, recover, leave, start over |
+| [The services](services.md) | Sessions, reservations, invitations, recovery and closing an account, on the Workers in a local runtime |
+| [The Mac app](interface.md#accounts-people-and-sync-22-december-2026) | Account and Privacy settings, Sync and Join windows, status, conflicts, kept text and first run |
+| [Checks](ci.md#journeys-between-devices-and-accounts) | One more lane in the Rust group. The services group also runs the worker's journeys. The Mac interface workflow gets its Workers from a Linux job |
+
+**Held for others,** each with its evidence in [sync](sync.md), [services](services.md) and [custody](custody.md):
+
+1. The independent review SY-08 requires, on the exact configuration to ship, including the proof in the first pairing message (decision 63). Release builds keep enrollment closed until then. Turning it on is one function, `Launch.sync`.
+2. A registered GitHub app, a Cloudflare deployment and its two addresses for `FormolaAccountsOrigin` and `FormolaRelayOrigin`. Builds without them say the service isn't running.
+3. A signing team, notarization and the keychain and camera entitlements of a hardened build (W11).
+4. A reviewed operator route for an owner who lost every device (W12). Until it exists their place stays taken and their account can't be closed.
+5. Browser enrollment, which SY-07 ties to its own origin and a reviewed delivery path.
+6. A person at a real Mac for the points listed in the interface record.
+
+Next safe action: from `main`, take the next feature or finding on its own `interface/<topic>` branch. Don't turn on enrollment in a release build, deploy a service or register an app without the owner.
+
+## Previous checkpoint — architecture and integration
 
 Integration owner on `interface/architectural-consolidation` from `f1b53bdf87f3bb53b14d0dcda7ca954d972e69ad` (PR 20). Preserve the native journeys, v2, data, tested budgets and current design. Consolidate repeated application decisions behind Rust, align native presentation with reusable defaults and adopt reviewed governance. One writer across contracts, core, adapters, Mac, checks and handoff. Use [the pin](../../governance/README.md), SE-08/10, AG-03/05, QA-06/07, UI and [Genesis](../genesis/README.md). No new renderer, deployment or product rollout.
 

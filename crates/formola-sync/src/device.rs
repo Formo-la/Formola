@@ -1,7 +1,8 @@
 //! Per-installation continuity. Each durable update gets a fresh wrapping key.
 //! Only the protector may hold those keys. A copied workspace cannot send.
 use super::{
-    checkpoint::Stage,
+    checkpoint::{Moved, Owed, Stage},
+    clock::Clock,
     mls::{Keys, Session},
     recovery::{Floor, Scope, Signer},
     stream::{Pending, Profile, Stamp},
@@ -27,6 +28,9 @@ pub(crate) struct Member {
     pub alias: Id,
     pub digest: Hash,
     pub stamp: Option<Stamp>,
+    /// Encrypted for the group with the rest of the roster.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 pub(crate) type Trash = std::collections::BTreeMap<String, u64>;
 #[derive(Serialize, Deserialize)]
@@ -49,6 +53,19 @@ pub(crate) struct Record {
     pub base: Accepted,
     pub pending: Option<Pending>,
     pub stage: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owed: Option<Owed>,
+    /// Its server was asked to admit this new group, so it may hold a part of
+    /// it, whatever became of the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asked: bool,
+    /// The person took the change that waits here back. The server still has to
+    /// say whether that came in time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// The person lost the only file of the key that the newest copy is for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
     pub skipped: usize,
     pub skipped_handshakes: usize,
     pub paused: bool,
@@ -68,22 +85,61 @@ mod secret_bytes {
     }
 }
 impl Record {
-    pub fn eligible(&self, now: u64) -> impl Iterator<Item = &String> {
+    /// Deletions nobody can take back any more by now.
+    pub fn eligible(&self, clock: Clock) -> impl Iterator<Item = &String> {
         self.trash
             .iter()
-            .filter(move |(_, start)| now.saturating_sub(**start) >= 30 * 86400)
+            .filter(move |(_, start)| clock.over(**start))
             .map(|(op, _)| op)
+    }
+    /// Whether this owner should make a new encrypted copy unasked, since a
+    /// recovery finds only the last one and Trash is emptied with one. Each
+    /// costs every other device a step, so once a month has to do for both.
+    pub fn monthly(&self, w: &Workspace, clock: Clock) -> Result<bool> {
+        let now = clock.local;
+        // A copy from tomorrow was dated by a clock that has been set since.
+        if now.saturating_sub(self.seconds) < 30 * 86400
+            && self.seconds <= now.saturating_add(86400)
+        {
+            return Ok(false);
+        }
+        if self.at.head > 0 {
+            return Ok(true);
+        }
+        let due = self.eligible(clock).cloned().collect::<Vec<_>>();
+        Ok(!due.is_empty() && self.base.checkpoint_state(Some(w))?.expires(&due))
+    }
+    /// A change to the group that nothing else may overtake on this device.
+    pub fn changing(&self) -> bool {
+        self.stage.is_some() || self.owed.is_some()
+    }
+    fn change(&self) -> Option<RosterChange> {
+        match (&self.stage, &self.owed) {
+            (Some(stage), _) => stage.moved.as_ref().map(|m| match m {
+                Moved::In(m) => RosterChange::Adds(self.binding(m)),
+                Moved::Out(out) => RosterChange::Removes(self.bindings(out)),
+            }),
+            (None, Some(owed)) => {
+                let out = (self.roster.iter())
+                    .filter(|m| owed.removes(&m.device))
+                    .map(|m| self.binding(m))
+                    .collect::<Vec<_>>();
+                (!out.is_empty()).then_some(RosterChange::Removes(out))
+            }
+            (None, None) => None,
+        }
     }
 
     pub fn bindings(&self, roster: &[Member]) -> Vec<Binding> {
-        roster
-            .iter()
-            .map(|m| Binding {
-                device: m.device.clone(),
-                person: m.person.clone(),
-                owner: m.pin == self.scope.owner,
-            })
-            .collect()
+        roster.iter().map(|m| self.binding(m)).collect()
+    }
+    fn binding(&self, m: &Member) -> Binding {
+        Binding {
+            device: m.device.clone(),
+            person: m.person.clone(),
+            label: m.label.clone(),
+            owner: m.pin == self.scope.owner,
+        }
     }
 
     pub fn member(&self, pin: Hash) -> Result<&Member> {
@@ -96,14 +152,36 @@ impl Record {
         self.keys
             .load(self.scope.handle, self.at.r#gen, &self.snapshot)
     }
+    /// Whether this owner may start a new group: this one never began, or it
+    /// was retired. Anything else still has devices that depend on it, or a
+    /// copy on a server that only these credentials can end.
+    pub fn ended(&self) -> Result<()> {
+        self.owner()?;
+        if self.retired || self.floor.r#gen == 0 && !self.asked {
+            Ok(())
+        } else {
+            Err(Error::Conflict)
+        }
+    }
+    /// A hosted slot belongs to an account. An independent server has none.
+    pub fn hosted(&self) -> bool {
+        self.roster[0].slot != self.roster[0].alias
+    }
     pub fn owner(&self) -> Result<&Signer> {
-        check(self.keys.fingerprint() == self.scope.owner)?;
-        self.signer.as_ref().ok_or(Error::Authentication)
+        self.signer
+            .as_ref()
+            .filter(|_| self.keys.fingerprint() == self.scope.owner)
+            .ok_or(Error::Authentication)
     }
     pub fn destination(&self, relay: &Relay) -> Result<()> {
         if self.unlinked {
             return Err(Error::Authentication);
         }
+        self.server(relay)
+    }
+    /// As [Self::destination], also while the person keeps this device apart.
+    /// Only for what they ask of the server itself, such as to end the group.
+    pub fn server(&self, relay: &Relay) -> Result<()> {
         if self.retired {
             return Err(Error::Revoked);
         }
@@ -119,7 +197,7 @@ impl Record {
     }
     pub fn maintenance_ready(&self, relay: &Relay) -> Result<()> {
         self.destination(relay)?;
-        if self.stage.is_some() {
+        if self.changing() {
             return Err(Error::Conflict);
         }
         if self.paused {
@@ -250,6 +328,20 @@ impl Device {
             version: 0,
         })
     }
+    /// As [Self::new], after a first enrollment stopped between its anchor and
+    /// the database. That record never existed and was never sent, so nothing
+    /// is lost with it. Any later anchor means the database itself went back.
+    pub(crate) fn unstored(protector: Box<dyn Protector>) -> Result<Self> {
+        if let Some(bytes) = protector.read()?
+            && decode::<Anchor>(&bytes)?.version != 1
+        {
+            return Err(Error::Continuity);
+        }
+        Ok(Self {
+            protector,
+            version: 0,
+        })
+    }
     /// Resume only from an exact independently anchored ciphertext, including after a crash.
     pub fn resume(workspace: &Workspace, protector: Box<dyn Protector>) -> Result<Self> {
         let _lock = crate::SyncLease::take(workspace)?;
@@ -305,6 +397,22 @@ impl Device {
             w.sync_apply_pages(version, sealed, acked, pages, apply)
         })
     }
+    /// As [Self::commit], when a cut has no place left for some of the work
+    /// that was never sent.
+    pub(crate) fn commit_without<F>(
+        &mut self,
+        w: &mut Workspace,
+        r: &mut Record,
+        settled: (&[String], &[String]),
+        apply: F,
+    ) -> Result<()>
+    where
+        F: FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    {
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_adopt_pages(version, sealed, settled, pages, apply)
+        })
+    }
     fn write(
         &mut self,
         w: &mut Workspace,
@@ -343,6 +451,18 @@ impl Device {
             }
             _ => Err(Error::Continuity),
         }
+    }
+    /// Continue this installation's protected record with a new group. The
+    /// new base already holds every local edit.
+    pub(crate) fn restart(&mut self, w: &mut Workspace, r: &mut Record, head: u64) -> Result<()> {
+        self.write(w, r, |w, version, sealed, pages| {
+            w.sync_restart_pages(version, sealed, pages, |s| {
+                if s.head() != head {
+                    return Err(formola_core::Error::stale());
+                }
+                s.regroup().map(drop)
+            })
+        })
     }
     pub(crate) fn install(
         &mut self,
@@ -402,9 +522,37 @@ impl Device {
     /// No traffic. Requires current continuity, owner authority and a verified complete base.
     pub fn invite(&mut self, w: &Workspace, person: Option<&str>, name: &str) -> Result<Pairing> {
         let _lock = crate::SyncLease::take(w)?;
+        let r = self.settled(w)?;
+        let person = person.map_or_else(id, str::to_owned);
+        readable(name)?;
+        if !formola_core::valid_id(&person) {
+            return Err(Error::Invalid);
+        }
+        r.base.state(Some(w))?;
+        let me = r.member(r.scope.owner)?;
+        Pairing::invite(pairing::Offer {
+            profile: r.profile,
+            scope: r.scope.clone(),
+            workspace: w.workspace().into(),
+            at: r.at,
+            slot: me.slot,
+            alias: me.alias,
+            person,
+            name: name.into(),
+        })
+    }
+    /// Move an unsent offer to this device's current position. Both people
+    /// confirm an exact position, so do this once the other device arrives,
+    /// after a sync. A change after that needs a new invitation.
+    pub fn refresh(&mut self, w: &Workspace, invitation: &mut Pairing) -> Result<()> {
+        let _lock = crate::SyncLease::take(w)?;
+        let r = self.settled(w)?;
+        invitation.move_to(&r.scope, r.at)
+    }
+    fn settled(&mut self, w: &Workspace) -> Result<Record> {
         let r = self.load(w)?;
         r.owner()?;
-        if r.stage.is_some()
+        if r.changing()
             || r.unlinked
             || r.retired
             || r.paused
@@ -416,21 +564,7 @@ impl Device {
         if r.roster.len() >= r.profile.devices() {
             return Err(Error::Limit);
         }
-        let person = person.map_or_else(id, str::to_owned);
-        if !formola_core::valid_id(&person) || name.is_empty() || name.chars().count() > 80 {
-            return Err(Error::Invalid);
-        }
-        r.base.state(Some(w))?;
-        let me = r.member(r.scope.owner)?;
-        Pairing::invite(pairing::Offer {
-            profile: r.profile,
-            scope: r.scope.clone(),
-            at: r.at,
-            slot: me.slot,
-            alias: me.alias,
-            person,
-            name: name.into(),
-        })
+        Ok(r)
     }
 }
 
@@ -439,6 +573,8 @@ impl Device {
 pub struct LocalStatus {
     pub handle: String,
     pub origin: String,
+    /// The account it was set up with. None where an operator admitted it.
+    pub account: Option<String>,
     pub owner: bool,
     pub members: Vec<Binding>,
     pub device_limit: usize,
@@ -451,16 +587,32 @@ pub struct LocalStatus {
     pub pending: u64,
     pub prepared_append: bool,
     pub checkpoint_pending: bool,
+    /// Whom that checkpoint brings in or takes out. Until it is published, a
+    /// device on its way out can still read what is written.
+    pub change: Option<RosterChange>,
+    /// The person took that change back, and no answer has come yet to whether
+    /// the server had it by then. The next run asks before anything else.
+    pub stopped: bool,
+    /// That checkpoint carries a new recovery key the person has saved.
+    pub rotation_pending: bool,
+    /// Counts the recovery keys that came into use. The owner alone knows it.
+    pub key_version: Option<u32>,
+    /// Nobody can open the newest checkpoint from outside. A new key is due.
+    pub key_lost: bool,
     pub published_generation: u32,
     /// Some only if the owner must review unsent work against these
     /// recipients before dispatch. Use with the published generation.
     pub recipient_review_head: Option<u64>,
     pub published_seconds: Option<u64>,
-    pub eligible_trash: usize,
+}
+pub enum RosterChange {
+    Adds(Binding),
+    Removes(Vec<Binding>),
 }
 pub struct Binding {
     pub device: String,
     pub person: String,
+    pub label: Option<String>,
     pub owner: bool,
 }
 impl Device {
@@ -479,7 +631,7 @@ impl Device {
         if !r.base.review
             || r.unlinked
             || r.retired
-            || r.stage.is_some()
+            || r.changing()
             || r.floor.r#gen != expected_generation
             || r.at.r#gen != expected_generation
         {
@@ -489,18 +641,18 @@ impl Device {
         self.flush_review(w, &mut r, expected_head)
     }
 
-    pub fn status(&mut self, w: &Workspace, now: u64) -> Result<LocalStatus> {
+    pub fn status(&mut self, w: &Workspace) -> Result<LocalStatus> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.load(w)?;
-        let recipient_review_head =
-            if r.base.review && r.stage.is_none() && !r.unlinked && !r.retired {
-                Some(w.sync_head()?)
-            } else {
-                None
-            };
+        let recipient_review_head = if r.base.review && !r.changing() && !r.unlinked && !r.retired {
+            Some(w.sync_head()?)
+        } else {
+            None
+        };
         Ok(LocalStatus {
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
+            account: r.access.account.map(hex::encode),
             owner: r.signer.is_some(),
             members: r.bindings(r.active_roster()),
             device_limit: r.profile.devices(),
@@ -510,16 +662,37 @@ impl Device {
             retired: r.retired,
             pending: w.sync_pending()?,
             prepared_append: r.pending.is_some(),
-            checkpoint_pending: r.stage.is_some(),
+            checkpoint_pending: r.changing(),
+            change: r.change(),
+            stopped: r.stopped,
+            rotation_pending: r.awaited().is_some(),
+            key_version: r.in_force().ok().map(|(_, version)| version),
+            key_lost: r.lost,
             published_generation: r.floor.r#gen,
             recipient_review_head,
             published_seconds: (r.floor.r#gen > 0).then_some(r.seconds),
-            eligible_trash: r.eligible(now).count(),
         })
     }
 }
 
 impl Device {
+    /// The one relay this record was enrolled with. Never an address from a
+    /// setting, a command or the server itself.
+    pub fn relay(&mut self, w: &Workspace) -> Result<Relay> {
+        let _lock = crate::SyncLease::take(w)?;
+        Relay::at(&self.load(w)?.scope.origin)
+    }
+    /// The account whose session this device needs. No other one is ever shown
+    /// to the service for this workspace.
+    pub fn account(&mut self, w: &Workspace) -> Result<Option<String>> {
+        let _lock = crate::SyncLease::take(w)?;
+        Ok(self.load(w)?.access.account.map(hex::encode))
+    }
+    /// Whether this owner may start a new group in place of this one.
+    pub fn ended(&mut self, w: &Workspace) -> Result<()> {
+        let _lock = crate::SyncLease::take(w)?;
+        self.load(w)?.ended()
+    }
     /// Local unlink only. The account host must invalidate its session separately.
     pub fn sign_out(&mut self, w: &mut Workspace, relay: &mut Relay) -> Result<()> {
         let _lock = crate::SyncLease::take(w)?;
@@ -537,20 +710,7 @@ impl Device {
         check(r.unlinked)?;
         r.unlinked = false;
         r.destination(relay)?;
-        let reply = relay.send(
-            &r.access,
-            "head",
-            serde_json::json!({"gen":r.at.r#gen}),
-            &[],
-            None,
-        )?;
-        if reply.at.r#gen < r.floor.r#gen
-            || reply.at.r#gen == r.at.r#gen
-                && (reply.at.head < r.at.head
-                    || reply.at.head == r.at.head && reply.at.prev != r.at.prev)
-        {
-            return Err(Error::Continuity);
-        }
+        r.compare(relay)?;
         self.flush(w, &mut r)
     }
 }
@@ -573,20 +733,33 @@ impl DeviceRegistration {
         mut self,
         w: &Workspace,
         relay: &Relay,
-        handle: &str,
-        alias: &str,
+        account: &str,
+        (handle, alias): (&str, &str),
         seconds: u64,
+        setup: Setup<'_>,
     ) -> Result<(Enrollment, RecoveryKit)> {
+        self.0.account = Some(wire::unhex(account)?);
         self.0.handle = wire::unhex(handle)?;
-        Enrollment::with_access(w, relay, self.0, Some(wire::unhex(alias)?), seconds)
+        Enrollment::prepare_group(
+            w,
+            relay,
+            self.0,
+            Some(wire::unhex(alias)?),
+            seconds,
+            Setup {
+                team: false,
+                ..setup
+            },
+        )
     }
     pub fn join_hosted(
         mut self,
         code: &str,
         relay: &Relay,
-        handle: &str,
-        alias: &str,
+        account: &str,
+        (handle, alias): (&str, &str),
     ) -> Result<Pairing> {
+        self.0.account = Some(wire::unhex(account)?);
         self.0.handle = wire::unhex(handle)?;
         Pairing::with_access(code, relay, self.0, Some(wire::unhex(alias)?))
     }

@@ -1,6 +1,9 @@
 use super::*;
 use tempfile::tempdir;
 
+fn fork(path: &Path, w: &Workspace) -> Workspace {
+    Workspace::fork(path, &w.state().unwrap(), |_| Ok::<_, Error>(())).unwrap()
+}
 fn create(w: &Workspace) -> Value {
     json!({"op":random(),"incarnation":w.incarnation(),"issue":random(),
            "fields":{"title":"Offline issue","labels":["rust","draft"]}})
@@ -460,6 +463,33 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     assert_eq!(w.sync_pending().unwrap(), 2);
     assert_eq!(queue[0].op(), one["op"]);
     assert_eq!(queue[1].op(), two["op"]);
+    // The same queue, as a person can look at it: which edits wait, not what they say.
+    let ask = |w: &mut Workspace, p| w.query("sync.pending", &p, &|| false);
+    let status = w.query("workspace.status", &json!({}), &|| false).unwrap();
+    assert_eq!(status["pending"], "2");
+    let page = ask(&mut w, json!({"limit":1})).unwrap();
+    let item = &page["items"][0];
+    assert_eq!(item["op"], one["op"]);
+    assert_eq!(
+        (&item["method"], &item["kind"]),
+        (&json!("issue.create"), &json!("issue"))
+    );
+    assert_eq!(
+        (&item["issue"], &item["key"]),
+        (&one["issue"], &first["key"])
+    );
+    assert!(
+        item["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("title"))
+    );
+    let next = json!({"limit":1,"cursor":page["next"]});
+    let rest = ask(&mut w, next.clone()).unwrap();
+    assert_eq!(rest["items"][0]["op"], two["op"]);
+    assert_eq!(rest["next"], Value::Null);
+    let wrong = ask(&mut w, json!({"limit":1,"front":"x"})).unwrap_err();
+    assert_eq!(wrong.code(), "invalid");
     let op = queue[0].op().to_owned();
     let head = w.sync_head().unwrap();
     let mut reviewed = Vec::new();
@@ -523,11 +553,14 @@ fn sync_cursor_base_ack_and_local_writes_are_atomic() {
     assert_eq!(other.sync_ack(1, b"next", &[op]).unwrap(), 2);
     assert!(before == w.state().unwrap());
 
+    // The server confirmed the first one, so the old place in the list is gone.
+    assert_eq!(ask(&mut w, next).unwrap_err().code(), "cursor_reset");
+    assert_eq!(ask(&mut w, json!({})).unwrap()["items"][0]["op"], two["op"]);
     assert_eq!(w.sync_cas(1, b"stale").unwrap_err().code(), "stale");
     assert_eq!(w.sync_outbox().unwrap()[0].op(), two["op"]);
     assert_eq!(w.sync_record().unwrap(), (2, b"next".to_vec()));
     assert_eq!(w.purge(0).unwrap_err().code(), "denied");
-    let mut fork = Workspace::fork(&d.path().join("fork"), &w.state().unwrap()).unwrap();
+    let mut fork = fork(&d.path().join("fork"), &w);
     assert_eq!(fork.sync_record().unwrap(), (0, vec![]));
     assert!(!fork.can_delegate().unwrap());
     assert!(fork.sync_outbox().unwrap().is_empty());
@@ -672,7 +705,7 @@ fn synthetic_fixture_matches_native_and_exercises_grouped_trash() {
         );
         w.verify().unwrap();
     }
-    let fork = Workspace::fork(&d.path().join("fork"), &w.state().unwrap()).unwrap();
+    let fork = fork(&d.path().join("fork"), &w);
     assert_eq!(fork.state().unwrap().imported_policies().len(), 1);
 }
 

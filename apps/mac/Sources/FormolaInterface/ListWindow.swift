@@ -491,13 +491,12 @@ struct ListWindow: View {
 
     private var footer: some View {
         HStack(spacing: 7) {
-            Circle().fill(workspace.disconnected ? Palette.signal : Palette.ink3).frame(width: 6, height: 6)
             if workspace.disconnected {
+                Circle().fill(Palette.signal).frame(width: 6, height: 6)
                 Text("Formola's helper stopped.")
                 Button("Reopen") { Task { await app.reopen() } }.buttonStyle(.plain).foregroundStyle(Palette.ink)
             } else {
-                // "Saved" only after a confirmed write; before that, just the place.
-                Text(workspace.savedOnce ? Words.savedHere : "On this Mac")
+                SyncFooter(workspace: workspace, open: open).layoutPriority(1)
             }
             if !workspace.pending.isEmpty {
                 Button(workspace.pending.count == 1 ? "1 change to check" : "\(workspace.pending.count) changes to check") {
@@ -510,8 +509,14 @@ struct ListWindow: View {
                 Text(Words.cycle(cycle)).help("The current cycle").lineLimit(1)
             }
             if build.isDevelopment {
-                Text("Development build").foregroundStyle(Palette.progress)
-                    .help(build.label + ". Unsigned and not notarized. Not a release.")
+                // Where edits are comes first when there isn't room for both.
+                ViewThatFits(in: .horizontal) {
+                    Text("Development build")
+                    Text("Dev")
+                }
+                .foregroundStyle(Palette.progress)
+                .help(build.label + ". Unsigned and not notarized. Not a release.")
+                .accessibilityLabel("Development build")
             }
             if workspace.hasNoIssues {
                 EmptyView()
@@ -864,6 +869,7 @@ struct WorkspaceMenu: View {
 /// The same choices in the header menu and in the menu bar's Switch Workspace.
 struct WorkspaceChoices: View {
     let app: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         ForEach(app.registrations, id: \.workspace) { registration in
@@ -873,6 +879,7 @@ struct WorkspaceChoices: View {
         }
         Divider()
         Button("New Workspace…") { Task { await app.closeToFirstRun() } }
+        Button("Join a Workspace…") { openWindow(id: WindowID.join) }.disabled(!app.canSync)
         Menu("Open a Copy") {
             Button("Formola Export…") { CopyPanel.open(app, archive: false) }
             Button("Formola Archive…") { CopyPanel.open(app, archive: true) }

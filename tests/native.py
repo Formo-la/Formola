@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -9,7 +10,13 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug/formola"
+sys.path.insert(0, str(ROOT / "tools"))
+from beside import together
+
+BUILT = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
+CLI = BUILT / "formola"
+CARGO = ["cargo", "build", "--locked"]
+SWIFT = ["swift", "build", "--build-tests", "--jobs", "2", "--package-path", "apps/mac"]
 
 # Build a valid hello with the actual helper. Each test changes one property
 # or waits for an in-flight control frame. No fixture has a stable identity.
@@ -63,8 +70,8 @@ elif mode in ("unknown-draft", "unknown-commit"):
     if mode == "unknown-commit":
         pending = {"op": first["op"], "issue": first["issue"], "incarnation": caps["incarnation"],
                    "expected": caps["person"], "patch": {"title": "Test"}}
-        draft = {"base": caps["person"], "title": "Test", "body": "", "composing": [],
-                 "pending": pending, "settled": False}
+        draft = {"base": caps["person"], "title": "Test", "body": "", "unsaved": ["title"], "stale": [],
+                 "composing": [], "notes": [], "pending": pending, "settled": False}
         result = {"generation": caps["device"], "draft": draft}
         print(json.dumps({"v": 2, "id": request["id"], "result": result}), flush=True)
         request = json.loads(sys.stdin.readline())
@@ -76,8 +83,8 @@ elif mode == "unknown-v2":
 elif mode == "mismatched-commit":
     assert request["device"] == 1 and request["action"] == "commit"
     assert set(request["input"]) == {"issue", "incarnation", "generation", "op"}
-    draft = {"base": caps["device"], "title": "Malformed", "body": "", "composing": [],
-             "pending": None, "settled": True}
+    draft = {"base": caps["device"], "title": "Malformed", "body": "", "unsaved": [], "stale": [],
+             "composing": [], "notes": [], "pending": None, "settled": True}
     body = {"result": {"op": request["input"]["op"], "revision": caps["person"],
                        "changed": ["title"], "durability": "local",
                        "draft": draft, "generation": caps["workspace"]}}
@@ -107,6 +114,8 @@ print(json.dumps({"v": 2, "id": request["id"], **body}), flush=True)
 '''
 
 
+# Build the helper on its own, before the dependencies that only the sync worker and its server have.
+subprocess.run([*CARGO, "-p", "formola-cli"], check=True, cwd=ROOT)
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp).resolve()
     stub = home / "wrong-major"
@@ -121,7 +130,8 @@ with tempfile.TemporaryDirectory() as tmp:
     data = subprocess.check_output([CLI, "serve", "--stdio"], env=env,
                                    input=json.dumps(hello).encode() + b"\n", timeout=15)
     caps = json.loads(data)["result"]
-    assert not {"draft", "commit", "copy-preview", "prepare-undo"}.intersection(caps["operations"])
+    private = ("draft", "commit", "copy-preview", "prepare-undo", "kept")
+    assert not set(private).intersection(caps["operations"])
     issue = str(uuid.uuid4())
     selection = {"incarnation": caps["incarnation"], "issue": issue}
     read = {"device": 1, "action": "draft", "input": {**selection, "v": 1, "action": "read"}}
@@ -141,7 +151,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with subprocess.Popen([CLI, "serve", "--stdio", *mode], env=env, stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE) as child:
             assert packet(child, hello)["result"] == caps
-            for action in ("draft", "commit", "copy-preview", "prepare-undo"):
+            for action in private:
                 local = {"v": 2, "method": action, "params": read["input"]}
                 assert packet(child, local)["error"]["code"] == "unsupported"
             if mode:
@@ -160,6 +170,8 @@ with tempfile.TemporaryDirectory() as tmp:
                     ("draft", read["input"]),
                     ("prepare-undo", {"incarnation": caps["incarnation"], "items": [proposal]}),
                     ("copy-preview", {"issue": issue, "expected": issue, "viewSequence": "0"}),
+                    ("kept", {"incarnation": caps["incarnation"]}),
+                    ("kept", {"incarnation": caps["incarnation"], "discard": issue}),
                 ]:
                     one = subprocess.run([CLI, action, "--workspace", workspace, "--json"], env=env,
                                          input=json.dumps(body).encode() + b"\n", capture_output=True, timeout=15)
@@ -181,6 +193,39 @@ with tempfile.TemporaryDirectory() as tmp:
         peer = home / name
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\nhelper = {str(CLI)!r}\n" + PEER)
         peer.chmod(0o700)
-    subprocess.run(["swift", "test", "--jobs", "2", "--package-path", "apps/mac"],
-                   env={**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
-                        "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}, check=True, cwd=ROOT)
+    swift = ["swift", "test", "--skip-build", "--package-path", "apps/mac"]
+    env = {**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
+           "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub),
+           "TEST_SYNC_WORKER": str(BUILT / "formola-sync"), "TEST_SYNC_RELAY": str(BUILT / "formola-self-host")}
+    options = {"env": env, "cwd": ROOT}
+    subprocess.run(SWIFT, check=True, **options)
+    sync = [*CARGO, "-p", "formola-sync", "-p", "formola-self-host", "--bins"]
+    # Devices that sync mostly wait for each other. Each of those tests has its own home and
+    # server, so several run at once. The others share the home above and the screen.
+    apart = "SyncTests|SyncJourneyTests|SyncTroubleTests|SyncChangeTests"
+    devices = [*swift, "--parallel", "--filter", apart]
+    if sys.platform == "darwin":
+        def ask(*command):
+            return subprocess.check_output(command, cwd=ROOT, text=True).strip()
+        platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
+        # SwiftPM lets only one command into its build folder, so this starts the bundle as it would.
+        bundle = ["env", f"DYLD_FRAMEWORK_PATH={platform}/Developer/Library/Frameworks",
+                  f"DYLD_LIBRARY_PATH={platform}/Developer/usr/lib", ask("xcrun", "--find", "xctest"), "-XCTest"]
+        built = Path(ask(*SWIFT, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
+
+        def beside(command, *classes):
+            said = together(command, *([*bundle, tests, built] for tests in classes), timeout=900, **options)
+            for tests, result in zip(classes, said[1:]):
+                assert re.search(r"Executed [1-9]\d* tests?, with 0 failures", result), f"nothing ran: {tests}"
+            return "|" + "|".join(classes).replace(",", "|")
+
+        # Windows mostly wait and need only the helper, so what the other tests need is built
+        # meanwhile. Then the windows of devices that sync have the screen to themselves, and the
+        # journeys on one device need none.
+        apart += beside(["nice", "-n", "15", *sync], "InterfaceTests.InterfaceTests")
+        apart += beside(devices, "InterfaceTests.SyncInterfaceTests",
+                        "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests,ModelTests.SendingTests")
+    else:
+        subprocess.run(sync, check=True, **options)
+        subprocess.run(devices, check=True, **options)
+    subprocess.run([*swift, "--skip", apart], check=True, **options)

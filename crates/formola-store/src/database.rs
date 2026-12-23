@@ -3,8 +3,9 @@ use super::*;
 use formola_core::StorageRow;
 use rusqlite::{OpenFlags, limits::Limit, params};
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::path::PathBuf;
+use std::time::Instant;
 
 const BASE: &str = include_str!("../migrations/001.sql");
 const EXTENSIONS: &str = include_str!("../migrations/002.sql");
@@ -13,6 +14,8 @@ pub(crate) const VERSION: i64 = 4;
 const SYNC_PAGES: &str = include_str!("../migrations/004.sql");
 const PAGES: &str = include_str!("../migrations/003.sql");
 pub(super) const MAX_STATE: usize = 256 * 1024 * 1024;
+/// How long to wait for what other processes hold for moments at a time.
+const PATIENCE: Duration = Duration::from_millis(250);
 
 pub(crate) fn parent(path: &Path) -> &Path {
     path.parent()
@@ -47,7 +50,7 @@ fn local_directory(path: &Path) -> Result<PathBuf> {
     }
     #[cfg(target_os = "linux")]
     {
-        let mounts = fs::read_to_string("/proc/self/mountinfo")?;
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
         let kind = mounts
             .lines()
             .filter_map(|line| {
@@ -97,8 +100,43 @@ pub(super) fn lease(path: &Path, exclusive: bool, purpose: &str) -> Result<Lease
     locked_file(path, exclusive, purpose).map(Lease)
 }
 
+/// The same for one that nobody keeps longer than a single command takes.
+pub(super) fn short_lease(path: &Path, purpose: &str) -> Result<Lease> {
+    let file = lock_file(path, purpose)?;
+    lock_soon(&file, true)?;
+    Ok(Lease(file))
+}
+
+pub(super) fn lock_soon(file: &File, exclusive: bool) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        match try_lock(file, exclusive) {
+            Err(TryLockError::WouldBlock) if start.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(1))
+            }
+            Err(TryLockError::WouldBlock) => return Err(Error::new("busy")),
+            Err(TryLockError::Error(_)) => return Err(Error::storage()),
+            Ok(()) => return Ok(()),
+        }
+    }
+}
+
+fn try_lock(file: &File, exclusive: bool) -> std::result::Result<(), TryLockError> {
+    if exclusive {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    }
+}
+
 // For callers that explicitly manage release (installation and public sync).
 pub(super) fn locked_file(path: &Path, exclusive: bool, purpose: &str) -> Result<File> {
+    let file = lock_file(path, purpose)?;
+    try_lock(&file, exclusive).map_err(|_| Error::new("busy"))?;
+    Ok(file)
+}
+
+fn lock_file(path: &Path, purpose: &str) -> Result<File> {
     let dir = local_directory(path)?;
     let mut name = path.file_name().ok_or_else(Error::invalid)?.to_owned();
     name.push(purpose);
@@ -117,12 +155,6 @@ pub(super) fn locked_file(path: &Path, exclusive: bool, purpose: &str) -> Result
     if !f.metadata()?.is_file() {
         return Err(Error::denied());
     }
-    let acquired = if exclusive {
-        f.try_lock()
-    } else {
-        f.try_lock_shared()
-    };
-    acquired.map_err(|_| Error::new("busy"))?;
     Ok(f)
 }
 
@@ -164,7 +196,7 @@ pub(crate) fn open(path: &Path, writable: bool) -> Result<Connection> {
         path,
         mode | OpenFlags::SQLITE_OPEN_NOFOLLOW | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    db.busy_timeout(Duration::from_millis(250))?;
+    db.busy_timeout(PATIENCE)?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 129 * 1024 * 1024)?;
     db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0)?;
     db.execute_batch(
@@ -305,11 +337,34 @@ pub(crate) fn init(
 }
 
 pub(crate) fn commit(tx: rusqlite::Transaction<'_>) -> Result<()> {
-    tx.commit().map_err(|e| {
-        let mut mapped = Error::from(e);
-        mapped.unknown = mapped.code() == "storage";
-        mapped
-    })
+    tx.commit().map_err(uncommitted)
+}
+
+// A full disk ends a commit before its last frame is whole, and only that frame
+// makes the others count. SQLite rolls back, so nothing happened. After any
+// other storage failure the frame may be there, and only a new look can tell.
+fn uncommitted(e: rusqlite::Error) -> Error {
+    let full = e.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull);
+    let mut mapped = Error::from(e);
+    mapped.unknown = mapped.code() == "storage" && !full;
+    mapped
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_full_disk_leaves_no_doubt_about_a_failed_commit() {
+    use rusqlite::ffi;
+    let outcome = |code| {
+        let failure = rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        let e = uncommitted(failure);
+        (e.code(), e.unknown(), e.damaged)
+    };
+    assert_eq!(outcome(ffi::SQLITE_FULL), ("storage", false, false));
+    assert_eq!(outcome(ffi::SQLITE_IOERR), ("storage", true, false));
+    let sync = ffi::SQLITE_IOERR_FSYNC;
+    assert_eq!(outcome(sync), ("storage", true, false));
+    assert_eq!(outcome(ffi::SQLITE_CORRUPT), ("storage", true, true));
+    assert_eq!(outcome(ffi::SQLITE_BUSY), ("busy", false, false));
 }
 
 pub(crate) struct Identity {

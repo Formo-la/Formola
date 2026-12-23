@@ -1,10 +1,12 @@
 # Connect a native workspace
 
-`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md). It builds the programs it needs.
 
 ## Run the interface
 
-The `Formola` app target is a SwiftUI and AppKit shell over this package. [The interface record](../../docs/qualification/interface.md) lists what it does, what stays unavailable and why. On a Mac with Xcode 16, run `cargo build --locked -p formola-cli` and `python3 tools/fonts.py`, then `FORMOLA_DEVELOPMENT_HELPER=$PWD/target/debug/formola FORMOLA_DEVELOPMENT_HOME=$HOME/.formola-development swift run --package-path apps/mac Formola`. Both variables exist only in debug builds. A release build requires the signed helper inside its bundle and opens no workspace until distribution supplies the team constant. `FormolaModel` holds the interface state and builds on Linux too. Run its journeys and, on macOS, the interface tests against a real helper with `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'`. Pictures of the real views go to `.local/evidence/mac-ui`.
+The `Formola` app target is a SwiftUI and AppKit shell over this package. [The interface record](../../docs/qualification/interface.md) lists what it does, what stays unavailable and why. On a Mac with Xcode 16, run `cargo build --locked -p formola-cli` and `python3 tools/fonts.py`, then `FORMOLA_DEVELOPMENT_HELPER=$PWD/target/debug/formola FORMOLA_DEVELOPMENT_HOME=$HOME/.formola-development swift run --package-path apps/mac Formola`. To try sync as well, add `cargo build --locked -p formola-sync` and `FORMOLA_DEVELOPMENT_SYNC=$PWD/target/debug/formola-sync`. These variables exist only in debug builds. A release build requires the signed helper inside its bundle and opens no workspace until distribution supplies the team constant. `FormolaModel` holds the interface state and builds on Linux too. Run its journeys and, on macOS, the interface tests against a real helper with `TEST_HELPER=$PWD/target/debug/formola swift test --package-path apps/mac --filter 'ModelTests|InterfaceTests'`. Pictures of the real views go to `.local/evidence/mac-ui`.
+
+The journeys through sync need two more programs: `cargo build --locked -p formola-sync -p formola-self-host --bins` with `TEST_SYNC_WORKER` and `TEST_SYNC_RELAY` naming them. Those that sign in also need [Formola's services on this computer](../../services/README.md). Put `node services/relay/journeys.mjs` in front of the same `swift test` command. Without them these tests are skipped.
 
 ### Review branch
 
@@ -14,11 +16,13 @@ Decision 42 retains the compact starting sizes and lets the system resize the li
 
 ## Download a development build
 
-Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains `Formola-Development-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zip with `shasum -a 256 -c SHA256SUMS`, unzip it and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
+Every change to the Mac app or engine on `main` produces an unsigned development build. Open the repository's Actions tab, choose **Mac development build**, open the latest successful run and download the artifact named `Formola-Development-<version>-macos-arm64`. With the GitHub CLI, `gh run download --repo Formo-la/Formola --name <artifact name>` does the same. It contains the app in `Formola-Development-<version>-macos-arm64.zip`, a server to try sync with in `formola-self-host-<version>-macos-arm64.zip`, `SHA256SUMS` and `DEVELOPMENT.txt`. Check the zips with `shasum -a 256 -c SHA256SUMS`, unzip the first and move **Formola Development.app** to Applications. It needs macOS 14 or later on Apple silicon.
 
 The build is ad-hoc signed and not notarized, so macOS blocks the first launch. Open it once, then choose **Open Anyway** in System Settings, Privacy & Security. Alternatively, `xattr -dr com.apple.quarantine "/Applications/Formola Development.app"` removes the download mark. Do this only for a build you downloaded from this repository, after checking its `SHA256SUMS`.
 
 A development build is not a release. It carries a "Development build" mark, keeps its workspaces in `~/Library/Application Support/Formola Development` and checks its bundled helper against the digest recorded when it was built. It has none of the production signing, custody, accessibility or release qualification. The version reads `0.1.0-dev.<run>`, with the commit in Settings.
+
+To try sync on one Mac, follow the three steps in `DEVELOPMENT.txt`. They start the server on this Mac and open a second copy of the app, whose own folder comes from `FORMOLA_DEVELOPMENT_HOME`. That copy acts as another Mac. Use test workspaces only.
 
 ## Open a local session
 
@@ -46,11 +50,11 @@ On a broken pipe or uncertain receipt, retain the original operation and capabil
 
 ## Persist a draft
 
-[Draft checkpoints](Sources/FormolaProcess/Draft.swift), copy review and Undo preparation share the session’s verified [trusted CLI](../cli/README.md). Bundle matching builds. The signed parent explicitly opts in at launch with `serve --stdio --device-v1`. Ordinary local v2 callers cannot request a draft. Recovery and review calls count against the same 65,536-frame session limit. Reconnect on exhaustion and reconcile before retrying. Capture input in memory immediately, coalesce background writes and wait for a durable checkpoint before leaving an editor. Input after the last successful checkpoint can still be lost on forced termination. Keep pending text visible through storage denial, contention and stale responses.
+[Draft checkpoints](Sources/FormolaProcess/Draft.swift), copy review and Undo preparation share the session’s verified [trusted CLI](../cli/README.md). Bundle matching builds. The signed parent explicitly opts in at launch with `serve --stdio --device-v1`. Ordinary local v2 callers cannot request a draft. Recovery and review calls count against the same 65,536-frame session limit. Reconnect on exhaustion before going on. Capture input in memory immediately, coalesce background writes and wait for a durable checkpoint before leaving an editor. Input after the last successful checkpoint can still be lost on forced termination. Keep pending text visible through storage denial, contention and stale responses.
 
-1. Read `session.draft(issue:)`. For first input provide a nil generation and the observed issue revision. For further input use the returned generation and base. Supply the field, exact text, composition state and decimal-millisecond clock through `.input`. An optional editing session UUID bounds typing groups.
-2. Use `commitDraft` with a fresh checkpoint and the actual trigger. Rust decides whether the field is ready. The client returns any older pending operation for review without replay. For a newly armed operation Swift submits the identifiers only. Rust checks the generation and dispatches the saved bytes under the private draft lease. An obsolete token fails with `stale`. A successful confirmation can leave newer text unsettled.
-3. After loss, retain any ID from `ProcessFailure.unknown(operation:)`, reopen the original identity and call `reconcileDraft(issue:)`. It checks the exact pending operation in Rust. A directory sync failure can leave an uncertain acknowledgment and no pending field. In that case check the original ID through `receipt(for:incarnation:)` before acting. If still pending after explicit review, `retryDraft(issue:generation:operation:)` only resubmits that generation and operation. Use `.acknowledge` with the latest generation and confirmed op. Rust verifies the stored receipt and intent. Only an unchanged failure bound to the same update permits `.rejected`. An absent receipt provides no such evidence. Reread on stale generation. Use `.escape` for one field or explicit `.discard` for a draft with no pending write.
+1. Read `session.settledDraft(issue:)` when an issue opens. A save whose answer once got lost is settled there: confirmed from its receipt, or its text given back. `session.draft(issue:_:)` takes every other action. For first input provide a nil generation, and for further input the returned one. Supply the field, the exact text, what its writer saw there, the composition state and a decimal-millisecond clock through `.input`. An optional editing session UUID bounds typing groups. Half-written replies and changed comments go through `.note`, each under its comment's identity, and leave with `.drop` once they are sent.
+2. Use `commitDraft` with a fresh checkpoint and the actual trigger. Rust decides whether the field is ready. For a newly armed operation Swift submits the identifiers only. Rust checks the generation and dispatches the saved bytes under the private draft lease. An obsolete token fails with `stale`: read the draft again, show both texts and never store over what another window or copy of the app left there. A refused save gives its text back to the draft. A successful confirmation can leave newer text unsettled.
+3. After `ProcessFailure.unknown(operation:)` that helper is gone. Reopen the same workspace and start again with step 1. Nothing is resubmitted by itself, so the next pause saves the text that came back. Use `.escape` for one field or explicit `.discard` for a draft with no pending write. Before a window closes or the app quits, wait until the draft has everything. [The Mac's model](Sources/FormolaModel/Typing.swift) does all of this for one open issue, and [its journeys](Tests/ModelTests/TypingTests.swift) show each case.
 
 ## Review local text and Undo proposals
 
@@ -62,14 +66,20 @@ For each selected issue keep the confirmed original operation and reserve a fres
 
 Use `verifyStore` to check a registration. For an explicitly selected, canonical local file use `saveCopy` and `openCopy` with `.portable`, `.archive` or `.backup`. The archive option uses the large-workspace transfer codec. All formats are sensitive plaintext. Rust refuses overwrite and opens a separate workspace with new identity. These file transfers have a ten-minute deadline. A helper may report `Failure.outcome == "unknown"` after publishing a file, for example if the directory sync fails. A lost or malformed acknowledgment raises `ProcessFailure.unknown`. In either case check the registry and selected destination before repeating an action. For deliberate sample removal resolve pending drafts, obtain the reviewed status, close all its sessions and call `removeSample(reviewed:)` with that exact status. Never refresh a stale confirmation automatically.
 
-Keep a separate, private, canonical per-profile configuration directory with mode 0700 outside the workspace root. Use [DevicePreferences](Sources/FormolaProcess/Preferences.swift) factories `.appearance(in:)`, `.terminal(in:)` and `.general(in:)`. Load a snapshot, edit a typed copy of `values`, then `save(_:replacing:)`. A stale snapshot requires a fresh choice after reload. Reset only the chosen record with `reset(replacing:)`. Omission inherits current defaults. General switches start off and convey no grant. Store no credentials, shortcut registrations, resolved system values, workspace identities or access policy here.
+Keep a separate, private, canonical per-profile configuration directory with mode 0700 outside the workspace root. Use [DevicePreferences](Sources/FormolaProcess/Preferences.swift) factories `.appearance(in:)`, `.terminal(in:)`, `.general(in:)` and `.profile(in:)`. The last keeps the name and color offered to a new workspace, this Mac's name and the address of an own server. Load a snapshot, edit a typed copy of `values`, then `save(_:replacing:)`. A stale snapshot requires a fresh choice after reload. Reset only the chosen record with `reset(replacing:)`. Omission inherits current defaults. General switches start off and convey no grant. Store no credentials, shortcut registrations, resolved system values, workspace identities, accounts or access policy here.
 
 A malformed snapshot falls back to defaults until explicit reset. A newer version disables all writes to that record. If storage fails, keep safe session values, leave issue work available and reload before retrying an uncertain outcome. Refresh on focus or a change signal. The shell owns platform accessibility constraints, shortcut registration and focus preservation. Linux tests cannot qualify any of those interactions.
 
-## Qualify private replica custody
+## Work with encrypted sync
 
-Keep `Session.replicaAvailability` disabled. The [worker, protected kit adapter
-and disposable test](../../docs/qualification/native-closure.md) exercise a
-separate installation boundary. The account, relay, kit and Keychain items
-have separate authority. The general helper and local protocol carry none of
-the replica secrets. No public API accepts a worker path or enables enrollment.
+`SyncWorker` runs one action of the private worker at a time and asks its
+`SyncDialogue` for everything only a person can decide. Each call holds its
+thread, so use a dedicated queue. Call `finishInterrupted` once at start.
+[The boundary](../../docs/qualification/native-closure.md) and
+[its custody](../../docs/qualification/custody.md) are separate from the
+general helper. Local protocol sessions carry none of the sync secrets. Run
+the joined journeys with `python3 tests/native.py`. They use in-memory
+storage and a server on this computer.
+
+A signed release uses `SyncWorker(signed:)`. A preview build uses the
+development keychain item, for test workspaces only.

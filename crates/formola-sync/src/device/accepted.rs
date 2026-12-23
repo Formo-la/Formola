@@ -2,6 +2,7 @@
 //! With layout four the four large maps hold only as-yet unstaged changes.
 mod pages;
 use super::*;
+use crate::clock::UNDATED;
 use formola_core::{Segment, StorageRow};
 use formola_store::SyncPages;
 use pages::Tree;
@@ -198,10 +199,10 @@ impl Accepted {
                 // One operation can delete multiple records. Removing the
                 // last local witness requires checking outside the page too.
                 if before.iter().any(|op| after.binary_search(op).is_err()) {
-                    observe(trash, &self.state(w)?, now);
+                    observe(trash, &self.state(w)?);
                 } else {
                     for op in after {
-                        trash.entry(op).or_insert(now);
+                        trash.entry(op).or_insert(UNDATED);
                     }
                 }
             }
@@ -212,7 +213,7 @@ impl Accepted {
             }
             state.validate()?;
             if let Some(trash) = ledger {
-                observe(trash, &state, now);
+                observe(trash, &state);
             }
             self.replace(state)?;
         }
@@ -228,11 +229,12 @@ fn storage(kind: &str, id: &str, row: &[u8]) -> StorageRow {
     }
 }
 
-pub(crate) fn observe(trash: &mut Trash, state: &State, now: u64) {
+/// Follow what is deleted now. Whoever knows the time dates the new ones.
+pub(crate) fn observe(trash: &mut Trash, state: &State) {
     let active = state.deleted_ops();
     trash.retain(|op, _| active.binary_search(op).is_ok());
     for op in active {
-        trash.entry(op).or_insert(now);
+        trash.entry(op).or_insert(UNDATED);
     }
 }
 
@@ -512,8 +514,9 @@ mod tests {
                 Some(&mut trash),
             )?;
             assert_eq!(base.state(None)?.deleted_ops(), s.deleted_ops());
+            // Reading a page says when nothing. The clocks do that afterwards.
             if action == "delete" {
-                assert_eq!(trash.get(e.op()), Some(&2));
+                assert_eq!(trash.get(e.op()), Some(&crate::clock::UNDATED));
             } else {
                 assert!(trash.is_empty());
             }

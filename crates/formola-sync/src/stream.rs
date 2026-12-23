@@ -1,5 +1,6 @@
 //! One durable pending append. Reassemble grouped events before the reducer sees a command.
 use crate::{
+    clock::Clock,
     device::Record,
     mls::Session,
     wire::{Frame, Head},
@@ -314,6 +315,9 @@ fn seal(
     Ok(frames)
 }
 impl Pending {
+    pub(crate) fn holds(&self, ops: &[String]) -> bool {
+        self.ops.iter().any(|op| ops.contains(op))
+    }
     pub(crate) fn verify(&self, profile: Profile, queue: &[DomainEvent]) -> Result<()> {
         let events = queue.get(..self.ops.len()).ok_or(Error::Continuity)?;
         let mut parts = vec![];
@@ -382,7 +386,7 @@ impl Record {
         &mut self,
         w: Option<&formola_store::Workspace>,
         queue: &[DomainEvent],
-        now: u64,
+        clock: Clock,
     ) -> Result<()> {
         let p = self.pending.as_ref().ok_or(Error::Continuity)?;
         let events = queue.get(..p.ops.len()).ok_or(Error::Continuity)?;
@@ -392,15 +396,17 @@ impl Record {
             .roster
             .iter_mut()
             .find(|m| m.pin == me)
-            .ok_or(Error::Authentication)?;
+            .ok_or(Error::Unverified)?;
         self.base.apply(
             w,
             &member.person,
             &member.device,
             events,
-            now,
+            clock.local,
             self.signer.as_ref().map(|_| &mut self.trash),
-        )
+        )?;
+        clock.settle(&mut self.trash);
+        Ok(())
     }
 
     /// The complete receipt or an exact own echo matched the preview.
@@ -411,7 +417,7 @@ impl Record {
             .roster
             .iter_mut()
             .find(|m| m.pin == me)
-            .ok_or(Error::Authentication)?;
+            .ok_or(Error::Unverified)?;
         member.stamp = Some(p.stamp);
         self.at = new;
         Ok(p.ops)
@@ -423,14 +429,14 @@ impl Record {
         w: Option<&formola_store::Workspace>,
         frames: &[Frame],
         queue: &[DomainEvent],
-        now: u64,
+        clock: Clock,
     ) -> Result<(Vec<String>, Vec<DomainEvent>)> {
         if frames.is_empty() || frames.len() > 64 || frames.iter().any(|f| f.kind.is_some()) {
             return Err(Error::Invalid);
         }
         if self.pending.as_ref().is_some_and(|p| p.frames == frames) {
             let new = end(self.at, frames)?;
-            self.preview_ack(w, queue, now)?;
+            self.preview_ack(w, queue, clock)?;
             return Ok((self.acknowledge(new)?, vec![]));
         }
         let mut session = self.session()?;
@@ -458,7 +464,7 @@ impl Record {
             .roster
             .iter_mut()
             .find(|m| m.pin == sender)
-            .ok_or(Error::Authentication)?;
+            .ok_or(Error::Unverified)?;
         let (expected, parts) = next(&member.stamp, parts, stamp.id)?;
         check(stamp == expected)?;
         let events = combine(self.profile, &parts)?;
@@ -467,9 +473,10 @@ impl Record {
             &member.person,
             &member.device,
             &events,
-            now,
+            clock.local,
             self.signer.as_ref().map(|_| &mut self.trash),
         )?;
+        clock.settle(&mut self.trash);
         member.stamp = Some(stamp);
         self.snapshot = session.save()?.into();
         self.at = at;
@@ -698,6 +705,7 @@ mod tests {
                 alias: random()?,
                 digest: random()?,
                 stamp: None,
+                label: None,
             },
             Member {
                 pin: keys.fingerprint(),
@@ -708,6 +716,7 @@ mod tests {
                 alias: access.slot,
                 digest: hash(&access.bearer),
                 stamp: None,
+                label: None,
             },
         ];
         let mut r = Record {
@@ -728,12 +737,20 @@ mod tests {
             base: crate::device::Accepted::new(base)?,
             pending: None,
             stage: None,
+            owed: None,
+            asked: false,
+            stopped: false,
+            lost: false,
             skipped: 0,
             skipped_handshakes: 0,
             paused: false,
             unlinked: false,
             retired: false,
             trash: Default::default(),
+        };
+        let now = Clock {
+            local: 42,
+            server: None,
         };
         let mut frames = seal(
             &mut sender,
@@ -746,19 +763,19 @@ mod tests {
         let original = hash(&r.snapshot);
         assert_eq!(frames.len(), frame_count);
         for boundary in 0..frame_count {
-            assert!(r.receive(None, &frames[..boundary], &[], 42).is_err());
+            assert!(r.receive(None, &frames[..boundary], &[], now).is_err());
             assert!(r.at == at && r.roster[0].stamp.is_none() && hash(&r.snapshot) == original);
         }
         frames[frame_count - 1].data[0] ^= 1;
-        assert!(r.receive(None, &frames, &[], 42).is_err());
+        assert!(r.receive(None, &frames, &[], now).is_err());
         assert!(r.at == at && r.roster[0].stamp.is_none() && hash(&r.snapshot) == original);
         frames[frame_count - 1].data[0] ^= 1;
-        let (_, events) = r.receive(None, &frames, &[], 42)?;
+        let (_, events) = r.receive(None, &frames, &[], now)?;
         assert_eq!(events.len(), 1);
         assert_eq!(r.at.head as usize, frame_count);
         assert!(r.roster[0].stamp == Some(stamp));
         assert_eq!(r.base.state(None)?.deleted_ops(), vec![op]);
-        assert!(r.receive(None, &frames, &[], 42).is_err());
+        assert!(r.receive(None, &frames, &[], now).is_err());
         Ok(())
     }
 }

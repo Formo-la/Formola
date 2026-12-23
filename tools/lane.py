@@ -14,7 +14,7 @@ from cost import compilation
 ROOT = Path(__file__).resolve().parents[1]
 OUT = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 HOSTED = {"accounts", "publication", "relay"}
-GROUPS = {"rust": {"native", "sync", "powers","publication-client"}, "web": {"web"},
+GROUPS = {"rust": {"native", "sync", "powers","publication-client","journeys"}, "web": {"web"},
           "services": HOSTED, "mac": {"mac"}}
 REPORT = []
 ENV = {**os.environ, "CF_SEND_TELEMETRY": "false", "NPM_CONFIG_FUND": "false",
@@ -159,10 +159,30 @@ def plan(group, selected, *, products=None, scheduled=False):
             lint("sync")
             if not relay_built:
                 cargo("build","self-host")
-            step("cargo","test","--locked","-p","formola-sync","--","--include-ignored",
-                extra={"FORMOLA_SELF_HOST":"@target/debug/formola-self-host"})
-
+            # Sixteen devices of one group mostly wait for the server's quota, so the other
+            # tests run meanwhile. The hosted journeys need the built Workers and run where those are.
+            tests = ["cargo","test","--locked","-p","formola-sync"]
+            step("python3","tools/beside.py",
+                 *tests,"--","--include-ignored","--skip","hosted::","--skip","e2e::team16_","+",
+                 *tests,"--lib","--","--include-ignored","e2e::team16_",
+                 extra={"FORMOLA_SELF_HOST":"@target/debug/formola-self-host"})
             step("cargo","run","--locked","-p","formola-sync","--example","age_vectors","--","@age-testkit")
+
+    def journeys():
+        """The Mac app's model with real accounts and a GitHub that exists only here.
+        Nothing in it needs a Mac, and Linux runners are never scarce."""
+        step("bash","services/build-policy.sh")
+        for name in sorted(HOSTED):
+            npm(f"services/{name}","build")
+        # As on the Mac, build the helper before any optional dependency.
+        cargo("build","cli")
+        cargo("build","sync","self-host",suffix=("--bins",))
+        step("swift","build","--build-tests","--package-path","apps/mac")
+        step("node","services/relay/journeys.mjs","swift","test","--skip-build","--parallel",
+             "--package-path","apps/mac","--filter","AccountJourneyTests",extra={
+                 "TEST_HELPER":"@target/debug/formola",
+                 "TEST_SYNC_WORKER":"@target/debug/formola-sync",
+                 "TEST_SYNC_RELAY":"@target/debug/formola-self-host"})
 
     def services(selected):
         if "relay" in selected:
@@ -184,11 +204,15 @@ def plan(group, selected, *, products=None, scheduled=False):
             step("node","services/relay/integration.mjs","--account-fixture",
                  "@target/debug/examples/account_fixture","--account-pairing")
             step("node","services/relay/integration.mjs","--publication-fixture")
+            step("node","services/relay/journeys.mjs","cargo","test","--locked","-p","formola-sync",
+                 "--test","worker","--","--ignored","hosted::")
 
     if selected - {"accounts", "publication"}:
         step("python3","tools/check.py","--graph")
     if group == "rust":
         systems(selected)
+        if "journeys" in selected:
+            journeys()
     elif group == "services":
         services(selected & HOSTED)
         if "sync" in selected:
@@ -201,12 +225,8 @@ def plan(group, selected, *, products=None, scheduled=False):
         npm("apps/web","build","check:source","test:built")
         step("node","apps/web/test/raster.mjs")
     elif group == "mac":
-        # Preserve a minimal helper build before selecting optional dependencies.
-        cargo("build","cli")
-        cargo("build","sync","self-host",suffix=("--bins",))
-        step("python3","tests/native.py",extra={
-            "TEST_SYNC_WORKER":"@target/debug/formola-sync",
-            "TEST_SYNC_RELAY":"@target/debug/formola-self-host"})
+        # Builds the programs and the Swift tests itself.
+        step("python3","tests/native.py")
     if group == "rust" and "native" in selected and scheduled:
         # Reuse the package job's remapped release units for the stress binaries.
         step("cargo","build","--locked","-p","formola-cli","-p","formola-store",

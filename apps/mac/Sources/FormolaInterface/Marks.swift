@@ -174,22 +174,37 @@ struct AgentIcon: View {
     }
 }
 
-/// Initials in a small circle. Yours is a bright disc with dark initials, so issues
-/// assigned to you stand out at a glance. The full name is the accessible label.
+/// Initials in a small circle, in the color that person chose for themselves. Until you
+/// choose one, yours is a bright disc, so issues assigned to you stand out at a glance.
+/// The full name is the accessible label.
 struct Avatar: View {
     let person: Person?
     var size: CGFloat = 20
+    /// Beside an issue it says who has it. Elsewhere it only says who it is.
+    var assigned = true
+
+    private var label: String {
+        guard let person else { return assigned ? "Unassigned" : "" }
+        guard assigned else { return person.me ? "\(person.name), you" : person.name }
+        return person.me ? "Assigned to you" : "Assigned to \(person.name)"
+    }
+
+    /// The color they chose. Without one, this person's own is the bright one.
+    private var fill: Color {
+        if let color = person?.color { return Palette.label(color) }
+        return person?.me == true ? Palette.ink : Palette.raised
+    }
 
     var body: some View {
-        let mine = person?.me == true
+        let plain = person?.color == nil && person?.me != true
         Text(person?.initials ?? "")
             .font(.system(size: size * 0.42, weight: .semibold))
-            .foregroundStyle(mine ? Palette.floor : Palette.ink2)
+            .foregroundStyle(plain ? Palette.ink2 : Palette.floor)
             .frame(width: size, height: size)
-            .background(Circle().fill(mine ? Palette.ink : Palette.raised))
-            .overlay(Circle().strokeBorder(mine ? Color.clear : Palette.line3, lineWidth: 1))
-            .help(person.map { $0.me ? "Assigned to you" : "Assigned to \($0.name)" } ?? "")
-            .accessibilityLabel(person.map { $0.me ? "Assigned to you" : "Assigned to \($0.name)" } ?? "Unassigned")
+            .background(Circle().fill(fill))
+            .overlay(Circle().strokeBorder(plain ? Palette.line3 : Color.clear, lineWidth: 1))
+            .help(person == nil ? "" : label)
+            .accessibilityLabel(label)
             .opacity(person == nil ? 0 : 1)
     }
 }

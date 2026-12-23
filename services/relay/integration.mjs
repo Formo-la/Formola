@@ -1,26 +1,29 @@
 // Run after all three staging builds. Every outbound subrequest has an in-memory fixture.
 import assert from "node:assert/strict"
 import { createHash,randomBytes } from "node:crypto"
-import { readFileSync, readdirSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { setTimeout as sleep } from "node:timers/promises"
-import { Miniflare, Response as Result } from "miniflare"
+import { Response as Result } from "miniflare"
+import { accounts,pilot,proof,relay,secret,settings } from "./pilot.mjs"
 
 const sha = bytes => createHash("sha256").update(bytes).digest("hex")
-const secret = (n=32) => randomBytes(n).toString("hex")
-const proof = s => sha(Buffer.from(s,"hex"))
-const read = file => JSON.parse(readFileSync(file,"utf8"))
-const fixture=read(resolve(import.meta.dirname,"../../contracts/hosted/relay.json"))
-const services=resolve(import.meta.dirname,"..")
-const accounts="https://accounts.invalid", callback=accounts+"/v1/callback"
-const relay="https://relay.invalid",publish="https://publish.invalid",view="https://public.invalid"
+const fixture=JSON.parse(readFileSync(resolve(import.meta.dirname,"../../contracts/hosted/relay.json"),"utf8"))
+const publish="https://publish.invalid",view="https://public.invalid"
 const operator=secret()
 const smallPilot=process.argv[2]==="--publication-fixture"
-const configVars={PILOT_SLOTS:smallPilot?"1":"19",ADMISSION:"open",ENABLE:"open",CLIENT_ID:"synthetic",CLIENT_SECRET:secret(),APP_ORIGIN:"https://app.invalid",CALLBACK:callback,OPERATOR_DIGEST:proof(operator)}
-let revoked=0,providerAccount=123
+const configVars=settings(smallPilot?1:19,operator)
+let revoked=0,providerAccount=123,providerProfile={},trouble={}
 const reply=x=>Result.json(x)
 async function provider(req) {
  const uri=new URL(req.url)
+ // The next request for this path gets something else, or no answer at all.
+ if(uri.pathname===trouble.path) {
+  const {answer}=trouble
+  trouble={}
+  const status=await answer()
+  if(status) return new Result(null,{status})
+ }
  if(uri.origin==="https://github.com"){
  if(uri.pathname==="/login/device/code")return reply({device_code:"test-code",user_code:"test",verification_uri:"https://github.com/login/device",interval:1,expires_in:300})
  if(uri.pathname==="/login/oauth/access_token")return reply({scope:"",access_token:"only-synthetic"})
@@ -30,42 +33,27 @@ async function provider(req) {
  if(req.method==="DELETE"){revoked++;return new Result(null,{status:204})}
  return reply({app:{client_id:"synthetic"},scopes:[],user:{id:providerAccount}})
  }
- if(uri.pathname==="/user")return reply({id:providerAccount})
+ if(uri.pathname==="/user")return reply({...providerProfile,id:providerAccount})
  }
  throw new Error("outbound request refused")
 }
-function worker(service) {
- const root=resolve(services,service,".cloudflare/output/v1/workers/default")
- const config=read(resolve(root,"worker.config.json"))
- const bundle=resolve(root,"bundle")
- const modules={}
- for(const filename of readdirSync(bundle,{recursive:true})){
- if(filename.endsWith(".wasm"))modules[filename]={type:"wasm",contents:readFileSync(resolve(bundle,filename))}
- if(filename.endsWith(".js"))modules[filename]={type:"esm",contents:readFileSync(resolve(bundle,filename),"utf8")}
- }
- config.manifest={modules,mainModule:config.manifest.mainModule}
- for(const key of Object.keys(config.env))if(key in configVars)config.env[key]={type:"text",value:configVars[key]}
- const dev={outboundService:{type:"fetcher",handler:provider}}
- return {config,dev}
-}
 const measure=process.argv.includes("--measure")
 const startup=performance.now()
-const workers=["accounts","relay","publication"].map(worker)
-const mf=new Miniflare({workers,unsafeInspectDurableObjects:true,cf:false,host:"127.0.0.1",port:0,enableDevRegistry:false,logRequests:false})
+const {mf,workers}=pilot(configVars,provider)
 async function run(){
  const clients=new Map()
  for(const [i,origin] of [accounts,relay,publish,view].entries()){
  clients.set(origin,await mf.getWorker(workers[Math.min(i,2)].config.name))
  }
  if(measure) console.log("Miniflare startup ms",Math.round(performance.now()-startup))
- async function sweep(service){
+ async function sweep(service,passes=true){
   let timer
   try {
    const result=await Promise.race([
     clients.get(service).scheduled({scheduledTime:new Date(),cron:"17 * * * *"}),
     new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("sweep deadline")),20000)})
    ])
-   assert.equal(result.outcome,"ok")
+   assert.equal(result.outcome==="ok",passes)
   } finally {clearTimeout(timer)}
  }
  async function send(origin,path,payload,headers={},expected=200){
@@ -121,7 +109,7 @@ async function run(){
  await send(accounts,"/v1/reserve",{...enrollment,slot:secret(16)},headers,409)
  if(smallPilot) {
   for(const auth of [{},headers]) assert.deepEqual(await send(accounts,"/v1/capacity",{},auth),{available:false})
-  await send(accounts,"/v1/reserve",{op:secret(16),slot:secret(16),digest:proof(secret())},headers,429)
+  await send(accounts,"/v1/reserve",{op:secret(16),slot:secret(16),digest:proof(secret())},headers,413)
   assert.deepEqual(await send(accounts,"/v1/reserve",enrollment,headers),reservation)
   console.log("one-slot pilot closes new admission but preserves receipts and initialization")
  }
@@ -147,6 +135,7 @@ async function run(){
  console.log("relay",name,"us",elapsed,"bytes",body.length,data.length,"rows",stored.n,"value bytes",stored.bytes)
  }
  if(res.ok){
+ assert(Math.abs(Date.parse(res.headers.get("date"))-Date.now())<5000)
  const end=4+data.readUInt32BE(0)
  return {header:JSON.parse(data.subarray(4,end)),data:data.subarray(end)}
  }
@@ -163,7 +152,7 @@ async function run(){
  await mf.unsafeEvictDurableObject(workers[1].config.name,"Workspace",{name:handle})
  const a=await transfer("append")
  const b=await transfer("read")
- assert.deepEqual(a.header,b.header)
+ assert.deepEqual({...a.header,after:fixture.cases.append.header.prev},b.header)
  assert(Buffer.from(raw("append"),"latin1").subarray(-b.data.length).equals(b.data))
  await transfer("read",{...binary,authorization:"Bearer "+secret()},403)
  const found=await send(accounts,"/v1/discover",{},headers)
@@ -219,20 +208,32 @@ async function run(){
  providerAccount=123
  const guestHeaders={"x-formola-session":guest.session}
  assert.notEqual(guest.account,account)
+ const directory=await mf.unsafeGetDurableObjectStorage(workers[0].config.name,"Directory",{name:"directory-v1"})
  await generation(guestHeaders,403)
  const nextBearer=secret()
  const nextSlot=secret(16)
  const owner={slot,digest:proof(bearer),alias:reservation.alias}
- const [accepted,rejected]=await compete("/v1/invite",[1,2].map(()=>({
-  input:{handle,owner:slot,recipient:guest.account,ref:secret()},auth:device
- })),409)
- const {input:invitation,value:grant}=accepted
- await send(accounts,"/v1/pair",{ref:rejected.input.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
- await send(accounts,"/v1/invite",{...invitation,ref:secret()},device,409)
+ // Each invitation ends the one before, also when two are made at once.
+ const offers=await Promise.all([1,2].map(async()=>{
+  const input={handle,owner:slot,recipient:guest.account,ref:secret()}
+  return {input,value:await send(accounts,"/v1/invite",input,device)}
+ }))
+ const [{ref:kept}]=await directory.exec("SELECT ref FROM invites WHERE handle=?",handle)
+ const {input:invitation,value:grant}=offers.find(o=>proof(o.input.ref)===kept)
+ const ended=offers.find(o=>proof(o.input.ref)!==kept).input
+ await send(accounts,"/v1/pair",{ref:ended.ref,slot:nextSlot,digest:proof(nextBearer)},guestHeaders,403)
+ await send(accounts,"/v1/receive",{ref:ended.ref},headers,403)
  const registration={ref:invitation.ref,slot:nextSlot,digest:proof(nextBearer)}
+ // The owner waits here for the invited device. Nobody writes before it has paired.
+ for(const auth of [headers,guestHeaders]){
+  assert.deepEqual(await send(accounts,"/v1/receive",{ref:invitation.ref},auth),{messages:[]})
+  await send(accounts,"/v1/send",{ref:invitation.ref,seq:0,payload:"0102"},auth,403)
+ }
  await send(accounts,"/v1/pair",registration,headers,403)
  await send(accounts,"/v1/pair",{...registration,slot},guestHeaders,403)
- await send(accounts,"/v1/pair",registration,guestHeaders)
+ const {seconds,...place}=await send(accounts,"/v1/pair",registration,guestHeaders)
+ assert.deepEqual(place,{handle,alias:grant.alias})
+ assert(seconds>290 && seconds<=300)
  await send(accounts,"/v1/pair",registration,guestHeaders,403)
  await send(accounts,"/v1/send",{ref:invitation.ref,seq:0,payload:"0102"},headers)
  assert.equal((await send(accounts,"/v1/receive",{ref:invitation.ref},guestHeaders)).messages[0].payload,"0102")
@@ -265,7 +266,8 @@ async function run(){
   }
  }
  await op("transition",{...base,roster,frames:[{id:cut,digest:sha(commit),size:16}]},commit)
- await op("head",{gen},undefined,true,403)
+ // Whoever is being let in waits for the copy. Whoever is being removed is out.
+ await op("head",{gen},undefined,true,gen===1?409:403)
  const frames=[...fixture.cases.stage.header.frames]
  let stage=example.subarray(example.readUInt32BE(0)+4)
  if(gen===1){
@@ -291,7 +293,8 @@ async function run(){
  // Seven authenticated owner lookups above, including both unpublished states.
  if(Math.floor((Date.now()+120_000)/86_400_000)===firstDay){
  for(let i=7;i<24;i++)assert.deepEqual(await generation(),{gen:3})
- await generation(headers,429)
+ const {retryAfter}=await generation(headers,429)
+ assert(retryAfter>0 && Math.floor((Date.now()/1000+retryAfter+60)/86400)===firstDay+1)
  await generation(guestHeaders,403)
  }
  // Even an owner cannot reuse the original invitation to undo a removal.
@@ -306,10 +309,10 @@ async function run(){
  await send(accounts,"/v1/abort",{ref:second.ref},headers)
  await send(accounts,"/v1/pair",{...registration,ref:second.ref},guestHeaders,403)
  await sweep(accounts)
- assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[]})
- await send(accounts,"/v1/close",{},headers,403)
- await send(accounts,"/v1/close",{},guestHeaders)
- await send(accounts,"/v1/discover",{},guestHeaders,403)
+ assert.deepEqual(await send(accounts,"/v1/discover",{},guestHeaders),{workspaces:[],invitations:[]})
+ assert.deepEqual(await send(accounts,"/v1/close",{},headers,202),{closed:false,owned:1,copies:false,fresh:true})
+ assert.deepEqual(await send(accounts,"/v1/close",{},guestHeaders),{closed:true})
+ await send(accounts,"/v1/discover",{},guestHeaders,401)
  console.log("racing invite denial, mailbox, atomic add and removal, recovery filter and cut cleanup passed")
  const policy=secret(16)
  const fresh=(n=32)=>Math.floor(Date.now()/1000).toString(16).padStart(8,"0")+secret(n-4)
@@ -332,9 +335,11 @@ async function run(){
  assert.deepEqual(status.receipt,created)
  assert.deepEqual(await write(await authorize("create",copy,0,cmd.op)),created)
  assert.deepEqual((await send(view,url)).fields,projection.fields)
+ assert.deepEqual(await send(accounts,"/v1/close",{},headers,202),{closed:false,owned:1,copies:true,fresh:true})
  await send(view,url,undefined,headers,403)
  await send(view,url,undefined,{"x-formola-ticket":secret()},403)
- await op("retire",{gen:3},undefined,false,403)
+ // Nothing says that the workspace is off already. Its page comes first.
+ await op("retire",{gen:3},undefined,false,409)
  assert.deepEqual((await send(view,url)).fields,projection.fields)
  await write(await authorize("update",JSON.stringify({fields:{title:"x",people:["x"]}}),1),400)
  const updated=await write(await authorize("update",JSON.stringify({fields:{title:"Changed"}}),1))
@@ -346,6 +351,11 @@ async function run(){
  await write(late,409)
  await send(view,url,undefined,{},404)
  await write(await authorize("create",copy,0),409)
+ // An account that is closing keeps out a page whose permit was used before.
+ const publications=await mf.unsafeGetDurableObjectStorage(workers[2].config.name,"Publications",{name:"publications-v1"})
+ await publications.exec("INSERT INTO retiring VALUES(?,?)",account,Math.floor(Date.now()/1000)+60)
+ await write(await authorize("create",copy,0,fresh(16),fresh()),403)
+ await publications.exec("DELETE FROM retiring")
  const badgeRef=fresh(),badge=JSON.stringify({count:12,observed:Math.floor(Date.now()/1000),seq:1})
  const posted=await write(await authorize("badge",badge,0,fresh(16),badgeRef))
  assert.equal((await send(view,"/p/"+posted.link)).fields.count,12)
@@ -354,9 +364,18 @@ async function run(){
  const opHeaders={"x-operator":operator}
  await send(publish,"/v1/queue",{unexpected:true},opHeaders,400)
  const queue=await send(publish,"/v1/queue",{},opHeaders)
- assert.equal(queue.reports[0].link,posted.link)
+ assert.deepEqual(queue.reports.map(({link,reason})=>({link,reason})),[{link:posted.link,reason:"privacy"}])
+ assert(!JSON.stringify(queue).includes(account))
  await send(publish,"/v1/moderate",{link:posted.link,action:"remove"},opHeaders)
  await send(view,"/p/"+posted.link,undefined,{},404)
+ // Taking the page down first does not get its author around a block.
+ const gone=fresh(),reported=await write(await authorize("create",copy,0,fresh(16),gone))
+ await send(view,"/v1/report",{link:reported.link,reason:"abuse"})
+ await write(await authorize("withdraw","{}",1,fresh(16),gone))
+ await send(publish,"/v1/moderate",{link:reported.link,action:"block"},opHeaders)
+ assert.deepEqual((await send(publish,"/v1/queue",{},opHeaders)).reports,[])
+ await write(await authorize("create",copy,0,fresh(16),fresh()),403)
+ await publications.exec("DELETE FROM blocked WHERE account=?",account)
  const revokedPermit=await authorize("create",copy,0,fresh(16),fresh())
  const disabled=secret(16)
  await send(relay,"/v1/policy",{handle,slot,revision:disabled,expected:policy,enabled:false,members:false},device)
@@ -365,8 +384,6 @@ async function run(){
  // Advance just this synthetic row past the 24 h removal deadline. The
  // actual public route and scheduled sweep must independently enforce expiry.
  const expiring=await write(await authorize("create",copy,0,fresh(16),fresh()))
- const publisher=workers[2].config.name
- const publications=await mf.unsafeGetDurableObjectStorage(publisher,"Publications",{name:"publications-v1"})
  const stored=async()=> (await publications.exec("SELECT count(*) AS n FROM pages WHERE link=?",expiring.link))[0].n
  assert.equal(await stored(),1)
  await publications.exec("UPDATE pages SET expires=? WHERE link=?",Math.floor(Date.now()/1000)-86410,expiring.link)
@@ -379,10 +396,10 @@ async function run(){
  console.log("eviction, expiry, row deletion on sweep and overdue suspension passed")
  const pending=await authorize("create",copy,0,fresh(16),fresh())
  await send(accounts,"/v1/signout",{},headers)
- await generation(headers,403)
+ await generation(headers,401)
  console.log("fresh owner generation pinning, staged and finalized cuts, member and signed-out denials passed")
  await write(pending,403)
- await transfer("read",binary,403)
+ await transfer("read",binary,401)
  console.log("publication allowlist, permits, editions, receipts, withdrawal, badges, abuse and session revocation passed")
  const web=secret(), origin=configVars.APP_ORIGIN
  const entry=await mf.dispatchFetch(accounts+"/v1/web",{method:"POST",headers:{origin,"content-type":"application/json"},body:JSON.stringify({initiator:proof(web)})})
@@ -392,6 +409,7 @@ async function run(){
  assert.equal(new URL(started.url).searchParams.get("code_challenge_method"),"S256")
  const endpoint="/v1/callback?state="+started.transaction+"&code=synthetic"
  await send(accounts,endpoint,undefined,{},403)
+ providerProfile={login:"octo-cat",name:"Synthetic Person"}
  const result=await send(accounts,endpoint,undefined,{cookie},303)
  assert.equal(result.headers.get("location"),origin+"/")
  await send(accounts,endpoint,undefined,{cookie},403)
@@ -399,7 +417,7 @@ async function run(){
  await send(accounts,"/v1/poll",{transaction:started.transaction},{"x-formola-initiator":web},403)
  await send(accounts,"/v1/cancel",{transaction:started.transaction},{"x-formola-initiator":web},403)
  const profile=await send(accounts,"/v1/poll",{transaction:started.transaction},bound)
- assert.equal(profile.account,"123")
+ assert.deepEqual(profile,{account:"123",revoked:true})
  await send(accounts,"/v1/cancel",{transaction:started.transaction},bound)
  console.log("redirect PKCE, cookie binding, callback replay and cancellation passed")
  // The completed device and web flows above consumed two starts. Closing a
@@ -411,10 +429,15 @@ async function run(){
  }))
  await sleep(1150)
  for(const [index,{transaction,auth}] of starts.entries()){
-  await send(accounts,"/v1/poll",{transaction},auth,index===3?429:200)
+  const {retryAfter}=await send(accounts,"/v1/poll",{transaction},auth,index===3?429:200)
+  assert(index===3 ? retryAfter>3000 && retryAfter<=3600 : retryAfter===undefined)
   if(index<3)await send(accounts,"/v1/cancel",{transaction},auth)
  }
  console.log("hourly account allowance persists after cancellation and sign-out")
+ const { accountControls }=await import("./account-controls.mjs")
+ await accountControls({mf,workers,clients,accounts,relay,send,compete,sweep,
+  as:(id,profile={})=>{providerAccount=id;providerProfile=profile},
+  disturb:(path,answer)=>{trouble={path,answer}}})
  if(accountFlag!==-1) {
   // Two earlier owners have one active space each. Eight synthetic accounts
   // fill sixteen unconfirmed slots. The last two compete for place nineteen.
@@ -437,9 +460,9 @@ async function run(){
     for(let count=0;count<2;count++) await send(accounts,"/v1/reserve",reserve(),access)
    } else participants.push({auth:access,input:reserve()})
   }
-  const [last,blocked]=await compete("/v1/reserve",participants,429)
+  const [last,blocked]=await compete("/v1/reserve",participants,413)
   assert.deepEqual(await send(accounts,"/v1/reserve",last.input,last.auth),last.value)
-  await send(accounts,"/v1/reserve",blocked.input,blocked.auth,429)
+  await send(accounts,"/v1/reserve",blocked.input,blocked.auth,413)
   assert.deepEqual(await send(accounts,"/v1/capacity",{}),{available:false})
   for(const {auth} of participants) {
    assert.deepEqual((await send(accounts,"/v1/discover",{},auth)).workspaces,[])

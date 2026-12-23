@@ -16,58 +16,83 @@ ARC-06, SE-01–09, PRIV-01–05, RS-01–05, QA-01, QA-02, QA-05 and QA-07.
 
 [Session drafts](../../apps/mac/Sources/FormolaProcess/Draft.swift) retain
 the editor generation and Rust's durable intent across helper loss.
-`reconcileDraft` asks Rust to acknowledge the exact intent. An absent receipt
-leaves it pending. Explicit retry requires the reviewed generation and
-operation, then submits only that stored update. A later generation needs new
-review. Rejection remains limited to the corresponding unchanged update.
+Since [decision 67](../genesis/decisions.md) `settledDraft` asks Rust to settle
+such a save: acknowledged from its receipt, or its text given back when there
+is none. A save holds the lock this takes until it is over, so an absent
+receipt is final. Nothing is resubmitted by itself. Rejection remains limited
+to the corresponding unchanged update.
 [Installation](../../apps/mac/Sources/FormolaProcess/Installation.swift)
 routes the explicit archive copy kind through the large-workspace export and
 import commands, retaining fresh identity and path checks.
 
 ## Private transport
 
-The [host](../../apps/mac/Sources/FormolaProcess/Replica.swift) takes a fresh
-workspace status and writable session, binds the device, and revalidates the
+The [host](../../apps/mac/Sources/FormolaProcess/SyncWorker.swift) names one
+installation, one identity and one action, and revalidates the
 [worker signature](../../apps/mac/Sources/FormolaProcess/Keychain.swift)
-before releasing any control frame. The [worker](../../crates/formola-sync/src/bin/formola-sync.rs)
+before releasing any control frame. The [worker](../../crates/formola-sync/src/bin/formola-sync/main.rs)
 accepts one request over an unnamed connected Unix socket on stdin. It
 checks directory identity, reads one bounded CLI manifest, checks private
 file ownership, resolves the registered store, and checks workspace,
 incarnation, person and device in Rust. The host checks the actual uid.
 A stale directory, duplicate key, malformed manifest, mismatched metadata
 or failed signature must stop the operation. The parent alone selects
-the add-only slot index and Keychain item.
+the slot index and Keychain item. A run that belongs to the installation
+rather than to a workspace carries a scope, `setup`, `join`, `recovery` or
+`account`, and none of these can name an existing slot.
 
 The [private socket](../../apps/mac/Sources/FormolaProcess/Custody.swift)
-keeps v1 anchor frames unchanged. A v2 control frame starts with bytes
-`2, kind` and a two-byte big-endian length. Kinds 0 and 1 carry the
-single nonsecret request and terminal result. Kinds 2, 3, 4 and 5 are
-single-use exchanges for kit readback, checkpoint review, kit input and
-operator ticket. Empty input cancels. Only the selected operation can
-ask for its inputs. Requests and exchanges are capped at 8 KiB,
-terminal results at 65,535 bytes. The host bounds frame transfer to
-five seconds, waits up to three minutes across worker actions and
-requires EOF and a clean exit. Worker callback responses have a
-60-second read timeout. OS calls and synchronous host callbacks may
-outlive these bounds. No listener, argument, log or local/v2 operation
-carries these inputs. Only an explicitly selected loopback relay is
-available in this worker.
+keeps v1 anchor frames unchanged. A v2 frame starts with bytes `2, kind`
+and a two-byte big-endian length. The worker asks one thing at a time and
+waits. An empty answer declines, and declining is always safe.
+
+| Kind | Direction | Meaning |
+| ---: | --- | --- |
+| 0, 1 | request, response | One action and its terminal result |
+| 2 | ask | Save a new recovery key. The answer is what the file really holds. |
+| 3 | ask | Confirm six words, recipients, a recovered copy or an account |
+| 4 | ask | Read a saved recovery key |
+| 5 | ask | A single-use code from whoever runs the server |
+| 6 | tell | What is happening. An empty answer stops at the next safe point. |
+| 7 | tell | Which workspace is about to fill the vacant slot |
+| 8 | ask | Which signed-in place gives way when all are taken |
+
+A v3 frame reads, replaces or clears the installation's account record. It
+exists only in a run that was given one. Requests, questions and answers are
+capped at 8 KiB, terminal results at 65,535 bytes. The host bounds a started
+frame to five seconds, ends a run after 60 seconds of silence and limits the
+complete run: five minutes unattended, an hour with a person. The worker
+reports at least every second while it works and gives a person up to twenty
+minutes to answer. A closed channel stops the worker at its next safe point.
+The host then waits ten seconds before it ends the process. No listener,
+argument, log or local/v2 operation carries these inputs. An own server is
+reached over HTTPS with the system's certificate authorities, or over plain
+HTTP on the loopback address for tests.
+
+The host starts sync only from a store this installation registered. A
+workspace that comes from elsewhere is written complete to an unused slot
+and becomes visible in one step, [`workspace register`](../../apps/cli/README.md).
+The host first keeps a private note with its identity, so the next start
+finishes an interrupted arrival or retires its unused keys. The same note
+covers a copy that leaves its group.
 
 ## Recovery and continuity
 
-1. Prepare a new enrollment locally. Save the kit to a separately
-   protected offline medium, read it back and confirm. [KitCopy](../../apps/mac/Sources/FormolaProcess/KitCopy.swift)
-   accepts a canonical private directory, exclusively creates a
-   mode-0600 file, syncs and reopens it with size, type, owner and link
-   checks. Keep the medium outside the profile and routine backups.
-   File modes alone establish neither encryption nor independent custody.
-   Treat uncertain writes as sensitive partial copies. Never overwrite.
+1. Prepare a new enrollment locally. Save the key outside the profile,
+   read it back and confirm. [KitCopy](../../apps/mac/Sources/FormolaProcess/KitCopy.swift)
+   creates a new mode-0600 file, syncs and reopens it with size, type, owner
+   and link checks. It refuses a folder inside the profile and one that
+   others can change. A drive that keeps no permissions is allowed, and the
+   person is told. File modes alone establish neither encryption nor
+   independent custody. Treat uncertain writes as sensitive partial copies.
+   Never overwrite.
 2. Rust reopens the exact prepared archive before confirming the first
-   protected anchor. The host reserves a new slot only at that first
-   write. No missing, locked or tombstoned slot authorizes fallback.
-   A crash between index creation, anchor update and database commit
-   can cost availability. Stop on discontinuity. Recover separately or
-   re-pair, preserving the original local data.
+   protected anchor. The host names a new slot only after it holds that
+   anchor. No missing, locked or tombstoned slot authorizes fallback.
+   A stop between the anchor and the database leaves a workspace that
+   never enrolled, and an explicit second attempt takes its slot over. A
+   later stop of this kind can cost availability. Stop on discontinuity.
+   Recover separately or keep the copy and pair again.
 3. Activation is a separate request with an operator ticket. Resume
    through the installed anchor after each worker exit. Reconcile lost
    results against local status and the relay before retrying. Publication
@@ -77,39 +102,42 @@ available in this worker.
    receipt advancement. Local pause, sign-out, remote group retirement
    and local tombstoning have distinct effects.
 4. Recovery needs no existing sender, slot or live workspace. Use the
-   original operator, an independently retained kit and a separate
-   recovery ticket. Verify the signed checkpoint, review generation,
-   timestamp, workspace name, handle and gap, and explicitly accept
-   possible lost tail data. Only then fork into a private staging
-   directory and restore a separate registration. Normal exit and
-   refusal remove staging. Forced termination can leave a private
-   plaintext staging directory under the installation home. Inspect it
-   and the registry before repeating an uncertain recovery. No sender
-   credentials are restored.
+   original server, an independently retained key and a separate
+   recovery ticket or the owner's account. Verify the signed checkpoint,
+   review generation, timestamp, workspace name, handle and gap, and
+   explicitly accept possible lost tail data. Only then write a new
+   workspace to an unused slot. It keeps the person whose key opened it.
+   No sender credentials are restored, and refusal leaves nothing.
+5. A copy that can't follow its group any more is
+   [kept as a workspace of its own](../../crates/formola-store/src/removal.rs),
+   with every local change, sent or not. Its keys are retired. The old
+   identity can then be invited again.
 
 ## Reproduction
 
-Use disposable workspaces and the pinned local toolchains.
+Use disposable workspaces and the pinned local toolchains. The driver
+builds the CLI, the worker, the server and the tests.
 
 ```sh
-cargo build --locked -p formola-cli
-cargo build --locked -p formola-sync -p formola-self-host --bins
-TEST_SYNC_WORKER="$PWD/target/debug/formola-sync" \
-TEST_SYNC_RELAY="$PWD/target/debug/formola-self-host" \
 python3 tests/native.py
 ```
 
-The [native integration](../../apps/mac/Tests/SessionTests/CustodyTests.swift)
-substitutes an in-memory slot and explicit test identity only within the
-test target. It uses the actual CLI, worker, disposable loopback server
-and independent temporary kit files. Supplying either test executable
-requires both. The [session suite](../../apps/mac/Tests/SessionTests/HostTests.swift)
+The [boundary checks](../../apps/mac/Tests/SessionTests/CustodyTests.swift)
+and the [joined journeys](../../apps/mac/Tests/SessionTests/SyncTests.swift)
+substitute in-memory slots and an explicit test identity only within the
+[fixtures](../../apps/mac/Tests/SyncFixtures/Mac.swift). The journeys use the
+actual CLI, worker, disposable loopback server and independent temporary key
+files, with two installations that pair, edit apart and recover. A direct
+`swift test` skips them unless `TEST_HELPER`, `TEST_SYNC_WORKER` and
+`TEST_SYNC_RELAY` name the three programs. The [session suite](../../apps/mac/Tests/SessionTests/HostTests.swift)
 exercises recovery, stale attempts, reviewed copy, Undo, observation
 and archive import with disposable registrations.
 
 ## Results and limits
 
-On Linux x86-64 with Swift 6.2.3, the final host test build passed
+These results describe the first closure of this boundary, before the
+transport above was completed. [The interface record](interface.md) holds the
+later evidence. On Linux x86-64 with Swift 6.2.3, that host test build passed
 24 of 24 XCTest cases with no skips. The driver used explicit local
 binary paths, a separate Swift scratch directory and one build job.
 The native worker used the original layout-three store, and the CLI
@@ -132,9 +160,10 @@ The component binaries had the following SHA-256 digests.
 | Worker | `77e095bd40263dba2c3ed06a5768e42f49ef22ed91e5b98d4173fe46d1b5b26d` |
 | Relay | `b7d27d1de6e3f5a3c4cac882f5ead8c1f36e59c9107ab24546510dfc061e7d22` |
 
-Production enrollment stays disabled. This private worker exercises
-the self-hosted owner lifecycle. Peer admission and hosted identity
-remain separate [Rust contracts](../../crates/formola-sync/README.md).
+Production enrollment stays disabled until the independent review of
+[SY-08](../genesis/replication.md). Preview builds offer it for test
+workspaces only, with an ordinary login-keychain item in place of the
+protected storage they cannot use.
 A signed macOS target must separately verify bundle and executable
 requirements, Keychain accessibility, entitlement isolation, stale
 writers, lock, restart, restore, media behavior and actual recovery.

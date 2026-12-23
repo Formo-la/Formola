@@ -86,6 +86,7 @@ impl State {
         }
         self.authorize(&Context::local("", 0))?;
         self.check_personal()?;
+        self.check_kept()?;
         self.validate_record(&self.settings, "workspace", audited)?;
         check(self.retired.values().all(|r| r.valid_at(self.head)))?;
         let mut keys = BTreeSet::new();
@@ -261,13 +262,16 @@ impl State {
                         .as_deref()
                         .filter(|id| valid_id(id))
                         .ok_or(INVALID)?;
+                    // A comment that was never sent leaves no marker behind
+                    // when its issue goes, because nobody else ever knew it.
                     check(
-                        (self.has_issue(parent, audited) || self.retired_issue(parent))
-                            && (self.comments.get(target).is_some_and(|r| r.issue == parent)
-                                || self
-                                    .retired
-                                    .get(target)
-                                    .is_some_and(|marker| marker.key().is_empty())),
+                        self.retired_issue(parent)
+                            || self.has_issue(parent, audited)
+                                && (self.comments.get(target).is_some_and(|r| r.issue == parent)
+                                    || self
+                                        .retired
+                                        .get(target)
+                                        .is_some_and(|marker| marker.key().is_empty())),
                     )?;
                     "content life"
                 }
@@ -397,13 +401,21 @@ impl State {
         }
         let ops: BTreeSet<_> = eligible_ops.iter().collect();
         check(ops.len() == eligible_ops.len() && ops.iter().all(|op| valid_id(op)))?;
-        self.retire_if(|r| {
-            r.deleted()
-                && !r.live()
-                && r.fields
-                    .get("life")
-                    .is_some_and(|tags| tags.keys().all(|op| ops.contains(op)))
-        })
+        self.retire_if(|r| r.expired(&ops))
+    }
+    /// Would a cut with these eligible deletions remove anything at all?
+    pub fn expires(&self, eligible_ops: &[String]) -> bool {
+        let ops: BTreeSet<_> = eligible_ops.iter().collect();
+        self.issues.values().any(|r| r.expired(&ops))
+            || self
+                .comments
+                .values()
+                .any(|r| r.fields.contains_key("content") && r.expired(&ops))
+    }
+    /// A finished cut replaces the log that led to it. Everyone who adopts it
+    /// starts without those events, so its owner has to judge without them too.
+    pub fn forget_events(&mut self) {
+        self.events.clear();
     }
     fn retire_if(&mut self, ready: impl Fn(&Record) -> bool) -> Result<usize> {
         let next = self

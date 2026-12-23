@@ -33,3 +33,9 @@ unknown-git = "deny"
 [[licenses.exceptions]]
 crate = "webpki-roots@1.0.12"
 allow = ["CDLA-Permissive-2.0"]
+
+# The same root data under the same license. Only the unused browser half of the
+# sync client's certificate verifier names it, so no build contains it.
+[[licenses.exceptions]]
+crate = "webpki-root-certs@1.0.12"
+allow = ["CDLA-Permissive-2.0"]

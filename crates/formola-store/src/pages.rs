@@ -276,7 +276,15 @@ pub(super) fn query(
     // These methods either need no other rows or select their own closure.
     match method {
         "issue.list" | "issue.count" => return selection::list(db, h, c, method, p, cancel, hint),
-        "workspace.status" => return Ok(h.query(c, method, p, history_len(db)?)?),
+        "workspace.status" => {
+            let mut status = h.query(c, method, p, history_len(db)?)?;
+            // Only this store knows how much a shared workspace still has to send.
+            if status["pending"].is_null() {
+                status["pending"] = json!(sync::waiting(db)?.to_string());
+            }
+            return Ok(status);
+        }
+        "sync.pending" => return sync::pending(db, h, c, p),
         "workspace.settings" | "view.list" => return Ok(h.query(c, method, p, 0)?),
         _ => {}
     }

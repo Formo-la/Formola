@@ -46,7 +46,7 @@ struct IssueWindow: View {
             if let workspace = app.workspace, let document = workspace.documents.first(where: { $0.id == workspace.activeDocument }) {
                 VStack(spacing: 0) {
                     titleBar(document, workspace)
-                    DocumentView(document: document, workspace: workspace, properties: $properties)
+                    DocumentView(app: app, document: document, workspace: workspace, properties: $properties)
                         .id(document.id)
                         .overlay(alignment: .bottom) {
                             ZStack(alignment: .bottom) { toast(workspace) }
@@ -65,9 +65,7 @@ struct IssueWindow: View {
                 .sheet(item: Binding(get: { ui.sheet }, set: { ui.sheet = $0 })) { sheet in
                     ToolSheetView(sheet: sheet, workspace: workspace, ui: ui)
                 }
-                .onDisappear {
-                    Task { for document in workspace.documents { _ = await document.finish() } }
-                }
+                .onDisappear { Task { await workspace.rest() } }
             } else {
                 Quiet(text: "Open an issue from the list. Select it and press Return.")
             }
@@ -174,14 +172,12 @@ struct IssueWindow: View {
 }
 
 struct DocumentView: View {
+    let app: AppModel
     @Bindable var document: IssueDocument
     let workspace: WorkspaceModel
     @Binding var properties: Bool
     @Environment(\.look) private var look
     @Environment(\.openWindow) private var openWindow
-    @State private var subIssue = ""
-    @State private var addingSubIssue = false
-    @FocusState private var namingSubIssue: Bool
     /// Shows every recorded change on its own, without comments: the history-only view.
     @State private var historyOnly = false
     /// Plan items opened in place to show their own sub-issues.
@@ -199,10 +195,7 @@ struct DocumentView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if let failure = document.failure {
-                    Text(failure).font(look.ui(TypeSize.control)).foregroundStyle(Palette.signal)
-                    Button("Try again") { Task { await document.load() } }.buttonStyle(Secondary())
-                }
+                if document.detail == nil, let problem { trouble(problem) }
                 if let detail = document.detail {
                     VStack(alignment: .leading, spacing: Gap.panel) {
                         if let parent = document.parent { parentLink(parent) }
@@ -213,7 +206,11 @@ struct DocumentView: View {
                                onEdit: { document.edit(.title, composing: $0) },
                                onCommit: { trigger in Task { await document.commit(.title, trigger) } },
                                onEscape: { Task { await document.escape(.title) } })
-                    recovery(detail)
+                    if let problem { trouble(problem) }
+                    if document.isInTrash { inTrash } else if document.saveState == .stale { choice }
+                    ForEach(document.conflicts) { conflict in
+                        ConflictCard(conflict: conflict, enabled: workspace.canWrite) { await document.settle(conflict, with: $0) }
+                    }
                     NativeText(text: $document.body, font: look.nsFont(TypeSize.body), color: NSColor(Palette.ink2),
                                placeholder: "Add a description", label: "Description", editable: workspace.canWrite,
                                onEdit: { document.edit(.body, composing: $0) },
@@ -229,46 +226,62 @@ struct DocumentView: View {
             .padding(.vertical, 22)
             .frame(maxWidth: .infinity)
         }
-        .focusedSceneValue(\.addingSubIssue, $addingSubIssue)
+        .focusedSceneValue(\.addingSubIssue, $document.isAddingSubIssue)
+        .onChange(of: notice) { if let notice { announce(notice) } }
     }
 
-    /// Stale, failed or uncertain saves keep the text and offer the next step.
-    @ViewBuilder private func recovery(_ detail: IssueDetail) -> some View {
+    /// The card that comes up beside what someone is typing, in a few words.
+    private var notice: String? {
+        if let problem { return problem }
+        if document.isInTrash { return Words.inTrash }
+        if document.saveState == .stale { return Words.stale }
+        return document.conflicts.first.map(Words.conflictReason) ?? (document.discussionUnread ? Words.discussionUnread : nil)
+    }
+
+    /// What keeps the issue from being read or its text from being saved, unless its writer
+    /// has to choose.
+    private var problem: String? {
+        if document.isGone, document.detail != nil { return workspace.reason(document) }
         switch document.saveState {
-        case .stale:
-            VStack(alignment: .leading, spacing: Gap.control) {
-                Text(Words.stale).font(look.ui(TypeSize.item, .medium)).foregroundStyle(Palette.progress)
-                if document.staleFields.contains(.title) {
-                    Text("Latest title: \(detail.title)").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2)
-                }
-                if document.staleFields.contains(.body) {
-                    Text("Latest description: \(detail.body.isEmpty ? "empty" : detail.body)")
-                        .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2).lineLimit(4)
-                }
-                Text("Your text is kept until you choose.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
-                HStack {
-                    Button("Keep my text") { Task { await document.keepDraft() } }.buttonStyle(Secondary())
-                    Button("Use latest") { Task { await document.useLatest() } }.buttonStyle(Secondary())
-                }
-            }
-            .padding(12).slab(Palette.panel, radius: 10)
-        case .uncertain:
-            HStack {
-                Text(document.retryable ? "The change wasn't saved. Your text is kept." : Words.lostReply)
-                    .font(look.ui(TypeSize.item)).foregroundStyle(Palette.progress)
-                Spacer()
-                if document.retryable {
-                    Button("Send again") { Task { await document.sendAgain() } }.buttonStyle(Secondary())
-                } else {
-                    Button("Check again") { Task { await document.checkAgain() } }.buttonStyle(Secondary())
-                }
-            }
-            .padding(12).slab(Palette.panel, radius: 10)
-        case .failed(let message):
-            Text(message).font(look.ui(TypeSize.item)).foregroundStyle(Palette.signal)
-        default:
-            EmptyView()
+        case .uncertain: return Words.lostReply
+        case .failed(let words): return words
+        default: return document.failure ?? (workspace.disconnected ? Words.failure(ProcessFailure.unavailable) : nil)
         }
+    }
+
+    /// Someone moved it to Trash while it is open here.
+    private var inTrash: some View {
+        HStack(spacing: Gap.control) {
+            VStack(alignment: .leading, spacing: Gap.tight) {
+                Text(Words.inTrash).font(look.ui(TypeSize.item, .medium)).foregroundStyle(Palette.ink)
+                if document.hasUnsavedWork {
+                    Note(text: "Your text is kept, and saved once the issue is back.", color: Palette.ink3)
+                }
+            }
+            Spacer()
+            Button("Restore") { Task { await document.putBack() } }.buttonStyle(Secondary()).disabled(!workspace.canWrite)
+        }
+        .padding(12).slab(Palette.panel, radius: 10)
+    }
+
+    /// The text stays in its field meanwhile. With a new helper Formola tries again by itself.
+    private func trouble(_ words: String) -> some View {
+        HStack(spacing: Gap.control) {
+            Text(words).font(look.ui(TypeSize.item)).foregroundStyle(Palette.signal)
+            Spacer()
+            if workspace.disconnected {
+                Button("Reopen") { Task { await app.reopen() } }.buttonStyle(Secondary())
+            } else if document.failure != nil {
+                Button("Try again") { Task { await document.load() } }.buttonStyle(Secondary())
+            }
+        }
+        .padding(12).slab(Palette.panel, radius: 10)
+    }
+
+    private var choice: some View {
+        ChangedCard(title: Words.stale, latest: [("Latest title", DraftField.title), ("Latest description", .body)]
+            .filter { document.staleFields.contains($0.1) }.map { ($0.0, document.latest($0.1)) },
+                    keep: { await document.keepDraft() }, use: { await document.useLatest() })
     }
 
     /// The way back up: the parent's key and title above a sub-issue.
@@ -303,6 +316,7 @@ struct DocumentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
                     Text("SUB-ISSUES").font(look.ui(TypeSize.caption, .medium)).tracking(0.6).foregroundStyle(Palette.ink3)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if let progress = document.progressText { Text(progress).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3) }
                 }
@@ -331,20 +345,17 @@ struct DocumentView: View {
                     .frame(height: 28)
                     .accessibilityHint(planExpanded ? "Shows the first \(Self.planPreview) sub-issues" : "Shows every sub-issue")
                 }
-                if addingSubIssue {
+                if document.isAddingSubIssue {
                     HStack(spacing: Gap.row) {
                         StatusMark(status: .todo)
-                        TextField("", text: $subIssue, prompt: Text("Sub-issue title").foregroundStyle(Palette.ink3))
-                            .textFieldStyle(.plain).font(look.ui(TypeSize.input))
-                            .onSubmit { Task { if await document.addSubIssue(title: subIssue) { subIssue = "" } } }
-                            .onExitCommand { addingSubIssue = false; subIssue = "" }
-                            .focused($namingSubIssue)
-                            .task { namingSubIssue = true }
-                            .accessibilityLabel("New sub-issue title")
+                        NativeText(text: $document.subIssue, font: look.nsFont(TypeSize.input), placeholder: "Sub-issue title",
+                                   singleLine: true, label: "New sub-issue title", editable: workspace.canWrite, takesKeyboard: true,
+                                   onCommit: { if $0 == .enter { Task { await document.addSubIssue() } } },
+                                   onEscape: { (document.isAddingSubIssue, document.subIssue) = (false, "") })
                     }
-                    .frame(height: 30)
+                    .frame(minHeight: 30)
                 } else if workspace.canWrite {
-                    Button { addingSubIssue = true } label: {
+                    Button { asItStands { document.isAddingSubIssue = true } } label: {
                         Label("Add sub-issue", systemImage: "plus").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
                     }
                     .buttonStyle(.plain)
@@ -456,6 +467,14 @@ struct DocumentView: View {
                         .buttonStyle(.plain).font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                 }
             }
+            if document.discussionUnread, !workspace.disconnected {
+                HStack(spacing: Gap.control) {
+                    Text(Words.discussionUnread).font(look.ui(TypeSize.item)).foregroundStyle(Palette.signal)
+                    Spacer()
+                    Button("Try again") { Task { await document.refresh() } }.buttonStyle(Secondary())
+                        .accessibilityLabel("Read the discussion again")
+                }
+            }
             if document.discussionPartial {
                 Text("Showing the most recent part of a long discussion.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
             }
@@ -467,12 +486,12 @@ struct DocumentView: View {
                 ForEach(document.timeline) { line in
                     switch line {
                     case .comment(let comment):
-                        CommentCard(comment: comment, author: workspace.person(comment.author), mine: workspace.me?.person,
-                                    reactors: comment.plusOne.compactMap { workspace.person($0).map { $0.me ? "you" : $0.name } },
-                                    react: workspace.canWrite ? { Task { await document.react(comment) } } : nil,
-                                    editable: workspace.canWrite && document.mine(comment),
-                                    save: { body in await document.edit(comment, body: body) },
-                                    delete: { Task { await document.delete(comment) } })
+                        CommentCard(comment: comment, document: document, workspace: workspace)
+                        if let conflict = document.commentConflicts[comment.comment] {
+                            ConflictCard(conflict: conflict, enabled: workspace.canWrite && document.mine(comment)) {
+                                await document.settle(comment, conflict, with: $0)
+                            }
+                        }
                     case let .changes(actor, events): ChangeLine(events: events, actor: workspace.person(actor))
                     }
                 }
@@ -484,11 +503,11 @@ struct DocumentView: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: Gap.control) {
             NativeText(text: $document.reply, font: look.nsFont(TypeSize.input), placeholder: "Reply…", label: "Reply",
-                       editable: workspace.canWrite, onCommandReturn: { Task { await document.send() } })
+                       editable: workspace.canWrite, onCommandReturn: { asItStands { await document.send() } })
                 .frame(minHeight: 36, alignment: .topLeading)
             HStack {
                 Spacer()
-                Button { Task { await document.send() } } label: {
+                Button { asItStands { await document.send() } } label: {
                     HStack(spacing: Gap.inset) { Text("Send"); KeyCap(text: "⌘↵") }
                 }
                 .buttonStyle(Primary())
@@ -594,48 +613,66 @@ struct FormulaLine: View {
     }
 }
 
+/// Something else stands by now than someone saw when they began to type there. Both texts are
+/// kept until they choose.
+struct ChangedCard: View {
+    let title: String
+    /// What stands there, by the name of its field.
+    let latest: [(name: String, text: String)]
+    let keep: @MainActor () async -> Void
+    let use: @MainActor () async -> Void
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Gap.control) {
+            Text(title).font(look.ui(TypeSize.item, .medium)).foregroundStyle(Palette.progress)
+            ForEach(latest, id: \.name) { name, text in
+                Text("\(name): \(text.isEmpty ? "empty" : text)")
+                    .font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink2).lineLimit(4)
+            }
+            Text("Your text is kept until you choose.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.ink3)
+            HStack {
+                Button("Keep my text") { asItStands(keep) }.buttonStyle(Secondary())
+                Button("Use latest") { asItStands(use) }.buttonStyle(Secondary())
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12).slab(Palette.panel, radius: 10)
+    }
+}
+
+/// One comment. Its author changes it in place.
 struct CommentCard: View {
     let comment: Comment
-    let author: Person?
-    var mine: String?
-    /// Names of the people who gave a thumbs up, "you" for this person.
-    var reactors: [String] = []
-    var react: (() -> Void)?
-    var editable = false
-    var save: (String) async -> Bool = { _ in false }
-    var delete: () -> Void = {}
+    let document: IssueDocument
+    let workspace: WorkspaceModel
     @Environment(\.look) private var look
-    @State private var editing: String?
+
+    private var author: Person? { workspace.person(comment.author) }
+    private var editable: Bool { workspace.canWrite && document.mine(comment) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Gap.control) {
             HStack(spacing: Gap.control) {
-                Avatar(person: author, size: 20)
+                Avatar(person: author, size: 20, assigned: false)
                 Text(author?.name ?? "Someone").font(look.ui(TypeSize.control, .semibold)).foregroundStyle(Palette.ink)
                 if comment.source != "person" { Text(comment.source).font(look.ui(TypeSize.label)).foregroundStyle(Palette.agent) }
                 Spacer()
             }
-            if let text = editing {
-                NativeText(text: Binding(get: { text }, set: { editing = $0 }), font: look.nsFont(TypeSize.input),
-                           label: "Edit comment", onEscape: { editing = nil },
-                           onCommandReturn: { Task { if await save(text) { editing = nil } } })
-                HStack {
-                    Spacer()
-                    Button("Cancel") { editing = nil }.buttonStyle(Secondary())
-                    Button("Save") { Task { if await save(text) { editing = nil } } }.buttonStyle(Primary())
-                }
+            if let edit = document.edits[comment.comment] {
+                editor(edit)
             } else {
                 Text(comment.body ?? "").font(look.ui(TypeSize.input)).foregroundStyle(Palette.ink2).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if react != nil || !comment.plusOne.isEmpty { reaction }
+            if workspace.canWrite || !comment.plusOne.isEmpty { reaction }
         }
         .padding(12)
         .slab(Palette.panel, radius: 12)
         .contextMenu {
             if editable {
-                Button("Edit Comment") { editing = comment.body ?? "" }
-                Button("Delete Comment", role: .destructive, action: delete)
+                Button("Edit Comment") { document.change(comment) }
+                Button("Delete Comment", role: .destructive) { Task { await document.delete(comment) } }
             }
             Button("Copy Text") {
                 NSPasteboard.general.clearContents()
@@ -643,30 +680,52 @@ struct CommentCard: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityAction(named: "Edit comment") { if editable { editing = comment.body ?? "" } }
+        .accessibilityAction(named: "Edit comment") { if editable { document.change(comment) } }
+        .onChange(of: document.latest(comment) == nil) { _, same in if !same { announce(Words.commentChanged) } }
     }
+
+    @ViewBuilder private func editor(_ edit: CommentEdit) -> some View {
+        NativeText(text: Binding(get: { edit.text }, set: { document.type($0, in: comment) }), font: look.nsFont(TypeSize.input),
+                   label: "Edit comment", editable: workspace.canWrite, onEscape: { document.cancel(comment) },
+                   onCommandReturn: save)
+        if let latest = document.latest(comment) {
+            ChangedCard(title: Words.commentChanged, latest: [("Latest", latest)],
+                        keep: { await document.keepMine(comment) }, use: { document.useLatest(comment) })
+        } else {
+            HStack {
+                Spacer()
+                Button("Cancel") { document.cancel(comment) }.buttonStyle(Secondary())
+                Button("Save", action: save).buttonStyle(Primary())
+            }
+        }
+    }
+
+    private func save() { asItStands { await document.save(comment) } }
+
+    /// The people who gave a thumbs up, "you" for this person.
+    private var reactors: [String] { comment.plusOne.compactMap { workspace.person($0).map { $0.me ? "you" : $0.name } } }
 
     /// A thumbs up with its count beside it. Yours is filled; hovering names who reacted.
     private var reaction: some View {
-        let added = mine.map(comment.plusOne.contains) ?? false
+        let added = workspace.me.map { comment.plusOne.contains($0.person) } ?? false
         let count = comment.plusOne.count
-        return Button { react?() } label: {
+        return Button { Task { await document.react(comment) } } label: {
             HStack(spacing: 5) {
                 Image(systemName: added ? "hand.thumbsup.fill" : "hand.thumbsup").font(.system(size: 11, weight: .medium))
                 if count > 0 { Text("\(count)").font(look.ui(TypeSize.metadata, .semibold)).monospacedDigit() }
             }
             .foregroundStyle(added ? Palette.ink : Palette.ink3)
             .padding(.horizontal, 8).frame(height: 22)
-            .background(Capsule().fill(added ? Palette.line2 : .clear))
-            .overlay(Capsule().strokeBorder(added ? Palette.ink3 : Palette.line3, lineWidth: 1))
+            .background(Capsule(style: .circular).fill(added ? Palette.line2 : .clear))
+            .overlay(Capsule(style: .circular).strokeBorder(added ? Palette.ink3 : Palette.line3, lineWidth: 1))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .disabled(react == nil)
+        .disabled(!workspace.canWrite)
         .help(reactors.isEmpty ? "Thumbs up" : "Thumbs up from " + ListFormatter.localizedString(byJoining: reactors))
         .accessibilityLabel("Thumbs up")
         .accessibilityValue(count == 0 ? "None" : added ? "\(count), including you" : "\(count)")
-        .accessibilityHint(react == nil ? "" : added ? "Removes your thumbs up" : "Adds your thumbs up")
+        .accessibilityHint(!workspace.canWrite ? "" : added ? "Removes your thumbs up" : "Adds your thumbs up")
     }
 }
 
@@ -762,7 +821,7 @@ struct TabBar: View {
                     if let parent = document.parent {
                         Text("\(parent.key) ›").font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                     }
-                    Text(document.detail == nil ? "Opening" : document.key).font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink2)
+                    Text(document.detail != nil ? document.key : document.failure == nil ? "Opening" : "Couldn't open").font(look.mono(TypeSize.metadata)).foregroundStyle(Palette.ink2)
                     Text(document.detail?.title ?? "").font(look.ui(TypeSize.label)).foregroundStyle(selected ? Palette.ink : Palette.ink3)
                         .lineLimit(1).frame(maxWidth: 140, alignment: .leading)
                 }
@@ -771,7 +830,7 @@ struct TabBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(document.key), \(document.detail?.title ?? "")")
             .accessibilityAddTraits(selected ? .isSelected : [])
-            Button { Task { await workspace.close(document.id) } } label: {
+            Button { close(document) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)).foregroundStyle(Palette.ink3)
                     .frame(width: 16, height: 16).contentShape(Rectangle())
             }
@@ -781,6 +840,14 @@ struct TabBar: View {
         .padding(.horizontal, 9)
         .frame(height: 28)
         .background { if selected { Color.clear.slab(Palette.raised, radius: 8) } }
+    }
+
+    /// The button is done before the field changes. Otherwise VoiceOver hears that the press failed.
+    private func close(_ document: IssueDocument) {
+        Task {
+            if document.id == active.id { PlaceholderTextView.finishComposing(leaving: true) }
+            await workspace.close(document.id)
+        }
     }
 }
 

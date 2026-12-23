@@ -1,10 +1,13 @@
 #![forbid(unsafe_code)]
-//! Offline encrypted replica and deterministic relay codec. Never enroll live data.
+//! Offline encrypted replica, its relay client and hosted account client.
+//! Enrollment stays closed in release builds until independent review.
 #[cfg(unix)]
 mod custody;
 #[cfg(unix)]
 pub use custody::ChannelProtector;
+mod invitation;
 mod mls;
+mod origin;
 mod pairing;
 mod recovery;
 mod wire;
@@ -21,19 +24,32 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub enum Error {
     Crypto,
     Paused,
+    /// A sign-in, a code or an authority this device does not have, or no longer.
     Authentication,
+    /// Something that arrived failed a check, whoever sent it. Nothing was taken from it.
+    Unverified,
     Incompatible,
     Invalid,
     Limit,
+    /// One encrypted copy cannot hold this workspace. Room on a server does not help.
+    Large,
     Storage,
     Continuity,
     Conflict,
     Review,
     Offline,
+    /// The server answered with a certificate this computer does not trust.
+    Untrusted,
     Cancelled,
     Revoked,
     Expired,
+    /// Another device has to do its part first.
     Waiting,
+    /// The copy that let this device in is gone, since its owner made the next
+    /// one first. Only a new invitation helps.
+    Missed,
+    /// The account service knows nobody with that code.
+    Recipient,
     /// Retry delay in seconds. Zero means no delay was supplied. Wait for a fresh trigger.
     Throttled(u64),
     Unknown,
@@ -89,29 +105,44 @@ fn decode<T: serde::de::DeserializeOwned>(mut b: &[u8]) -> Result<T> {
     }
     Ok(v)
 }
+/// A name one person reads on another's screen. Never a server value.
+fn readable(name: &str) -> Result<()> {
+    if name.trim() != name
+        || !(1..=80).contains(&name.chars().count())
+        || name.chars().any(char::is_control)
+    {
+        return Err(Error::Invalid);
+    }
+    Ok(())
+}
 fn check(ok: bool) -> Result<()> {
     if !ok {
-        return Err(Error::Authentication);
+        return Err(Error::Unverified);
     }
     Ok(())
 }
 const FRAME: usize = 128 * 1024;
 const PAGE: usize = 4 * FRAME;
 const ARCHIVE: usize = 32 * 1024 * 1024;
+pub use invitation::Invitation;
+pub use origin::normalize;
 pub use pairing::{Admission, Comparison, Joiner, Mailbox, Pairing};
 pub use recovery::RecoveryKit;
 pub use wire::Relay;
 
 pub mod accounts;
 mod checkpoint;
+mod clock;
 mod device;
 mod exchange;
 mod schedule;
 mod stream;
 #[cfg(test)]
 mod tests;
-pub use checkpoint::{Change, Enrollment};
-pub use device::{Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector};
+pub use checkpoint::{Change, Enrollment, Setup};
+pub use device::{
+    Binding, Device, DeviceRegistration, LocalStatus, MemoryProtector, Protector, RosterChange,
+};
 pub use exchange::{AdoptionReview, Outcome, Recovery};
 pub use schedule::{Trigger, Triggers};
 fn id() -> String {
@@ -133,3 +164,5 @@ impl From<formola_store::Error> for Error {
 }
 #[cfg(test)]
 mod e2e;
+#[cfg(test)]
+mod secure;

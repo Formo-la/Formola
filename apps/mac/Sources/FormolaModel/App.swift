@@ -22,45 +22,73 @@ public final class AppModel {
     public let appearance: AppearanceModel
     public let general: DevicePreference<GeneralPreferences>
     public let shortcuts: DevicePreference<ShortcutPreferences>
+    /// How this person and this Mac introduce themselves in workspaces made or joined later.
+    public let introduction: DevicePreference<ProfilePreferences>
+    /// The optional Formola account of this Mac. Apart from the person in a workspace.
+    package let account: AccountModel
+    /// A workspace on its way here, from another device or from a recovery key.
+    package internal(set) var arrival: SyncRun?
+    @ObservationIgnored var arriving: Task<Void, Never>?
+    let computer: String
 
+    /// Nil when this build carries no sync component.
+    let sync: SyncWorker?
+    let profile: URL
     private let installation: UncheckedBox<Installation>?
-    private let profile: URL
     private let refusal: String?
     private let queue = DispatchQueue(label: "la.formo.registry")
+    /// Workspaces open and close one after another, however fast someone switches. Two at
+    /// once would leave one of them running with no window to show it.
+    @ObservationIgnored let turns = Turns()
+    @ObservationIgnored private var quitting = false
 
-    /// `profile` is a private per-person directory outside the workspace root.
-    public init(installation: Installation, profile: URL) {
-        self.installation = UncheckedBox(installation)
-        self.profile = profile
-        refusal = nil
-        appearance = AppearanceModel(directory: profile)
-        general = DevicePreference(general: profile)
-        shortcuts = DevicePreference(shortcuts: profile)
+    /// `profile` is a private per-person directory outside the workspace root. `computer`
+    /// is what the system calls this Mac.
+    public convenience init(installation: Installation, profile: URL, computer: String = "This Mac") {
+        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: nil, service: nil)
+    }
+
+    /// `service` is where Formola's own accounts and relay run, once they do.
+    package convenience init(installation: Installation, profile: URL, computer: String = "This Mac",
+                             sync: SyncWorker?, service: SyncServer? = nil) {
+        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: sync, service: service)
     }
 
     /// The helper couldn't be verified. Formola opens no workspace and says why.
-    public init(refused error: Error, profile: URL) {
-        installation = nil
+    public convenience init(refused error: Error, profile: URL) {
+        self.init(nil, refusal: Words.failure(error), profile: profile, computer: "This Mac", sync: nil, service: nil)
+    }
+
+    private init(_ installation: Installation?, refusal: String?, profile: URL, computer: String,
+                 sync: SyncWorker?, service: SyncServer?) {
+        self.installation = installation.map(UncheckedBox.init)
+        self.refusal = refusal
         self.profile = profile
-        refusal = Words.failure(error)
+        self.computer = computer
+        self.sync = sync
+        account = AccountModel(worker: sync, server: service)
         appearance = AppearanceModel(directory: profile)
         general = DevicePreference(general: profile)
         shortcuts = DevicePreference(shortcuts: profile)
+        introduction = DevicePreference(profile: profile)
+        account.arrived = { [weak self] in self?.workspace?.sync.signedIn() }
     }
 
     /// Runs a blocking registry command off the main thread.
-    private func registry<T: Sendable>(_ body: @escaping @Sendable (Installation) throws -> T) async throws -> T {
-        guard let installation = self.installation else { throw ProcessFailure.untrusted }
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result { try body(installation.value) }) }
-        }
+    func registry<T: Sendable>(_ body: @escaping @Sendable (Installation) throws -> T) async throws -> T {
+        guard let installation else { throw ProcessFailure.untrusted }
+        return try await blocking(on: queue) { try body(installation.value) }
     }
 
     public func start() async {
         appearance.load()
         general.load()
         shortcuts.load()
+        introduction.load()
         if let refusal { return phase = .failed(refusal) }
+        await finishInterrupted()
+        // macOS may ask before Formola can read its keys. The issues don't wait for that.
+        Task { await account.load() }
         do {
             let page = try await registry { try $0.list(limit: 100) }
             absorb(page)
@@ -87,7 +115,7 @@ public final class AppModel {
     public func create(name: String) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return notice = "Enter a name for the workspace." }
-        await register { try $0.create(name: trimmed) }
+        if await register({ try $0.create(name: trimmed) }) { await workspace?.introduce(introduction.values) }
     }
 
     /// A separate workspace with sample issues, created only on this explicit choice.
@@ -102,26 +130,28 @@ public final class AppModel {
         await register { try $0.openCopy(archive ? .archive : .portable, from: source) }
     }
 
-    private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async {
-        guard !busy else { return }
+    /// Returns true once the new workspace is the open one.
+    @discardableResult
+    private func register(_ body: @escaping @Sendable (Installation) throws -> Registration) async -> Bool {
+        guard !busy, await mayLeave() else { return false }
         busy = true
         notice = nil
         defer { busy = false }
         do {
             let registration = try await registry(body)
             await refreshRegistry()
-            await open(registration)
+            return await open(registration)
         } catch ProcessFailure.unknown {
             await refreshRegistry()
             notice = "Formola couldn't confirm the new workspace. Check your workspace list before trying again."
         } catch {
             notice = Words.failure(error)
         }
+        return false
     }
 
-    /// Opens an export or archive as a new workspace from inside an open one. The open
-    /// workspace closes first, keeping its drafts. If the copy can't open, the previous
-    /// workspace comes back and says why.
+    /// Opens an export or archive as a new workspace from inside an open one, which closes
+    /// first. If the copy can't open, the previous workspace comes back and says why.
     public func openCopy(from source: URL, archive: Bool) async {
         guard !busy else { return }
         let previous = workspace.flatMap { current in registrations.first { $0.workspace == current.engine.workspace } }
@@ -133,47 +163,97 @@ public final class AppModel {
         if let reason, let workspace { workspace.show(reason) }
     }
 
+    /// Hands the engine every letter typed in the open workspace. Returns an open issue with
+    /// something that only its window has even then.
+    func secure() async -> IssueDocument? {
+        guard let workspace else { return nil }
+        let loose = await workspace.store()
+        guard loose != nil, workspace.disconnected, await reconnect(workspace) else { return loose }
+        return await workspace.store()
+    }
+
+    /// The open workspace closes only once nothing typed there would be lost.
+    private func mayLeave() async -> Bool {
+        guard let loose = await secure() else { return true }
+        workspace?.explain(loose)
+        return false
+    }
+
+    /// An open issue with text that would be lost if Formola quit now, whatever it tried.
+    public func looseEnd() async -> IssueDocument? {
+        await atMost(5) { _ = await self.secure() }
+        return workspace?.every.first(where: \.hasLooseText)
+    }
+
     /// Selects and opens a workspace, closing the previous session first.
-    public func open(_ registration: Registration) async {
+    @discardableResult
+    public func open(_ registration: Registration) async -> Bool { await turns.take { await self.enter(registration) } }
+
+    /// The same for a step that has its turn already.
+    @discardableResult
+    func enter(_ registration: Registration) async -> Bool {
+        guard !quitting else { return false }
+        if let workspace, workspace.engine.workspace == registration.workspace, !workspace.disconnected { return true }
+        guard await mayLeave() else { return false }
         phase = .opening(registration.name)
         notice = nil
-        if let current = workspace {
-            for document in current.documents { await document.finish() }
-            current.stop()
-            workspace = nil
-        }
+        await close()
         do {
             let id = registration.workspace
             _ = try await registry { try $0.select(workspace: id) }
             guard let installation else { throw ProcessFailure.untrusted }
             let engine = try await Engine.open(installation, workspace: id, incarnation: registration.incarnation)
-            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile)
+            let model = WorkspaceModel(engine: engine, registration: registration, profile: profile, worker: sync, account: account)
             workspace = model
             phase = .open
             await model.start()
+            return true
         } catch {
             phase = registrations.isEmpty ? .firstRun : .failed(Words.failure(error))
             notice = Words.failure(error)
+            return false
         }
     }
 
-    /// Leaves the current workspace open on disk and shows the first-run choices.
+    /// Saves what is typed and ends the session. What has to wait is still there next time.
+    func close() async {
+        guard let current = workspace else { return }
+        for document in current.every { await document.finish() }
+        await current.stop()
+        workspace = nil
+    }
+
+    /// Closes the open workspace and shows the first-run choices.
     public func closeToFirstRun() async {
-        if let current = workspace {
-            for document in current.documents { await document.finish() }
-            current.stop()
-            workspace = nil
+        await turns.take {
+            guard await self.mayLeave() else { return }
+            await self.close()
+            self.notice = nil
+            self.phase = .firstRun
         }
-        notice = nil
-        phase = .firstRun
     }
 
     /// Reopens after the helper stopped. Pending writes are checked against the
     /// original operation, never resent automatically.
     public func reopen() async {
-        guard let id = workspace?.engine.workspace ?? registrations.first?.workspace,
-              let registration = registrations.first(where: { $0.workspace == id }) else { return await start() }
+        if let workspace { return await turns.take { await self.reconnect(workspace) } }
+        guard let registration = registrations.first else { return await start() }
         await open(registration)
+    }
+
+    /// Gives the open workspace a new helper. Everything on screen stays, with every letter
+    /// typed since the last one stopped.
+    @discardableResult
+    private func reconnect(_ workspace: WorkspaceModel) async -> Bool {
+        guard let installation, workspace === self.workspace else { return false }
+        do {
+            let last = workspace.engine
+            await workspace.goOn(with: try await Engine.open(installation, workspace: last.workspace, incarnation: last.incarnation))
+            return true
+        } catch {
+            workspace.show(Words.failure(error))
+            return false
+        }
     }
 
     /// Saves a plaintext portable copy to a new file the person chose. Rust refuses to
@@ -190,11 +270,13 @@ public final class AppModel {
         }
     }
 
-    /// Commits every open draft before the app quits.
+    /// Commits every open draft before the app quits, and stops what still talks to a server.
+    /// What is on its way to a safe point gets a few seconds to reach it, and no more.
     public func finish() async {
-        guard let workspace else { return }
-        for document in workspace.documents { await document.finish() }
-        workspace.stop()
+        quitting = true
+        arrival?.stop()
+        let work: [Task<Void, Never>?] = [Task { await account.stop() }, Task { _ = await turns.take { await self.close() } }, arriving]
+        await atMost(12) { for task in work { await task?.value } }
     }
 }
 

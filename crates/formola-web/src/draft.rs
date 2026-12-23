@@ -1,7 +1,7 @@
 //! Private ABI. Call only inside the trusted host's generation-checked
 //! recovery transaction. This interface cannot issue workspace writes.
 use super::*;
-use formola_core::draft::{Evidence, ReviewRanges, transition};
+use formola_core::draft::{self, Evidence, ReviewRanges, transition};
 
 #[wasm_bindgen]
 pub struct DraftReply {
@@ -43,6 +43,20 @@ pub fn edit_draft(
     let (view, checkpoint) =
         transition(&request, previous.as_deref(), fresh, evidence).map_err(code)?;
     Ok(DraftReply { view, checkpoint })
+}
+
+/// Whether to look up the issue before this command's transaction.
+#[wasm_bindgen]
+pub fn draft_needs_issue(command: &[u8]) -> Result<bool> {
+    let request = protocol::decode(command).map_err(|e| e.code())?;
+    Ok(draft::needs_issue(&request))
+}
+
+/// What stays of an entry with nothing left to save. Nothing while it has.
+#[wasm_bindgen]
+pub fn finished_draft(bytes: &[u8], owner: &str, issue: &str) -> Result<Option<Vec<u8>>> {
+    let owner = serde_json::from_slice(owner.as_bytes()).map_err(|_| "storage")?;
+    draft::finished(bytes, &owner, issue).map_err(code)
 }
 
 #[wasm_bindgen]

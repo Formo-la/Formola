@@ -1,0 +1,153 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import FormolaInterface
+@testable import FormolaModel
+@testable import FormolaProcess
+@testable import SyncFixtures
+
+/// The same windows with a Formola account: signing in on the way to something else, and
+/// everything about the account under Settings. `services/relay/journeys.mjs` runs Formola's
+/// own service for them, with a GitHub that exists only there.
+@MainActor
+final class SyncWithAccountTests: WindowJourneys {
+    private var cloud: Cloud!
+    override var series: String { "account-" }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        guard let here = Cloud.here else { throw XCTSkip("Run by services/relay/journeys.mjs") }
+        cloud = here
+    }
+
+    /// Someone enters the code in their browser, then looks at who this Mac says they are.
+    private func signIn(_ app: AppModel, in window: NSWindow, as person: Cloud.Someone) async throws {
+        _ = await wait(10) { app.account.run != nil }
+        let run = try XCTUnwrap(app.account.run, "Nobody was asked to sign in")
+        var code: String?
+        _ = await wait(20) {
+            if case .code(_, let shown, _) = run.step { code = shown }
+            return code != nil || run.isOver
+        }
+        await settle(0.4)
+        try await take(window, "150-github-code")
+        try await cloud.approve(XCTUnwrap(code, String(describing: run.outcome)), as: person)
+        await isAsked(run) { if case .account = $0 { true } else { false } }
+        try await says(window, "Sign in as @\(person.login)?")
+        try await take(window, "151-github-account")
+        await proceed(window)
+    }
+
+    /// A workspace with one issue, turned on from its window by someone without an account.
+    private func share(_ title: String, as person: Cloud.Someone) async throws -> (desk: Desk, window: NSWindow, ui: SyncUI, key: URL) {
+        let desk = try await self.desk("Desk", service: cloud.server)
+        await desk.app.create(name: "Core")
+        _ = try await issue(desk.app, title)
+        let sync = try XCTUnwrap(desk.app.workspace?.sync)
+        let (window, ui) = try await openSync(desk)
+        try await says(window, "Free. You sign in with GitHub")
+        try await take(window, "81-sync-server")
+        await proceed(window)
+        try await signIn(desk.app, in: window, as: person)
+        // It was for turning on sync, so that goes on by itself.
+        _ = await wait(10) { sync.run != nil }
+        let run = try XCTUnwrap(sync.run, "Signing in led nowhere")
+        let key = try await saveKey(desk, window, run)
+        let shared = await wait(30) { sync.isShared && run.isOver && sync.background == nil }
+        XCTAssertTrue(shared, String(describing: run.outcome))
+        XCTAssertEqual(sync.status?.hosted, true)
+        return (desk, window, ui, key)
+    }
+
+    func testOneAccountOnTwoMacs() async throws {
+        let ada = Cloud.Someone(id: 7201, login: "ada-tester", name: "Ada Tester")
+        let (owner, window, ui, _) = try await share("Written before any account", as: ada)
+        let sync = try XCTUnwrap(owner.app.workspace?.sync)
+        try await says(window, "Synced")
+        try await take(window, "86-sync-on")
+
+        try await activate(window, "Add a device")
+        let adding = try XCTUnwrap(sync.run)
+        let invited = try await invitation(adding)
+        let guest = try await desk("Laptop", service: cloud.server)
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "89-join")
+        await type(join, invited.text)
+        await proceed(join)
+        try await says(join, "Formola's server")
+        try await take(join, "90-join-server")
+        await proceed(join)
+        // The invitation is for this account, so the window signs in first and then goes on.
+        try await signIn(guest.app, in: join, as: ada)
+        _ = await wait(10) { guest.app.arrival != nil }
+        try await agree((window, adding), (join, XCTUnwrap(guest.app.arrival, "Signing in led nowhere")))
+        XCTAssertEqual(guest.app.workspace?.rows.map(\.title), ["Written before any account"])
+        await proceed(window)
+
+        let pane = try await open(AccountPane(app: owner.app).environment(ui), CGSize(width: 520, height: 1000), "160-settings")
+        try await says(pane, "@ada-tester")
+        // The name GitHub gave is an offer. It changes nothing until someone takes it.
+        XCTAssertNotEqual(owner.app.workspace?.me?.name, "Ada Tester")
+        try await activate(pane, "Use it here")
+        let named = await wait(5) { owner.app.workspace?.me?.name == "Ada Tester" }
+        XCTAssertTrue(named)
+        try await activate(pane, "Manage account")
+        try await says(pane, "Another device or browser")
+        try await take(pane, "161-manage-account")
+        try await activate(pane, "Close account…")
+        try await take(pane, "162-close-account")
+        try await activate(pane, "Close account")
+        try await says(pane, "You still own a workspace on Formola's server")
+        try await take(pane, "163-not-closed")
+        try await activate(pane, "Sign out on this Mac")
+        try await says(pane, "You're signed out")
+        try await take(pane, "164-signed-out")
+
+        // Sync waits for the same account and goes on once it's back.
+        _ = try await issue(owner.app, "Written while signed out")
+        try await says(window, "Signed out. Edits stay here.")
+        try await take(window, "165-sync-signed-out")
+        try await activate(window, "Sign in")
+        try await signIn(owner.app, in: window, as: ada)
+        let back = await wait(20) { !sync.needsSignIn && sync.waiting == 0 && sync.background == nil && sync.justChecked }
+        XCTAssertTrue(back, "\(sync.glance.text), \(sync.waiting)")
+        try await take(window, "166-sync-back")
+
+        // Settings signs in too, in a sheet of its own.
+        let other = try await desk("Another Mac", service: cloud.server)
+        await other.app.create(name: "Elsewhere")
+        let settings = try await open(AccountPane(app: other.app).environment(SyncUI()), CGSize(width: 520, height: 1000), "167-settings-signed-out")
+        try await activate(settings, "Sign in with GitHub")
+        try await signIn(other.app, in: settings, as: ada)
+        try await says(settings, "Signed in with GitHub")
+        XCTAssertEqual(other.app.workspace?.sync.state, .off, "Signing in turns on nothing")
+    }
+
+    func testRecoveringWithAnAccount() async throws {
+        let ada = Cloud.Someone(id: 7202, login: "ada-again", name: "Ada Tester")
+        let (_, _, _, key) = try await share("Kept in the encrypted copy", as: ada)
+
+        // Every device is gone. Formola's service hands the copy to its owner alone.
+        let new = try await desk("New Mac", service: cloud.server)
+        let window = try await open(JoinWindow(app: new.app), WindowSize.join, "170-join-empty")
+        try await activate(window, "Lost every device? Recover with your recovery key")
+        let first = try XCTUnwrap(new.app.arrival)
+        await isAsked(first) { $0 == .findKey }
+        first.answer(.file(key))
+        try await says(window, "Sign in first")
+        try await take(window, "171-recover-sign-in")
+        await proceed(window)
+        try await signIn(new.app, in: window, as: ada)
+        _ = await wait(10) { new.app.arrival != nil }
+        let run = try XCTUnwrap(new.app.arrival, "Signing in led nowhere")
+        await isAsked(run) { $0 == .findKey }
+        run.answer(.file(key))
+        await isAsked(run) { if case .recovery = $0 { true } else { false } }
+        try await take(window, "172-recover-copy")
+        await proceed(window)
+        let opened = await wait(30) { run.isOver }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(run.outcome, .done)
+        XCTAssertEqual(new.app.workspace?.rows.map(\.title), ["Kept in the encrypted copy"])
+        try await take(window, "173-recovered")
+    }
+}

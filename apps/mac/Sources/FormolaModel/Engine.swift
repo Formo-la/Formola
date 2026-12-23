@@ -6,7 +6,10 @@ import FormolaProcess
 /// carries requests and replies.
 public final class Engine: @unchecked Sendable {
     private let queue: DispatchQueue
-    private let session: Session
+    /// Used on `queue` alone.
+    private var session: Session
+    /// Hears that the helper stopped, whatever was asked of it.
+    @MainActor var onStop: (@MainActor () -> Void)?
     public let installation: Installation
     public let capabilities: Capabilities
     public let invalidations: Invalidations
@@ -25,15 +28,9 @@ public final class Engine: @unchecked Sendable {
     static func open(_ box: UncheckedBox<Installation>, workspace: String,
                      incarnation: String?) async throws -> Engine {
         let queue = DispatchQueue(label: "la.formo.engine.\(workspace)")
-        return try await withCheckedThrowingContinuation { continuation in
-            queue.async {
-                do {
-                    let session = try box.value.connect(workspace: workspace, expectedIncarnation: incarnation)
-                    continuation.resume(returning: try Engine(installation: box.value, session: session, queue: queue))
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        return try await blocking(on: queue) {
+            let session = try box.value.connect(workspace: workspace, expectedIncarnation: incarnation)
+            return try Engine(installation: box.value, session: session, queue: queue)
         }
     }
 
@@ -46,12 +43,19 @@ public final class Engine: @unchecked Sendable {
 
     /// Runs `body` with the session on the serial queue.
     public func run<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
+        let (result, isOver) = await withCheckedContinuation { done in
             queue.async {
-                continuation.resume(with: Result { try body(self.session) })
+                // A session takes only so many requests. Nobody has to notice when another goes on.
+                if self.session.isWorn, let next = try? self.session.successor() { self.session = next }
+                let result = Result { try body(self.session) }
+                done.resume(returning: (result, self.session.capabilities == nil))
             }
         }
+        if isOver { await tell() }
+        return try result.get()
     }
+
+    @MainActor private func tell() { onStop?() }
 
     public func call<T: Decodable & Sendable>(_ method: String, _ params: [String: Value] = [:],
                                                as type: T.Type = T.self) async throws -> T {
@@ -91,12 +95,57 @@ public final class Engine: @unchecked Sendable {
     }
 }
 
+/// Runs work that holds its thread on a queue of its own, never on the threads Swift
+/// shares between tasks.
+func blocking<T: Sendable>(on queue: DispatchQueue, _ body: @escaping @Sendable () throws -> T) async throws -> T {
+    try await withCheckedThrowingContinuation { done in
+        queue.async { done.resume(with: Result { try body() }) }
+    }
+}
+
+/// Waits for `work` this long at most. Whatever still runs then goes on without anyone waiting.
+@MainActor func atMost(_ seconds: Double, _ work: @escaping @MainActor () async -> Void) async {
+    let (ended, end) = AsyncStream<Void>.makeStream()
+    Task {
+        await work()
+        end.finish()
+    }
+    let limit = Task {
+        try? await Task.sleep(for: .seconds(seconds))
+        end.finish()
+    }
+    for await _ in ended {}
+    limit.cancel()
+}
+
+/// Runs one piece of work after another, in the order they were asked for.
+@MainActor final class Turns {
+    private var last: Task<Void, Never>?
+
+    func take<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let previous = last
+        let mine = Task { @MainActor in
+            await previous?.value
+            return await work()
+        }
+        last = Task { _ = await mine.value }
+        return await mine.value
+    }
+}
+
 struct UncheckedBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
 }
 
 public func newID() -> String { UUID().uuidString.lowercased() }
+
+/// An identity that follows from another one. Every window, every running copy and a new start
+/// come to the same, so what one of them made or kept already isn't there a second time.
+func following(_ id: String, by steps: UInt64 = 1) -> String {
+    let tail = (UInt64(id.suffix(12), radix: 16) ?? 0) + steps
+    return id.dropLast(12) + String(format: "%012llx", tail & 0xffff_ffff_ffff)
+}
 
 /// The real path the helper requires. Foundation's `resolvingSymlinksInPath` drops
 /// `/private` on macOS, which leaves a non-canonical home the helper refuses.

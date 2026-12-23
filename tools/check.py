@@ -17,26 +17,31 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 PIN = "1ae939b7c8e227abd908f7b9de898ae86df0c4f0"
 DIGEST = "efabaab71564b23c7b7a4fa81c6b2875cf3645d57fe950016474aa137874011a"
 LOCAL = ROOT / "contracts/local/v2"
-LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client"}
+LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client",
+         "journeys"}
 FOLLOW = {
     "core": {"store", "protocol"},
     # Swift drives the real private replica worker and loopback relay.
     # A Worker-only edit does not change either native executable.
     "replica": {"accounts", "mac"},
+    # Everything in the app but its windows also has to work with a real account.
+    "model": {"mac", "journeys"},
     "self-host": {"relay", "mac"},
     "publication": {"publication-client","accounts"},
     # The account and publication drivers open real workspaces in the Worker suite.
     "store": {"relay", "native", "powers", "web", "mac"},
-    "protocol": {"native", "web", "powers", "mac"},
-    "cli": {"native", "powers", "mac"},
+    "protocol": {"native", "web", "powers", "model"},
+    "cli": {"native", "powers", "model"},
     "relay": {"sync", "accounts", "publication"},
-    "accounts": {"publication","relay"},
+    "accounts": {"publication","relay","journeys"},
 }
 ROUTES = {
     "contracts/design/":"mac", "tools/design.py":"mac",
     "integrations/publication/":"publication",
     "crates/formola-core/":"core", "crates/formola-protocol/":"protocol",
-    "crates/formola-store/":"store", "apps/cli/":"cli", "apps/mac/":"mac",
+    "crates/formola-store/":"store", "apps/cli/":"cli",
+    "apps/mac/Sources/FormolaInterface/":"mac", "apps/mac/Sources/Formola/":"mac",
+    "apps/mac/Tests/InterfaceTests/":"mac", "apps/mac/":"model",
     "apps/web/":"web", "crates/formola-web/":"web", "crates/formola-sync/":"replica",
     "services/accounts/":"accounts", "services/publication/":"publication",
     "services/relay/":"relay", "services/self-host/":"self-host",
@@ -245,17 +250,18 @@ def verify(args):
     require(select(["contracts/local/v2/schema.json"]) == LANES, "incomplete contract fan-out")
     require(select(["crates/formola-core/src/lib.rs"]) == LANES, "core closure")
     require(select(["crates/formola-store/src/database.rs"]) == LANES, "store driver closure")
-    require(select(["crates/formola-protocol/src/lib.rs"]) == {"native","mac","powers","web"}, "protocol scope")
-    require(changed(b"apps/web/client.ts\0apps/mac/Package.swift\0") == {"web","mac"}, "git path decoding")
+    require(select(["crates/formola-protocol/src/lib.rs"]) == {"native","mac","powers","web","journeys"}, "protocol scope")
+    require(changed(b"apps/web/client.ts\0apps/mac/Package.swift\0") == {"web","mac","journeys"}, "git path decoding")
+    require(select(["apps/mac/Sources/FormolaInterface/Panes.swift"]) == {"mac"}, "windows alone")
     require(changed(b"docs/old\0crates/formola-core/src/lib.rs\0") == select(["crates/formola-core/src/lib.rs"]), "rename fan-out")
     require(select(["apps/web/src/main.ts"]) == {"web"}, "web fan-out")
-    require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client","mac"}, "relay closure")
-    require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers"}, "cli closure")
-    require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client"}, "service scope")
+    require(select(["contracts/sync/frame.json"]) == {"relay", "sync","accounts","publication","publication-client","mac","journeys"}, "relay closure")
+    require(select(["apps/cli/src/main.rs"]) == {"native","mac","powers","journeys"}, "cli closure")
+    require(select(["services/publication/src/index.ts"]) == {"relay","sync","accounts","publication","publication-client","journeys"}, "service scope")
     remote = select(["services/relay/src/index.ts"])
     require(select(["integrations/publication/src/https.rs"]) == remote, "missing publication client")
     for joined in ["crates/formola-sync/src/accounts.rs","crates/formola-sync/src/exchange.rs",
-                   "crates/formola-sync/src/bin/formola-sync.rs","services/self-host/src/main.rs",
+                   "crates/formola-sync/src/bin/formola-sync/main.rs","services/self-host/src/main.rs",
                    "contracts/hosted/relay.json"]:
         require(select([joined]) == remote | {"mac"}, "missing private worker or Worker exchange")
     from lane import placement

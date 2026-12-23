@@ -72,6 +72,47 @@ fn try_outbox(
     Ok(())
 }
 
+/// Every entry counts, including those beyond one page.
+pub(super) fn waiting(db: &Connection) -> Result<usize> {
+    let count: i64 = db.query_row("SELECT count(*) FROM outbox", [], |r| r.get(0))?;
+    usize::try_from(count).map_err(|_| Error::storage())
+}
+
+/// One page of the queue, as an outline a person can review.
+pub(super) fn pending(db: &Connection, h: &Segment, c: &Context, p: &Value) -> Result<Value> {
+    let front: Option<String> = db
+        .query_row("SELECT op FROM outbox ORDER BY position LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let read = |start: usize, limit: usize| {
+        let mut stmt = db
+            .prepare_cached("SELECT event FROM outbox ORDER BY position LIMIT ? OFFSET ?")
+            .map_err(|_| formola_core::Error::storage_error())?;
+        stmt.query_map([limit as i64, start as i64], |r| r.get::<_, Vec<u8>>(0))
+            .and_then(Iterator::collect::<rusqlite::Result<Vec<_>>>)
+            .map_err(|_| formola_core::Error::storage_error())?
+            .iter()
+            .map(|event| {
+                serde_json::from_slice(event).map_err(|_| formola_core::Error::storage_error())
+            })
+            .collect()
+    };
+    let key = |issue: &str| {
+        db.prepare_cached("SELECT human_key FROM issues WHERE id=?")
+            .and_then(|mut stmt| stmt.query_row([issue], |r| r.get(0)).optional())
+            .ok()
+            .flatten()
+    };
+    Ok(h.waiting(
+        c,
+        p,
+        (waiting(db)?, front.as_deref().unwrap_or_default()),
+        &read,
+        &key,
+    )?)
+}
+
 fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
     for op in acked {
         if db.execute(
@@ -83,6 +124,32 @@ fn remove_prefix(db: &Connection, acked: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Which waiting local edits a control update settles.
+enum Queue<'a> {
+    /// The front of the queue arrived. The others lost what they were about.
+    Settled(&'a [String], &'a [String]),
+    All,
+}
+impl Queue<'_> {
+    fn settle(&self, db: &Connection) -> Result<()> {
+        let Self::Settled(acked, lost) = self else {
+            db.execute("DELETE FROM outbox", [])?;
+            return Ok(());
+        };
+        remove_prefix(db, acked)?;
+        for op in *lost {
+            if db
+                .prepare_cached("DELETE FROM outbox WHERE op=?")?
+                .execute([op])?
+                != 1
+            {
+                return Err(Error::stale());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn version(tx: &Connection) -> Result<u64> {
@@ -207,6 +274,58 @@ impl Workspace {
             )
             .optional()?
             .unwrap_or_default())
+    }
+
+    /// Text of this person's edits whose issue a cut removed for good, and what
+    /// they were still typing there, one page at a time. With `discard`, first
+    /// let go of everything about one issue.
+    pub fn kept(&mut self, request: &Value) -> Result<Value> {
+        let known = |map: &serde_json::Map<String, Value>| {
+            map.keys()
+                .all(|k| matches!(k.as_str(), "incarnation" | "from" | "discard"))
+        };
+        if !request.as_object().is_some_and(known) {
+            return Err(Error::invalid());
+        }
+        if request["incarnation"] != self.incarnation() {
+            return Err(Error::stale());
+        }
+        let from = match request.get("from") {
+            Some(from) => from.as_u64().ok_or_else(Error::invalid)?,
+            None => 0,
+        };
+        let from = usize::try_from(from).map_err(|_| Error::invalid())?;
+        let scope = self.draft_scope()?;
+        let Some(issue) = request.get("discard") else {
+            return self.read(|db, h| Ok(h.kept(from, &scope.stranded(db)?)?));
+        };
+        let issue = issue
+            .as_str()
+            .filter(|id| valid_id(id))
+            .ok_or_else(Error::invalid)?;
+        self.check_file()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let generation = self.identity.check(&tx)?;
+        let mut header = pages::header(&tx)?;
+        let mut typed = scope.stranded(&tx)?;
+        let count = typed.len();
+        typed.retain(|text| text["issue"] != issue);
+        let typing = typed.len() < count;
+        match header.discard_kept(issue) {
+            Err(e) if typing && e.code() == "absent" => {}
+            row => {
+                let none = |_: &str| Err(Error::storage());
+                sql::save(&tx, header.head(), vec![row?], none, true)?;
+                sql::commit(tx)?;
+                self.identity.floor.publish(generation + 1)?;
+            }
+        }
+        if typing {
+            scope.discard(issue)?;
+        }
+        Ok(header.kept(from, &typed)?)
     }
 
     /// Exact size of the durable overlay, including entries beyond one page.
@@ -492,11 +611,54 @@ impl Workspace {
         pages: &SyncPages,
         apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
     ) -> Result<u64> {
-        check_sealed(sealed)?;
-        self.check_file()?;
         if acked.len() > 64 {
             return Err(Error::limit());
         }
+        self.apply_inner(expected, sealed, Queue::Settled(acked, &[]), pages, apply)
+    }
+
+    /// As [Self::sync_apply_pages], when an owner's cut leaves some waiting
+    /// edits without the issue they were about. Those never travel. The caller
+    /// keeps their text in the state it installs with this same commit.
+    pub fn sync_adopt_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        (acked, lost): (&[String], &[String]),
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        if acked.len() > 64 {
+            return Err(Error::limit());
+        }
+        self.apply_inner(expected, sealed, Queue::Settled(acked, lost), pages, apply)
+    }
+
+    /// Replace an ended group with a new one whose first checkpoint already
+    /// holds every local edit, so nothing waits in the queue afterwards.
+    pub fn sync_restart_pages(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        if expected == 0 {
+            return Err(Error::stale());
+        }
+        self.apply_inner(expected, sealed, Queue::All, pages, apply)
+    }
+
+    fn apply_inner(
+        &mut self,
+        expected: u64,
+        sealed: &[u8],
+        queue: Queue<'_>,
+        pages: &SyncPages,
+        apply: impl FnOnce(&mut State) -> std::result::Result<(), formola_core::Error>,
+    ) -> Result<u64> {
+        check_sealed(sealed)?;
+        self.check_file()?;
         let next = expected
             .checked_add(1)
             .filter(|n| *n <= i64::MAX as u64)
@@ -527,7 +689,7 @@ impl Workspace {
             return Err(Error::stale());
         }
         sql::consistent(&tx)?;
-        remove_prefix(&tx, acked)?;
+        queue.settle(&tx)?;
         sql::write(&tx, &state, true)?;
         tx.execute("INSERT INTO sync_record VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET version=excluded.version,sealed=excluded.sealed",params![next,sealed])?;
         pages.apply(&tx)?;

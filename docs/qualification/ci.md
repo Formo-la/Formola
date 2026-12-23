@@ -116,3 +116,20 @@ The same source completed six `feedback.py` iterations with one Cargo job, `--de
 | Public protocol edit and client | 2.315 | 2.214 | 2.503 | 2.941 | 2.936 | 2.503 |
 
 The repeat and private-edit observations fit their provisional limits. The clean trial remains a finding. The cache checker deliberately distinguishes priming from a cold trial with a separate empty check directory. Large ranges on the shared machine preclude timing ratification.
+
+## Journeys between devices and accounts
+
+22 December 2026, with [decisions 53 to 67](../genesis/decisions.md). The selector has a tenth lane, `journeys`: [the Mac model's account journeys](../../apps/mac/Tests/ModelTests/AccountJourneyTests.swift) on Linux, through the real helper, the real worker and the account and relay Workers in a local runtime. It sits in the Rust group, which already builds those programs. Edits to windows alone select only the Mac lane. The services group, when it holds all three services, also runs [the worker's hosted journeys](../../crates/formola-sync/tests/worker/hosted.rs). [The controls](../../tools/ci_test.py) cover all 1,024 lane sets.
+
+[`tests/native.py`](../../tests/native.py) builds once and runs the journeys between devices side by side, because they mostly wait for each other. On a Mac the windows of devices that sync run meanwhile in a process of their own, since they need the screen and the journeys don't, and so do the journeys on one device. The other windows need only the helper. They run first, while the sync worker and its server are compiled at low priority. What is left follows in one process as before.
+
+**Where the time went.** These journeys had brought the Mac job to 487 s and the services job to 439 s, so the required path went over its 480 s. No test was dropped or shortened for what follows.
+
+- Sixteen devices of one group mostly wait for the server's quota. That test now runs beside the other sync tests, through [`tools/beside.py`](../../tools/beside.py). Together they took 91 s instead of 173, and the services job 320 s.
+- Compiling the Rust programs and the Swift tests at once gained nothing. Both use every core, and the Mac job stayed at 470 s. That was taken back.
+- Three runs of the windows beside a complete compile on a `macos-15` machine all passed, in 98 to 101 s against 87 s alone. A write with its refresh took 18 ms at most under that load, and the tests allow it 400. The compile took 99 to 107 s.
+- Building the Swift tests without their index, or with a third job, made no difference beyond the usual spread between machines: 62 to 70 s.
+
+[The next run](https://github.com/Formo-la/Formola/actions/runs/51221471965) at `a059681` had exact cache hits. From the first machine to the final result it took 341 s: Mac 294, services 305, Rust 285, web 190 and contracts 23, or 1,105 s of machine time in all. Its Mac was also a fast one, so expect more on others. The same 249 Mac tests ran as before.
+
+GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. A failed step is a real failure.

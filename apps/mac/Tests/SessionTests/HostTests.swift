@@ -371,7 +371,7 @@ final class HostTests: XCTestCase {
         let f = try Fixture()
         let session = try f.peer("mismatched-commit").connect(workspace: f.workspace)
         let op = uuid()
-        XCTAssertThrowsError(try session.retryDraft(issue: uuid(), generation: uuid(), operation: op)) {
+        XCTAssertThrowsError(try session.commit(issue: uuid(), generation: uuid(), operation: op)) {
             guard case let ProcessFailure.unknown(actual) = $0 else { return XCTFail("Lost uncertain receipt") }
             XCTAssertEqual(actual, op)
         }
@@ -385,20 +385,35 @@ final class HostTests: XCTestCase {
         let caps = try XCTUnwrap(session.capabilities)
         let issue = uuid()
         let first = try f.create(session, issue)
-        let edited = try session.draft(issue: issue, .input(generation: nil, base: first.revision,
+        let edited = try session.draft(issue: issue, .input(generation: nil, over: DraftSeen("Initial"),
             field: .body, text: "Unsent", composing: false, editedAt: 1))
         let params: [String: Value] = ["issue": .string(issue), "op": .string(uuid()),
             "incarnation": .string(caps.incarnation), "expected": .string(first.revision),
-            "patch": .object(["title": .string("Later")])]
-        _ = try session.request("issue.update", params, as: Receipt.self)
-        XCTAssertThrowsError(try session.commitDraft(issue: issue, generation: XCTUnwrap(edited.generation),
-                                                     field: .body, trigger: .blur, now: 2)) {
-            XCTAssertEqual(($0 as? Failure)?.code, "stale")
-        }
+            "patch": .object(["title": .string("Later"), "body": .string("Theirs")])]
+        let theirs = try session.request("issue.update", params, as: Receipt.self)
+        let refused = try session.commitDraft(issue: issue, generation: XCTUnwrap(edited.generation),
+                                              field: .body, trigger: .blur, now: 2)
         let after = try session.draft(issue: issue)
-        XCTAssertEqual(after.draft?.body, "Unsent")
-        XCTAssertEqual(after.draft?.base, first.revision)
-        XCTAssertNil(after.draft?.pending)
+        XCTAssertEqual(after.generation, refused.generation)
+        for reply in [refused, after] {
+            XCTAssertEqual(reply.draft?.body, "Unsent")
+            XCTAssertEqual(reply.draft?.unsaved, [.body])
+            XCTAssertEqual(reply.draft?.stale, [.body])
+            XCTAssertEqual(reply.draft?.base, theirs.revision)
+            XCTAssertNil(reply.draft?.pending)
+        }
+        // They have seen the other text by now, and keep theirs. The title is none of it.
+        let shown = try session.request("issue.get", ["issue": .string(issue)], as: Value.self)
+        let kept = try session.draft(issue: issue, .input(generation: after.generation,
+            over: DraftSeen("Theirs", observed: shown["observed"]?["body"]?.string),
+            field: .body, text: "Unsent", composing: false, editedAt: 3))
+        XCTAssertEqual(kept.draft?.stale, [])
+        let saved = try session.commitDraft(issue: issue, generation: XCTUnwrap(kept.generation),
+                                            field: .body, trigger: .blur, now: 4)
+        XCTAssertEqual(saved.draft?.settled, true)
+        let row = try session.request("issue.get", ["issue": .string(issue)], as: Value.self)
+        XCTAssertEqual(row["title"], .string("Later"))
+        XCTAssertEqual(row["body"], .string("Unsent"))
     }
 
     func testDraftCrashAndConfirmation() throws {
@@ -406,16 +421,16 @@ final class HostTests: XCTestCase {
         let session = try f.peer("session-only").connect(workspace: f.workspace)
         let caps = try XCTUnwrap(session.capabilities)
         let issue = uuid()
-        let first = try f.create(session, issue)
+        _ = try f.create(session, issue)
         let key = uuid()
         XCTAssertNil(try session.draft(issue: issue).draft)
-        let composing = try session.draft(issue: issue, .input(generation: nil, base: first.revision,
+        let composing = try session.draft(issue: issue, .input(generation: nil, over: DraftSeen("Initial"),
             field: .title, text: "新", composing: true, editedAt: 1, session: key))
         let interim = try session.commitDraft(issue: issue, generation: XCTUnwrap(composing.generation),
             field: .title, trigger: .close, now: 2)
         XCTAssertEqual(interim.draft?.composing, [.title])
         XCTAssertNil(interim.draft?.pending)
-        let edited = try session.draft(issue: issue, .input(generation: interim.generation, base: first.revision,
+        let edited = try session.draft(issue: issue, .input(generation: interim.generation, over: nil,
             field: .title, text: "新しい", composing: false, editedAt: 3, session: key))
         XCTAssertThrowsError(try session.draft(issue: issue, .discard(generation: XCTUnwrap(interim.generation)))) {
             XCTAssertEqual(($0 as? Failure)?.code, "stale")
@@ -431,15 +446,8 @@ final class HostTests: XCTestCase {
         XCTAssertThrowsError(try session.draft(issue: issue, .acknowledge(generation: token, op: op))) {
             XCTAssertEqual(($0 as? Failure)?.code, "absent")
         }
-        do {
-            _ = try session.receipt(for: op, incarnation: caps.incarnation)
-            XCTFail("Unexpected durable receipt")
-        } catch let failure as Failure {
-            XCTAssertThrowsError(try session.draft(issue: issue,
-                .rejected(generation: token, op: op, unchanged: failure)))
-        }
-        XCTAssertEqual(try session.reconcileDraft(issue: issue).draft?.pending, pending)
-        XCTAssertThrowsError(try session.retryDraft(issue: issue, generation: token, operation: uuid()))
+        XCTAssertThrowsError(try session.receipt(for: op, incarnation: caps.incarnation))
+        XCTAssertThrowsError(try session.commit(issue: issue, generation: token, operation: uuid()))
         // Simulate loss of the writer between receipt and checkpoint confirmation.
         let written = try session.request("issue.update", pending, as: Receipt.self)
         session.close()
@@ -447,11 +455,11 @@ final class HostTests: XCTestCase {
         defer { reopened.close() }
         XCTAssertEqual(try reopened.draft(issue: issue).draft?.pending, pending)
         XCTAssertEqual(try reopened.receipt(for: op, incarnation: caps.incarnation).revision, written.revision)
-        let later = try reopened.draft(issue: issue, .input(generation: token, base: first.revision,
+        let later = try reopened.draft(issue: issue, .input(generation: token, over: nil,
             field: .title, text: "Updated", composing: false, editedAt: 7, session: key))
         XCTAssertNotEqual(later.generation, token)
-        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: token, operation: op))
-        let acknowledged = try reopened.reconcileDraft(issue: issue)
+        XCTAssertThrowsError(try reopened.commit(issue: issue, generation: token, operation: op))
+        let acknowledged = try reopened.settledDraft(issue: issue)
         XCTAssertEqual(acknowledged.draft?.title, "Updated")
         XCTAssertEqual(acknowledged.draft?.base, written.revision)
         let last = try reopened.commitDraft(issue: issue, generation: XCTUnwrap(acknowledged.generation),
@@ -477,7 +485,7 @@ extension HostTests {
         defer { owner.close(); other.close() }
         let issue = uuid(), op = uuid()
         let first = try fixture.create(owner, issue)
-        let edit = try owner.draft(issue: issue, .input(generation: nil, base: first.revision,
+        let edit = try owner.draft(issue: issue, .input(generation: nil, over: DraftSeen("Initial"),
             field: .title, text: "Local", composing: false, editedAt: 1))
         let armed = try owner.draft(issue: issue, .submit(generation: XCTUnwrap(edit.generation),
             field: .title, trigger: .enter, now: 2, op: op))
@@ -485,14 +493,16 @@ extension HostTests {
         rival["patch"] = .object(["title": .string("Rival")])
         _ = try other.request("issue.update", rival, as: Receipt.self)
         let head = try other.status().head
-        XCTAssertThrowsError(try owner.retryDraft(issue: issue, generation: XCTUnwrap(armed.generation),
-                                                  operation: op)) {
+        XCTAssertThrowsError(try owner.commit(issue: issue, generation: XCTUnwrap(armed.generation),
+                                              operation: op)) {
             XCTAssertEqual(($0 as? Failure)?.code, "op_reused")
         }
         let after = try owner.draft(issue: issue)
         XCTAssertNil(after.draft?.pending)
         XCTAssertEqual(after.draft?.title, "Local")
-        XCTAssertEqual(after.draft?.base, first.revision)
+        // The other title stands there now, so this one waits for a choice.
+        XCTAssertEqual(after.draft?.stale, [.title])
+        XCTAssertNotEqual(after.draft?.base, first.revision)
         XCTAssertEqual(try owner.status().head, head)
     }
 
@@ -500,8 +510,8 @@ extension HostTests {
         let fixture = try Fixture()
         let owner = try fixture.installation.connect(workspace: fixture.workspace)
         let issue = uuid()
-        let first = try fixture.create(owner, issue)
-        let edit = try owner.draft(issue: issue, .input(generation: nil, base: first.revision,
+        _ = try fixture.create(owner, issue)
+        let edit = try owner.draft(issue: issue, .input(generation: nil, over: DraftSeen("Initial"),
             field: .title, text: "Recorded once", composing: false, editedAt: 1))
         let op = uuid()
         let submitted = try owner.draft(issue: issue, .submit(generation: XCTUnwrap(edit.generation),
@@ -511,9 +521,8 @@ extension HostTests {
         owner.close()
         let reopened = try fixture.installation.connect(workspace: fixture.workspace)
         defer { reopened.close() }
-        XCTAssertEqual(try reopened.reconcileDraft(issue: issue).draft?.pending, pending)
         let original = try reopened.status().head
-        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: uuid(), operation: op)) {
+        XCTAssertThrowsError(try reopened.commit(issue: issue, generation: uuid(), operation: op)) {
             XCTAssertEqual(($0 as? Failure)?.code, "stale")
         }
         XCTAssertEqual(try reopened.status().head, original)
@@ -522,11 +531,38 @@ extension HostTests {
         defer { other.close() }
         let winner = try other.request("issue.update", pending, as: Receipt.self)
         let head = try other.status().head
-        let settled = try reopened.retryDraft(issue: issue, generation: token, operation: op)
+        let settled = try reopened.commit(issue: issue, generation: token, operation: op)
         XCTAssertTrue(settled.draft?.settled == true)
         XCTAssertEqual(settled.draft?.base, winner.revision)
         XCTAssertNil(settled.draft?.pending)
         XCTAssertEqual(try reopened.status().head, head)
-        XCTAssertThrowsError(try reopened.retryDraft(issue: issue, generation: token, operation: op))
+        XCTAssertThrowsError(try reopened.commit(issue: issue, generation: token, operation: op))
+    }
+
+    /// Nobody can ask again for a save that was given up, and one that happened stays one.
+    func testALostSaveIsSettledForGood() throws {
+        let fixture = try Fixture()
+        for happened in [true, false] {
+            let writer = try fixture.installation.connect(workspace: fixture.workspace)
+            let other = try fixture.installation.connect(workspace: fixture.workspace)
+            defer { writer.close(); other.close() }
+            let issue = uuid(), op = uuid()
+            _ = try fixture.create(writer, issue)
+            let edit = try writer.draft(issue: issue, .input(generation: nil, over: DraftSeen("Initial"),
+                field: .title, text: "Written", composing: false, editedAt: 1))
+            let sent = try writer.draft(issue: issue, .submit(generation: XCTUnwrap(edit.generation),
+                field: .title, trigger: .enter, now: 2, op: op))
+            if happened { _ = try other.request("issue.update", XCTUnwrap(sent.draft?.pending), as: Receipt.self) }
+            let settled = try other.settledDraft(issue: issue)
+            XCTAssertNil(settled.draft?.pending)
+            XCTAssertEqual(settled.draft?.title, "Written")
+            XCTAssertEqual(settled.draft?.unsaved, happened ? [] : [.title])
+            XCTAssertThrowsError(try writer.commit(issue: issue, generation: XCTUnwrap(sent.generation),
+                                                   operation: op)) {
+                XCTAssertEqual(($0 as? Failure)?.code, "stale")
+            }
+            let row = try other.request("issue.get", ["issue": .string(issue)], as: Value.self)
+            XCTAssertEqual(row["title"], .string(happened ? "Written" : "Initial"))
+        }
     }
 }

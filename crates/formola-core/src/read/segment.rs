@@ -149,6 +149,35 @@ impl Segment {
         }
         check_size(v)
     }
+    /// Edits accepted here that no server has confirmed yet, oldest first. The host owns
+    /// that queue and supplies one page of it with its length and its front. A cursor
+    /// ends as soon as the front is confirmed. `key` finds the key of an issue.
+    pub fn waiting(
+        &self,
+        c: &Context,
+        p: &Value,
+        queue: (usize, &str),
+        read: &dyn Fn(usize, usize) -> Result<Vec<DomainEvent>>,
+        key: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Value> {
+        self.0.authorize(c)?;
+        if c.source != "person" {
+            return Err(DENIED);
+        }
+        closed(p, "cursor limit")?;
+        let mut p = p.clone();
+        p["front"] = json!(queue.1);
+        let (start, limit) = self.page("sync.pending", &p)?;
+        let rows = read(start, limit)?
+            .iter()
+            .map(|e| e.outline(key))
+            .collect::<Result<Vec<_>>>()?;
+        check(rows.len() == queue.0.saturating_sub(start).min(limit))?;
+        check_size(
+            self.0
+                .page("sync.pending", &p, queue.0, &|i| rows[i - start].clone())?,
+        )
+    }
     pub fn local_edit(
         &mut self,
         c: &Context,

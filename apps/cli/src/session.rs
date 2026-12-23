@@ -45,6 +45,7 @@ pub fn device(
         "draft" => Ok(ws.edit_draft(input)?),
         "prepare-undo" => Ok(ws.prepare_undo(input)?),
         "copy-preview" => Ok(ws.copy_preview(input)?),
+        "kept" => Ok(ws.kept(input)?),
         "commit" => {
             if input.as_object().is_none_or(|o| o.len() != 4) {
                 return Err(invalid());
@@ -61,20 +62,10 @@ pub fn device(
             let commit = match ws.commit_pending(&issue, generation, &op, cancel) {
                 Ok(commit) => commit,
                 Err(e) => {
-                    if !e.unknown()
-                        && matches!(
-                            e.code(),
-                            "stale"
-                                | "conflict"
-                                | "op_reused"
-                                | "invalid"
-                                | "absent"
-                                | "limit"
-                                | "denied"
-                                | "read_only"
-                                | "key_exhausted"
-                        )
-                    {
+                    // Whatever the reason, a save that certainly didn't happen
+                    // is text that waits again. Otherwise it would be sent
+                    // later, over what its writer has done since.
+                    if !e.unknown() {
                         // Clear a rejected edit only if the exact intent is
                         // still pending and no matching receipt won the race.
                         let mut rejected = input.clone();
@@ -467,4 +458,48 @@ pub fn serve(device_enabled: bool) -> u8 {
         }
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn text_waits_again_after_any_save_that_certainly_did_not_happen() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ws = Workspace::create(&dir.path().join("db"), "Core").unwrap();
+        let go = || false;
+        let (issue, op) = (new_id(), new_id());
+        let first = json!({"issue":issue,"op":new_id(),"incarnation":ws.incarnation(),
+            "fields":{"title":"Initial"}});
+        ws.execute("issue.create", &first, &go).unwrap();
+        let key = json!({"incarnation":ws.incarnation(),"issue":issue});
+        let draft = |ws: &mut Workspace, action: &str, mut input: Value| {
+            input["v"] = json!(1);
+            input["action"] = json!(action);
+            for name in ["incarnation", "issue"] {
+                input[name] = key[name].clone();
+            }
+            device(ws, "draft", &input, &go).unwrap()
+        };
+        let typed = json!({"generation":null,"over":"Initial","field":"title","text":"Mine",
+            "composing":false,"editedAt":"0"});
+        let typed = draft(&mut ws, "input", typed);
+        let save = json!({"generation":typed["generation"],"field":"title","trigger":"blur",
+            "now":"1","op":op});
+        let sent = draft(&mut ws, "submit", save);
+        assert_eq!(sent["draft"]["pending"]["op"], op);
+        // Stopped after the first look and before anything is written.
+        let looks = Cell::new(0);
+        let stop = || looks.replace(looks.get() + 1) > 0;
+        let commit = json!({"issue":issue,"incarnation":ws.incarnation(),"op":op,
+            "generation":sent["generation"]});
+        let e = device(&mut ws, "commit", &commit, &stop).unwrap_err();
+        assert_eq!((e.code, e.unknown), ("cancelled", false));
+        let left = draft(&mut ws, "read", json!({}))["draft"].take();
+        assert_eq!(left["pending"], Value::Null);
+        assert_eq!(left["unsaved"], json!(["title"]));
+        assert_eq!(left["title"], "Mine");
+    }
 }
