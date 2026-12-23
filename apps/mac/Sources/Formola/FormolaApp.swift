@@ -60,7 +60,7 @@ enum Launch {
         do {
             let installation = try installation(home: home)
             return AppModel(installation: installation, profile: profile, computer: computer,
-                            sync: sync(installation), service: service)
+                            sync: sync(installation), service: service, personalHandoff: KeychainHandoff(service: service))
         } catch {
             return AppModel(refused: error, profile: profile)
         }
