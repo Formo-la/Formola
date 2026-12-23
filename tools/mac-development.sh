@@ -2,7 +2,9 @@
 # Build an unsigned Formola development app bundle on macOS, and the server to try its
 # sync with.
 #
-#   bash tools/mac-development.sh VERSION COMMIT
+#   bash tools/mac-development.sh VERSION COMMIT [ACCOUNTS_ORIGIN RELAY_ORIGIN]
+# Supply both public HTTPS origins only for a reviewed development service.
+# The ordinary build has neither. Never pass credentials or read endpoints from a link.
 #
 # The result is a development artifact, not a release: ad-hoc signed, not notarized,
 # compiled with FORMOLA_DEVELOPMENT, named "Formola Development" and storing data in its
@@ -11,6 +13,25 @@ set -euo pipefail
 
 version=${1:?version, for example 0.1.0-dev.12}
 commit=${2:?commit}
+if [[ $# == 4 ]]; then
+    # A narrow packaging policy for public DNS names. Never rewrite an input.
+    # The worker still validates and pins both origins before use.
+    python3 - "$3" "$4" <<'PY'
+import re
+import sys
+
+label = r"(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+for origin in sys.argv[1:]:
+    if (len(origin) > 200 or origin.endswith((".localhost", ".local"))
+            or not re.fullmatch(rf"https://(?:{label}\.)+[a-z]{{2,63}}", origin)):
+        sys.exit("Use a lowercase HTTPS domain without a port, path or credentials.")
+if sys.argv[1] == sys.argv[2]:
+    sys.exit("Use distinct account and relay origins.")
+PY
+elif [[ $# != 2 ]]; then
+    echo "Supply both the account and relay origins, or neither." >&2
+    exit 1
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/.local/development"
 app="$out/Formola Development.app"
@@ -63,6 +84,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ $# == 4 ]]; then
+    plutil -insert FormolaAccountsOrigin -string "$3" "$app/Contents/Info.plist"
+    plutil -insert FormolaRelayOrigin -string "$4" "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 
 cat > "$out/DEVELOPMENT.txt" <<TEXT
@@ -76,6 +101,16 @@ Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
 Sync is a preview for test workspaces. Nobody independent has reviewed its encryption
 yet. It works with a server you run yourself. Its keys are one item in your login
 keychain. Every new build asks once before reading it.
+TEXT
+if [[ $# == 4 ]]; then
+    cat >> "$out/DEVELOPMENT.txt" <<TEXT
+
+For hosted tests, this build uses $3 for accounts and $4 for encrypted
+workspace copies. Check both addresses before signing in. The server setup
+below applies only to self-hosting.
+TEXT
+fi
+cat >> "$out/DEVELOPMENT.txt" <<TEXT
 
 To try it on one Mac, unzip both files and open Terminal in their folder.
 
