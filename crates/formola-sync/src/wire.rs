@@ -552,7 +552,13 @@ impl Relay {
             left: (self.heard.get()).map(|(time, _)| m.expires.saturating_sub(time)),
         })
     }
-    fn post(&self, auth: &Access, op: &str, body: &[u8], ticket: Option<&str>) -> Result<Vec<u8>> {
+    pub(crate) fn post(
+        &self,
+        auth: &Access,
+        op: &str,
+        body: &[u8],
+        ticket: Option<&str>,
+    ) -> Result<Vec<u8>> {
         if op == "recovery" && self.session.is_some() == ticket.is_some() {
             return Err(Error::Authentication);
         }

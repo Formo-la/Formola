@@ -254,6 +254,29 @@ package final class SyncWorker: @unchecked Sendable {
                 .setup, server: server, pending: true, with: dialogue)
     }
 
+    package func apply(invitation: String, label: String, server: SyncServer, replace: Bool,
+                       with dialogue: any SyncDialogue) throws -> PendingInvite {
+        try ask(.object(["apply": .object(["invitation": .string(invitation), "label": .string(label),
+                                             "replace": .bool(replace)])]), .setup, server: server, pending: true, with: dialogue)
+    }
+
+    package func pendingInvite(with dialogue: any SyncDialogue) throws -> PendingInvite? {
+        struct Pending: Decodable {
+            enum Key: CodingKey { case invitation }
+            let value: PendingInvite?
+            init(from decoder: Decoder) throws {
+                value = try decoder.container(keyedBy: Key.self).contains(.invitation) ? PendingInvite(from: decoder) : nil
+            }
+        }
+        let found: Pending = try ask(.string("pendingInvite"), .setup, pending: true, with: dialogue)
+        return found.value
+    }
+
+    package func cancelInvite(with dialogue: any SyncDialogue) throws {
+        struct Cancelled: Decodable {}
+        let _: Cancelled = try ask(.string("cancelInvite"), .setup, pending: true, with: dialogue)
+    }
+
     /// What a pasted invitation names, without contacting the server it names.
     package func read(invitation: String, with dialogue: any SyncDialogue) throws -> InvitationFacts {
         try ask(.object(["read": .object(["invitation": .string(invitation)])]), .setup, pending: true, with: dialogue)

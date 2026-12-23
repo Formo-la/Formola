@@ -62,7 +62,7 @@ fn members(all: &[Binding]) -> Vec<Value> {
 }
 fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
     json!({"handle":s.handle,"origin":s.origin,"account":s.account,"owner":s.owner,
-        "invitedDevice":s.invited_device,"privateInvitation":s.private_invitation,"members":members(&s.members),"deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
+        "offer":s.offer,"invitedDevice":s.invited_device,"privateInvitation":s.private_invitation,"members":members(&s.members),"deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
         "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
         "recipientReviewHead":s.recipient_review_head,
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
@@ -149,9 +149,27 @@ impl<'a> Group<'a> {
         self.d.status(&self.w)
     }
     /// The effect already happened. A failed read here must not deny that.
-    pub fn done(&mut self, progress: Option<&Progress>) -> Result<Value> {
+    pub fn done(&mut self, sync: Option<(&Progress, &mut Link)>) -> Result<Value> {
         let read = |g: &mut Self| -> Result<Value> {
-            let mut result = view(&g.status()?, progress);
+            let mut status = g.status()?;
+            let progress = if let Some((progress, link)) = sync {
+                // Ordinary sync may just have completed an interrupted admission.
+                // Retry delivery once. Failed delivery stays visible and never
+                // invalidates an independent receipt for the person's edits.
+                if matches!(progress, Progress::Current { .. })
+                    && !status.paused
+                    && !status.checkpoint_pending
+                    && status.offer.as_ref().is_some_and(|o| o.awaiting_delivery())
+                {
+                    let _ =
+                        g.d.refresh_offer(&mut g.w, &mut link.mail(), &|| g.host.stopped());
+                    status = g.status()?;
+                }
+                Some(progress)
+            } else {
+                None
+            };
+            let mut result = view(&status, progress);
             let state = g.w.state()?;
             let unsettled = state.unsettled();
             result["conflicts"] = json!({"total":unsettled.len(),"first":unsettled.iter()

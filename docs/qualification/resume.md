@@ -1,5 +1,16 @@
 # Tracker — architectural simplification after PR 29
 
+## Ordinary account access after dev.91
+
+Resume [PR 32](https://github.com/Formo-la/Formola/pull/32) from `d96f4b9`. One integration owner on `interface/account-access`. Compare the [original starting conditions and exclusions](account-journeys.md#required-outcomes-after-dev91), [handoff](interface.md#accounts-and-devices-after-dev85) and [decisions 70–71](../genesis/decisions.md). Keep local work, encrypted admission and independent hosting intact. No deployment, real accounts, change to SY-08 or deferred work. CORE-01/02/05, UI-04, SE-08/10, RS-01/02, TS-01, QA-02/06, AG-03/05, ARC-04, SY-01/04/06/07/08 and HOST-05/07.
+
+- Published [Bible 6.1.0](../../governance/README.md) at `3355843`. Formola adopted at `ae467c5`. `python3 tools/check.py --graph --upstream ../Bible` and `python3 tools/ci_test.py` passed.
+- Integrated services `299b58f`, private worker `5e38850`, personal transfer `23a99c5`, native `094daf2` and return handling `a122c72`, `5c2c3ed` and `f845c2e`. Local creation and return use the real issue field (`a465c32`). The package launch check is `964218e`. Initial review caught clock skew, stale discovery, label-only comparisons, interrupted delivery and misleading status. Check the entire submitted request again at the cut. Lost delivery acknowledgements retry on ordinary sync. A newer checkpoint can strand an uncollected grant. Warn before replacement. Keep removal immediate.
+- [Replay and limits](account-journeys.md#verification-after-dev91) distinguish actual controls from fixtures. Keep the single protected 1,024-byte record and reserve 33 bytes for the final claim. The maximum custom origin exceeded that shared budget even with one letter. Reject before network writes and preserve the advanced methods.
+- Recover with `git status -sb`, `git fetch origin main` and `gh pr view 32`. Compare the exact PR head and tested tree, then the two-parent merge and corresponding main runs. Verify the downloaded development archive including the URL handler, helper digests, revision and matching server. Use the PR checks for window evidence and the PR record for final publication. Only temporary test installations were used.
+
+## Earlier checkpoints
+
 One integration editor on `interface/typed-recovery` from `971f936` and Bible `engineering/ownership` from `1ae939b` (5.1.0). Preserve public behavior and existing data while removing wording-dependent recovery, repeated draft and sync decisions, then revise the existing engineering rules and adopt the reviewed release. Own Rust engine and host integration, native model, tests, qualification and pin. Keep creative work and PR 30 separate. ARC-01/04/06, DATA-09, SY-01/08, decisions 53–69, CORE-01/03/05, SE-01/03/05/08/10, RS-01/03, QA-06/07, AG-03/05 and PIN-01/02 apply.
 
 Resume with `git status -sb`, `git fetch origin main` and `git diff 971f936`. [PR 31](https://github.com/Formo-la/Formola/pull/31) includes main through PR 30 (`39cc903`). Bible 5.2.0 (`160c210`) and 6.0.0 (`c2b306c`) published. Verify with `python3 tools/check.py --graph --upstream ../Bible`. No open Bible issues. Keep Formola #3 open for creative work and preserve #1, #4 and #5. No deployment, account creation outside fixtures or visibility change.

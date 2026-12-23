@@ -38,6 +38,8 @@ pub(crate) struct Record {
     /// Only the owner can reshare the encrypted reply. Never part of a replica.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<crate::request::Reply>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outstanding: Option<crate::request::Outstanding>,
     #[serde(skip)]
     pub profile: Profile,
     pub trash: Trash,
@@ -582,6 +584,7 @@ impl Device {
 /// Local facts only. A published generation and a queued operation count do
 /// not establish current reachability or delivery to another device.
 pub struct LocalStatus {
+    pub offer: Option<OfferStatus>,
     pub private_invitation: Option<String>,
     pub invited_device: Option<String>,
     pub handle: String,
@@ -663,13 +666,15 @@ impl Device {
             None
         };
         let reply = r.reply.as_ref().filter(|v| {
-            v.current()
+            v.route.is_none()
+                && v.current()
                 && !r.changing()
                 && !r.retired
                 && !r.unlinked
                 && r.roster.iter().any(|m| m.device == v.device)
         });
         Ok(LocalStatus {
+            offer: crate::request::Outstanding::status(&r)?,
             private_invitation: reply.map(|v| v.link.clone()),
             invited_device: reply.map(|v| v.device.clone()),
             handle: hex::encode(r.scope.handle),

@@ -261,6 +261,59 @@ fn an_upload_continues_where_the_server_says() {
     assert_eq!(head(&mut db, 13 + 86400)["index"], 1);
     assert_eq!(head(&mut db, 13 + 2 * 86400)["index"], 0);
 }
+fn enroll(db: &mut Connection, key: &str, mut body: Value, now: u64) -> Result<Value, Fault> {
+    body["handle"] = workspace().into();
+    if body.get("ticket").is_none() {
+        body["ticket"] = "ce".repeat(32).into();
+    }
+    request(db, "enroll", body.to_string().as_bytes(), key, "", now)
+        .map(|reply| serde_json::from_slice(&reply).unwrap())
+}
+#[test]
+fn one_link_is_open_only_until_expiry_replacement_or_withdrawal() {
+    let mut db = open(Path::new(":memory:")).unwrap();
+    seed(&mut db);
+    let key = bearer();
+    let offer = json!({"action":"open","owner":OWNER,"expires":10});
+    let close = json!({"action":"close","owner":OWNER});
+    let inspect = json!({"action":"inspect","owner":OWNER});
+    let mut bad = offer.clone();
+    bad["slot"] = OWNER.into();
+    assert_eq!(enroll(&mut db, &key, bad, 5), Err(Fault::Invalid));
+    assert_eq!(
+        enroll(&mut db, &"88".repeat(32), offer.clone(), 5),
+        Err(Fault::Denied)
+    );
+    let mut later = offer.clone();
+    later["expires"] = 604806.into();
+    assert_eq!(enroll(&mut db, &key, later.clone(), 5), Err(Fault::Denied));
+    enroll(&mut db, &key, offer.clone(), 5).unwrap();
+    assert_eq!(enroll(&mut db, &key, later.clone(), 6), Err(Fault::Denied));
+    assert_eq!(enroll(&mut db, &key, inspect.clone(), 9), Ok(json!({})));
+    assert_eq!(
+        enroll(&mut db, &key, inspect.clone(), 10),
+        Err(Fault::Denied)
+    );
+    let retained: u32 = db
+        .query_row(
+            "SELECT COUNT(*) FROM records WHERE key='enrollment'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(retained, 0);
+    later["ticket"] = "cd".repeat(32).into();
+    enroll(&mut db, &key, later, 11).unwrap();
+    assert_eq!(enroll(&mut db, &key, close.clone(), 12), Err(Fault::Denied));
+    let mut updated = close;
+    updated["ticket"] = "cd".repeat(32).into();
+    for t in [13, 14] {
+        enroll(&mut db, &key, updated.clone(), t).unwrap();
+    }
+    let mut old = inspect;
+    old["ticket"] = "cd".repeat(32).into();
+    assert_eq!(enroll(&mut db, &key, old, 15), Err(Fault::Denied));
+}
 #[test]
 fn a_device_on_its_way_in_is_told_to_wait() {
     let mut db = open(Path::new(":memory:")).unwrap();
@@ -271,6 +324,38 @@ fn a_device_on_its_way_in_is_told_to_wait() {
         let b = pack(json!({"slot":slot,"gen":2,"index":0}), &[]);
         request(db, "checkpoint", &b, &secret, "", t).map(|b| unpack(&b).0["total"].clone())
     };
+    let key = bearer();
+    let offer = json!({"action":"open","owner":OWNER,"expires":604805});
+    let inspect = json!({"action":"inspect","owner":OWNER});
+    let deliver = json!({"action":"deliver","owner":OWNER,"payload":"sealed_answer-1"});
+    let check = json!({"action":"check","slot":slot});
+    let mut apply = json!({"action":"apply","slot":slot});
+    enroll(&mut db, &key, offer.clone(), 5).unwrap();
+    for invalid in ["".into(), "==".into(), "a".repeat(12001)] {
+        apply["payload"] = invalid.into();
+        assert_eq!(
+            enroll(&mut db, &secret, apply.clone(), 5),
+            Err(Fault::Invalid)
+        );
+    }
+    apply["payload"] = "sealed_request-1".into();
+    enroll(&mut db, &secret, apply.clone(), 6).unwrap();
+    apply["payload"] = "retry".into();
+    assert_eq!(
+        enroll(&mut db, &"99".repeat(32), apply.clone(), 6),
+        Err(Fault::Denied)
+    );
+    enroll(&mut db, &secret, apply, 7).unwrap();
+    enroll(&mut db, &key, offer, 8).unwrap();
+    assert_eq!(
+        enroll(&mut db, &key, inspect, 8),
+        Ok(json!({"payload":"sealed_request-1"}))
+    );
+    assert_eq!(enroll(&mut db, &secret, check.clone(), 8), Ok(json!({})));
+    assert_eq!(
+        enroll(&mut db, &key, deliver.clone(), 8),
+        Err(Fault::Denied)
+    );
     assert_eq!(ask(&mut db, 9), Err(Fault::Denied));
     let first = cut(&mut db, &"ab".repeat(16));
     send(&mut db, "pause", first.clone(), &[], 10).unwrap();
@@ -292,9 +377,26 @@ fn a_device_on_its_way_in_is_told_to_wait() {
     }
     let upload = json!({"gen":2,"cut":first["cut"],"index":0,"frames":frames});
     send(&mut db, "stage", upload, &data, 14).unwrap();
+    assert_eq!(
+        enroll(&mut db, &key, deliver.clone(), 15),
+        Err(Fault::Denied)
+    );
     assert_eq!(ask(&mut db, 15), Err(Fault::Busy));
     let publish = json!({"gen":2,"cut":first["cut"],"total":4});
     send(&mut db, "publish", publish, &[], 16).unwrap();
+    enroll(&mut db, &key, deliver, 17).unwrap();
+    enroll(
+        &mut db,
+        &key,
+        json!({"action":"deliver","owner":OWNER,"payload":"retry"}),
+        17,
+    )
+    .unwrap();
+    assert_eq!(enroll(&mut db, &key, check.clone(), 17), Err(Fault::Denied));
+    assert_eq!(
+        enroll(&mut db, &secret, check, 17),
+        Ok(json!({"payload":"sealed_answer-1"}))
+    );
     assert_eq!(ask(&mut db, 17), Ok(json!(4)));
 }
 #[test]

@@ -76,7 +76,7 @@ fn post(
     if cancel() {
         return Err(Error::Cancelled);
     }
-    check((path == "/v1/invite") == authorization.is_some())?;
+    check(matches!(path, "/v1/invite" | "/v1/enroll") == authorization.is_some())?;
     let request = Request {
         path,
         content_type: "application/json",

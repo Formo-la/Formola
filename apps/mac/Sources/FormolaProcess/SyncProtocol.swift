@@ -28,6 +28,8 @@ package enum SyncAction: Equatable, Sendable {
     case pause(Bool)
     case adopt(generation: Int)
     case confirmRecipients(generation: Int, head: Int)
+    case offer(person: String?, name: String)
+    case refreshOffer, reviewOffer, closeOffer
     case approve(person: String?, name: String, request: String)
     case invite(person: String?, name: String, recipient: String? = nil)
     case remove(devices: [String], rotate: Bool)
@@ -54,6 +56,11 @@ package enum SyncAction: Equatable, Sendable {
         case .confirmRecipients(let generation, let head):
             .object(["confirmRecipients": .object(["generation": .integer(Int64(generation)),
                                                    "head": .integer(Int64(head))])])
+        case .offer(let person, let name):
+            .object(["offer": .object(["person": person.map(Value.string) ?? .null, "name": .string(name)])])
+        case .refreshOffer: .string("refreshOffer")
+        case .reviewOffer: .string("reviewOffer")
+        case .closeOffer: .string("closeOffer")
         case .approve(let person, let name, let request):
             .object(["approve": .object(["person": person.map(Value.string) ?? .null,
                                          "name": .string(name), "request": .string(request)])])
@@ -215,6 +222,14 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
         !member.owner && !isComing(member.device) && (stopped || !isLeaving(member.device))
     }
     package let handle, origin: String
+    package struct Offer: Decodable, Equatable, Sendable {
+        package enum State: String, Decodable, Sendable { case opening, waiting, review, delivery, sent, expired }
+        package let state: State
+        package let link, person, label: String?
+        package let name: String
+        package let expires: Int
+    }
+    package let offer: Offer?
     package let privateInvitation, invitedDevice: String?
     /// The account on Formola's service it was set up with. Nil on a server of one's own.
     package let account: String?
@@ -264,6 +279,15 @@ package struct DeviceRequest: Decodable, Equatable, Sendable {
 package struct InvitationFacts: Decodable, Equatable, Sendable {
     package let origin, handle: String?
     package let title, name: String?
+    package let hosted: Bool?
+    package let expires: Int?
+}
+
+/// The worker retains the private reply, never the recipient's clipboard.
+package struct PendingInvite: Decodable, Equatable, Sendable {
+    package let invitation, origin, handle: String
+    package let hosted, ready: Bool
+    package let expires: Int
 }
 
 package struct AccountSession: Decodable, Equatable, Sendable, Identifiable {
@@ -331,7 +355,7 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         case present
         /// The chosen file isn't a recovery key, holds another one than the change needs, is
         /// already there, or is where others could change it.
-        case kit, kitOther, kitExists, kitPlace
+        case kit, kitOther, kitExists, kitPlace, invitationSize
     }
     package let reason: Reason
     /// How long the server wants to be left alone, if it said.
@@ -352,6 +376,7 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         // Two refusals of this Mac's own store say more than that it refused.
         let code = error == "domain" ? try fields.decodeIfPresent(String.self, forKey: .code) : nil
         reason = switch code {
+        case "invitation_size": .invitationSize
         case "busy": .busy
         case "storage": .storage
         // Every reason comes from this build's own worker, so an unknown one is a mismatch.

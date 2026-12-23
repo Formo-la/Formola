@@ -55,6 +55,11 @@ struct RunView: View {
             let own = run.purpose == .device(for: nil)
             let title = grant.label.map { own ? "Add \($0) to \(grant.title)?" : "Give \(grant.name) access to \(grant.title)?" }
             let detail = grant.label.map { device in
+                if run.route == .invitation {
+                    let check = own ? "Continue only if you just accepted your invitation on \(device)."
+                        : "Someone used the private link on \(device). The device name is self-reported. Continue only if you know this was \(grant.name)."
+                    return "\(check) That device gets a copy of every issue and can make changes as \(grant.name)."
+                }
                 let check = own ? "Continue only if you made this request on \(device)."
                     : "Continue only if \(grant.name) sent you the request for \(device) directly."
                 return "\(check) That device will get a copy and can change issues as \(grant.name)."
@@ -81,7 +86,12 @@ struct RunView: View {
         case .invited(let invitation, let code, _): InvitedPage(run: run, invitation: invitation, code: code, origin: origin)
         case .code(let url, let code, _): GitHubCodePage(run: run, url: url, code: code)
         default:
-            FlowPage(title: title, detail: run.delayed ? "Access requires the owner’s approval. A device request alone grants nothing." : SyncWords.nature(run.purpose, name)) {
+            let detail = switch run.route {
+            case .invitation: "The owner must approve the device before it can join."
+            case .privateReply: "Access requires the owner’s approval. A device request alone grants nothing."
+            case .live: SyncWords.nature(run.purpose, name)
+            }
+            FlowPage(title: title, detail: detail) {
                 Working(text: run.stopping ? "Stopping at the next safe point" : SyncWords.step(of: run))
                 if let deadline = run.deadline { Countdown(end: deadline) }
             } actions: {

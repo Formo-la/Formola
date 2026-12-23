@@ -225,6 +225,7 @@ impl Joiner {
                 && m.stamp.is_none()
         }))?;
         let mut r = Record {
+            outstanding: None,
             reply: None,
             profile: v.profile,
             trash: Default::default(),

@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: Letting someone in
 
-/// A device request is the usual route. Pairing live is still available.
+/// A private link lets the recipient ask to join. The owner grants access later.
 struct InvitePage: View {
     let app: AppModel
     let workspace: WorkspaceModel
@@ -15,8 +15,14 @@ struct InvitePage: View {
     @State private var account = ""
     @State private var request = ""
     @State private var live = false
+    @State private var advanced = false
     @State private var problem: String?
     @State private var saving = false
+    @State private var superseding = false
+    private var outstanding: Bool {
+        guard let offer = status.offer else { return false }
+        return ![.sent, .expired].contains(offer.state)
+    }
     @Environment(\.look) private var look
 
     private var known: Person? {
@@ -30,11 +36,22 @@ struct InvitePage: View {
         FlowPage(title: known.map { "Add a device for \($0.name)" } ?? "Add a person to \(workspace.name)",
                  detail: "The device gets a full copy, including Trash, and can change issues. Only this Mac can add devices.",
                  news: problem) {
+            if outstanding {
+                Note(text: "An invitation is still open. Go back to Sync and finish or withdraw it first.", color: Palette.progress)
+            }
             if needsMyName {
                 field("Your name", $mine, "How others see you in \(workspace.name)", first: true)
             }
             if known == nil { field("Their name", $name, "Ada", first: !needsMyName) }
-            if !live {
+            if !advanced {
+                Note(text: known?.me == true
+                     ? "Open the invitation on your other Mac. Return here to approve that device when you’re ready."
+                     : "Share a private link. They can accept later, even when this Mac is offline. You’ll approve their device here before they get access.")
+                if let known, !known.active {
+                    Note(text: "This person has no active device. Check their identity before restoring access.", color: Palette.progress)
+                }
+                Button("Other ways to pair") { advanced = true }.buttonStyle(Aside())
+            } else if !live {
                 Note(text: "On the other Mac, open Join a Workspace and copy a device request. Ask for it in a private conversation where you know who’s replying.")
                 field("Device request", $request, "Paste the request", mono: true, first: !needsMyName && known != nil)
                 if let known, !known.active {
@@ -49,12 +66,16 @@ struct InvitePage: View {
             if let problem { Note(text: problem, color: Palette.signal) }
         } actions: {
             Button("Back") { ui.page = .overview }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            Button(live ? "Make invitation" : "Review access") { invite() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            Button(!advanced ? "Create invitation link" : live ? "Make invitation" : "Review access") { invite() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
                 .disabled(!ready || saving)
         }
+        .confirmationDialog("Replace the last invitation?", isPresented: $superseding) {
+            Button("Continue") { makeInvitation() }
+        } message: { Text("If the previous device hasn’t opened the workspace yet, another membership change can keep it from joining. Check that it’s in first.") }
         // An earlier try is still here, so only what was wrong with it needs typing.
         .onAppear {
             guard let earlier = ui.invitee, earlier.page == ui.page else { return }
+            advanced = true
             live = earlier.request == nil
             request = earlier.request ?? ""
             (name, account) = (earlier.name, SyncWords.grouped(earlier.account ?? ""))
@@ -70,16 +91,28 @@ struct InvitePage: View {
 
     private func filled(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var ready: Bool {
-        (known != nil || filled(name)) && (!needsMyName || filled(mine)) && (live ? (!needsCode || filled(account)) : filled(request))
+        !outstanding && (known != nil || filled(name)) && (!needsMyName || filled(mine)) && (!advanced || (live ? (!needsCode || filled(account)) : filled(request)))
     }
 
     private func invite() {
+        guard ready, !saving else { return }
+        if status.offer?.state == .sent { superseding = true }
+        else { makeInvitation() }
+    }
+
+    private func makeInvitation() {
         guard ready, !saving else { return }
         saving = true
         Task {
             defer { saving = false }
             if needsMyName, await !app.setMyName(mine) {
                 problem = "Your name couldn't be saved. Try again."
+                return
+            }
+            if !advanced {
+                if let failure = await workspace.sync.offer(person: known?.person, name: known?.name ?? name) {
+                    problem = SyncWords.failure(failure)
+                } else { ui.page = .overview }
                 return
             }
             ui.invitee = SyncUI.Invitee(person: known?.person, name: known?.name ?? name, account: live && needsCode ? account : nil,
@@ -117,6 +150,10 @@ struct ManagePage: View {
                 standing
                 // The line above offered it, so the question stands right below.
                 if ui.page == .end { ending { ui.page = .overview } }
+                if status.owner, let offer = status.offer, !status.unlinked {
+                    OfferPanel(app: app, workspace: workspace, status: status, offer: offer)
+                        .id(offer.expires)
+                }
                 if !isOut { devices }
                 if let link = status.privateInvitation,
                    let recipient = status.members.first(where: { $0.device == status.invitedDevice }) {

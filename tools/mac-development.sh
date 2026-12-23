@@ -2,7 +2,9 @@
 # Build an unsigned Formola development app bundle on macOS, and the server to try its
 # sync with.
 #
-#   bash tools/mac-development.sh VERSION COMMIT
+#   bash tools/mac-development.sh VERSION COMMIT [ACCOUNTS_ORIGIN RELAY_ORIGIN]
+# Supply both public HTTPS origins only for a reviewed development service.
+# The ordinary build has neither. Never pass credentials or read endpoints from a link.
 #
 # The result is a development artifact, not a release: ad-hoc signed, not notarized,
 # compiled with FORMOLA_DEVELOPMENT, named "Formola Development" and storing data in its
@@ -11,6 +13,25 @@ set -euo pipefail
 
 version=${1:?version, for example 0.1.0-dev.12}
 commit=${2:?commit}
+if [[ $# == 4 ]]; then
+    # A narrow packaging policy for public DNS names. Never rewrite an input.
+    # The worker still validates and pins both origins before use.
+    python3 - "$3" "$4" <<'PY'
+import re
+import sys
+
+label = r"(?!xn--)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+for origin in sys.argv[1:]:
+    if (len(origin) > 200 or origin.endswith((".localhost", ".local"))
+            or not re.fullmatch(rf"https://(?:{label}\.)+[a-z]{{2,63}}", origin)):
+        sys.exit("Use a lowercase HTTPS domain without a port, path or credentials.")
+if sys.argv[1] == sys.argv[2]:
+    sys.exit("Use distinct account and relay origins.")
+PY
+elif [[ $# != 2 ]]; then
+    echo "Supply both the account and relay origins, or neither." >&2
+    exit 1
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 out="$root/.local/development"
 app="$out/Formola Development.app"
@@ -50,6 +71,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>la.formo.invitation</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>formola</string></array>
+  </dict></array>
   <key>CFBundleVersion</key><string>${version##*.}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
@@ -63,6 +90,10 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
+if [[ $# == 4 ]]; then
+    plutil -insert FormolaAccountsOrigin -string "$3" "$app/Contents/Info.plist"
+    plutil -insert FormolaRelayOrigin -string "$4" "$app/Contents/Info.plist"
+fi
 plutil -lint "$app/Contents/Info.plist"
 
 cat > "$out/DEVELOPMENT.txt" <<TEXT
@@ -76,6 +107,16 @@ Fonts are under the SIL Open Font License 1.1; see Contents/Resources/Fonts.
 Sync is a preview for test workspaces. Nobody independent has reviewed its encryption
 yet. It works with a server you run yourself. Its keys are one item in your login
 keychain. Every new build asks once before reading it.
+TEXT
+if [[ $# == 4 ]]; then
+    cat >> "$out/DEVELOPMENT.txt" <<TEXT
+
+For hosted tests, this build uses $3 for accounts and $4 for encrypted
+workspace copies. Check both addresses before signing in. The server setup
+below applies only to self-hosting.
+TEXT
+fi
+cat >> "$out/DEVELOPMENT.txt" <<TEXT
 
 To try it on one Mac, unzip both files and open Terminal in their folder.
 
@@ -95,19 +136,22 @@ To try it on one Mac, unzip both files and open Terminal in their folder.
 
      open -n --env FORMOLA_DEVELOPMENT_HOME="\$HOME/Formola second Mac" "Formola Development.app"
 
-4. In the second copy, open Join a Workspace and choose Copy device request.
-   In the first, open Sync, choose Add a device and paste the request. Check the
-   name and device before granting access. Copy the invitation link. You can
-   return to Sync to copy the current link again.
+4. In the first copy, choose Sync, Add a device, then Create invitation link.
+   Share the private link with the second Mac. When testing two copies on one
+   Mac, choose Copy invitation link and paste it in Join a Workspace in the
+   second copy so macOS doesn't open the wrong copy. Check the server address
+   and choose Accept invitation. You can quit either copy between steps.
 
-5. In the second copy, paste that link in Join a Workspace. Check the workspace,
-   server and name before joining. Reopen the workspace and check the same issue
-   on both devices. The request lasts seven days. Either copy may quit between
-   steps. A later membership change may require a fresh invitation.
+5. Return to Sync on the first Mac. Choose Check for acceptance if needed,
+   then Review device. Grant access only if you recognize the new device.
+   In the second copy, return to Join a Workspace, choose Check access and
+   confirm the workspace and name before joining. Reopen the workspace and
+   check the same issue on both Macs.
 
-With another person, exchange both messages in a private conversation where you
-know who is replying. If you cannot do that, use Pair live instead and compare
-the words directly. Remove a device that was granted access by mistake.
+To invite another person, choose Add a person instead. Send the link only to
+the intended recipient. Their device name is self-reported. For an independent
+check with both devices present, choose Other ways to pair, then Pair live
+instead. Remove any device granted access by mistake.
 
 Delete formola-test.db and the second copy's folder when you are done. A real second Mac
 reaches the same address through a tunnel, ssh -L 9090:127.0.0.1:9090 THIS-MAC.

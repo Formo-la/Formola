@@ -7,6 +7,48 @@ import XCTest
 @testable import FormolaProcess
 @testable import SyncFixtures
 
+/// Starts neither a relay nor an account service for this installation.
+@MainActor
+final class LocalWindowJourneyTests: WindowJourneys {
+    func testCreateAndReturnWithoutAnAccountOrServer() async throws {
+        let local = try await desk("Offline Mac", service: nil)
+        XCTAssertNil(local.app.account.server)
+        XCTAssertEqual(local.app.phase, .firstRun)
+        let profile = local.app.profile
+        let window = try await open(RootView(app: local.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "202-local-start")
+        try await says(window, "No account needed")
+        try await fill(window, "Workspace name", "Field notes")
+        try await activate(window, "New workspace")
+        try await says(window, "New issue")
+        try await activate(window, "New issue")
+        try await fill(window, "New issue title", "Measure the quiet room")
+        await proceed(window)
+        let saved = await wait(10) { local.app.workspace?.rows.first?.title == "Measure the quiet room" }
+        XCTAssertTrue(saved)
+        let workspace = try XCTUnwrap(local.app.workspace)
+        let person = workspace.engine.person
+        let identifier = workspace.engine.workspace
+        let issue = try XCTUnwrap(workspace.rows.first?.issue)
+        XCTAssertEqual(workspace.sync.state, .off)
+        XCTAssertNil(local.app.account.signedIn)
+        await escape(window)
+        try await take(window, "203-local-issue")
+        await shut(window)
+        await local.relaunch()
+
+        let back = try await open(RootView(app: local.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "204-local-return")
+        try await says(back, "Measure the quiet room")
+        let reopened = try XCTUnwrap(local.app.workspace)
+        XCTAssertEqual(local.app.profile, profile)
+        XCTAssertEqual(reopened.engine.person, person)
+        XCTAssertEqual(reopened.engine.workspace, identifier)
+        XCTAssertEqual(reopened.name, "Field notes")
+        XCTAssertEqual(reopened.rows.map(\.issue), [issue])
+        XCTAssertEqual(reopened.sync.state, .off)
+        XCTAssertNil(local.app.account.signedIn)
+    }
+}
+
 /// The windows people see while a workspace reaches more Macs through their own server.
 @MainActor
 final class SyncInterfaceTests: WindowJourneys {
@@ -92,6 +134,16 @@ final class SyncInterfaceTests: WindowJourneys {
         return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
     }
 
+    func testSelfHostedInvitationLinkAfterQuitting() async throws {
+        let owner = try await desk("Desk")
+        _ = try await turnOn(owner, at: relay.server)
+        await owner.app.setMyName("Ada")
+        _ = try await issue(owner.app, "For Bea")
+        let window = try await manage(owner, "189-owner-start")
+        let guest = try await desk("Laptop")
+        try await openInvitation(from: window, owner: owner, guest: guest)
+    }
+
     func testJoinFromADeviceRequestAndPrivateReply() async throws {
         let owner = try await desk("Desk")
         _ = try await turnOn(owner, at: relay.server)
@@ -99,6 +151,7 @@ final class SyncInterfaceTests: WindowJourneys {
         _ = try await issue(owner.app, "On the second device")
         let guest = try await desk("Laptop")
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Other ways to pair")
         try await activate(join, "Copy device request")
         let window = try await manage(owner, "181-invite-owner")
         let original = try XCTUnwrap(owner.app.workspace?.me?.person)
@@ -117,6 +170,7 @@ final class SyncInterfaceTests: WindowJourneys {
 
         // Another device of the same person.
         try await activate(window, "Add a device")
+        try await activate(window, "Other ways to pair")
         try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         _ = await wait(10) { sync.run != nil }
@@ -218,6 +272,7 @@ final class SyncInterfaceTests: WindowJourneys {
         try await fill(window, "Your name", "Ada")
         try await fill(window, "Their name", "Grace")
         try await take(window, "111-add-person-named")
+        try await activate(window, "Other ways to pair")
         try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         let started = await wait(10) { sync.run != nil }
@@ -319,6 +374,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let sync = try await turnOn(owner, at: relay.server)
         let window = try await manage(owner, "130-sync-manage")
         try await activate(window, "Add a device")
+        try await activate(window, "Other ways to pair")
         try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         _ = await wait(10) { sync.run != nil }
@@ -525,10 +581,15 @@ final class SyncInterfaceTests: WindowJourneys {
 
     /// The code on screen is one a camera can read.
     func testTheInvitationsCodeCanBeRead() async throws {
-        let text = String(repeating: "FORMOLA234567", count: 13)
-        let window = try await show(QRCode(text: text), CGSize(width: 220, height: 220), "140-code")
-        let picture = try XCTUnwrap(picture(window).cgImage)
-        XCTAssertEqual(CodeReader().text(in: CIImage(cgImage: picture)), text)
+        // A URL uses mixed case and punctuation, unlike a live pairing code.
+        let live = String(repeating: "FORMOLA234567", count: 13)
+        let link = "formola://invite/v1#" + String(repeating: "FRmla_2-p89Dk", count: 14)
+        for (text, side, name) in [(live, CGFloat(164), "140-code"), (link, CGFloat(220), "201-link-code")] {
+            let window = try await show(QRCode(text: text, size: side), CGSize(width: side + 56, height: side + 56), name)
+            let image = try XCTUnwrap(picture(window).cgImage)
+            XCTAssertEqual(CodeReader().text(in: CIImage(cgImage: image)), text)
+            await shut(window)
+        }
         XCTAssertNil(CodeReader().text(in: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))))
     }
 }

@@ -7,7 +7,9 @@ mod custody;
 pub use custody::ChannelProtector;
 mod invitation;
 mod request;
-pub use request::{DeviceRequest, PendingRequest, PrivateInvite};
+pub use request::{
+    AccessLink, DeviceRequest, Mail, OfferStatus, PendingRequest, PrivateInvite, Submission,
+};
 mod mls;
 mod origin;
 mod pairing;

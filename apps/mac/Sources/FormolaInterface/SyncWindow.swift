@@ -90,7 +90,7 @@ private struct SyncPages: View {
     @ViewBuilder private var content: some View {
         if let signIn {
             RunView(run: signIn, name: workspace.name) { signedIn(signIn) }
-        } else if let run = followed, run.outcome == .done, run.isInvitation, run.delayed,
+        } else if let run = followed, run.outcome == .done, run.isInvitation, run.route == .privateReply,
                   let link = sync.status?.privateInvitation {
             FlowPage(title: "Send the invitation", detail: "The device now has access. It can open this workspace even when you’re offline.") {
                 ShareInvitation(link: link)
@@ -102,7 +102,7 @@ private struct SyncPages: View {
                 if run.purpose == .turnOn { steps(run.isSending ? 3 : 2) }
                 RunView(run: run, name: workspace.name, handle: sync.status?.handle, origin: sync.status?.origin,
                         person: name(of:), me: workspace.me?.person, isNew: sync.isNew, close: { close(run) },
-                        again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil,
+                        again: run.isInvitation && run.route != .invitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil,
                         leave: { close(run); ui.page = .leave })
             }
         } else if ui.page == .leave, sync.isSetUp {

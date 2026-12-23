@@ -18,4 +18,4 @@ For continuing work, use the [project tracker](docs/qualification/resume.md). To
 
 ## Check the governing revision
 
-`genesis-v3.0.0` supersedes `genesis-v2.0.0`. Formola owns its profile in `docs/genesis/`. The [adoption record](governance/README.md) pins Bible 6.0.0 and explains the [offline snapshot](governance/snapshot/BIBLE.md). Read [AGENTS.md](AGENTS.md) before changing the documents.
+`genesis-v3.0.0` supersedes `genesis-v2.0.0`. Formola owns its profile in `docs/genesis/`. The [adoption record](governance/README.md) pins Bible 6.1.0 and explains the [offline snapshot](governance/snapshot/BIBLE.md). Read [AGENTS.md](AGENTS.md) before changing the documents.

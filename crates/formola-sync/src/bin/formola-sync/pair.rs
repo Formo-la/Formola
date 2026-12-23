@@ -203,9 +203,16 @@ pub fn join(
     slot: ChannelProtector,
 ) -> Result<Value> {
     let path = req.vacant("join", vacant)?;
-    if formola_sync::PrivateInvite::matches(invitation) {
-        let invite = read(host, invitation)?;
-        let link = Link::reviewed(host, req.server.as_ref().ok_or(Error::Invalid)?)?;
+    let routed = formola_sync::AccessLink::matches(invitation);
+    if routed || formola_sync::PrivateInvite::matches(invitation) {
+        let mut link = Link::reviewed(host, req.server.as_ref().ok_or(Error::Invalid)?)?;
+        let invite = if routed {
+            host.pending()?
+                .ok_or(Error::Expired)?
+                .collect(invitation, &mut link.mail(), &|| host.stopped())?
+        } else {
+            read(host, invitation)?
+        };
         let relay = link.relay()?;
         if relay.origin() != invite.origin() {
             return Err(Error::Invalid);
@@ -348,10 +355,10 @@ pub fn request(host: &Host, req: &Request, label: &str, replace: bool) -> Result
         }
         Err(e) => return Err(e),
     };
+    let address = pending.address()?;
     if let Some(Link::Hosted(h)) = &mut link {
         h.request(&pending, &|| host.stopped())?;
     }
-    let address = pending.address()?;
     Ok(json!({"link":address.link()?,"expires":address.expires(),"label":address.label()}))
 }
 pub fn read(host: &Host, text: &str) -> Result<formola_sync::PrivateInvite> {
@@ -374,21 +381,89 @@ pub fn approve(
     name: &str,
 ) -> Result<()> {
     let request = formola_sync::DeviceRequest::read(text)?;
+    let label = request.label().to_owned();
+    grant(group, link, &label, name, |group, link| {
+        let host = group.host;
+        match link {
+            Link::Own(_) => group.d.approve(&group.w, request, person, name),
+            Link::Hosted(h) => h.approve(&group.w, &mut group.d, request, person, name, &|| {
+                host.stopped()
+            }),
+        }
+    })
+}
+fn grant(
+    group: &mut Group<'_>,
+    link: &mut Link,
+    label: &str,
+    name: &str,
+    admit: impl FnOnce(&mut Group<'_>, &mut Link) -> Result<formola_sync::Admission>,
+) -> Result<()> {
     let host = group.host;
     let title = group.w.state()?.name().to_owned();
     host.confirm(
         &json!({"review":"admission","workspace":group.w.workspace(),"title":title,
-        "name":name,"label":request.label(),"origin":link.relay()?.origin()}),
+        "name":name,"label":label,"origin":link.relay()?.origin()}),
         None,
     )?;
     group.settle(link.relay()?)?;
-    let admission = match link {
-        Link::Own(_) => group.d.approve(&group.w, request, person, name)?,
-        Link::Hosted(h) => h.approve(&group.w, &mut group.d, request, person, name, &|| {
-            host.stopped()
-        })?,
-    };
+    let admission = admit(group, link)?;
     host.step(&json!({"step":"adding"}))?;
     let done = group.cut(link.relay()?, admission.into(), false);
     group.unless_stopped(link.relay()?, done)
+}
+
+pub fn refresh(group: &mut Group<'_>, link: &mut Link, approve: bool) -> Result<()> {
+    let host = group.host;
+    let stop = || host.stopped();
+    let request = group
+        .d
+        .refresh_offer(&mut group.w, &mut link.mail(), &stop)?;
+    if approve {
+        let request = request.ok_or(Error::Waiting)?;
+        let (label, name) = (request.label().to_owned(), request.name().to_owned());
+        grant(group, link, &label, &name, |g, l| {
+            request.approve(&mut g.d, &g.w, &mut l.mail(), &stop)
+        })?;
+        group
+            .d
+            .refresh_offer(&mut group.w, &mut link.mail(), &stop)?;
+    }
+    Ok(())
+}
+pub fn apply(host: &Host, req: &Request, text: &str, label: &str, replace: bool) -> Result<Value> {
+    let mut link = Link::reviewed(host, req.server.as_ref().ok_or(Error::Invalid)?)?;
+    let mut mail = link.mail();
+    let pending = match host.pending() {
+        Ok(Some(existing)) if !replace => existing,
+        Ok(_) | Err(Error::Expired) => {
+            let pending = formola_sync::PendingRequest::begin(text, label, &mail)?;
+            host.save_pending(Some(&pending))?;
+            pending
+        }
+        Err(e) => return Err(e),
+    };
+    pending.apply(text, &mut mail, &|| host.stopped())
+}
+pub fn pending(host: &Host, cancel: bool) -> Result<Value> {
+    let pending = match host.pending() {
+        Ok(None) | Err(Error::Expired) => return Ok(json!({})),
+        Ok(Some(p)) => p,
+        Err(e) => return Err(e),
+    };
+    if pending.hosted() {
+        let now = crate::now()?;
+        if host
+            .account()?
+            .is_none_or(|g| g.expires() <= now || pending.for_account(Some(g.account())).is_err())
+        {
+            return Ok(json!({}));
+        }
+    }
+    let view = pending.pending()?;
+    if cancel && view.get("invitation").is_some() {
+        host.save_pending(None)?;
+        return Ok(json!({}));
+    }
+    Ok(view)
 }

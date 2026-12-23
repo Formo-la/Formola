@@ -1116,3 +1116,164 @@ fn delayed(mut owner: App, mut other: App, workspace: &str, server: Value) {
     );
     assert_eq!(other.run("setup", None, inspect, never)["error"], "expired");
 }
+
+#[test]
+fn ordinary_link_needs_no_return_message() {
+    let relay = Operator::start();
+    let mut owner = App::new();
+    let workspace = owner.create("Synthetic");
+    owner.started(&workspace, &relay);
+    ordinary(
+        owner,
+        App::new(),
+        &workspace,
+        relay.own(),
+        Some(&relay.way),
+        |_| {},
+    );
+}
+
+// Each call launches a new worker. Only the owner's first link crosses between apps.
+// Use a lost delivery acknowledgement on the independent host and a signed-out
+// applicant while the owner is away on the hosted path.
+fn ordinary(
+    mut owner: App,
+    mut guest: App,
+    workspace: &str,
+    server: Value,
+    way: Option<&between::Way>,
+    away: impl FnOnce(&mut App),
+) {
+    let never = |q: Ask| -> Vec<u8> { panic!("{q:?}") };
+    let issue_id = issue(&mut owner.open(workspace), "At home");
+    let scope = owner.scope(workspace);
+    let start = json!({"offer":{"name":"Colleague"}});
+    let first = owner.quiet(workspace, start.clone());
+    assert_eq!(
+        first["result"]["offer"]["state"], "waiting",
+        "{}",
+        first["error"]
+    );
+    let withdrawn = &first["result"]["offer"]["link"];
+    assert_eq!(owner.quiet(workspace, start.clone())["error"], "conflict");
+    assert!(owner.quiet(workspace, json!("closeOffer"))["result"]["offer"].is_null());
+    let started = owner.quiet(workspace, start);
+    let link = &started["result"]["offer"]["link"];
+    assert!(link.is_string() && link != withdrawn);
+    let read = guest.run("setup", None, json!({"read":{"invitation":link}}), never);
+    assert_eq!(read["result"]["handle"], started["result"]["handle"]);
+    let apply =
+        |link: &Value| json!({"apply":{"invitation":link,"label":"Travel","replace":false}});
+    if way.is_some() {
+        let mut late = App::new();
+        assert!(
+            late.run("setup", Some(server.clone()), apply(withdrawn), never)["error"].is_string()
+        );
+        assert_eq!(
+            late.run("setup", Some(server.clone()), apply(link), never)["error"],
+            "conflict"
+        );
+        late.run("setup", None, json!("cancelInvite"), never);
+        assert!(late.pending.is_none());
+    }
+    let applied = guest.run("setup", Some(server.clone()), apply(link), never);
+    assert_eq!(applied["result"]["ready"], false, "{}", applied["error"]);
+    let pending = guest.run("setup", None, json!("pendingInvite"), never);
+    let saved = &pending["result"]["invitation"];
+    assert!(link == saved);
+    let check = guest.run("setup", Some(server.clone()), apply(saved), never);
+    assert_eq!(check["result"]["ready"], false, "{}", check["error"]);
+    if way.is_some() {
+        let mut bystander = App::new();
+        let second = bystander.run("setup", Some(server.clone()), apply(link), never);
+        assert!(second["error"].is_string());
+    }
+    let review = owner.quiet(workspace, json!("refreshOffer"));
+    assert_eq!(
+        review["result"]["offer"]["state"], "review",
+        "{}",
+        review["error"]
+    );
+    assert_eq!(review["result"]["offer"]["label"], "Travel");
+    let decision = json!("reviewOffer");
+    let no = owner.run(&scope, None, decision.clone(), |_| STOP.to_vec());
+    assert_eq!(no["error"], "cancelled");
+    assert_eq!(
+        owner.quiet(workspace, json!("status"))["result"]["members"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let held = guest.account.take();
+    if held.is_some() {
+        assert_eq!(
+            guest.run("setup", None, json!("pendingInvite"), never)["result"],
+            json!({})
+        );
+    }
+    let approved = owner.run(&scope, None, decision, |q| match q {
+        Ask::Confirm(v) => {
+            assert_eq!(v["label"], "Travel");
+            assert_eq!(v["name"], "Colleague");
+            if let Some(way) = way {
+                way.once("enroll", between::Act::Lose);
+            }
+            YES.to_vec()
+        }
+        Ask::Step(_) => YES.to_vec(),
+        _ => panic!("{q:?}"),
+    });
+    if way.is_some() {
+        assert!(approved["error"].is_string());
+        assert_eq!(
+            owner.quiet(workspace, json!("status"))["result"]["offer"]["state"],
+            "delivery"
+        );
+    } else {
+        assert_eq!(
+            approved["result"]["offer"]["state"], "sent",
+            "{}",
+            approved["error"]
+        );
+    }
+    let sent = owner.sync(workspace);
+    assert_eq!(
+        sent["result"]["offer"]["state"], "sent",
+        "{}",
+        sent["error"]
+    );
+    assert!(sent["result"]["privateInvitation"].is_null());
+    assert_eq!(sent["result"]["members"].as_array().unwrap().len(), 2);
+    drop(owner);
+    guest.account = held;
+    away(&mut guest);
+    let checked = guest.run("setup", Some(server.clone()), apply(saved), never);
+    assert_eq!(checked["result"]["ready"], true, "{}", checked["error"]);
+    let slot = id();
+    let join = json!({"join":{"slot":slot,"invitation":saved,"label":"Travel"}});
+    assert_eq!(
+        guest.run("join", Some(server.clone()), join.clone(), |_| STOP
+            .to_vec())["error"],
+        "cancelled"
+    );
+    let accepted = guest.run("join", Some(server), join, |q| match q {
+        Ask::Confirm(v) => {
+            assert_eq!(v["workspace"], workspace);
+            YES.to_vec()
+        }
+        Ask::Step(_) | Ask::Named(_) => YES.to_vec(),
+        _ => panic!("{q:?}"),
+    });
+    assert_eq!(
+        accepted["result"]["joined"]["workspace"], workspace,
+        "{}",
+        accepted["error"]
+    );
+    guest.adopt(&slot, &accepted["result"]["joined"]);
+    assert!(guest.pending.is_none());
+    assert_eq!(
+        get(&mut guest.open(workspace), &issue_id)["title"],
+        "At home"
+    );
+}

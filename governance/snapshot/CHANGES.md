@@ -1,5 +1,13 @@
 # Revision history
 
+## 6.1.0 · 2026-12-23
+
+Minor under PIN-02. [UI-04](chapters/interaction.md#journey-before-implementation) and [QA-02](chapters/validation.md#design-checks-that-fail-usefully) add a compatible check for workarounds that reach the expected result while bypassing part of the promised journey. CORE-01, all 71 identifiers, 13 snapshot paths and lock format 2 remain in force. See [journey evidence](chapters/sources.md#journey-evidence).
+
+Use the existing [adoption procedure](chapters/agents.md#pin-a-snapshot). Compare each active journey with its approved starting conditions, required decisions and exclusions. Revisit any claim that depends on an extra participant, an alternate route or work supplied by a test. Reuse the existing review and checks. No new gate or form is required.
+
+Independent review challenged the scheduled delivery example and the acceptance conditions. Compared with `c2b306c`, checks preserved the 71 rule definitions and 13 files. All 77 relative links resolved. Controls rejected a missing destination, a bad anchor, a duplicate ID and an unknown ID. Adopters verify the actual journey.
+
 ## 6.0.0 · 2026-12-23
 
 Major under PIN-02. [Journey Before Implementation](chapters/interaction.md#journey-before-implementation) changes acceptance under CORE-01, UI-04 and QA-02. Previously a reviewer could start from a finished implementation. Consequential changes now require a prior challenge to the proposed experience and independent review of its necessity as well as its architecture. WR-01 and AG-03 clarify audience and continuity. All 71 identifiers, the 13 snapshot paths and lock format 2 are preserved, including the typed failure and ownership rules from 5.2.0.

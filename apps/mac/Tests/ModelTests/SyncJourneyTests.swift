@@ -7,6 +7,16 @@ import XCTest
 /// Journeys through the app's own model with an independent server.
 @MainActor
 final class SyncJourneyTests: OwnServer {
+    func testSelfHostedInvitationLinkAcrossRestarts() async throws {
+        let (mac, desk) = try await self.mac("Desk")
+        let (_, other) = try await self.mac("Laptop")
+        _ = try await create(desk)
+        await desk.setMyName("Ada")
+        _ = try await issue(desk, "Shared by link")
+        _ = try await turnOn(desk, mac)
+        try await joinByLink(desk, other, personal: false)
+    }
+
     func testJoinFromAPrivateReplyAfterQuitting() async throws {
         let (mac, desk) = try await self.mac("Desk")
         let (_, other) = try await self.mac("Laptop")

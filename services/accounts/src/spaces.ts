@@ -20,7 +20,7 @@ import {
 } from "../../boundary";
 import { acl } from "../../host-schema";
 import { pilotSlots } from "./admission";
-import { type Caller, login } from "./sessions";
+import { type Caller, login, matchesDigest } from "./sessions";
 
 export interface Admission {
 	ACL: Fetcher;
@@ -37,6 +37,12 @@ export const readAcl = (env: Admission, handle: string) =>
 	Effect.gen(function* () {
 		return yield* decode(S.NullOr(acl), yield* call(env.ACL, "acl", { handle }));
 	});
+/** Current owner device proof. The account must also own the reservation. */
+export function ownerDevice(state: typeof acl.Type, owner: string, proof: string) {
+	return (
+		state.owner === owner && state.roster.some((d) => d.slot === owner && matchesDigest(d.digest, proof))
+	);
+}
 /** Every workspace an account holds a place for, reservations included. */
 export const owned = (sql: SqlStorage, account: string) =>
 	sql

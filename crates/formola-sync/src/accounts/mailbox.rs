@@ -168,6 +168,26 @@ impl<B: Boundary> Hosted<B> {
         Ok(alias)
     }
 
+    pub(crate) fn enroll_post(
+        &mut self,
+        access: &crate::wire::Access,
+        body: serde_json::Value,
+        cancel: Cancel<'_>,
+    ) -> Result<Vec<u8>> {
+        self.relay()?;
+        let auth = Zeroizing::new(format!("Bearer {}", hex::encode(access.bearer)));
+        let reply = post(
+            &mut self.boundary,
+            "/v1/enroll",
+            Some((SESSION, &self.grant.session)),
+            Some(&auth),
+            body,
+            cancel,
+        )?;
+        check(reply.status == 200)?;
+        Ok(reply.body.to_vec())
+    }
+
     /// Bind a device request to this verified account before sharing its public link.
     pub fn request(&mut self, pending: &crate::PendingRequest, cancel: Cancel<'_>) -> Result<()> {
         #[derive(Deserialize)]
@@ -175,7 +195,7 @@ impl<B: Boundary> Hosted<B> {
             saved: bool,
         }
         pending.for_account(Some(self.grant.account()))?;
-        let request = pending.address()?;
+        let request = pending.original()?;
         let (slot, digest) = request.proof();
         let saved: Saved = self.call(
             "/v1/request",

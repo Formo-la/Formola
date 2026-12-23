@@ -49,6 +49,12 @@ impl Link {
         let service = Service::at(grant.origins().0)?;
         Hosted::resume(service, relay, grant).map(|h| Self::Hosted(Box::new(h)))
     }
+    pub fn mail(&mut self) -> formola_sync::Mail<'_> {
+        match self {
+            Self::Own(r) => formola_sync::Mail::Independent(r),
+            Self::Hosted(h) => formola_sync::Mail::Hosted(h),
+        }
+    }
     pub fn relay(&self) -> Result<&Relay> {
         match self {
             Self::Own(relay) => Ok(relay),

@@ -9,6 +9,10 @@ use pairing::{Hello, Offer};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
+mod enroll;
+pub(crate) use enroll::Outstanding;
+pub use enroll::{AccessLink, Mail, OfferStatus, Submission};
+
 const REQUEST: &str = "formola://request/v1#";
 const JOIN: &str = "formola://join/v1#";
 const WEEK: u64 = 7 * 86400;
@@ -36,6 +40,8 @@ fn unpack(prefix: &str, text: &str) -> Result<Vec<u8>> {
 /// Private, installation-local material. Never serialize this into a link.
 pub struct PendingRequest {
     claimed: Option<Hash>,
+    route: Option<AccessLink>,
+    restored: bool,
     candidate: mls::Candidate,
     key: pq::Identity,
     access: wire::Access,
@@ -45,6 +51,8 @@ pub struct PendingRequest {
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub(crate) struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<(Hash, Hash)>,
     pub link: String,
     pub expires: u64,
     pub device: String,
@@ -72,6 +80,8 @@ impl PendingRequest {
         access.account = account.map(wire::unhex).transpose()?;
         Ok(Self {
             claimed: None,
+            route: None,
+            restored: false,
             key: pq::Identity::generate(),
             access,
             expires: now()? + WEEK,
@@ -85,8 +95,15 @@ impl PendingRequest {
         let account = self.access.account.as_ref().map(|a| Bytes::new(a));
         let key = self.key.to_string();
         let candidate = self.candidate.save()?;
+        let route = self.route.as_ref().map(|r| {
+            (
+                r.origin.as_str(),
+                Bytes::new(&r.handle),
+                Bytes::new(&r.secret),
+            )
+        });
         let bytes = Zeroizing::new(encode(&(
-            1u8,
+            2u8,
             self.expires,
             &self.label,
             Bytes::new(&self.device),
@@ -96,24 +113,69 @@ impl PendingRequest {
             key.expose_secret(),
             Bytes::new(&candidate),
             self.claimed.as_ref().map(|value| Bytes::new(value)),
+            route,
         ))?);
-        if bytes.len() > 1024 {
-            return Err(Error::Limit);
+        // The encoded 32-byte receipt replaces a one-byte null. Reject before
+        // apply if the eventual claim would not fit this same protected item.
+        let reserve = if self.claimed.is_none() { 33 } else { 0 };
+        if bytes.len() + reserve > 1024 {
+            return Err(if self.route.is_some() {
+                Error::Domain("invitation_size")
+            } else {
+                Error::Limit
+            });
         }
         Ok(bytes)
     }
     pub fn restore(bytes: &[u8]) -> Result<Self> {
         use serde_bytes::ByteBuf as B;
-        type Saved = (u8, u64, String, B, B, B, Option<B>, String, B, Option<B>);
-        let (v, expires, label, device, slot, bearer, account, key, private, claimed): Saved =
-            decode(bytes)?;
+        // Version one was a ten-element tuple. Keep decoding it in place.
+        #[derive(Deserialize)]
+        struct Saved(
+            u8,
+            u64,
+            String,
+            B,
+            B,
+            B,
+            Option<B>,
+            String,
+            B,
+            Option<B>,
+            #[serde(default)] Option<(String, B, B)>,
+        );
+        let Saved(
+            version,
+            expires,
+            label,
+            device,
+            slot,
+            bearer,
+            account,
+            key,
+            private,
+            claimed,
+            route,
+        ) = decode(bytes)?;
+        check(version == 2 || version == 1 && route.is_none())?;
         let key = Zeroizing::new(key);
         let private = Zeroizing::new(private.into_vec());
         let bearer = Zeroizing::new(bearer.into_vec());
-        check(v == 1)?;
         lifetime(expires)?;
         let id = |b: B| b.as_slice().try_into().map_err(|_| Error::Storage);
         Ok(Self {
+            restored: true,
+            route: route
+                .map(|(origin, handle, secret)| {
+                    Ok::<_, Error>(AccessLink {
+                        origin,
+                        expires,
+                        hosted: account.is_some(),
+                        handle: handle.as_slice().try_into().map_err(|_| Error::Storage)?,
+                        secret: secret.as_slice().try_into().map_err(|_| Error::Storage)?,
+                    })
+                })
+                .transpose()?,
             claimed: claimed
                 .map(|b| b.as_slice().try_into().map_err(|_| Error::Storage))
                 .transpose()?,
@@ -140,12 +202,12 @@ impl PendingRequest {
         self.access.account.is_some()
     }
     pub fn address(&self) -> Result<DeviceRequest> {
-        if self.claimed.is_some() {
+        if self.route.is_some() || self.claimed.is_some() {
             return Err(Error::Conflict);
         }
         self.original()
     }
-    fn original(&self) -> Result<DeviceRequest> {
+    pub(crate) fn original(&self) -> Result<DeviceRequest> {
         lifetime(self.expires)?;
         let hello = Hello {
             package: self.candidate.package.clone(),
@@ -163,7 +225,13 @@ impl PendingRequest {
             hosted: self.access.account.is_some(),
         }))
     }
-    pub fn open(mut self, text: &str) -> Result<PrivateInvite> {
+    pub fn open(self, text: &str) -> Result<PrivateInvite> {
+        if self.route.is_some() {
+            return Err(Error::Conflict);
+        }
+        self.open_reply(text)
+    }
+    fn open_reply(mut self, text: &str) -> Result<PrivateInvite> {
         let bytes = unpack(JOIN, text)?;
         let plain = age::decrypt(&self.key, &bytes).map_err(|_| Error::Unverified)?;
         let (reference, offer, alias, workspace): (Hash, Offer, Id, String) = decode(&plain)?;
@@ -178,6 +246,9 @@ impl PendingRequest {
                 && formola_core::valid_id(&offer.person)
                 && normalize(&offer.scope.origin)? == offer.scope.origin,
         )?;
+        if let Some(route) = &self.route {
+            check(route.origin == offer.scope.origin && route.handle == offer.scope.handle)?;
+        }
         readable(&offer.name)?;
         let mut hello = request.0.hello;
         hello.alias = alias;
@@ -257,6 +328,7 @@ impl DeviceRequest {
         Ok(Admission {
             offer,
             reply: Some(Reply {
+                route: None,
                 link: reply,
                 expires: self.0.expires,
                 device: hello.device.clone(),
@@ -331,6 +403,19 @@ mod tests {
         let request = PendingRequest::create(&"é".repeat(48), Some(&"ab".repeat(16))).unwrap();
         let bytes = request.save().unwrap();
         assert!(bytes.len() <= 1024);
+        // Remove the new, absent route and re-encode the original 10-tuple header.
+        let mut old = bytes.clone();
+        assert_eq!(old.pop(), Some(0xf6));
+        old[..2].copy_from_slice(&[0x8a, 1]);
+        assert_eq!(
+            PendingRequest::restore(&old)
+                .unwrap()
+                .address()
+                .unwrap()
+                .link()
+                .unwrap(),
+            request.address().unwrap().link().unwrap()
+        );
         let mut expired = PendingRequest::restore(&bytes).unwrap();
         expired.expires = now().unwrap() - 1;
         assert!(matches!(

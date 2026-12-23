@@ -23,6 +23,7 @@ function retain(sql: SqlStorage, account: string, hold: number, t: number) {
 function erase(sql: SqlStorage, account: string, hold: number, t: number) {
 	sql.exec("DELETE FROM mailbox WHERE ref IN (SELECT ref FROM invites WHERE recipient=?)", account);
 	sql.exec("DELETE FROM invites WHERE recipient=?", account);
+	sql.exec("DELETE FROM enrollments WHERE account=?", account);
 	sql.exec("DELETE FROM links WHERE account=?", account);
 	sql.exec("DELETE FROM sessions WHERE account=?", account);
 	retain(sql, account, hold, t);
