@@ -164,16 +164,18 @@ struct JoinWindow: View {
     private func discover(_ workspace: AccountFacts.Workspace) {
         guard idle, draft.trimmed.isEmpty, let account = app.account.signedIn, let origin = service else { return }
         if pending?.handle == workspace.handle { return checkAccess() }
+        problem = nil
+        draft.guidance = nil
         let action = workspace.owner
             ? "On your other Mac, open Sync → Add a device. Send the invitation with AirDrop or scan the code here."
             : "Ask the owner for a private invitation for your existing profile. Open it on this Mac."
-        guard workspace.owner, let handoff = app.personalHandoff else { problem = action; return }
+        guard workspace.owner, let handoff = app.personalHandoff else { draft.guidance = action; return }
         preparing = Task {
             defer { if !Task.isCancelled { preparing = nil } }
             let link = await handoff.receive(account: account.id, origin: origin, handle: workspace.handle)
             guard !Task.isCancelled, app.account.signedIn == account else { return }
             guard let link else {
-                problem = "On your other Mac, choose Sync → Add a device → Create invitation link, then Send through iCloud Keychain. If you already did that, try again in a moment. You can also use AirDrop or scan the code."
+                draft.guidance = "On your other Mac, choose Sync → Add a device → Create invitation link, then Send through iCloud Keychain. If you already did that, try again in a moment. You can also use AirDrop or scan the code."
                 return
             }
             let found = JoinDraft()
@@ -398,7 +400,8 @@ struct JoinWindow: View {
 /// What someone pasted or typed, and what it names. Read on this Mac alone.
 @MainActor @Observable
 final class JoinDraft {
-    var text = "" { didSet { if text != oldValue { facts = nil; problem = nil } } }
+    var text = "" { didSet { if text != oldValue { facts = nil; problem = nil; guidance = nil } } }
+    var guidance: String?
     var device = ""
     let server = ServerDraft()
     private(set) var facts: InvitationFacts?
@@ -452,8 +455,9 @@ private struct JoinPage<Discovery: View>: View {
     var body: some View {
         FlowPage(title: "Join a workspace",
                  detail: service == nil ? "Open a private invitation from the owner or from Sync on your other Mac." : "Sign in to find your workspaces, or open a private invitation.",
-                 news: draft.news ?? problem) {
+                 news: draft.news ?? problem ?? draft.guidance) {
             if let problem { Note(text: problem, color: Palette.signal) }
+            else if let guidance = draft.guidance { Note(text: guidance) }
             if draft.trimmed.isEmpty {
                 discovery()
                 Button("Lost every device? Recover with your recovery key", action: recover).buttonStyle(Aside())

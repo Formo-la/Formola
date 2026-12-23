@@ -208,7 +208,7 @@ struct RootView: View {
         case .firstRun:
             GeometryReader { area in
                 ScrollView {
-                    FirstRunView(app: app)
+                    FirstRunView(app: app) { openWindow(id: WindowID.join) }
                         .frame(minHeight: area.size.height)
                 }
             }
@@ -240,7 +240,7 @@ struct Quiet: View {
 struct FirstRunView: View {
     let app: AppModel
     @Environment(\.look) private var look
-    @Environment(\.openWindow) private var openWindow
+    let openJoin: @MainActor () -> Void
     @State private var name = ""
     @State private var signIn: SyncRun?
     @FocusState private var focused: Bool
@@ -310,13 +310,13 @@ struct FirstRunView: View {
                             RunView(run: run, name: "") {
                                 app.account.dismiss(run)
                                 signIn = nil
-                                if run.outcome == .done { openWindow(id: WindowID.join) }
+                                if run.outcome == .done { openJoin() }
                             }
                             .frame(width: 420, height: 400).background(Palette.panel)
                             .interactiveDismissDisabled()
                         }
                 }
-                Button { openWindow(id: WindowID.join) } label: {
+                Button { openJoin() } label: {
                     Text(app.account.signedIn == nil ? "Join or recover a workspace" : "Your workspaces and invitations").underline()
                         .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
                 }

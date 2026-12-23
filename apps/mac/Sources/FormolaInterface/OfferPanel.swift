@@ -42,7 +42,9 @@ struct OfferPanel: View {
             case .sent:
                 Note(text: "Access was sent. On the new Mac, return to Join a Workspace to open it.")
             case .expired:
-                Note(text: "This invitation expired. Check the device list before inviting again.")
+                Note(text: "This link expired. Devices that already joined still have access.")
+                Button("Dismiss expired invitation") { Task { await change(.withdraw) } }
+                    .buttonStyle(Aside()).disabled(disabled)
             }
             controls
             if let news { Note(text: news, color: Palette.ink2) }
@@ -84,7 +86,7 @@ struct OfferPanel: View {
         HStack(spacing: Gap.control) {
             if [.opening, .waiting, .delivery].contains(offer.state) {
                 Button(offer.state == .waiting ? "Check for acceptance" : "Try again") {
-                    Task { await change(cancel: false) }
+                    Task { await change(.check) }
                 }.buttonStyle(Secondary())
             }
             if [.opening, .waiting, .review].contains(offer.state) {
@@ -95,7 +97,7 @@ struct OfferPanel: View {
             ConfirmCard(title: "Withdraw this invitation?", detail: "The link will stop working. Nobody loses access they already have.",
                         keep: "Keep it", act: "Withdraw", cancel: { cancelling = false }) {
                 cancelling = false
-                Task { await change(cancel: true) }
+                Task { await change(.withdraw) }
             }.disabled(disabled)
         }
     }
@@ -103,7 +105,7 @@ struct OfferPanel: View {
     private func checkWhenVisible() async {
         if [.sent, .expired].contains(offer.state) { await clearHandoff(); return }
         guard !disabled, !status.paused, [.opening, .waiting, .delivery].contains(offer.state) else { return }
-        await change(cancel: false)
+        await change(.visible)
     }
 
     private func clearHandoff() async {
@@ -111,13 +113,16 @@ struct OfferPanel: View {
         await app.personalHandoff?.forget(expires: offer.expires, account: account, origin: status.origin, handle: status.handle)
     }
 
-    private func change(cancel: Bool) async {
+    private enum Update { case visible, check, withdraw }
+
+    private func change(_ action: Update) async {
         guard !disabled else { return }
         working = true
         defer { working = false }
-        let failure = cancel ? await sync.closeOffer() : await sync.refreshOffer()
+        let failure = action == .withdraw ? await sync.closeOffer() : await sync.refreshOffer()
         if let failure { news = SyncWords.failure(failure) }
-        else if cancel { await clearHandoff() }
-        else { news = sync.status?.offer?.state == .waiting ? "No one has accepted yet." : nil }
+        else if action == .withdraw { await clearHandoff() }
+        else if sync.status?.offer?.state != .waiting { news = nil }
+        else if action == .check { news = "No one has accepted yet." }
     }
 }
