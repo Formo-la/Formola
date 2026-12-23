@@ -1,5 +1,13 @@
 # Tracker — architectural simplification after PR 29
 
+## Restricted hosted trial after dev.94
+
+From [PR 32](https://github.com/Formo-la/Formola/pull/32) at `5e5b845`, Bible 6.1.0. Integration owner on `infrastructure/private-staging`. CORE-01/02/05, UI-04, AG-03/05, SE-08/10, TS-01, QA-02/06/07, HOST-01/03/05/07 and SY-08. Own the protected deployment and evidence, separate reviewers for accounts, packaging and provider constraints. No public enrollment, paid resources, production changes or personal workspaces.
+
+Start with the [actual journeys](account-journeys.md#required-outcomes-after-dev91). Install an isolated development build. Write a test issue locally before connecting a permitted GitHub profile. Confirm identity, save the recovery key, stop and resume. Discover on another Mac and grant it access. Invite a second tester by one private link. Return separately, edit offline, reconnect, compare, remove and recover an independent copy. Deny an unlisted account and verify removal. Local simulations and ad-hoc signing cannot prove provider consent, live storage, device handoff or recovery on the deployed service.
+
+Baseline `python3 tools/check.py --graph --upstream ../Bible` passed. No GitHub deployment environment found, cf is signed out. Keep all secrets outside this repository. Recover with `git status -sb`, `git fetch origin main` and the workflows on the reviewed commit.
+
 ## Ordinary account access after dev.91
 
 Resume [PR 32](https://github.com/Formo-la/Formola/pull/32) from `d96f4b9`. One integration owner on `interface/account-access`. Compare the [original starting conditions and exclusions](account-journeys.md#required-outcomes-after-dev91), [handoff](interface.md#accounts-and-devices-after-dev85) and [decisions 70–71](../genesis/decisions.md). Keep local work, encrypted admission and independent hosting intact. No deployment, real accounts, change to SY-08 or deferred work. CORE-01/02/05, UI-04, SE-08/10, RS-01/02, TS-01, QA-02/06, AG-03/05, ARC-04, SY-01/04/06/07/08 and HOST-05/07.
