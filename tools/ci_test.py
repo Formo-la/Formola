@@ -16,7 +16,7 @@ from feedback import units
 from lane import inputs, placement, plan, releases
 from selection import matrix
 import protocol
-from required import artifact, commands, verify
+from required import aggregate, artifact, commands, verify
 
 
 def snapshot():
@@ -135,8 +135,8 @@ def receipts():
 
     replay(good)
     for change, error in [
-        ({"group":"web"},"unexpected, missing"), ({"inputs":{}},"wrong run"),
-        ({"attempt":"2"},"wrong run"), ({"completed":False},"wrong or incomplete"),
+        ({"group":"web"},"unexpected evidence"), ({"inputs":{}},"wrong run"),
+        ({"attempt":"2"},"unexpected evidence"), ({"completed":False},"wrong or incomplete"),
         ({"commands":good["commands"][:-1]},"incomplete command")
     ]:
         rejects(lambda: replay({**good,**change}), error)
@@ -148,6 +148,76 @@ def receipts():
         bad = deepcopy(good)
         bad["commands"][-1].update(change)
         rejects(lambda: replay(bad), error)
+
+
+def attempts():
+    """A repeated lane counts as it ran last, and the others as they ran before."""
+    lanes = {"mac","publication-client","web"}
+    groups, products = placement(lanes), releases(lanes)
+    digest = lambda data: hashlib.sha256(json.dumps(data).encode()).hexdigest()
+    asset = dict(bytes=1, gzip=1, sha256="1"*64)
+    page = dict(assets={n:asset for n in ("client.js","worker.js","formola_web_bg.wasm","NOTICE.txt")})
+    evidence = {"mac":[], "rust":[], "web":[page, dict(assets={**page["assets"], "open":asset})]}
+
+    def ran(group, attempt, **change):
+        rows = sample(plan(group, groups[group], products=products[group]))
+        for row in rows:
+            if row["command"][:2] == ["npm","ci"]:
+                row["installed_bytes"] = 1
+        receipt = dict(commit="a"*40, group=group, lanes=sorted(groups[group]), completed=True, cache="hit",
+                       run="42", attempt=str(attempt), base="b"*40, inputs=inputs(),
+                       artifacts=sorted(map(digest, evidence[group])), commands=rows)
+        return {f"evidence-{group}-{attempt}":[{**receipt, **change}, *evidence[group]]}
+
+    def replay(attempt, *lanes_run, expected=lanes, flat=False, extra=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, files in {k:v for lane in lanes_run for k,v in lane.items()}.items():
+                place = Path(tmp) if flat else Path(tmp)/name
+                place.mkdir(exist_ok=True)
+                for data in files:
+                    (place/(digest(data)+".json")).write_bytes(json.dumps(data).encode())
+            for name in extra:
+                (Path(tmp)/name).write_text("{}")
+            return verify(Path(tmp), expected, "a"*40, run="42", attempt=str(attempt), base="b"*40)
+
+    mac, rust, web = ran("mac",1), ran("rust",1), ran("web",1)
+    failed = dict(completed=False, commands=[])
+    twice = {"evidence-mac-1":[*mac["evidence-mac-1"], *ran("mac",1,cache="miss")["evidence-mac-1"]]}
+    # The lane that got no machine ran alone, or only the summary was repeated.
+    require(replay(2, ran("mac",2), rust, web) == {"mac":2, "rust":1, "web":1}, "a repeated lane is lost")
+    require(replay(3, mac, rust, web) == {"mac":1, "rust":1, "web":1}, "earlier evidence is lost")
+    # What a lane left behind before it ran again doesn't matter, whole or broken.
+    broken = {"evidence-web-2":[dict(lanes="anything"), page]}
+    require(replay(3, mac, rust, ran("web",1,**failed), broken, ran("web",3))["web"] == 3, "a stale lane counts")
+    # GitHub unpacks a single artifact without the folder of its name.
+    require(replay(2, mac, expected={"mac"}, flat=True) == {"mac":1}, "a single lane is lost")
+    require(replay(2, mac, ran("mac",2), expected={"mac"}) == {"mac":2}, "a single repeated lane is lost")
+
+    for lanes_run, error in [
+        # A later failure wins over an earlier success, also past nine attempts.
+        ([mac, ran("mac",2,**failed), rust, web], "wrong or incomplete"),
+        ([ran("mac",9), ran("mac",10,**failed), rust, web], "wrong or incomplete"),
+        ([rust, web], "missing group"),
+        ([ran("mac",11), rust, web], "unexpected evidence"),
+        ([{"evidence-gone-1":mac["evidence-mac-1"]}, mac, rust, web], "unexpected evidence"),
+        # A folder holds what its name says, once.
+        ([{"evidence-mac-2":mac["evidence-mac-1"]}, rust, web], "wrong run"),
+        ([{"evidence-mac-1":rust["evidence-rust-1"], "evidence-rust-1":mac["evidence-mac-1"]}, web], "wrong run"),
+        ([twice, rust, web], "duplicate lanes"),
+        ([mac, rust, {"evidence-web-1":web["evidence-web-1"][:-1]}], "incomplete artifact set"),
+        ([ran("mac",1,artifacts=[digest(page)]), rust, web], "unbound artifact"),
+    ]:
+        rejects(lambda: replay(10, *lanes_run), error)
+    # Another run, commit, base or set of inputs proves nothing here, in whichever attempt.
+    for change, error in [({"run":"41"},"wrong run"), ({"commit":"c"*40},"wrong or incomplete"),
+                          ({"base":"c"*40},"wrong run"), ({"inputs":{}},"wrong run")]:
+        for attempt in (1, 2):
+            rejects(lambda: replay(2, ran("mac",attempt,**change), rust, web), error)
+    rejects(lambda: replay(1, mac, rust, web, extra=["0.json"]), "unexpected evidence")
+    rejects(lambda: replay(1, twice, expected={"mac"}, flat=True), "duplicate receipt")
+    # A repeated job can end without evidence. Then its conclusion speaks for it.
+    for result in ("failure","cancelled","skipped"):
+        rejects(lambda: aggregate({"contracts","checks"}, {"contracts":"success","checks":result}), "failed validation")
 
 
 def bindings():
@@ -249,6 +319,7 @@ if __name__ == "__main__":
     plans()
     beside()
     receipts()
+    attempts()
     bindings()
     downloads()
     compiler_reports()

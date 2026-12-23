@@ -95,6 +95,26 @@ def artifact(data, commit, lock):
     return "graph"
 
 
+def newest(folder, groups, attempt):
+    """Find each group's latest attempt and the folder with its evidence.
+
+    A run keeps its commit, base and plan. Repeating one lane therefore keeps what the others
+    proved before. Once a group ran again, its earlier evidence is stale and isn't even read.
+    A repeated job that leaves no evidence fails the conclusions checked before this."""
+    found = {p.name: p for p in folder.glob("*")}
+    if found and all(p.is_file() for p in found.values()):
+        # GitHub unpacks a single artifact without the folder of its name.
+        receipts = [d for d in (json.loads(p.read_bytes()) for p in found.values()) if "lanes" in d]
+        require(len(receipts) == 1, "missing or duplicate receipt")
+        found = {"evidence-{group}-{attempt}".format_map(receipts[0]): folder}
+    latest = {}
+    for name, place in found.items():
+        match = re.fullmatch("evidence-([a-z]+)-([1-9][0-9]*)", name)
+        require(match and match[1] in groups and int(match[2]) <= int(attempt), "unexpected evidence")
+        latest[match[1]] = max(latest.get(match[1], (0, None)), (int(match[2]), place))
+    return latest
+
+
 def verify(folder, expected, commit, *, run=None, attempt=None, base="", scheduled=False):
     from check import unique
     groups = {k:v for k,v in placement(expected).items() if v}
@@ -111,7 +131,9 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
         require(hashlib.sha256(index).hexdigest() ==
                 "2143cc86d34bf767be9330add99987e21173c50630739bff0123cd3fcbe34a24",
                 "unreviewed archived evidence")
-    for path in folder.rglob("*.json"):
+    latest = {None: (None, folder)} if archive else newest(folder, groups, attempt)
+    files = [(group, tried, path) for group, (tried, place) in latest.items() for path in place.rglob("*.json")]
+    for owner, tried, path in files:
         raw = path.read_bytes()
         require(hashlib.sha256(raw).hexdigest() == path.stem, "invalid evidence hash")
         data = json.loads(raw, object_pairs_hook=unique)
@@ -132,7 +154,7 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
         if archive:
             require(all(r["expected"] == r["actual"] for r in data["commands"]), "failed command")
             continue
-        require((data["run"],data["attempt"],data["base"]) == (run,attempt,base)
+        require((group,data["run"],data["attempt"],data["base"]) == (owner,run,str(tried),base)
                 and data["inputs"] == digests, "wrong run or inputs")
         require(data["cache"] in ({"clean"} if scheduled else {"hit","partial","miss"}),
                 "invalid cache classification")
@@ -159,6 +181,7 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
         print("Command-only lower bounds in seconds and sampled tree RSS in bytes", stats)
         for warning in compare(**stats):
             print("::warning::Review provisional "+warning)
+    return {group: tried for group, (tried, _) in latest.items()}
 
 
 if __name__ == "__main__":
@@ -170,7 +193,11 @@ if __name__ == "__main__":
         "contracts": env["CONTRACTS"],
         "checks": "success" if not expected and env["RESULT"] == "skipped" else env["RESULT"],
     })
-    verify(Path("reports"), expected, env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"],
-           attempt=env["GITHUB_RUN_ATTEMPT"], base=env["BASE"],
-           scheduled=env["GITHUB_EVENT_NAME"] == "schedule")
-    print("Verified", sorted(expected))
+    attempts = verify(Path("reports"), expected, env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"],
+                      attempt=env["GITHUB_RUN_ATTEMPT"], base=env["BASE"],
+                      scheduled=env["GITHUB_EVENT_NAME"] == "schedule")
+    print("Verified", sorted(expected), "by attempt", attempts)
+    # A lane that needed another attempt stays visible. Its first failure may still need an owner.
+    for group, tried in sorted(attempts.items()):
+        if tried > 1:
+            print(f"::notice::{group} counts from attempt {tried}")
