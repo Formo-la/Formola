@@ -26,6 +26,7 @@ public final class AppModel {
     public let introduction: DevicePreference<ProfilePreferences>
     /// The optional Formola account of this Mac. Apart from the person in a workspace.
     package let account: AccountModel
+    package let personalHandoff: (any PersonalHandoff)?
     /// A workspace on its way here, from another device or from a recovery key.
     package internal(set) var arrival: SyncRun?
     @ObservationIgnored var arriving: Task<Void, Never>?
@@ -50,8 +51,9 @@ public final class AppModel {
 
     /// `service` is where Formola's own accounts and relay run, once they do.
     package convenience init(installation: Installation, profile: URL, computer: String = "This Mac",
-                             sync: SyncWorker?, service: SyncServer? = nil) {
-        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: sync, service: service)
+                             sync: SyncWorker?, service: SyncServer? = nil, personalHandoff: (any PersonalHandoff)? = nil) {
+        self.init(installation, refusal: nil, profile: profile, computer: computer, sync: sync, service: service,
+                  personalHandoff: personalHandoff)
     }
 
     /// The helper couldn't be verified. Formola opens no workspace and says why.
@@ -60,12 +62,13 @@ public final class AppModel {
     }
 
     private init(_ installation: Installation?, refusal: String?, profile: URL, computer: String,
-                 sync: SyncWorker?, service: SyncServer?) {
+                 sync: SyncWorker?, service: SyncServer?, personalHandoff: (any PersonalHandoff)? = nil) {
         self.installation = installation.map(UncheckedBox.init)
         self.refusal = refusal
         self.profile = profile
         self.computer = computer
         self.sync = sync
+        self.personalHandoff = sync != nil && service?.isHosted == true ? personalHandoff : nil
         account = AccountModel(worker: sync, server: service)
         appearance = AppearanceModel(directory: profile)
         general = DevicePreference(general: profile)
