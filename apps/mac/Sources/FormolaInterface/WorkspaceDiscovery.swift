@@ -126,6 +126,16 @@ struct AcceptInvitation: View {
                 accept()
             }.buttonStyle(Primary()).disabled(!compatible || busy)
         }
-        .onAppear { if draft.device.isEmpty { draft.device = app.deviceName } }
+        .onAppear {
+            if draft.device.isEmpty { draft.device = app.deviceName }
+            #if FORMOLA_DEVELOPMENT
+            // The package check uses a synthetic destination and stops before consent.
+            // No invitation or account data goes back to the launcher.
+            if ProcessInfo.processInfo.environment["FORMOLA_INVITATION_SMOKE"] == "1",
+               !hosted, origin == "https://smoke.invalid", draft.facts?.handle == String(repeating: "0", count: 64) {
+                FileHandle.standardOutput.write(Data("Invitation review opened\n".utf8))
+            }
+            #endif
+        }
     }
 }

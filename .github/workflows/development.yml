@@ -61,6 +61,25 @@ jobs:
           app=".local/development/Formola Development.app"
           "$app/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/smoke" | tee smoke.json
           grep -q '"smoke":"passed".*"sync":true' smoke.json
+      - name: Open a synthetic invitation in the packaged app
+        run: |
+          app="$GITHUB_WORKSPACE/.local/development/Formola Development.app"
+          test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist")" = formola
+          # Synthetic CBOR vector, no live handle, invitation or service.
+          link=$(python3 - <<'PY'
+          import base64, struct, time
+          data = b"\x85\x75https://smoke.invalid\xf4\x58\x20" + bytes(32)
+          data += b"\x1a" + struct.pack(">I", int(time.time()) + 3600) + b"\x58\x20" + bytes([1])*32
+          print("formola://invite/v1#" + base64.urlsafe_b64encode(data).decode().rstrip("="))
+          PY
+          )
+          receipt="$RUNNER_TEMP/invitation-receipt"
+          touch "$receipt"
+          open -n -a "$app" --env FORMOLA_DEVELOPMENT_HOME="$RUNNER_TEMP/invitation-install" \
+            --env FORMOLA_INVITATION_SMOKE=1 --stdout "$receipt" "$link"
+          for _ in $(seq 30); do grep -qx "Invitation review opened" "$receipt" && break; sleep 1; done
+          pkill -x Formola || true
+          grep -qx "Invitation review opened" "$receipt"
       - name: Try what DEVELOPMENT.txt says about sync
         run: |
           ditto -x -k .local/development/formola-self-host-*.zip "$RUNNER_TEMP/server"
