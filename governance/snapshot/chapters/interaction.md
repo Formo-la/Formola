@@ -19,11 +19,13 @@
 
 ## Journey Before Implementation
 
-Under CORE-01 and UI-04, before substantial implementation of a user-facing feature or consequential workflow, establish and validate the complete human journey. Start with the person's intention. Walk from a discoverable entry point through the words, decisions and actions to an observable result. Include interruption, failure, recovery and returning later. Try a representative scenario, walkthrough or inexpensive prototype before committing to costly work.
+Under CORE-01 and UI-04, before substantial implementation of a user-facing feature or consequential workflow, establish and validate the complete human journey. Start with the person's intention and the promised outcome. Identify who initiates the task, what each participant starts with and how they recognize success. Include decisions that must stay with them and steps they must be free to avoid. Keep these conditions fixed when comparing alternatives. A working fallback can reach the same result while leaving the original task unsolved.
+
+Walk from a discoverable entry point through the words, decisions and actions to an observable result. Include interruption, failure, recovery and returning later. Try a representative scenario, walkthrough or inexpensive prototype before committing to costly work.
 
 Challenge each step against familiar conventions, existing decisions and the simplest viable alternative. Remove unnecessary decisions, deadlines and simultaneous attendance. Show information and controls according to relevance, frequency and consequence. Justify departures with a concrete benefit. Design protection and usability together. Preserve informed authorization and truthful limits. If routine use requires people or clients to understand internal coordination, change the underlying responsibility or contract under SE-08 and SE-10. Hiding it behind fewer controls is insufficient.
 
-After implementation repeat that journey in the integrated product from the original entry point. Verify effects, recovery and what the returning person sees. Tests, screenshots and CI support this judgment. None establishes that the journey works well for people. Identify unresolved experience evidence before acceptance.
+After implementation repeat that journey in the integrated product from the original entry point. Compare the actual work of every participant with the approved conditions. Verify effects, recovery and what the returning person sees. Tests, screenshots and CI support this judgment. None establishes that the journey works well for people. Before acceptance report each unmet outcome, missing evidence and any conflict with a safeguard. Preserve the safeguard while investigating alternatives.
 
 Scale the evidence to the change. An agent can challenge and check a routine correction directly. For consequential changes require independent review of both the architecture and the necessity of the interaction. Use the existing review and handoff. No separate form, meeting or routine human approval is required.
 

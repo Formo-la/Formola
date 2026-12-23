@@ -26,7 +26,7 @@ The Linux run can parse the shell and exercise the model against the real helper
 
 On 19 December 2026 the owner, who also owns the approved design, assigned the production native macOS interface. The assignment, in summary:
 
-- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 6.0.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
+- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 6.1.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
 - Qualify the renderer against the design and platform requirements before committing to the shell. Preserve typography, density, interaction patterns, motion and customization. Feel native.
 - Build complete working journeys on real engine-backed workspaces through the native helper and [the single integration contract](handoff.md). Never implement database access, domain rules, permissions, history, filtering semantics, conflict resolution, persistence or synchronization in the interface. No mock data or simulated success. Keep unsupported capabilities disabled and record missing systems support here for the systems owner.
 - Keep the interface responsive, keyboard-friendly and accessible. Follow the writing and AI/UX rules. Optional functions stay discoverable without crowding the default view. No god files, arbitrary size limits, speculative layers, unneeded dependencies or reinvented libraries. First-party TypeScript uses Effect.
@@ -35,7 +35,7 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 
 ## Governance and base
 
-- Bible 6.0.0 at `c2b306ca7c7698e95371349f2b8aa4cafff3d614`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
+- Bible 6.1.0 at `335584330517f275df1e85d7f8cee3266f02ddcd`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
 - Base `6583183fe66a1cadaff2516ae2ecc32b5628ea25`. Applicable IDs: CORE-01 to CORE-05, UI-01 to UI-11, AI-01 to AI-03, AG-01 to AG-05, SE-08 to SE-10, PRIV-01, QA-01 to QA-07, ARC-01, ARC-03, ARC-06, UX-01 to UX-09.
 - Contract: [local v2](../../contracts/local/v2) through [FormolaProcess](../../apps/mac/README.md), one serial session per workspace off the main thread.
 

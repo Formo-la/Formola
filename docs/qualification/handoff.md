@@ -8,7 +8,7 @@
 
 ## Build a matching set
 
-Build the app and helper from the same checkout of `main` containing the [consolidated implementation](resume.md). Use [the adoption profile](../genesis/README.md) with [Bible 6.0.0](../../governance/README.md), [AGENTS.md](../../AGENTS.md) and [the toolchain](../../rust-toolchain.toml). On Linux install a C toolchain, Python 3.12 with the versions below and the pinned Rust toolchain with rustfmt and Clippy. The Cargo workspace builds selected local targets without installing a server, JS engine, MLS, agent or network client. A first locked build can fetch dependencies. Prepare caches before going offline.
+Build the app and helper from the same checkout of `main` containing the [consolidated implementation](resume.md). Use [the adoption profile](../genesis/README.md) with [Bible 6.1.0](../../governance/README.md), [AGENTS.md](../../AGENTS.md) and [the toolchain](../../rust-toolchain.toml). On Linux install a C toolchain, Python 3.12 with the versions below and the pinned Rust toolchain with rustfmt and Clippy. The Cargo workspace builds selected local targets without installing a server, JS engine, MLS, agent or network client. A first locked build can fetch dependencies. Prepare caches before going offline.
 
 ```sh
 python3 -m venv .local/validation
