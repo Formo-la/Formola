@@ -210,6 +210,7 @@ impl Workspace {
     /// acknowledge the actual durable workspace receipt. After a lost answer
     /// `settle` does whichever of acknowledge and rejected is true, which only
     /// a store that keeps its drafts' lease for the length of a save can know.
+    /// Use `resume` to open and settle the current entry in one call.
     pub fn edit_draft(&mut self, request: &Value) -> Result<Value> {
         let issue = request["issue"]
             .as_str()
@@ -297,17 +298,55 @@ impl Workspace {
         // Serialize the look at the issue and operation reconciliation
         // with workspace writers through durable checkpoint replacement.
         // The reservation never mutates authority or advances its floor.
-        let mut looks = draft::needs_issue(request);
+        let resume = request["action"] == "resume";
+        if resume {
+            if request["v"] != 1 {
+                return Err(Error::incompatible());
+            }
+            if request.as_object().is_none_or(|fields| fields.len() != 4) {
+                return Err(Error::invalid());
+            }
+        }
+        let read = request["action"] == "read" || resume;
+        let looks = !read && draft::needs_issue(request);
         let op = request["op"].as_str().filter(|x| valid_id(x));
         let mut detail = Value::Null;
         let about = json!({"issue":issue});
-        if request["action"] == "read" {
+        if read && previous.is_some() {
             // Typed text can be read whatever happened to the rest.
-            looks = false;
-            if previous.is_some() {
-                let now = self.query("issue.get", &about, &|| false);
-                detail = now.unwrap_or_default();
+            detail = self
+                .query("issue.get", &about, &|| false)
+                .unwrap_or_default();
+        }
+        if resume {
+            let Some(bytes) = previous else {
+                return Ok(json!({"generation":null,"draft":null}));
+            };
+            // An ordinary open takes no write reservation. Only a pending save
+            // needs the receipt snapshot pinned through replacement.
+            let mut reservation = None;
+            let (view, update) = draft::resume(
+                &bytes,
+                &scope.owner,
+                issue,
+                &detail,
+                &random(),
+                |operation| -> Result<_> {
+                    self.check_file()?;
+                    let tx = self
+                        .conn
+                        .transaction_with_behavior(TransactionBehavior::Immediate)?;
+                    self.identity.check(&tx)?;
+                    pages::header(&tx)?;
+                    let row = pages::lookup(&tx, "receipt", operation)?;
+                    reservation = Some(tx);
+                    Ok(row.map(|row| row.data))
+                },
+            )?;
+            if let Some(bytes) = update {
+                install(&path, false, &bytes)?;
             }
+            return Ok(view);
         }
         let reserved = if looks || op.is_some() {
             self.check_file()?;
