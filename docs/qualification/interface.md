@@ -2,6 +2,12 @@
 
 This is the continuation record for the native macOS interface. The [project tracker](resume.md) links here. Keep it current at verified milestones and before any pause.
 
+## Recovery after PR 29
+
+Use the [installed and browser entry points](handoff.md). The model keeps native editing, composition, selection, local in-flight text and timers. The store decides whether a durable save happened. Only a confirmed refusal returns a submitted title to its field. An uncertain operation stays in the journal for Check again. Interrupted batch Undo covers only confirmed changes. Render the existing toast actions, including after reconnect. Changing a sentence cannot change retry behavior.
+
+The worker owns membership, pause, access, queue and receipt facts. `SyncGlance` derives presentation. `SyncRun` owns one interaction. The window's monotonic timer coalesces wakeups under decision 60 and uses the [shared cases](../../contracts/sync/triggers.json). Keep platform scheduling out of authorization. No new visuals or enrollment are implied.
+
 ## Review branch changes
 
 20 December 2026. [Decision 42](../genesis/decisions.md) supersedes the fixed-size rule below. Preserve PR 13's buttons for row and empty-space clicks. Review changes only in `review/sustainable-growth`. The compact frames become defaults, with minima in [UX-03](../genesis/design.md). Follow native appearance or the existing always-dark preference. Check both window backgrounds and foregrounds including Quick capture and sheets. Keep Agent in More with availability text and the existing command key. [Import](../../apps/mac/README.md#review-branch) uses the private helper, only from first run with no live workspace. Verify both native file types, a canceled picker, malformed input, a fresh identity and reopening the previous selection.
@@ -12,7 +18,7 @@ The Linux run can parse the shell and exercise the model against the real helper
 
 On 19 December 2026 the owner, who also owns the approved design, assigned the production native macOS interface. The assignment, in summary:
 
-- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 5.1.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
+- Implement Formola's native macOS experience in `apps/mac` with the approved design system from the canvas. The canvas governs the visual and interaction experience. Bible 5.2.0 governs engineering, writing, accessibility and interaction quality. The Rust engine governs product behavior.
 - Qualify the renderer against the design and platform requirements before committing to the shell. Preserve typography, density, interaction patterns, motion and customization. Feel native.
 - Build complete working journeys on real engine-backed workspaces through the native helper and [the single integration contract](handoff.md). Never implement database access, domain rules, permissions, history, filtering semantics, conflict resolution, persistence or synchronization in the interface. No mock data or simulated success. Keep unsupported capabilities disabled and record missing systems support here for the systems owner.
 - Keep the interface responsive, keyboard-friendly and accessible. Follow the writing and AI/UX rules. Optional functions stay discoverable without crowding the default view. No god files, arbitrary size limits, speculative layers, unneeded dependencies or reinvented libraries. First-party TypeScript uses Effect.
@@ -21,7 +27,7 @@ On 19 December 2026 the owner, who also owns the approved design, assigned the p
 
 ## Governance and base
 
-- Bible 5.1.0 at `1ae939b7c8e227abd908f7b9de898ae86df0c4f0`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
+- Bible 5.2.0 at `160c2107b26695fb9dc061e725df16074af8aa71`, [lock](../../governance/bible.lock). Genesis 3 profile with [decision 36](../genesis/decisions.md).
 - Base `6583183fe66a1cadaff2516ae2ecc32b5628ea25`. Applicable IDs: CORE-01 to CORE-05, UI-01 to UI-11, AI-01 to AI-03, AG-01 to AG-05, SE-08 to SE-10, PRIV-01, QA-01 to QA-07, ARC-01, ARC-03, ARC-06, UX-01 to UX-09.
 - Contract: [local v2](../../contracts/local/v2) through [FormolaProcess](../../apps/mac/README.md), one serial session per workspace off the main thread.
 
