@@ -71,6 +71,22 @@ final class AccountJourneyTests: Journeys {
 
     private func ending(_ run: SyncRun?) -> String? { run.flatMap { SyncWords.ending(of: $0, in: "Core") }?.detail }
 
+    func testHostedPersonalAndCollaboratorInvitationLinksAcrossRestarts() async throws {
+        for personal in [true, false] {
+            let (mac, desk) = try await self.mac("Desk")
+            let (_, other) = try await self.mac("Laptop")
+            _ = try await create(desk)
+            await desk.setMyName("Ada")
+            _ = try await issue(desk, "Shared by link")
+            let ada = someone(personal ? 7983 : 7984, personal ? "Anna" : "Anita")
+            try await signIn([(desk, ada), (other, personal ? ada : someone(7985, "Bea"))])
+            _ = try await turnOn(desk, mac)
+            await other.account.refresh()
+            XCTAssertEqual(other.account.facts?.workspaces?.count, personal ? 1 : 0)
+            try await joinByLink(desk, other, personal: personal)
+        }
+    }
+
     func testJoinFromAPrivateReplyAfterQuitting() async throws {
         let (mac, desk) = try await self.mac("Desk")
         let (_, other) = try await self.mac("Laptop")
@@ -291,7 +307,8 @@ final class AccountJourneyTests: Journeys {
 
         // Formola's server wants its owner to sign in. There is no code to ask for.
         var place: String?
-        let early = try await follow(next.recover()) { run, question in
+        let selected = next.recover()
+        let early = try await follow(selected) { run, question in
             if question == .ticket {
                 place = run.origin
                 XCTAssertTrue(run.hosted)
@@ -308,9 +325,8 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(finder.phase, .firstRun)
 
         try await signIn([(next, ada)])
-        let failure = try await follow(next.recover()) { _, question in
+        let failure = try await follow(next.recover(reusing: selected)) { _, question in
             switch question {
-            case .findKey: return .file(key)
             case .recovery(let copy):
                 XCTAssertEqual(copy.name, "Core")
                 return .yes

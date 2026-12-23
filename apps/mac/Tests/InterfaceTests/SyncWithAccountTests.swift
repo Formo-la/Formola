@@ -39,8 +39,8 @@ final class SyncWithAccountTests: WindowJourneys {
     }
 
     /// A workspace with one issue, turned on from its window by someone without an account.
-    private func share(_ title: String, as person: Cloud.Someone) async throws -> (desk: Desk, window: NSWindow, ui: SyncUI, key: URL) {
-        let desk = try await self.desk("Desk", service: cloud.server)
+    private func share(_ title: String, as person: Cloud.Someone, handoff: (any PersonalHandoff)? = nil) async throws -> (desk: Desk, window: NSWindow, ui: SyncUI, key: URL) {
+        let desk = try await self.desk("Desk", service: cloud.server, handoff: handoff)
         await desk.app.create(name: "Core")
         _ = try await issue(desk.app, title)
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
@@ -60,6 +60,48 @@ final class SyncWithAccountTests: WindowJourneys {
         return (desk, window, ui, key)
     }
 
+    func testHostedInvitationLinkWhileOwnerIsAway() async throws {
+        let ada = Cloud.Someone(id: 7291, login: "ada-shares", name: "Ada")
+        let bea = Cloud.Someone(id: 7292, login: "bea-joins", name: "Bea")
+        let (owner, window, _, _) = try await share("For Bea", as: ada)
+        await owner.app.setMyName("Ada")
+        let guest = try await desk("Laptop", service: cloud.server)
+        try await openInvitation(from: window, owner: owner, guest: guest) { join in
+            try await self.signIn(guest.app, in: join, as: bea)
+        }
+    }
+
+    func testDiscoverPersonalWorkspaceFromFirstRun() async throws {
+        let ada = Cloud.Someone(id: 7293, login: "ada-travels", name: "Ada")
+        let vault = SharedVault()
+        let handoff = try XCTUnwrap(KeychainHandoff(service: cloud.server, vault: vault, now: { Int(Date().timeIntervalSince1970) }))
+        let (owner, window, _, _) = try await share("On both Macs", as: ada, handoff: handoff)
+        let identity = try XCTUnwrap(owner.app.workspace?.me?.person)
+        try await activate(window, "Add a device")
+        try await activate(window, "Create invitation link")
+        try await activate(window, "Send through iCloud Keychain")
+        try await says(window, "Saved on this Mac")
+        await shut(window)
+        await owner.app.finish()
+
+        let other = try XCTUnwrap(KeychainHandoff(service: cloud.server, vault: vault, now: { Int(Date().timeIntervalSince1970) }))
+        let second = try await desk("Laptop", service: cloud.server, handoff: other)
+        let root = try await open(RootView(app: second.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "199-first-run")
+        try await activate(root, "Sign in to find your workspaces")
+        try await signIn(second.app, in: root, as: ada)
+        try await says(root, "Your workspaces and invitations")
+        XCTAssertNil(second.app.workspace)
+        // The harness hosts individual scenes in AppKit windows.
+        let join = try await open(JoinWindow(app: second.app), WindowSize.join, "200-discover")
+        try await activate(join, "Add this Mac to Your workspace")
+        try await says(join, "Accept this invitation?")
+        try await activate(join, "Accept invitation")
+        await shut(root)
+        try await finishAccess(owner: owner, guest: second, join: join)
+        XCTAssertEqual(second.app.workspace?.me?.person, identity)
+        XCTAssertEqual(second.app.workspace?.rows.first?.title, "On both Macs")
+    }
+
     func testJoinAfterTheOwnerHasLeft() async throws {
         let ada = Cloud.Someone(id: 7281, login: "ada-invites", name: "Ada")
         let bo = Cloud.Someone(id: 7282, login: "bo-joins", name: "Bo")
@@ -67,6 +109,7 @@ final class SyncWithAccountTests: WindowJourneys {
         await owner.app.setMyName("Ada")
         let guest = try await desk("Laptop", service: cloud.server)
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Other ways to pair")
         try await activate(join, "Copy device request")
         try await signIn(guest.app, in: join, as: bo)
         let original = try XCTUnwrap(owner.app.workspace?.me?.person)
@@ -84,6 +127,7 @@ final class SyncWithAccountTests: WindowJourneys {
         try await take(window, "86-sync-on")
 
         try await activate(window, "Add a device")
+        try await activate(window, "Other ways to pair")
         try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         _ = await wait(10) { sync.run != nil }
@@ -159,8 +203,7 @@ final class SyncWithAccountTests: WindowJourneys {
         try await signIn(new.app, in: window, as: ada)
         _ = await wait(10) { new.app.arrival != nil }
         let run = try XCTUnwrap(new.app.arrival, "Signing in led nowhere")
-        await isAsked(run) { $0 == .findKey }
-        run.answer(.file(key))
+        // The selected key is reopened through the same checked reader.
         await isAsked(run) { if case .recovery = $0 { true } else { false } }
         try await take(window, "172-recover-copy")
         await proceed(window)

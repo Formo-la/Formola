@@ -187,6 +187,82 @@ class Journeys: XCTestCase {
         else { XCTFail("A collected invitation reopened") }
     }
 
+    /// Only one link crosses hands. Each device quits between stages.
+    func joinByLink(_ owner: AppModel, _ guest: AppModel, personal: Bool) async throws {
+        let me = try XCTUnwrap(owner.workspace?.me)
+        let name = personal ? me.name : "Bea"
+        let source = try XCTUnwrap(owner.workspace?.sync)
+        let failure = await source.offer(person: personal ? me.person : nil, name: name)
+        XCTAssertNil(failure)
+        let offer = try XCTUnwrap(source.status?.offer)
+        let original = try XCTUnwrap(offer.link)
+        XCTAssertTrue(original.hasPrefix("formola://invite/v1#"))
+        let handle = try XCTUnwrap(source.status?.handle)
+        let link: String
+        if personal, let service {
+            let vault = SharedVault()
+            let sender = try XCTUnwrap(KeychainHandoff(service: service, vault: vault, now: { Int(Date().timeIntervalSince1970) }))
+            let saved = await sender.offer(link: original, expires: offer.expires, account: try XCTUnwrap(source.status?.account),
+                                           origin: server.origin, handle: handle)
+            XCTAssertTrue(saved)
+            await owner.finish()
+            let reader = try XCTUnwrap(KeychainHandoff(service: service, vault: vault, now: { Int(Date().timeIntervalSince1970) }))
+            let workspace = try XCTUnwrap(guest.account.facts?.workspaces?.first)
+            let received = await reader.receive(account: try XCTUnwrap(guest.account.signedIn?.id), origin: server.origin, handle: workspace.handle)
+            link = try XCTUnwrap(received)
+        } else {
+            link = original
+            await owner.finish()
+        }
+        let facts = try await guest.read(invitation: link).get()
+        XCTAssertEqual(facts.origin, server.origin)
+        XCTAssertEqual(facts.hosted, service != nil)
+        XCTAssertEqual(facts.handle, handle)
+        let waiting = try await guest.apply(invitation: link, server: server).get()
+        XCTAssertFalse(waiting.ready)
+        XCTAssertNil(guest.workspace)
+        await guest.finish()
+
+        let reopened = try await relaunch(owner)
+        try await until("the invitation to survive reopening") {
+            reopened.workspace?.sync.status?.offer != nil && reopened.workspace?.sync.isConnected == true
+        }
+        let sync = try XCTUnwrap(reopened.workspace?.sync)
+        let checked = await sync.refreshOffer()
+        XCTAssertNil(checked)
+        XCTAssertEqual(sync.status?.offer?.state, .review)
+        XCTAssertEqual(sync.status?.offer?.label, "Laptop")
+        XCTAssertEqual(sync.status?.members.count, 1)
+        let granted = try await follow(sync.reviewOffer()) { _, question in
+            guard case .admission(let grant) = question, grant.name == name, grant.label == "Laptop" else { return nil }
+            return .yes
+        }
+        XCTAssertNil(granted)
+        XCTAssertEqual(sync.status?.offer?.state, .sent)
+        XCTAssertEqual(sync.status?.members.count, 2)
+        await reopened.finish()
+
+        let back = try await relaunch(guest)
+        await back.account.load()
+        let restored = try await back.pendingInvite().get()
+        let pending = try XCTUnwrap(restored)
+        XCTAssertEqual(pending.handle, handle)
+        let invitation = try await back.apply(invitation: pending.invitation, server: server).get()
+        XCTAssertTrue(invitation.ready)
+        let joined = try await follow(back.join(invitation.invitation, at: server, route: .invitation)) { _, question in
+            guard case .admission(let grant) = question, grant.name == name, grant.title == "Core" else { return nil }
+            return .yes
+        }
+        XCTAssertNil(joined)
+        XCTAssertEqual(back.workspace?.me?.person == me.person, personal)
+        XCTAssertEqual(back.workspace?.me?.name, name)
+        XCTAssertEqual(back.workspace?.rows.map(\.title), ["Shared by link"])
+        let consumed = try await back.pendingInvite().get()
+        XCTAssertNil(consumed)
+        let opened = try await relaunch(back)
+        XCTAssertEqual(opened.workspace?.rows.map(\.title), ["Shared by link"])
+    }
+
     /// The text on the owner's screen, once there is one.
     func invitation(_ run: SyncRun?, file: StaticString = #filePath, line: UInt = #line) async throws -> String {
         var found: String?

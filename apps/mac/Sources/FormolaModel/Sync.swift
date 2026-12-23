@@ -490,6 +490,27 @@ package final class SyncModel {
         }
     }
 
+    /// The worker records one outstanding invitation. No membership changes
+    /// until the owner answers its separate admission review.
+    package func offer(person: String?, name: String) async -> SyncFailure? {
+        await quietly(.offer(person: person, name: name.trimmingCharacters(in: .whitespacesAndNewlines)), report: false)
+    }
+
+    package func refreshOffer() async -> SyncFailure? { await quietly(.refreshOffer, report: false) }
+    package func closeOffer() async -> SyncFailure? { await quietly(.closeOffer, report: false) }
+
+    private func admission(_ person: String?, _ name: String) -> SyncRun.Purpose {
+        let owner = status?.members.first { $0.owner }?.person
+        return person == nil ? .person(name) : .device(for: person == owner ? nil : name)
+    }
+
+    package func reviewOffer() -> SyncRun? {
+        guard let offer = status?.offer else { return nil }
+        let result = attend(admission(offer.person, offer.name), .reviewOffer)
+        result?.route = .invitation
+        return result
+    }
+
     /// Lets one more device in. `person` is nil for someone new. An account code is what
     /// they read out when Formola's service admits people.
     package func add(person: String?, name: String, account: String? = nil, request: String? = nil) -> SyncRun? {
@@ -497,11 +518,10 @@ package final class SyncModel {
         // People read it out in groups.
         let account = account.map { $0.filter { !$0.isWhitespace }.lowercased() }
         // Only the owner's own Mac invites.
-        let owner = status?.members.first { $0.owner }?.person
-        let result = attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
+        let result = attend(admission(person, name),
                       request.map { .approve(person: person, name: name, request: $0) }
                           ?? .invite(person: person, name: name, recipient: account))
-        result?.delayed = request != nil
+        if request != nil { result?.route = .privateReply }
         return result
     }
 
@@ -547,11 +567,15 @@ package final class SyncModel {
     package func end() -> SyncRun? { attend(.end, .retire) }
 
     /// Local, except that connecting again asks the server for proof of this device's place.
-    private func quietly(_ action: SyncAction) async {
-        guard let quiet = attend(.quiet, action) else { return }
+    @discardableResult private func quietly(_ action: SyncAction, report: Bool = true) async -> SyncFailure? {
+        guard let current = attend(.quiet, action) else { return SyncFailure(.busy) }
         await errand?.value
-        if case .failed(let failure)? = quiet.outcome, failure.reason != .cancelled { problem = failure }
-        if run === quiet { run = nil }
+        if run === current { run = nil }
+        if case .failed(let failure) = current.outcome {
+            if report, failure.reason != .cancelled { problem = failure }
+            return failure
+        }
+        return nil
     }
 
     /// Edits stay on this Mac while paused, and go out on resuming.

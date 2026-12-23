@@ -385,6 +385,7 @@ private struct ServicePage: View {
     @State private var working = false
     @Environment(\.look) private var look
 
+    @Environment(SyncUI.self) private var ui
     private var account: AccountModel { app.account }
 
     var body: some View {
@@ -409,17 +410,12 @@ private struct ServicePage: View {
     }
 
     @ViewBuilder private var workspaces: some View {
-        PaneSection("Workspaces on Formola's server", footer: "The server knows them by number only. Names come from this Mac.") {
+        PaneSection("Workspaces on Formola's server", footer: "Workspace names stay encrypted until you open them on this Mac.") {
             if let found = account.facts?.workspaces {
                 if found.isEmpty { Note(text: "None yet.", color: Palette.ink3) }
-                let here = app.shared
-                ForEach(found) { workspace in
-                    SettingRow(icon: "square.stack", title: here[workspace.handle]?.name ?? "A workspace that isn't on this Mac",
-                               detail: (workspace.owner ? "Yours" : "You're a member")
-                                   + " · \(workspace.devices) \(workspace.devices == 1 ? "device" : "devices")"
-                                   + (here[workspace.handle] != nil ? "" : workspace.owner
-                                       ? ". From Join a workspace, copy a device request. Use Add a device on your other Mac. If every device is lost, use your recovery key."
-                                       : ". Send the owner a device request from Join a workspace."))
+                KnownWorkspaces(app: app, found: found) { workspace in
+                    ui.discover = workspace
+                    openWindow(id: WindowID.join)
                 }
                 ForEach(account.facts?.invitations ?? []) { invitation in
                     SettingRow(icon: "envelope", title: "An invitation is waiting",

@@ -51,7 +51,9 @@ package final class SyncRun: Identifiable {
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
     package internal(set) var invited = false
-    package internal(set) var delayed = false
+    /// Presentation follows the route. Only the worker determines access.
+    package enum Route: Sendable { case live, privateReply, invitation }
+    package internal(set) var route = Route.live
     /// A recovery key is in a file of its own, wherever this run went from there and
     /// whether or not anyone said that it is somewhere safe.
     package internal(set) var savedKey = false
@@ -93,6 +95,10 @@ package final class SyncRun: Identifiable {
     package internal(set) var signedOut = false
     /// Who the person agreed to sign in as.
     package private(set) var account: SyncReview.Account?
+
+    /// A selected key remains in memory only during the visible sign-in detour.
+    @ObservationIgnored private(set) var selectedKey: URL?
+    @ObservationIgnored var reopenKey: URL?
 
     @ObservationIgnored nonisolated let line: Line
 
@@ -191,6 +197,7 @@ package final class SyncRun: Identifiable {
         guard isAsking, !stopping else { return }
         isAsking = false
         problem = nil
+        if purpose == .recover, question == .findKey, case .file(let url) = answer { selectedKey = url }
         if case .account(let account)? = question, case .yes = answer { self.account = account }
         if case .words? = question, case .yes = answer { agreed = true }
         if case .admission(let grant)? = question, case .yes = answer {
@@ -264,6 +271,12 @@ package final class SyncRun: Identifiable {
         guard !isOver else { return }
         self.question = question
         isAsking = question != nil
+        // Use the same checked file reader. A missing, replaced or invalid file
+        // must lead back to the picker, never to an automatic retry loop.
+        if question == .findKey, let url = reopenKey {
+            reopenKey = nil
+            if problem == nil { answer(.file(url)) }
+        }
         if let problem { self.problem = problem }
         if let end { deadline = end }
     }

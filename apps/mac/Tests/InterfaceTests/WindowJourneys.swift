@@ -28,8 +28,8 @@ class WindowJourneys: HostedTests {
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 
-    func desk(_ name: String, service: SyncServer?, helper: String? = nil) async throws -> Desk {
-        let desk = try await Desk(name, service: service, helper: helper)
+    func desk(_ name: String, service: SyncServer?, helper: String? = nil, handoff: (any PersonalHandoff)? = nil) async throws -> Desk {
+        let desk = try await Desk(name, service: service, helper: helper, personalHandoff: handoff)
         desks.append(desk)
         return desk
     }
@@ -66,6 +66,78 @@ class WindowJourneys: HostedTests {
         return window
     }
 
+    /// One ordinary link is the entire conversation between the two people.
+    /// Give it to the same URL handler the app uses at launch or while running.
+    @nonobjc func openInvitation(from window: NSWindow, owner: Desk, guest: Desk,
+                                  signIn: (@MainActor (NSWindow) async throws -> Void)? = nil) async throws {
+        try await activate(window, "Add a person")
+        try await fill(window, "Their name", "Bea")
+        try await activate(window, "Create invitation link")
+        try await says(window, "Copy invitation link")
+        try await take(window, "190-owner-link")
+        try await activate(window, "Copy invitation link")
+        let text = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        let link = try XCTUnwrap(URL(string: text))
+        XCTAssertEqual(link.scheme, "formola")
+        await shut(window)
+        await owner.app.finish()
+
+        let ui = SyncUI()
+        let cold = signIn == nil
+        if cold { XCTAssertTrue(ui.receive(link)) }
+        let join = try await open(JoinWindow(app: guest.app).environment(ui), WindowSize.join, "191-link-open")
+        if !cold { XCTAssertTrue(ui.receive(link)) }
+        try await says(join, "Accept this invitation?")
+        XCTAssertNil(guest.app.account.run)
+        XCTAssertNil(guest.app.arrival)
+        let pending = try await guest.app.pendingInvite().get()
+        XCTAssertNil(pending, "Opening a URL is not approval")
+        try await take(join, "192-accept")
+        if let signIn {
+            try await activate(join, "Sign in and accept")
+            try await signIn(join)
+        } else { try await activate(join, "Accept invitation") }
+        try await finishAccess(owner: owner, guest: guest, join: join)
+        XCTAssertEqual(guest.app.workspace?.me?.name, "Bea")
+        XCTAssertEqual(guest.app.workspace?.rows.first?.title, "For Bea")
+    }
+
+    /// Each Mac is away while the person at the other acts. No helper
+    /// transports approval, selects an account or advances the membership.
+    func finishAccess(owner: Desk, guest: Desk, join: NSWindow) async throws {
+        try await says(join, "Check access")
+        try await take(join, "193-waiting")
+        XCTAssertNil(guest.app.workspace)
+        await shut(join)
+        await guest.app.finish()
+        await owner.relaunch()
+        let ui = SyncUI()
+        let window = try await open(SyncWindow(app: owner.app, ui: ui).environment(ui), WindowSize.sync, "194-owner-return")
+        let sync = try XCTUnwrap(owner.app.workspace?.sync)
+        try await says(window, "Review device…")
+        XCTAssertEqual(sync.status?.members.count, 1)
+        try await activate(window, "Review device…")
+        try await says(window, "Grant access")
+        try await take(window, "195-owner-approval")
+        await proceed(window)
+        XCTAssertTrue(sync.run?.isAsking == true, "Return must never grant access")
+        try await activate(window, "Grant access")
+        let sent = await wait(30) { sync.status?.offer?.state == .sent && sync.run?.outcome == .done }
+        XCTAssertTrue(sent)
+        await shut(window)
+        await owner.app.finish()
+
+        await guest.relaunch()
+        let back = try await open(JoinWindow(app: guest.app), WindowSize.join, "196-recipient-return")
+        try await activate(back, "Check access")
+        try await says(back, "Join Core?")
+        try await take(back, "197-recipient-approval")
+        try await activate(back, "Join")
+        let joined = await wait(30) { guest.app.arrival?.outcome == .done }
+        XCTAssertTrue(joined)
+        try await take(back, "198-joined")
+    }
+
     /// The requester quits before approval and returns after the owner quits.
     func finishInvitation(from first: NSWindow, guest: Desk, through window: NSWindow,
                           owner: Desk, teammate: String?) async throws {
@@ -77,6 +149,7 @@ class WindowJourneys: HostedTests {
         window.makeKeyAndOrderFront(nil)
         try await activate(window, teammate == nil ? "Add a device" : "Add a person")
         if let teammate { try await fill(window, "Their name", teammate) }
+        try await activate(window, "Other ways to pair")
         try await fill(window, "Device request", request)
         try await activate(window, "Review access")
         try await says(window, teammate == nil ? "you made this request on Laptop" : "sent you the request for Laptop directly")
