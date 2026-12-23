@@ -21,12 +21,17 @@ public struct DraftSeen: Sendable, Equatable {
 public struct DraftNote: Decodable, Sendable, Hashable {
     public let comment: String
     public let text: String
-    /// What the comment said when its author began to change it. A new one has none.
-    public let over: String?
-    public init(comment: String, text: String, over: String? = nil) {
+    /// What the comment said when its author began to change it, and the digest of its
+    /// versions if several stood there. A new one has none.
+    public let over, observed: String?
+    /// What they last asked to save. If that answer got lost, the comment can say it already.
+    public let asked: String?
+    public init(comment: String, text: String, over: String? = nil, observed: String? = nil, asked: String? = nil) {
         self.comment = comment
         self.text = text
         self.over = over
+        self.observed = observed
+        self.asked = asked
     }
 }
 
@@ -129,7 +134,9 @@ public enum DraftAction: Sendable {
             var input: [String: Value] = ["action": .string("input"), "field": .string("comment"),
                 "generation": generation.map(Value.string) ?? .null,
                 "comment": .string(note.comment), "text": .string(note.text)]
-            if let over = note.over { input["over"] = .string(over) }
+            for (key, text) in [("over", note.over), ("observed", note.observed), ("asked", note.asked)] {
+                if let text { input[key] = .string(text) }
+            }
             return input
         case let .submit(generation, field, trigger, now, op):
             return ["action": .string("submit"), "generation": .string(generation),

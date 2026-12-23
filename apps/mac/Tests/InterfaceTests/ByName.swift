@@ -186,6 +186,8 @@ extension HostedTests {
     func proceed(_ window: NSWindow) async { await key(window, "\r", 36) }
     /// Escape, for the way out of whatever is in front.
     func escape(_ window: NSWindow) async { await key(window, "\u{1b}", 53) }
+    /// Tab, for the next field.
+    func tab(_ window: NSWindow) async { await key(window, "\t", 48) }
 
     private func key(_ window: NSWindow, _ text: String, _ code: UInt16) async {
         let front = window.attachedSheet ?? window

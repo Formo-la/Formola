@@ -1,0 +1,332 @@
+import Foundation
+import XCTest
+@testable import FormolaModel
+@testable import FormolaProcess
+@testable import SyncFixtures
+
+/// What someone sends, or saves in a comment, happens once and as it stood at that press.
+/// What they type afterwards is theirs, whatever fails on the way.
+@MainActor
+final class SendingTests: TypingDesk {
+    private func said(_ document: IssueDocument) async throws -> [String] {
+        let page: Page<Comment> = try await document.engine.call("comment.list", ["issue": .string(document.id)])
+        return page.items.compactMap(\.body)
+    }
+
+    /// The comment gets there, and this window doesn't hear of it.
+    private func post(_ text: String, for document: IssueDocument) async throws {
+        document.reply = text
+        await document.store()
+        let params = document.engine.write([
+            "issue": .string(document.id), "expected": .string(try await stored(document).revision),
+            "comment": .string(try XCTUnwrap(document.replyID)), "body": .string(text)], op: newID())
+        let _: Receipt = try await document.engine.call("comment.create", params)
+    }
+
+    /// Does something while they type on, before it has its turn.
+    private func press(_ press: @escaping @MainActor () async -> Void, on document: IssueDocument, then type: () async throws -> Void) async throws {
+        let (busy, pressed) = (await Busy(document), Mark())
+        let doing = Task {
+            pressed.set()
+            await press()
+        }
+        try await until("they pressed it") { pressed.isSet }
+        await Task.yield()
+        try await type()
+        busy.release()
+        await doing.value
+    }
+
+    // MARK: A reply
+
+    /// An earlier try got there. What stood there at the press goes, as far as it is new.
+    func testOnlyWhatIsNewAtThePressGoes() async throws {
+        for (added, there) in [("", ["Who brings the tickets?"]), (" I do.", ["Who brings the tickets?", "I do."])] {
+            let (_, _, _, document) = try await desk()
+            try await post("Who brings the tickets?", for: document)
+            document.reply += added
+            try await press({ await document.send() }, on: document) {
+                document.reply += "\nAnd who dri"
+                await document.refresh()
+                XCTAssertTrue(document.sending)
+            }
+            let all = try await said(document)
+            XCTAssertEqual(all, there)
+            XCTAssertEqual(document.reply, "And who dri")
+            await document.store()
+            let kept = try await notes(document)
+            XCTAssertEqual(kept, ["And who dri"])
+        }
+    }
+
+    /// The answer gets lost, and so does the first look after Reopen. The text still stands
+    /// there, so they add to it or press Send again.
+    func testSendingAgainAfterALostAnswer() async throws {
+        for (added, there) in [("", ["Who brings the tickets?"]), (" Not me.", ["Who brings the tickets?", "Not me."])] {
+            let (_, app, workspace, document) = try await desk()
+            try keeper.next("comment.create", .unanswered)
+            document.reply = "Who brings the tickets?"
+            await document.send()
+            XCTAssertTrue(workspace.disconnected)
+            try keeper.next("issue.get", .refused("busy"))
+            await app.reopen()
+            XCTAssertEqual(document.reply, "Who brings the tickets?", "The window doesn't know yet")
+            document.reply += added
+            await document.send()
+            let all = try await said(document)
+            XCTAssertEqual(all, there)
+            XCTAssertEqual(document.reply, "")
+        }
+    }
+
+    /// This very comment is there, and the discussion can't be read at that moment. Nobody
+    /// guesses what of it is missing.
+    func testAReplyThatIsThereUnseen() async throws {
+        let (_, _, workspace, document) = try await desk()
+        try await post("Who brings the tickets?", for: document)
+        let first = document.replyID
+        try keeper.next("comment.list", .refused("busy"), times: 99)
+        await document.refresh()
+        XCTAssertTrue(document.discussionUnread)
+        await document.send()
+        XCTAssertEqual(workspace.toast?.message, "Part of this may be there already. Look before you send it again.")
+        XCTAssertEqual(document.reply, "Who brings the tickets?")
+        XCTAssertNotEqual(document.replyID, first)
+        // They see that it is there, and write the next one.
+        try keeper.next("", .stopped)
+        await document.refresh()
+        XCTAssertFalse(document.discussionUnread)
+        XCTAssertEqual(document.comments.map(\.body), ["Who brings the tickets?"])
+        document.reply = "I do."
+        await document.send()
+        let later = try await said(document)
+        XCTAssertEqual(later, ["Who brings the tickets?", "I do."])
+    }
+
+    /// They open an issue where a reply waits, and send another one before its discussion shows.
+    func testSendingBeforeTheDiscussionShows() async throws {
+        let (_, _, workspace, document) = try await desk()
+        document.reply = "I can bring them."
+        await workspace.close(document.id)
+        let again = workspace.open(document.id)
+        let loading = Task { await again.load() }
+        await moment("the issue shows") { again.detail != nil }
+        again.reply = "Who brings the tickets?"
+        await again.send()
+        await loading.value
+        XCTAssertEqual(again.reply, "I can bring them.")
+        await again.send()
+        let all = try await said(again)
+        XCTAssertEqual(all, ["Who brings the tickets?", "I can bring them."])
+        XCTAssertEqual(again.reply, "")
+    }
+
+    func testTheNextReplyKeepsItsSpaces() async throws {
+        let (_, _, _, document) = try await desk()
+        document.reply = "The train leaves at nine."
+        try await press({ await document.send() }, on: document) { document.reply += " And " }
+        XCTAssertEqual(document.reply, "And ")
+        document.reply += "bring the tickets"
+        await document.send()
+        // The first line is as far in as the others.
+        document.reply = "\n  \n    let a = 1\n    let b = 2\n\n"
+        await document.send()
+        let all = try await said(document)
+        XCTAssertEqual(all, ["The train leaves at nine.", "And bring the tickets", "    let a = 1\n    let b = 2"])
+        let comment = try XCTUnwrap(document.comments.last)
+        document.change(comment)
+        document.type("  - bags\n  - tickets\n", in: comment)
+        await document.save(comment)
+        XCTAssertEqual(document.comments.last?.body, "  - bags\n  - tickets")
+        XCTAssertTrue(document.edits.isEmpty)
+        // What counts as sent, and what is left of it.
+        XCTAssertEqual([sendable(" a \n"), sendable("\n\n"), sendable("")], [" a", "", ""])
+        XCTAssertEqual(rest(of: "One\n\n  two ", after: "One"), "  two ")
+        XCTAssertEqual(rest(of: "One   ", after: "One"), "")
+        XCTAssertEqual(rest(of: "Something else", after: "One"), "Something else")
+        XCTAssertEqual(rest(of: "\nOne\r\ntwo", after: "One\ntwo"), "")
+    }
+
+    func testSendingInTrashSaysWhereTheIssueIs() async throws {
+        let (_, _, workspace, document) = try await desk()
+        document.reply = "The train leaves at nine."
+        let row = try XCTUnwrap(document.detail?.row)
+        let preview = try await workspace.previewDelete(row)
+        let params = document.engine.write(["issue": .string(document.id), "expected": .string(row.revision),
+            "scopeDigest": .string(preview.scopeDigest), "viewSequence": .string(preview.viewSequence)], op: newID())
+        let _: Receipt = try await document.engine.call("issue.delete", params)
+        await workspace.catchUp()
+        XCTAssertTrue(document.isInTrash)
+        await document.send()
+        XCTAssertEqual(workspace.toast?.message, "This issue is in Trash. Restore it, then send your comment.")
+        XCTAssertEqual(document.reply, "The train leaves at nine.")
+        await document.putBack()
+        await document.send()
+        let all = try await said(document)
+        XCTAssertEqual(all, ["The train leaves at nine."])
+    }
+
+    // MARK: A comment under change
+
+    func testCancelTakesASaveBack() async throws {
+        let (_, _, _, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type("Something they regret", in: comment)
+        try await press({ await document.save(comment) }, on: document) {
+            document.cancel(comment)
+            document.change(comment)
+        }
+        let all = try await said(document)
+        XCTAssertEqual(all, ["First thoughts"])
+        XCTAssertEqual(document.edits[comment.comment]?.text, "First thoughts")
+    }
+
+    /// Nobody else touches the comment, so nobody is asked to choose, not even for a moment.
+    func testTheirOwnSaveIsNoChangeToChooseFrom() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        for number in 1...3 { await workspace.open(try await issue(app, "Another \(number)")).load() }
+        document.change(comment)
+        document.type("First thoughts, and a second", in: comment)
+        let witness = Witness { document.comments.first.flatMap { document.latest($0) } ?? "-" }
+        try await press({ await document.save(comment) }, on: document) {
+            document.type("First thoughts, and a second, and a third", in: comment)
+        }
+        XCTAssertEqual(witness.seen, ["-"])
+        XCTAssertEqual(document.comments.first?.body, "First thoughts, and a second")
+
+        // The save works, and the look right after it doesn't.
+        try keeper.next("comment.list", .refused("busy"))
+        try await press({ await document.save(comment) }, on: document) {
+            document.type("First thoughts, a third, and a fourth", in: comment)
+        }
+        XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
+
+        // They go back to the words before while it is being saved. That is a change as well.
+        try await press({ await document.save(comment) }, on: document) {
+            document.type("First thoughts, and a second, and a third", in: comment)
+        }
+        XCTAssertEqual(document.comments.first?.body, "First thoughts, a third, and a fourth")
+        XCTAssertEqual(document.edits[comment.comment]?.text, "First thoughts, and a second, and a third")
+        await document.save(comment)
+        XCTAssertEqual(document.comments.first?.body, "First thoughts, and a second, and a third")
+        XCTAssertTrue(document.edits.isEmpty)
+    }
+
+    /// The answer to Save gets lost, and it worked. They type on, and go on after Reopen or
+    /// after Formola was quit.
+    func testNobodyIsAskedAboutTheirOwnTextAfterALostAnswer() async throws {
+        for quits in [false, true] {
+            var (_, app, workspace, document) = try await desk()
+            let comment = try await say("First thoughts", on: document)
+            document.change(comment)
+            document.type("First thoughts, and a second", in: comment)
+            try keeper.next("comment.update", .unanswered)
+            await document.save(comment)
+            XCTAssertTrue(workspace.disconnected)
+            document.type("First thoughts, and a second, and a third", in: comment)
+            if quits {
+                let loose = await app.looseEnd()
+                XCTAssertNil(loose)
+                (app, document) = try await reopened(app, document.id)
+                workspace = try XCTUnwrap(app.workspace)
+            } else { await app.reopen() }
+            let now = try XCTUnwrap(document.comments.first)
+            XCTAssertEqual(now.body, "First thoughts, and a second")
+            XCTAssertNil(document.latest(now))
+            XCTAssertEqual(document.edits[now.comment]?.text, "First thoughts, and a second, and a third")
+            await document.save(now)
+            XCTAssertEqual(document.comments.first?.body, "First thoughts, and a second, and a third")
+            XCTAssertFalse(workspace.disconnected)
+        }
+        // With nothing typed since, the comment is simply there.
+        let (_, app, _, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type("Second thoughts", in: comment)
+        try keeper.next("comment.update", .unanswered)
+        await document.save(comment)
+        await app.reopen()
+        XCTAssertTrue(document.edits.isEmpty)
+        XCTAssertEqual(document.comments.first?.body, "Second thoughts")
+        await document.store()
+        let kept = try await notes(document)
+        XCTAssertTrue(kept.isEmpty)
+    }
+
+    /// What Formola refused was never there, so nothing about it is remembered.
+    func testARefusedCommentIsNotTheirs() async throws {
+        let (_, _, workspace, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type(String(repeating: "a", count: 9000), in: comment)
+        await document.save(comment)
+        XCTAssertEqual(workspace.toast?.message, "Formola can't save this text. It may be too long.")
+        document.type("One\u{7}two", in: comment)
+        await document.save(comment)
+        XCTAssertEqual(workspace.toast?.message, "Formola can't save this text. It holds characters nobody can see, such as from a terminal.")
+        XCTAssertEqual(document.edits[comment.comment]?.asked, [])
+        document.type("First thoughts", in: comment)
+        await document.store()
+        let kept = try await notes(document)
+        XCTAssertTrue(kept.isEmpty, "It says the same as before")
+    }
+
+    // MARK: Text whose issue is gone for good
+
+    private func titles(_ workspace: WorkspaceModel) async throws -> [String] {
+        let page: ListPage = try await workspace.engine.call("issue.list", ["groupBy": .string("none"), "sortBy": .string("latestChange"),
+                                                                             "showDone": .bool(true), "limit": .integer(100)])
+        return page.items.map(\.title).filter { $0 != "Plan the trip" }
+    }
+
+    /// Something fails halfway. The next try goes on from there, and makes nothing twice.
+    func testKeptTextIsWrittenDownOnce() async throws {
+        let (_, _, workspace, _) = try await desk()
+        let gone = newID()
+        func row(_ body: String, comment: Bool = true) -> [String: Value] {
+            ["issue": .string(gone), "key": .string("COR-9"), "title": .string("Book the hotel"), "body": .string(body)]
+                .merging(comment ? ["comment": .string(newID())] : [:]) { $1 }
+        }
+        try keeper.keep([row("With a view", comment: false), row("Near the station"), row(""), row("Not too loud")])
+        await workspace.loadKept()
+        let lost = try XCTUnwrap(workspace.kept.first)
+        for fate in [Keeper.Fate.refused("busy"), .refused("busy")] {
+            try keeper.next("comment.create", fate)
+            await workspace.reuse(lost)
+            XCTAssertEqual(workspace.kept.count, 1)
+        }
+        let one = try await titles(workspace)
+        XCTAssertEqual(one, ["Book the hotel"])
+        await workspace.reuse(lost)
+        XCTAssertEqual(workspace.toast?.message, "COR-2 has your text now.")
+        XCTAssertTrue(workspace.kept.isEmpty)
+        let row = try XCTUnwrap(workspace.rows.first { $0.title == "Book the hotel" })
+        let comments: Page<Comment> = try await workspace.engine.call("comment.list", ["issue": .string(row.issue)])
+        XCTAssertEqual(comments.items.map(\.body), ["Near the station", "Not too loud"])
+    }
+
+    /// One text is too long for a comment. The rest gets there once, and the message says so.
+    func testKeptTextThatIsTooLongStays() async throws {
+        let (_, _, workspace, _) = try await desk()
+        let gone = newID(), long = String(repeating: "a", count: 9000)
+        try keeper.keep([["issue": .string(gone), "key": .string("COR-9"), "title": .string("Book the hotel"), "body": .string("With a view")],
+                         ["issue": .string(gone), "key": .string("COR-9"), "title": .string("Book the hotel"),
+                          "comment": .string(newID()), "body": .string(long)],
+                         ["issue": .string(gone), "key": .string("COR-9"), "title": .string("Book the hotel"),
+                          "comment": .string(newID()), "body": .string("Near the station")]])
+        await workspace.loadKept()
+        for _ in 1...3 {
+            await workspace.reuse(try XCTUnwrap(workspace.kept.first))
+            XCTAssertEqual(workspace.toast?.message, "COR-2 has the rest. Formola can't use this text as it is. It may be too long. Copy it, then throw it away here.")
+        }
+        let all = try await titles(workspace)
+        XCTAssertEqual(all, ["Book the hotel"])
+        // They threw the new one away meanwhile, and want it after all.
+        let row = try XCTUnwrap(workspace.rows.first { $0.title == "Book the hotel" })
+        await workspace.delete(row, preview: try await workspace.previewDelete(row))
+        await workspace.reuse(try XCTUnwrap(workspace.kept.first))
+        XCTAssertEqual(workspace.rows.first { $0.title == "Book the hotel" }?.key, "COR-3")
+    }
+}

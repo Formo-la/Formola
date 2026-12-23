@@ -490,6 +490,45 @@ fn text_for_the_discussion_is_kept_until_it_is_sent_or_dropped() {
 }
 
 #[test]
+fn a_changed_comment_remembers_what_its_writer_saw_and_asked_for() {
+    // Two versions of it competed when they began.
+    let mut first = change(20, 7, "Before", "After");
+    (first["generation"], first["observed"]) = (Value::Null, json!("digest"));
+    let (view, data) = call(first.clone(), None, 7).unwrap();
+    let kept = json!({"comment":id(20),"text":"After","over":"Before","observed":"digest"});
+    assert_eq!(view["draft"]["notes"], json!([kept]));
+    // They save it and type on. No answer comes, and the next process reads all of that.
+    let mut asked = change(20, 7, "Before", "After, and more");
+    asked["asked"] = json!("After");
+    let (_, data) = call(asked.clone(), data.as_deref(), 8).unwrap();
+    let (view, _) = call(json!({"action":"read"}), data.as_deref(), 9).unwrap();
+    let kept = json!({"comment":id(20),"text":"After, and more","over":"Before","asked":"After"});
+    assert_eq!(view["draft"]["notes"], json!([kept]));
+    // Back at the first words, there is still something to say while nobody knows what the
+    // comment says. Then it is like any other.
+    (asked["text"], asked["generation"]) = (json!("Before"), json!(id(8)));
+    let (view, data) = call(asked, data.as_deref(), 9).unwrap();
+    assert_eq!(view["draft"]["notes"][0]["text"], "Before");
+    let (view, _) = call(change(20, 9, "Before", "Before"), data.as_deref(), 10).unwrap();
+    assert_eq!(view["draft"]["notes"], json!([]));
+    // A new comment has neither.
+    for (key, value) in [("observed", "digest"), ("asked", "Hello")] {
+        let mut reply = note(30, Value::Null, "Hello");
+        reply[key] = json!(value);
+        assert_eq!(call(reply, None, 7).unwrap_err().code(), "invalid");
+    }
+    for (key, value) in [
+        ("observed", json!(true)),
+        ("asked", json!("A\r\nB")),
+        ("asked", json!(1)),
+    ] {
+        let mut odd = first.clone();
+        odd[key] = value;
+        assert_eq!(call(odd, None, 7).unwrap_err().code(), "invalid");
+    }
+}
+
+#[test]
 fn text_for_the_discussion_takes_no_other_form() {
     let mut elsewhere = note(30, Value::Null, "Hello");
     elsewhere["comment"] = json!("30");

@@ -83,7 +83,7 @@ struct ConflictCard: View {
 
     private func settle(_ version: Conflict.Version) {
         saving = true
-        Task {
+        asItStands {
             _ = await keep(version.value)
             saving = false
         }

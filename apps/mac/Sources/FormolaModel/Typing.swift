@@ -18,6 +18,9 @@ struct Typing {
     var composing = false
     /// When the last letter came. A text that was found in the engine has none.
     var at: UInt64 = 0
+    /// What they chose here where several versions competed. The field can say it by now,
+    /// although no answer came.
+    var chosen: String?
 }
 
 /// The engine gets every letter soon and keeps it through a crash, a change from another
@@ -171,9 +174,17 @@ extension IssueDocument {
     func showStored() {
         guard detail != nil else { return }
         for field in DraftField.allCases {
-            let stored = shown(field).text
-            if plain(text(field)) == stored { end(field) }
-            if typing[field] == nil { set(field, to: stored) }
+            let stored = shown(field)
+            if plain(text(field)) == stored.text { end(field) }
+            guard let typed = typing[field] else {
+                set(field, to: stored.text)
+                continue
+            }
+            // What they typed since they chose goes on from their own choice.
+            if typed.chosen == stored.text, detail?.conflicts.contains(.string(field.rawValue)) == false {
+                typing[field]?.seen = stored
+                typing[field]?.chosen = nil
+            }
         }
     }
 
@@ -213,14 +224,28 @@ extension IssueDocument {
         unread = unread.union(stale.filter { !known.contains($0) }).intersection(stale)
         lost = false
         for (place, texts) in own {
-            guard let waiting = waiting(place) else {
-                own[place] = nil
-                if case .field(let field) = place { released(field, texts) }
-                continue
-            }
+            let waiting = waiting(place)
+            if waiting == nil { own[place] = nil }
+            switch place {
+            case .field(let field) where waiting == nil: released(field, texts)
             // Nobody typed it in this window, so it goes on with whoever does.
-            if case .field(let field) = place, typing[field]?.at == 0, !texts.contains(waiting) { takeOver(waiting, in: field) }
+            case .field(let field) where typing[field]?.at == 0 && !texts.contains(waiting ?? ""): takeOver(waiting ?? "", in: field)
+            case .comment(let comment) where waiting.map(texts.contains) != true: follow(comment, to: waiting)
+            default: break
+            }
         }
+    }
+
+    /// Shows what another running copy made of the text of a comment that was only found here.
+    /// Nil once it was sent, saved or dropped there.
+    private func follow(_ comment: String, to text: String?) {
+        if comment == replyID, replyIsFound {
+            reply = text ?? ""
+            (replyID, replyIsFound) = (text == nil ? nil : comment, text != nil)
+        } else if edits[comment]?.isFound == true {
+            if let text { edits[comment]?.text = text } else { edits[comment] = nil }
+        } else { return }
+        if let text { own[.comment(comment)] = [text] }
     }
 
     /// The engine let go of these texts of a field. Letters typed since go on from the one
@@ -241,10 +266,22 @@ extension IssueDocument {
         adopt(try await engine.run { try $0.settledDraft(issue: issue) })
     }
 
-    /// Text that only waits here belongs to another running copy as much as to this one, and
-    /// it goes on with whoever types or saves it there. This also settles what is still unclear.
-    func follow() async {
-        guard lost || typing.values.contains(where: { $0.at == 0 }) else { return }
+    /// Some text was only found here. It belongs to another running copy as much as to this
+    /// one, and it goes on with whoever types, sends or saves it there.
+    private var follows: Bool {
+        typing.values.contains { $0.at == 0 } || replyIsFound || edits.values.contains(where: \.isFound)
+    }
+
+    /// What the engine has by now of text that was only found here.
+    func found() async -> DraftCheckpoint? {
+        guard follows else { return nil }
+        let issue = id
+        return try? await engine.run { try $0.settledDraft(issue: issue) }
+    }
+
+    /// Asks again what became of a save whose answer was lost.
+    func settle() async {
+        guard lost else { return }
         await turns.take {
             try? await self.reread()
             self.showStored()
@@ -339,7 +376,7 @@ extension IssueDocument {
     /// this window has some of it even then.
     @discardableResult
     func store() async -> Bool {
-        guard hasLooseText || own.keys.contains(where: { typed($0) == nil }) else { return true }
+        guard !isClosed, hasLooseText || own.keys.contains(where: { typed($0) == nil }) else { return true }
         return await turns.take {
             // A text that moved is in its new place before it goes from the old one. While one
             // place is stored, there can be news about another.
@@ -371,7 +408,7 @@ extension IssueDocument {
             lost = true
             return workspace.stopped(engine)
         }
-        if typed(place) != nil { trouble[place] = words(error, at: place) }
+        if typed(place) != nil { trouble[place] = reason(error, at: place) }
         if case ProcessFailure.unavailable = error { return workspace.stopped(engine) }
         // It certainly didn't happen. The engine says what it has of the text now.
         try? await reread()
@@ -381,24 +418,37 @@ extension IssueDocument {
         if case .field(let field) = place, typing[field] != nil { saveSoon(field) }
     }
 
-    private func words(_ error: Error, at place: Place) -> String {
+    private func reason(_ error: Error, at place: Place) -> String {
         var refused = ["invalid", "limit"].contains((error as? Failure)?.code)
         if case ProcessFailure.invalid = error { refused = true }
         guard refused else { return Words.failure(error) }
-        return place == .field(.title) && isBlank(title) ? Words.blankTitle : Words.refusedText
+        // Everything typed on an issue shares one entry in the engine.
+        let text = typed(place) ?? ""
+        if (error as? Failure)?.code == "limit", reply.utf8.count > text.utf8.count, place != replyID.map(Place.comment) { return Words.crowded }
+        return refusal(of: text, at: place)
+    }
+
+    /// Why the engine doesn't take a text. It only says that it doesn't, and nobody sees the
+    /// characters that can be the reason.
+    func refusal(of text: String, at place: Place) -> String {
+        if place == .field(.title), isBlank(text) { return Words.blankTitle }
+        guard text != pasted(text, oneLine: place == .field(.title)) else { return Words.refusedText }
+        return place == .field(.title) ? Words.refusedTitle : Words.refusedCharacters
     }
 
     // MARK: Saving
 
     /// Saves a field when its writer leaves it, presses Return in the title, pauses or closes.
     public func commit(_ field: DraftField, _ trigger: DraftTrigger) async {
+        guard !isClosed else { return }
         await turns.take { await self.attempt(.field(field)) { try await self.save(field, trigger) } }
     }
 
     private func save(_ field: DraftField, _ trigger: DraftTrigger) async throws {
         // What is saved now still belongs to this stretch of typing. The next one is new.
         defer { if trigger == .blur || trigger == .close { session = nil } }
-        rest(field)
+        // Letters typed since a pause have a pause of their own to come.
+        if trigger != .pause { rest(field) }
         // Leaving a field ends what an input method began there, and so does Return.
         if trigger == .blur || trigger == .enter { typing[field]?.composing = false }
         let place = Place.field(field)
@@ -453,6 +503,7 @@ extension IssueDocument {
         rest(field)
         isSaving = true
         defer { isSaving = false }
+        typing[field]?.chosen = plain(value)
         let done = await decide(conflict, .string(value))
         if done {
             typing[field]?.seen = DraftSeen(value)
@@ -521,3 +572,14 @@ func plain(_ text: String) -> String {
 func isBlank(_ text: String) -> Bool { trimmed(text).isEmpty }
 
 func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+/// Text from elsewhere as a field can keep it. The characters nobody sees that come along, such
+/// as the colors of a terminal, would keep all of it from being saved. A title is one line.
+public func pasted(_ text: String, oneLine: Bool) -> String {
+    let kept = String(String.UnicodeScalarView(plain(text).unicodeScalars.compactMap { one in
+        if one == "\u{85}" { return "\n" }
+        return one.properties.generalCategory == .control && one != "\n" && one != "\t" ? nil : one
+    }))
+    guard oneLine else { return kept }
+    return kept.split { $0.isNewline || $0 == "\t" }.joined(separator: " ")
+}

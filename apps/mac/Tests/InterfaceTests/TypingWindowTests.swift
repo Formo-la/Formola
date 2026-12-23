@@ -68,6 +68,94 @@ final class TypingWindowTests: WindowJourneys {
         XCTAssertEqual(after.body, "To kyoto")
     }
 
+    /// They press Send, or choose the text that was saved meanwhile, while the last letters are
+    /// still being put together. The field shows what came of that, and the next letters are new.
+    func testAnInputMethodEndsWithTheText() async throws {
+        let (app, workspace, document) = try await start()
+        let window = try await open(IssueWindow(app: app, ui: ListUI()), WindowSize.issue, "160-typing-send")
+        try await fill(window, "Reply", "표는 누가 가져")
+        var field = try compose(window, "와")
+        XCTAssertEqual(document.reply, "표는 누가 가져와")
+        try await activate(window, "Send")
+        let sent = await wait { document.comments.map(\.body) == ["표는 누가 가져와"] && field.string.isEmpty }
+        XCTAssertTrue(sent, "\(document.comments.map(\.body)), \(field.string)")
+        XCTAssertFalse(field.hasMarkedText())
+        XCTAssertTrue(window.firstResponder === field, "They go on writing")
+        await type(window, "내가 할")
+        field = try compose(window, "게")
+        await document.send()
+        let again = await wait { document.comments.map(\.body) == ["표는 누가 가져와", "내가 할게"] && field.string.isEmpty }
+        XCTAssertTrue(again, "\(document.comments.map(\.body)), \(field.string)")
+
+        // Someone else writes the description while they do.
+        try await fill(window, "Description", "표는 누가 가져와.")
+        await document.store()
+        let engine = workspace.engine, now = try await stored(document)
+        let _: Receipt = try await engine.call("issue.update", engine.write([
+            "issue": .string(document.id), "expected": .string(now.revision),
+            "patch": .object(["body": .string("Ada brings the tickets")])], op: newID()))
+        await workspace.catchUp()
+        await document.commit(.body, .blur)
+        try await says(window, "This issue changed while you were editing.")
+        field = try compose(window, " 나")
+        try await activate(window, "Use latest")
+        let shown = await wait { field.string == "Ada brings the tickets" }
+        XCTAssertTrue(shown, field.string)
+        try await fill(window, "Reply", "")
+        await settle(0.3)
+        let after = try await stored(document)
+        XCTAssertEqual(after.body, "Ada brings the tickets")
+        XCTAssertEqual(document.saveState, .saved)
+    }
+
+    /// A title is one line, wherever its text comes from, and Tab leaves it.
+    func testATitleIsOneLine() async throws {
+        let (app, _, document) = try await start()
+        let window = try await open(IssueWindow(app: app, ui: ListUI()), WindowSize.issue, "160-typing-title")
+        try await fill(window, "Title", "Plan\tthe trip\nto Rome\n")
+        XCTAssertEqual(document.title, "Plan the trip to Rome")
+        let field = try XCTUnwrap(window.firstResponder as? NSTextView)
+        await tab(window)
+        let left = await wait { window.firstResponder !== field && document.saveState == .saved }
+        XCTAssertTrue(left, "\(String(describing: window.firstResponder)), \(document.saveState)")
+        XCTAssertEqual(document.detail?.title, "Plan the trip to Rome")
+        // Longer text keeps its lines, without the colors of a terminal.
+        try await fill(window, "Description", "One\u{1b}[31m\r\n\ttwo")
+        XCTAssertEqual(document.body, "One[31m\n\ttwo")
+    }
+
+    /// One look at the discussion fails. The window says so, and a half-written sub-issue is
+    /// still there after a look at another tab.
+    func testADiscussionThatCannotBeRead() async throws {
+        let keeper = try Keeper(try XCTUnwrap(Mac.tools).helper, in: folder)
+        let (app, workspace, document) = try await start(helper: keeper.helper)
+        document.reply = "First thoughts"
+        await document.send()
+        let other = workspace.open(try await issue(app, "Another one"))
+        await other.load()
+        workspace.activeDocument = document.id
+        let window = try await open(IssueWindow(app: app, ui: ListUI()), WindowSize.issue, "173-issue")
+        try keeper.next("comment.list", .refused("busy"), times: 99)
+        await document.refresh()
+        try await says(window, "Formola couldn't read the discussion.")
+        await hears("Formola couldn't read the discussion.")
+        try await says(window, "First thoughts")
+        try await take(window, "174-discussion-unread")
+        try keeper.next("", .stopped)
+        try await activate(window, "Read the discussion again")
+        try await hides(window, "Formola couldn't read the discussion.")
+
+        try await activate(window, "Add sub-issue")
+        await type(window, "Buy the tick")
+        try await activate(window, "COR-2, Another one")
+        try await activate(window, "COR-1, Plan the trip")
+        await type(window, "ets")
+        XCTAssertEqual(document.subIssue, "Buy the tickets")
+        await proceed(window)
+        let added = await wait { document.plan.map(\.title) == ["Buy the tickets"] && document.subIssue.isEmpty }
+        XCTAssertTrue(added, "\(document.plan.map(\.title)), \(document.subIssue)")
+    }
+
     /// Another tab comes in front while an input method composes in this one.
     func testAnotherTabEndsTypingToo() async throws {
         let (app, workspace, document) = try await start()

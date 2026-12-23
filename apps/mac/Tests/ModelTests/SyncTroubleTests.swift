@@ -971,15 +971,16 @@ final class SyncTroubleTests: SpoiledWay {
         let workspace = try XCTUnwrap(desk.workspace)
         let (first, second, third) = (try await issue(desk, "Read only"), try await issue(desk, "Half written"), try await issue(desk, "Stays"))
         for one in [third, first, second] { await workspace.open(one).load() }
-        // The new copy that lacks them is itself a change.
-        func arrives() async throws {
+        // The new copy that lacks them is itself a change. A Mac hears of it by itself as well,
+        // and whichever look comes first tells of it.
+        func arrives(_ message: String) async throws {
             _ = try await issue(desk, "Another one")
             await workspace.catchUp()
+            try await until("it says so") { workspace.toast?.message == message }
         }
         try keeper.lose([first])
-        try await arrives()
+        try await arrives("COR-1 was deleted for good.")
         XCTAssertEqual(workspace.documents.map(\.title), ["Stays", "Half written"])
-        XCTAssertEqual(workspace.toast?.message, "COR-1 was deleted for good.")
 
         let writing = try XCTUnwrap(workspace.documents.last)
         writing.body = "A thought"
@@ -990,10 +991,9 @@ final class SyncTroubleTests: SpoiledWay {
         writing.edit(.body)
         try keeper.keep([["issue": .string(second), "key": .string("COR-2"), "title": .string("Half written"),
                           "body": .string("A thought, and the rest of it")]])
-        try await arrives()
+        try await arrives("COR-2 was deleted for good. What you wrote there last is in Trash.")
         XCTAssertEqual(workspace.documents.map(\.title), ["Stays"])
         XCTAssertEqual(workspace.activeDocument, third)
-        XCTAssertEqual(workspace.toast?.message, "COR-2 was deleted for good. What you wrote there last is in Trash.")
         XCTAssertEqual(workspace.kept.first?.body, "A thought, and the rest of it")
         // Only the stand-in hides the issue. The engine beneath it has every letter.
         let stored = try await workspace.engine.run { try $0.draft(issue: second) }

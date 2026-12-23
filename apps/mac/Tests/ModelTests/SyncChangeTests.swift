@@ -133,12 +133,14 @@ final class SyncChangeTests: SpoiledWay {
             let failure = try await follow(run, careful(next, sync))
             XCTAssertEqual(failure?.reason, older ? .throttled : .offline)
             XCTAssertEqual(ending(run)?.title, isKey ? "The new key isn't in use yet" : "Removal pending")
-            try await quiet(sync)
-            if older { try relay.loseData(copy) } else { try relay.loseData() }
+            if older {
+                try await quiet(sync)
+                try relay.loseData(copy)
+            } else { try relay.loseData() }
             way.clear()
-            // One look tells, also while sync is paused.
+            // One look tells, also while sync is paused. After silence it comes by itself.
             if !isKey { await sync.setPaused(true) }
-            sync.syncNow()
+            if older { sync.syncNow() }
             let reason = older ? SyncFailure.Reason.continuity : .revoked
             try await until("it finds out") { sync.problem?.reason == reason && sync.background == nil }
             XCTAssertEqual(sync.glance.action, .turnOff)
@@ -181,6 +183,7 @@ final class SyncChangeTests: SpoiledWay {
         await sync.disconnect()
         XCTAssertFalse(sync.isConnected)
         XCTAssertTrue(sync.canTurnOff)
+        XCTAssertEqual(guest.workspace?.sync.canTurnOff, false, "Only its owner ends it for everyone")
         way.set { _ in .cut }
         await sync.reconnect()
         XCTAssertEqual(sync.glance.text, "Disconnected. Edits stay here.")

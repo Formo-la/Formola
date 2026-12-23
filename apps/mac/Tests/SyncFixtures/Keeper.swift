@@ -67,9 +67,9 @@ struct Keeper {
             if ask.get("method") == "issue.get" and ask["params"].get("issue") in json.load(open(lost)):
                 refuse(ask, "absent")
                 continue
-            command, becomes = json.load(open(fate))
+            command, becomes, times = json.load(open(fate))
             if command in (ask.get("method"), ask.get("action"), ask.get("input", {}).get("action")):
-                write(fate, ["", ""])
+                write(fate, [command, becomes, str(int(times) - 1)] if int(times) > 1 else ["", "", "0"])
                 if becomes == "stopped":
                     stop()
                 if becomes != "unanswered":
@@ -101,13 +101,14 @@ struct Keeper {
     func keep(_ rows: [[String: Value]]) throws { try JSONEncoder().encode(rows).write(to: file, options: .atomic) }
     /// Issues nobody can open any more.
     func lose(_ issues: [String]) throws { try JSONEncoder().encode(issues).write(to: lost, options: .atomic) }
-    /// The next command of this name fails. `commit` is the one that saves typed text.
-    func next(_ command: String, _ becomes: Fate) throws {
+    /// The next command of this name fails, or the next few. `commit` is the one that saves
+    /// typed text.
+    func next(_ command: String, _ becomes: Fate, times: Int = 1) throws {
         let word = switch becomes {
         case .refused(let code): code
         case .stopped: "stopped"
         case .unanswered: "unanswered"
         }
-        try JSONEncoder().encode([command, word]).write(to: fate, options: .atomic)
+        try JSONEncoder().encode([command, word, String(times)]).write(to: fate, options: .atomic)
     }
 }

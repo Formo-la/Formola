@@ -7,9 +7,12 @@ public final class Session {
     static let viewsDigest = "4178dd09bc4c70f9960cb493e797715b950c2081eb07babfd876fb64e6face88"
     private let child: Child
     let installation: Installation
-    private var frames = 0
+    /// Requests so far. The helper takes 65,536 in one session.
+    var frames = 0
     public private(set) var capabilities: Capabilities?
-    public let invalidations = Invalidations()
+    public let invalidations: Invalidations
+    /// Another session goes on with these notices, so they don't end with this one.
+    private var isReplaced = false
 
     #if os(macOS)
     private var watch: RegistryWatch?
@@ -35,10 +38,12 @@ public final class Session {
         try self.init(installation: Installation(executable: executable, home: home), workspace: workspace)
     }
 
-    init(installation: Installation, workspace: String, expectedIncarnation: String? = nil) throws {
+    init(installation: Installation, workspace: String, expectedIncarnation: String? = nil,
+         invalidations: Invalidations = Invalidations()) throws {
         guard canonicalUUID(workspace), expectedIncarnation.map(canonicalUUID) != false
         else { throw ProcessFailure.invalid }
         self.installation = installation
+        self.invalidations = invalidations
         child = try Child(installation, arguments: ["serve", "--stdio", "--device-v1"])
         let required = ["issue.get", "issue.list", "operation.get", "changes.list", "workspace.status", "cancel"]
         let caps: Capabilities = try exchange("hello", [
@@ -148,6 +153,27 @@ public final class Session {
         }
     }
 
+    /// Long before the last request it can take, another one should go on in its place.
+    public var isWorn: Bool { frames >= 60_000 }
+
+    /// Opens the session that goes on in place of this one, with the same notices.
+    public func successor() throws -> Session {
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        let next = try Session(installation: installation, workspace: caps.workspace,
+                               expectedIncarnation: caps.incarnation, invalidations: invalidations)
+        guard next.capabilities?.person == caps.person, next.capabilities?.device == caps.device else {
+            next.isReplaced = true
+            next.close()
+            throw ProcessFailure.incompatible
+        }
+        #if os(macOS)
+        if watch != nil { try? next.observeRegistry() }
+        #endif
+        isReplaced = true
+        close()
+        return next
+    }
+
     private func correlation() -> String {
         frames += 1
         return UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -158,7 +184,7 @@ public final class Session {
         #if os(macOS)
         watch = nil
         #endif
-        invalidations.finish()
+        if !isReplaced { invalidations.finish() }
         child.stop(graceful: graceful)
     }
 

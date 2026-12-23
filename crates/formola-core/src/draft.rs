@@ -66,7 +66,10 @@ struct Submission {
 struct Note {
     text: String,
     /// What its writer saw in the comment they change. A new one has none.
-    over: Option<String>,
+    over: Option<Standing>,
+    /// What they last asked to save there. If that answer gets lost, the comment
+    /// may say this already, and nobody else wrote it.
+    asked: Option<String>,
 }
 
 /// One display group. An issue.update always has one change at ordinal zero.
@@ -409,10 +412,9 @@ fn decimal(v: &Value, key: &str) -> Result<u64> {
     Ok(n)
 }
 
-fn entry(input: &Input) -> Value {
-    let mut entry = json!({"text":input.text, "composing":input.composing,
-           "editedAt":input.edited_at.to_string(),"session":input.session});
-    if let Some(over) = &input.over {
+/// Add what a writer saw, if anything stood there, to the text they wrote.
+fn seen(mut entry: Value, over: Option<&Standing>) -> Value {
+    if let Some(over) = over {
         entry["over"] = json!(over.text);
         if over.disputed != false {
             entry["observed"] = over.disputed.clone();
@@ -421,19 +423,37 @@ fn entry(input: &Input) -> Value {
     entry
 }
 
+fn entry(input: &Input) -> Value {
+    let entry = json!({"text":input.text, "composing":input.composing,
+           "editedAt":input.edited_at.to_string(),"session":input.session});
+    seen(entry, input.over.as_ref())
+}
+
 impl Draft {
     /// Keep the text of one comment. The same as what stands there is none.
     fn note(&mut self, v: &Value) -> Result<()> {
         let comment = id(v, "comment")?;
         let written = text(v, "text")?;
-        let over = v.get("over").map(|_| text(v, "over")).transpose()?;
-        check(over.is_none_or(|over| body(over).is_ok_and(|b| b == over)))?;
-        if written == over.unwrap_or_default() {
+        // Either is something the comment has said, or may say by now.
+        let said = |key| {
+            let said = v.get(key).map(|_| text(v, key)).transpose()?;
+            check(said.is_none_or(|said| body(said).is_ok_and(|b| b == said)))?;
+            Ok(said)
+        };
+        let (over, asked) = (said("over")?, said("asked")?);
+        let observed = v.get("observed");
+        check(observed.is_none_or(Value::is_string))?;
+        check(over.is_some() || asked.is_none() && observed.is_none())?;
+        if asked.is_none() && written == over.unwrap_or_default() {
             self.notes.remove(comment);
         } else {
             let note = Note {
                 text: written.into(),
-                over: over.map(Into::into),
+                over: over.map(|over| Standing {
+                    text: over.into(),
+                    disputed: observed.cloned().unwrap_or(json!(false)),
+                }),
+                asked: asked.map(Into::into),
             };
             self.notes.insert(comment.into(), note);
         }
@@ -442,9 +462,9 @@ impl Draft {
 
     fn note_values(&self) -> Vec<Value> {
         let value = |(id, note): (&String, &Note)| {
-            let mut v = json!({"comment":id,"text":note.text});
-            if let Some(over) = &note.over {
-                v["over"] = json!(over);
+            let mut v = seen(json!({"comment":id,"text":note.text}), note.over.as_ref());
+            if let Some(asked) = &note.asked {
+                v["asked"] = json!(asked);
             }
             v
         };
@@ -609,7 +629,7 @@ impl Draft {
         result.ranges = Self::ranges(row)?;
         if let Some(notes) = row.get("notes") {
             for v in notes.as_array().ok_or(INVALID)? {
-                closed(v, "comment text over")?;
+                closed(v, "comment text over observed asked")?;
                 result.note(v)?;
             }
         }
@@ -766,7 +786,9 @@ pub fn transition(
         request,
         match action {
             "read" => "v incarnation issue action",
-            "input" if comment => "v incarnation issue action generation over field comment text",
+            "input" if comment => {
+                "v incarnation issue action generation over observed asked field comment text"
+            }
             "input" => {
                 "v incarnation issue action generation over observed field text composing editedAt session"
             }

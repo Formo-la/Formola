@@ -16,12 +16,18 @@ final class TypingCopiesTests: TypingDesk {
         try await super.tearDown()
     }
 
-    /// Opens the issue in another running copy.
-    private func copy(of document: IssueDocument, on mac: Mac) async throws -> IssueDocument {
+    /// Another copy of Formola on this Mac. It isn't running yet.
+    private func copy(on mac: Mac) throws -> AppModel {
         let profile = folder.appendingPathComponent(newID())
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let copy = AppModel(installation: mac.installation, profile: profile, computer: "Desk", sync: mac.worker)
         copies.append(copy)
+        return copy
+    }
+
+    /// Opens the issue in another running copy.
+    private func copy(of document: IssueDocument, on mac: Mac) async throws -> IssueDocument {
+        let copy = try copy(on: mac)
         await copy.start()
         let other = try XCTUnwrap(copy.workspace?.open(document.id))
         await other.load()
@@ -79,7 +85,7 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(two.saveState, .unsaved)
         XCTAssertTrue(two.pausing.isEmpty, "Nobody else saves it")
         await leave("A thought, and another", in: one)
-        await two.follow()
+        await two.refresh()
         XCTAssertEqual(two.body, "A thought, and another")
         // The second one lets go of what it shows, not of what was typed since.
         await leave("A thought, another, and a third", in: one)
@@ -91,7 +97,7 @@ final class TypingCopiesTests: TypingDesk {
         await two.load()
         XCTAssertEqual(two.body, "A thought, another, and a third")
         await one.escape(.body)
-        await two.follow()
+        await two.refresh()
         XCTAssertEqual(two.body, "")
         XCTAssertEqual(two.saveState, .saved)
         await two.store()
@@ -161,6 +167,117 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(two.comments.map(\.body), ["Who brings the tickets?", "Who brings the tickets? Not me."])
     }
 
+    /// Both show the same waiting reply, and one has sent it. The other one adds to it before it
+    /// hears of that, and types on once Send is pressed.
+    func testOnlyTheRestOfAReplyIsPosted() async throws {
+        let (mac, _, _, one) = try await desk()
+        one.reply = "Who brings the tickets?"
+        await one.store()
+        let two = try await copy(of: one, on: mac)
+        await one.send()
+        XCTAssertEqual(two.reply, "Who brings the tickets?", "It hasn't heard of it")
+        two.reply += " Not me."
+        let busy = await Busy(two)
+        let sending = Task { await two.send() }
+        try await until("it is on its way") { two.sending }
+        two.reply += " And who dri"
+        busy.release()
+        await sending.value
+        XCTAssertEqual(two.comments.map(\.body), ["Who brings the tickets?", "Not me."])
+        XCTAssertEqual(two.reply, "And who dri")
+
+        // This time the other one goes on with it, and this window learns that during Send.
+        two.reply = "Ada brings food."
+        await two.store()
+        let three = try await copy(of: two, on: mac)
+        three.reply += " And drinks."
+        await three.store()
+        two.adopt(try XCTUnwrap(three.kept))
+        two.reply += " "
+        let held = await Busy(two)
+        let again = Task { await two.send() }
+        try await until("it is on its way") { two.sending }
+        two.reply += "And who dri"
+        held.release()
+        await again.value
+        XCTAssertEqual(two.comments.map(\.body), ["Who brings the tickets?", "Not me.", "Ada brings food."])
+        XCTAssertEqual(two.reply, "And who dri")
+    }
+
+    /// Nobody types in the second copy. So it shows what became of the text in the first one,
+    /// and offers no earlier version of it.
+    func testFoundRepliesAndCommentsFollowTheirWriter() async throws {
+        let (mac, _, _, one) = try await desk()
+        let comment = try await say("First thoughts", on: one)
+        one.reply = "Who brings the tickets?"
+        one.change(comment)
+        one.type("Second thoughts", in: comment)
+        await one.store()
+        let two = try await copy(of: one, on: mac)
+        XCTAssertEqual(two.reply, "Who brings the tickets?")
+        XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts")
+        one.reply += " Not me."
+        one.type("Second thoughts, and a third", in: comment)
+        await one.store()
+        try await change(one, ["priority": .string("high")])
+        await two.workspace.catchUp()
+        XCTAssertEqual(two.reply, "Who brings the tickets? Not me.")
+        XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts, and a third")
+
+        let witness = Witness { two.comments.first.flatMap { two.latest($0) } ?? "-" }
+        await one.save(comment)
+        await one.send()
+        await two.workspace.catchUp()
+        XCTAssertEqual(two.reply, "")
+        XCTAssertTrue(two.edits.isEmpty)
+        XCTAssertEqual(witness.seen, ["-"], "Nobody is asked about a text of their own")
+        XCTAssertEqual(two.comments.map(\.body), ["Second thoughts, and a third", "Who brings the tickets? Not me."])
+        for document in [two, one] { await document.workspace.close(document.id) }
+        let left = try await notes(one)
+        XCTAssertEqual(left, [])
+
+        // What the first one drops is dropped in both.
+        let again = one.workspace.open(one.id)
+        await again.load()
+        again.reply = "Never mind"
+        await again.store()
+        let other = try await copy(of: again, on: mac)
+        again.reply = ""
+        await again.store()
+        try await change(again, ["priority": .string("low")])
+        await other.workspace.catchUp()
+        XCTAssertEqual(other.reply, "")
+        // Once someone types in it, it is theirs.
+        again.reply = "Who drives?"
+        await again.store()
+        let third = try await copy(of: again, on: mac)
+        third.reply = "Who drives? Ada?"
+        await third.store()
+        again.reply = ""
+        await again.store()
+        try await change(again, ["priority": .string("none")])
+        await third.workspace.catchUp()
+        XCTAssertEqual(third.reply, "Who drives? Ada?")
+        let kept = try await notes(third)
+        XCTAssertEqual(kept, ["Who drives? Ada?"])
+    }
+
+    /// Formola brings its tabs back while someone opens one of these issues from the list.
+    func testAnIssueHasOneTab() async throws {
+        let (mac, app, workspace, document) = try await desk()
+        let name = "tabs-\(workspace.engine.workspace).json"
+        let copy = try copy(on: mac)
+        try FileManager.default.copyItem(at: app.profile.appendingPathComponent(name), to: copy.profile.appendingPathComponent(name))
+        let starting = Task { await copy.start() }
+        await moment("the list is there") { copy.workspace?.rows.isEmpty == false }
+        let model = try XCTUnwrap(copy.workspace)
+        let mine = model.open(document.id)
+        await starting.value
+        await mine.load()
+        XCTAssertEqual(model.documents.count, 1)
+        XCTAssertTrue(model.documents.first === mine)
+    }
+
     func testBothChangeTheSameComment() async throws {
         let (mac, _, _, one) = try await desk()
         let comment = try await say("First thoughts", on: one)
@@ -179,6 +296,9 @@ final class TypingCopiesTests: TypingDesk {
         await one.save(comment)
         XCTAssertEqual(one.latest(try XCTUnwrap(one.comments.first)), "First thoughts, by the second")
         XCTAssertEqual(one.edits[comment.comment]?.text, "First thoughts, by the first")
+        await one.workspace.close(one.id)
+        XCTAssertEqual(one.workspace.toast?.message, "COR-1 can't close yet. A comment you are changing says something else by now. Choose which text to keep.")
+        XCTAssertEqual(one.workspace.documents.count, 1)
         one.useLatest(try XCTUnwrap(one.comments.first))
         XCTAssertEqual(one.edits[comment.comment]?.text, "First thoughts, by the second")
     }

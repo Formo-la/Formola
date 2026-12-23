@@ -129,6 +129,14 @@ public final class WorkspaceModel {
         sync = SyncModel(worker: worker, account: account, capabilities: engine.capabilities, profile: profile)
         views.workspace = self
         sync.workspace = self
+        watch(engine)
+    }
+
+    /// Whatever finds out that the helper stopped, everyone sees it and can go on with a new one.
+    private func watch(_ engine: Engine) {
+        engine.onStop = { [weak self, weak engine] in
+            if let engine { self?.stopped(engine) }
+        }
     }
 
     /// Open issue IDs and the active tab, so they reopen next time. IDs only: no text.
@@ -140,7 +148,8 @@ public final class WorkspaceModel {
         try? data.write(to: tabs, options: .atomic)
     }
 
-    /// Reopens the previous tabs. Returns the issues that no longer open.
+    /// Reopens the previous tabs. One that can't be read right now stays and says why. Returns
+    /// the issues that are gone.
     private func restoreTabs() async -> Set<String> {
         guard let data = try? Data(contentsOf: tabs), let record = try? JSONDecoder().decode(Tabs.self, from: data)
         else { return [] }
@@ -148,7 +157,8 @@ public final class WorkspaceModel {
         for id in record.open where !documents.contains(where: { $0.id == id }) {
             let document = opened(id) ?? IssueDocument(id: id, workspace: self)
             await document.load()
-            if document.detail != nil { documents.append(document) } else { closed.insert(id) }
+            // Someone can have opened it from the list meanwhile.
+            if document.isGone { closed.insert(id) } else if opened(id) == nil { documents.append(document) }
         }
         activeDocument = record.active.flatMap { id in documents.contains { $0.id == id } ? id : nil } ?? documents.first?.id
         saveTabs()
@@ -199,6 +209,7 @@ public final class WorkspaceModel {
         for document in every { await document.turns.take {} }
         engine.close()
         engine = next
+        watch(next)
         (disconnected, absent) = (false, [])
         // Whatever couldn't be done without a helper is over. What still needs a look stays.
         if toast?.action == nil { toast = nil }
@@ -275,7 +286,7 @@ public final class WorkspaceModel {
             await reload()
         }
         await refreshDocuments()
-        for document in every { await document.follow() }
+        for document in every { await document.settle() }
         await closeGone()
     }
 
@@ -292,8 +303,9 @@ public final class WorkspaceModel {
         var gone: [IssueDocument] = []
         for document in every where document.isGone {
             guard await document.store() else { continue }
-            drop(document.id)
             apart[document.id] = nil
+            drop(document.id)
+            document.isClosed = true
             gone.append(document)
         }
         guard !gone.isEmpty else { return }
@@ -405,7 +417,7 @@ public final class WorkspaceModel {
                ticket == query, page.viewSequence == viewSequence { counts = result }
         } catch {
             guard ticket == query else { return }
-            if rows.isEmpty { phase = .failed(Words.failure(error)) } else { show(Words.failure(error)) }
+            if rows.isEmpty { phase = .failed(Words.unread(error)) } else { show(Words.unread(error)) }
         }
     }
 
@@ -950,7 +962,8 @@ public final class WorkspaceModel {
         // It can be back in a window by now.
         guard leaving.remove(issue) != nil else { return }
         apart[issue] = nil
-        guard !done, !documents.contains(where: { $0 === document }) else { return }
+        guard !documents.contains(where: { $0 === document }) else { return }
+        guard !done else { return document.isClosed = true }
         add(document)
         explain(document)
     }
@@ -1005,6 +1018,7 @@ public final class WorkspaceModel {
         if document.isInTrash, !document.hasLooseText {
             return "\(document.key) is in Trash with text you haven't saved. Restore it, or press Escape in the text to drop it."
         }
+        if !document.hasUnsavedWork, let words = document.commentTrouble { return "\(document.key) can't close yet. \(words)" }
         let words = "\(document.key) has changes that aren't saved yet."
         return document.saveState == .unsaved ? words : "\(words) \(document.saveState.words)"
     }
@@ -1019,6 +1033,7 @@ public final class WorkspaceModel {
 
     /// Takes a tab away and shows the one from before it.
     private func drop(_ issue: String) {
+        if apart[issue] == nil { opened(issue)?.isClosed = true }
         documents.removeAll { $0.id == issue }
         trail.removeAll { $0 == issue }
         if let explained, toast?.id == explained { toast = nil }

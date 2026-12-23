@@ -92,6 +92,8 @@ struct QuickCaptureView: View {
     @Environment(\.look) private var look
     @State private var title = ""
     @State private var note: String?
+    /// A second Return must not make a second issue.
+    @State private var creating = false
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -119,8 +121,10 @@ struct QuickCaptureView: View {
     }
 
     private func create() {
-        guard let workspace = app.workspace else { return }
+        guard let workspace = app.workspace, !creating else { return }
+        creating = true
         Task {
+            defer { creating = false }
             switch await workspace.create(title: title) {
             case .visible, .outside:
                 title = ""

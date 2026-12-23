@@ -65,8 +65,8 @@ package enum SyncWords {
 
     /// How a change to the group ended that an earlier run had left open, also when another
     /// one waits by now. Nil when none did, or when it was a plain new copy, which nobody
-    /// waits for.
-    package static func settled(_ earlier: SyncStatus, _ status: SyncStatus) -> String? {
+    /// waits for. Nobody has to delete the file of a key if they `lostKey`.
+    package static func settled(_ earlier: SyncStatus, _ status: SyncStatus, lostKey: Bool = false) -> String? {
         guard earlier.checkpointPending, !status.retired, !status.checkpointPending || earlier.change != status.change else { return nil }
         let isIn = { (member: SyncStatus.Member) in status.members.contains { $0.device == member.device } }
         // Someone who stopped it wants to know whether that came in time.
@@ -83,7 +83,7 @@ package enum SyncWords {
                 : "\(name) \(one ? "wasn't" : "weren't") removed." + (earlier.stopped ? "" : " Remove \(one ? "it" : "them") again.")
         case nil: what = nil
         }
-        let news = [what, dropped(earlier, status) ? "The new recovery key you saved opens nothing. Delete its file." : nil].compactMap { $0 }
+        let news = [what, dropped(earlier, status) && !lostKey ? "The new recovery key you saved opens nothing. Delete its file." : nil].compactMap { $0 }
         return news.isEmpty ? nil : news.joined(separator: " ")
     }
 

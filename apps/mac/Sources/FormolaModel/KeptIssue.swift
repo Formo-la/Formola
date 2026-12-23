@@ -8,7 +8,12 @@ public struct KeptIssue: Identifiable, Equatable, Sendable {
     public let issue, key, title: String
     /// What the description said, when the issue's own text was lost.
     public let body: String?
-    public let comments: [String]
+    /// The text of each comment that was lost, by the identity it had.
+    public let notes: [Note]
+    public struct Note: Equatable, Sendable {
+        let comment, text: String
+    }
+    public var comments: [String] { notes.map(\.text) }
     /// The issue is still here, and only comments on it were lost.
     public let isHere: Bool
     public var id: String { issue }
@@ -36,44 +41,75 @@ extension WorkspaceModel {
             let own = mine.last { $0.comment == nil }
             let detail: IssueDetail? = try? await engine.call("issue.get", ["issue": .string(row.issue)])
             found.append(KeptIssue(issue: row.issue, key: row.key, title: (own ?? row).title, body: own?.body,
-                                   comments: mine.filter { $0.comment != nil }.map(\.body), isHere: detail?.life == "live"))
+                                   notes: mine.compactMap { one in one.comment.map { KeptIssue.Note(comment: $0, text: one.body) } },
+                                   isHere: detail?.life == "live"))
         }
         return found
     }
 
-    /// Writes it down again under this person's name: comments on the issue they were for,
-    /// or a new issue with everything in it. The kept text goes only once all of it is saved.
+    /// Writes it down again under this person's name: comments on the issue they were for, or a
+    /// new issue with everything in it. The kept text goes only once all of it is saved. Each
+    /// part gets an identity that follows from the one it lost, so another try goes on where the
+    /// last one stopped and makes nothing twice.
     public func reuse(_ lost: KeptIssue) async {
         guard canWrite else { return show(Words.readOnly) }
-        var (issue, key) = (lost.issue, lost.key)
-        var revision = ""
-        if lost.isHere, let detail: IssueDetail = try? await engine.call("issue.get", ["issue": .string(issue)]) {
-            revision = detail.revision
-        } else {
-            issue = newID()
-            let op = newID()
-            var fields: [String: Value] = ["title": .string(lost.title)]
-            if let body = lost.body, !body.isEmpty { fields["body"] = .string(body) }
-            let params = engine.write(["issue": .string(issue), "fields": .object(fields)], op: op)
-            switch await send("issue.create", params, op: op, summary: "Write \(lost.key) down again", issue: nil) {
-            case .saved(let receipt): (revision, key) = (receipt.revision, receipt.key ?? "It")
-            case .failed(let message): return show(message)
-            case .uncertain: return
+        let apart: UInt64 = 1 << 32
+        do {
+            var issue = lost.issue
+            var there = lost.isHere ? try await find(issue) : nil
+            if there == nil {
+                issue = following(issue, by: apart)
+                there = try await find(issue)
+                // They have thrown away what an earlier try made.
+                while let made = there, made.life != "live" {
+                    issue = following(issue)
+                    there = try await find(issue)
+                }
             }
-        }
-        for comment in lost.comments {
-            let op = newID()
-            let params = engine.write(["issue": .string(issue), "expected": .string(revision), "comment": .string(newID()),
-                                       "body": .string(comment)], op: op)
-            switch await send("comment.create", params, op: op, summary: "Comment on \(key)", issue: issue) {
-            case .saved(let receipt): revision = receipt.revision
-            case .failed(let message): return show(message)
-            case .uncertain: return
+            if there == nil {
+                let op = newID()
+                var fields: [String: Value] = ["title": .string(lost.title)]
+                if let body = lost.body, !body.isEmpty { fields["body"] = .string(body) }
+                let params = engine.write(["issue": .string(issue), "fields": .object(fields)], op: op)
+                switch await send("issue.create", params, op: op, summary: "Write \(lost.key) down again", issue: nil) {
+                case .saved: there = try await find(issue)
+                case .failed(let message): return show(message == Words.refusedValue ? Words.refusedKept : message)
+                case .uncertain: return
+                }
             }
-        }
-        await discard(lost)
-        await reload()
-        present(lost.isHere ? "Your comments are on \(key) again." : "\(key) has your text now.", action: .open(issue))
+            guard var detail = there else { return show(Words.gone) }
+            let said: Paged<Comment> = try await pages("comment.list", ["issue": .string(issue)])
+            var refused = false
+            for note in lost.notes where !isBlank(note.text) {
+                let comment = following(note.comment, by: apart)
+                guard !said.items.contains(where: { $0.comment == comment }) else { continue }
+                switch await add(note.text, as: comment, to: detail) {
+                case .failed(Words.refusedValue): refused = true
+                // An earlier try got it there, further back than this list reaches.
+                case .saved, .failed(Words.needsReview): break
+                case .failed(let message): return show(message)
+                case .uncertain: return
+                }
+                detail = try await find(issue) ?? detail
+            }
+            await reload()
+            guard !refused else { return show("\(detail.key) has the rest. \(Words.refusedKept)") }
+            await discard(lost)
+            present(lost.isHere ? "Your comments are on \(detail.key) again." : "\(detail.key) has your text now.", action: .open(issue))
+        } catch { show(Words.unread(error)) }
+    }
+
+    /// Nil when there is no such issue, or not any more.
+    private func find(_ issue: String) async throws -> IssueDetail? {
+        do { return try await engine.call("issue.get", ["issue": .string(issue)]) }
+        catch let failure as Failure where failure.code == "absent" { return nil }
+    }
+
+    private func add(_ text: String, as comment: String, to detail: IssueDetail) async -> Outcome {
+        let op = newID()
+        let params = engine.write(["issue": .string(detail.issue), "expected": .string(detail.revision),
+                                   "comment": .string(comment), "body": .string(text)], op: op)
+        return await send("comment.create", params, op: op, summary: "Comment on \(detail.key)", issue: detail.issue)
     }
 
     /// Throws the kept text of one issue away.

@@ -42,12 +42,7 @@ struct NativeText: NSViewRepresentable {
 
     func updateNSView(_ view: PlaceholderTextView, context: Context) {
         context.coordinator.parent = self
-        if view.string != text, !view.hasMarkedText() {
-            view.string = text
-            // The steps back lead through a text that isn't there any more.
-            context.coordinator.undo.removeAllActions()
-            view.needsDisplay = true
-        }
+        if view.string != text { context.coordinator.replace(view, with: text) }
         apply(view)
     }
 
@@ -77,6 +72,7 @@ struct NativeText: NSViewRepresentable {
         /// Each field takes back only what was typed in it.
         let undo = UndoManager()
         private var composing = false
+        private var replacing = false
 
         init(_ parent: NativeText) { self.parent = parent }
 
@@ -86,6 +82,28 @@ struct NativeText: NSViewRepresentable {
             guard let view = notification.object as? NSTextView else { return }
             take(view, composing: view.hasMarkedText())
             view.invalidateIntrinsicContentSize()
+        }
+
+        /// The text became another one by itself: it was sent, or someone chose a different one.
+        /// What an input method was still putting together belongs to the text before.
+        func replace(_ view: PlaceholderTextView, with text: String) {
+            replacing = true
+            defer { replacing = false }
+            view.endComposing()
+            composing = false
+            view.string = text
+            // The steps back lead through a text that isn't there any more.
+            undo.removeAllActions()
+            view.needsDisplay = true
+        }
+
+        /// What comes from elsewhere loses the characters that would keep it from being saved.
+        func textView(_ view: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
+            guard let text, !replacing, !view.hasMarkedText() else { return true }
+            let kept = pasted(text, oneLine: parent.singleLine)
+            guard kept != text else { return true }
+            view.insertText(kept, replacementRange: range)
+            return false
         }
 
         /// The letters an input method is still putting together. AppKit tells its delegate
@@ -104,6 +122,7 @@ struct NativeText: NSViewRepresentable {
         }
 
         private func take(_ view: NSTextView, composing: Bool) {
+            guard !replacing else { return }
             self.composing = composing
             parent.text = view.string
             parent.onEdit(composing)
@@ -111,8 +130,17 @@ struct NativeText: NSViewRepresentable {
 
         func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
             switch selector {
-            case #selector(NSResponder.insertNewline(_:)) where parent.singleLine:
+            case #selector(NSResponder.insertNewline(_:)) where parent.singleLine,
+                 #selector(NSResponder.insertLineBreak(_:)) where parent.singleLine,
+                 #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)) where parent.singleLine:
                 parent.onCommit(.enter)
+                return true
+            // Tab leaves a field of one line, as anywhere on a Mac.
+            case #selector(NSResponder.insertTab(_:)) where parent.singleLine:
+                textView.window?.selectNextKeyView(textView)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)) where parent.singleLine:
+                textView.window?.selectPreviousKeyView(textView)
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
                 parent.onEscape()
@@ -145,11 +173,21 @@ final class PlaceholderTextView: NSTextView {
         coordinator?.compose(self)
     }
 
-    /// What an input method is still putting together stands as it is now, as if its writer had
-    /// left the field. It composes in one field at a time.
-    static func finishComposing() {
-        for window in NSApp.windows where (window.firstResponder as? PlaceholderTextView)?.hasMarkedText() == true {
-            window.makeFirstResponder(nil)
+    /// What an input method is still putting together stands as it is now. Its own window with
+    /// the choices for these letters has to hear of that.
+    func endComposing() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+        coordinator?.compose(self)
+    }
+
+    /// The same wherever someone types. An input method composes in one field at a time. Once
+    /// they are `leaving` the field, it gives up the keyboard as well.
+    static func finishComposing(leaving: Bool = false) {
+        for window in NSApp.windows {
+            guard let field = window.firstResponder as? PlaceholderTextView, field.hasMarkedText() else { continue }
+            if leaving { window.makeFirstResponder(nil) } else { field.endComposing() }
         }
     }
 
@@ -170,6 +208,16 @@ final class PlaceholderTextView: NSTextView {
     override func becomeFirstResponder() -> Bool {
         needsDisplay = true
         return super.becomeFirstResponder()
+    }
+}
+
+/// Does what a button or a key is for with the text as it stands. A click leaves the cursor in
+/// its field, where an input method may still be putting letters together. The button is done
+/// before the field changes. Otherwise VoiceOver hears that the press failed.
+@MainActor func asItStands(_ work: @escaping @MainActor () async -> Void) {
+    Task {
+        PlaceholderTextView.finishComposing()
+        await work()
     }
 }
 

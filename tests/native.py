@@ -224,7 +224,7 @@ with tempfile.TemporaryDirectory() as tmp:
         # journeys on one device need none.
         apart += beside(["nice", "-n", "15", *sync], "InterfaceTests.InterfaceTests")
         apart += beside(devices, "InterfaceTests.SyncInterfaceTests",
-                        "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests")
+                        "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests,ModelTests.SendingTests")
     else:
         subprocess.run(sync, check=True, **options)
         subprocess.run(devices, check=True, **options)

@@ -170,7 +170,7 @@ package final class SyncModel {
             if earlier.members != status.members { newFaces = true }
             // Whoever follows a run about that very change reads there how it went.
             let open = run?.isOver == false ? run : nil
-            if open?.isAbout(earlier) != true, let news = SyncWords.settled(earlier, status) {
+            if open?.isAbout(earlier) != true, let news = SyncWords.settled(earlier, status, lostKey: open?.lostKey == true) {
                 workspace?.show(news)
                 open?.asides.append(news)
             }

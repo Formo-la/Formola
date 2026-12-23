@@ -44,6 +44,8 @@ const view = Schema.Struct({
           comment: uuid,
           text: Schema.String,
           over: Schema.optionalKey(Schema.String),
+          observed: Schema.optionalKey(Schema.String),
+          asked: Schema.optionalKey(Schema.String),
         }),
       ),
       pending: Schema.NullOr(

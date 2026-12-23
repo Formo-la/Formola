@@ -6,7 +6,10 @@ import FormolaProcess
 /// carries requests and replies.
 public final class Engine: @unchecked Sendable {
     private let queue: DispatchQueue
-    private let session: Session
+    /// Used on `queue` alone.
+    private var session: Session
+    /// Hears that the helper stopped, whatever was asked of it.
+    @MainActor var onStop: (@MainActor () -> Void)?
     public let installation: Installation
     public let capabilities: Capabilities
     public let invalidations: Invalidations
@@ -40,8 +43,19 @@ public final class Engine: @unchecked Sendable {
 
     /// Runs `body` with the session on the serial queue.
     public func run<T: Sendable>(_ body: @escaping @Sendable (Session) throws -> T) async throws -> T {
-        try await blocking(on: queue) { try body(self.session) }
+        let (result, isOver) = await withCheckedContinuation { done in
+            queue.async {
+                // A session takes only so many requests. Nobody has to notice when another goes on.
+                if self.session.isWorn, let next = try? self.session.successor() { self.session = next }
+                let result = Result { try body(self.session) }
+                done.resume(returning: (result, self.session.capabilities == nil))
+            }
+        }
+        if isOver { await tell() }
+        return try result.get()
     }
+
+    @MainActor private func tell() { onStop?() }
 
     public func call<T: Decodable & Sendable>(_ method: String, _ params: [String: Value] = [:],
                                                as type: T.Type = T.self) async throws -> T {
@@ -125,6 +139,13 @@ struct UncheckedBox<T>: @unchecked Sendable {
 }
 
 public func newID() -> String { UUID().uuidString.lowercased() }
+
+/// An identity that follows from another one. Every window, every running copy and a new start
+/// come to the same, so what one of them made or kept already isn't there a second time.
+func following(_ id: String, by steps: UInt64 = 1) -> String {
+    let tail = (UInt64(id.suffix(12), radix: 16) ?? 0) + steps
+    return id.dropLast(12) + String(format: "%012llx", tail & 0xffff_ffff_ffff)
+}
 
 /// The real path the helper requires. Foundation's `resolvingSymlinksInPath` drops
 /// `/private` on macOS, which leaves a non-canonical home the helper refuses.

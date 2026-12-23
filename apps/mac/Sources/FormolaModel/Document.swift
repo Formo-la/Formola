@@ -80,11 +80,20 @@ public final class IssueDocument: Identifiable {
     var typing: [DraftField: Typing] = [:]
     /// The comment the reply will be.
     var replyID: String?
-    public internal(set) var sending = false
+    /// Nobody typed it in this window. It waited in the engine.
+    var replyIsFound = false
+    /// What they pressed Send for, as far as it isn't there yet. Nil while nothing is sent.
+    var pressed: String?
     /// Every comment that was loaded, a deleted one too.
     var comments: [Comment] = []
     /// Whether this window has what waited in the engine for the discussion.
     var foundNotes = false
+    /// The last look at the discussion failed, so what shows can be old.
+    public private(set) var discussionUnread = false
+
+    /// The title of the next sub-issue, as far as it is written, and whether its field shows.
+    public var subIssue = ""
+    public var isAddingSubIssue = false
 
     /// The engine's last word about everything typed here.
     var kept: DraftCheckpoint?
@@ -104,6 +113,9 @@ public final class IssueDocument: Identifiable {
     var pausing: [DraftField: Task<Void, Never>] = [:]
     /// Saves and everything else about text run one at a time.
     let turns = Turns()
+    /// No tab and no window shows it any more. The engine had every letter by then, and
+    /// whatever is still under way here must not bring one of them back.
+    var isClosed = false
 
     /// Strong, so a load or save still running when the workspace closes finds it. The
     /// workspace lets go of its documents when it stops, which ends the cycle.
@@ -153,7 +165,7 @@ public final class IssueDocument: Identifiable {
             goOn()
         } catch {
             isGone = (error as? Failure)?.code == "absent"
-            failure = Words.failure(error)
+            failure = Words.unread(error)
         }
     }
 
@@ -167,7 +179,10 @@ public final class IssueDocument: Identifiable {
             return
         }
         let returns = isInTrash && fresh.life == "live"
-        (detail, failure, unread) = (fresh, nil, [])
+        let found = await found()
+        (detail, failure) = (fresh, nil)
+        if let found { adopt(found) }
+        unread = []
         workspace.noticed(fresh)
         showStored()
         // It is back, so whatever waited for that is saved now.
@@ -193,18 +208,24 @@ public final class IssueDocument: Identifiable {
             next = parent.parent
         }
         self.ancestors = ancestors
-        let plan: Paged<IssueRow>? = try? await workspace.pages("plan.list", scope)
+        if let plan: Paged<IssueRow> = try? await workspace.pages("plan.list", scope) {
+            planSequence = plan.viewSequence ?? planSequence
+            // Older v2 helpers lack row progress. Keep that compatibility read
+            // behind one adapter and retire it with support for those helpers.
+            self.plan = await withProgress(plan.items)
+        }
+        for issue in children.keys { await loadChildren(of: issue) }
         let comments: Paged<Comment>? = try? await workspace.pages("comment.list", scope)
         let history: Paged<HistoryEvent>? = try? await workspace.pages("issue.history", scope)
-        planSequence = plan?.viewSequence ?? planSequence
-        // Older v2 helpers lack row progress. Keep that compatibility read
-        // behind one adapter and retire it with support for those helpers.
-        self.plan = await withProgress(plan?.items ?? [])
-        for issue in children.keys { await loadChildren(of: issue) }
-        discussionPartial = comments?.partial == true || history?.partial == true
-        discussion = Self.interleave(comments: comments?.items ?? [], history: history?.items ?? [])
-        if let comments { compare(comments) }
-        await loadConflicts(comments?.items ?? [], history?.items ?? [])
+        // What was read before stays when a look fails. An empty discussion would be wrong.
+        discussionUnread = comments == nil || history == nil
+        guard let comments else { return }
+        if let history {
+            discussionPartial = comments.partial || history.partial
+            discussion = Self.interleave(comments: comments.items, history: history.items)
+        }
+        compare(comments)
+        await loadConflicts(comments.items, history?.items ?? [])
     }
 
     /// Orders comments by their first recorded event. Comments older than the loaded
@@ -282,8 +303,18 @@ public final class IssueDocument: Identifiable {
 
     // MARK: Plan
 
+    /// Adds what is written in the field of a new sub-issue. The field empties at once, so a
+    /// second Return can't make a second copy and the next title has room. The title comes back
+    /// if it wasn't saved.
+    public func addSubIssue() async {
+        let title = subIssue
+        guard !isBlank(title) else { return }
+        subIssue = ""
+        if await !addSubIssue(title: title), subIssue.isEmpty { subIssue = title }
+    }
+
     /// A sub-issue is an issue whose parent is this one, placed after the last sibling.
-    public func addSubIssue(title: String) async -> Bool {
+    func addSubIssue(title: String) async -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let detail else { return false }
         let last = plan.compactMap { $0.rank.flatMap(Int64.init) }.max()

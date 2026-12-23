@@ -57,13 +57,19 @@ public enum Words {
     public static let noMatches = "No matching issues"
     public static let breathe = "Nothing here. Breathe."
     public static let blankTitle = "Enter a title. Your draft is open."
-    /// Text can be refused for its length, or for characters nobody can type.
     public static let refusedText = "Formola can't save this text. It may be too long."
+    static let refusedTitle = "A title can't hold line breaks, tabs or characters nobody can see. Remove them to save it."
+    static let refusedCharacters = "Formola can't save this text. It holds characters nobody can see, such as from a terminal."
+    static let refusedKept = "Formola can't use this text as it is. It may be too long. Copy it, then throw it away here."
+    /// All that is typed on one issue waits in one place, which has its limit.
+    static let crowded = "Formola can't keep this, because your reply is too long. Shorten the reply first."
     public static let commentChanged = "This comment changed while you were editing."
     static let refusedValue = "Formola couldn't accept that value."
     public static let readOnly = "Read-only. Changes are unavailable here."
     public static let stale = "This issue changed while you were editing."
     public static let inTrash = "This issue is in Trash."
+    static let sendInTrash = "This issue is in Trash. Restore it, then send your comment."
+    public static let discussionUnread = "Formola couldn't read the discussion."
     public static let lostReply = "Could not confirm the save."
     public static let rolledBack = "Could not save this issue. Your draft is open."
     public static let createdOutside = "Created outside this filter."
@@ -104,6 +110,12 @@ public enum Words {
         default:
             return "Something went wrong. Nothing changed."
         }
+    }
+
+    /// The same for something that was only read. Nothing was to be saved.
+    static func unread(_ error: Error) -> String {
+        let words = failure(error)
+        return words == lostReply ? failure(ProcessFailure.unavailable) : words
     }
 
     /// One history event in words. History records which fields changed, not their

@@ -254,6 +254,63 @@ final class TypingTests: TypingDesk {
         XCTAssertNil(workspace.toast, "What was said about it is over")
     }
 
+    /// The engine is busy just when a pause is over, and they type on. The next pause saves it.
+    func testAPauseSavesWhatWasTypedLast() async throws {
+        let (_, _, _, document) = try await desk()
+        type("First", in: document)
+        document.pausing[.body]?.cancel()
+        let busy = await Busy(document)
+        let pausing = Task { await document.commit(.body, .pause) }
+        try await Task.sleep(for: .milliseconds(50))
+        type("First, and more", in: document)
+        busy.release()
+        await pausing.value
+        XCTAssertEqual(document.saveState, .unsaved, "The last letter is too recent")
+        try await until("a pause of its own saves it") { document.saveState == .saved }
+        let now = try await stored(document)
+        XCTAssertEqual(now.body, "First, and more")
+    }
+
+    /// Everything typed on an issue shares one place. The text that is in the way is named.
+    func testALongReplyIsNamedAsTheReason() async throws {
+        let (_, _, _, document) = try await desk()
+        document.reply = String(repeating: "2026-12-23 02:00:00 all is well\n", count: 6250)
+        await document.store()
+        type("Plan the trip north", .title, in: document)
+        await document.commit(.title, .blur)
+        XCTAssertEqual(document.saveState, .failed("Formola can't keep this, because your reply is too long. Shorten the reply first."))
+        document.reply = "All is well"
+        await document.commit(.title, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "Plan the trip north")
+    }
+
+    /// Characters nobody sees keep a text from being saved. The reason isn't its length.
+    func testCharactersNobodySeesAreNamed() async throws {
+        let (_, _, _, document) = try await desk()
+        let title = "A title can't hold line breaks, tabs or characters nobody can see. Remove them to save it."
+        for text in ["One\ttwo", "One\n", "One\u{2028}two", "One\u{7}two"] {
+            type(text, .title, in: document)
+            await document.commit(.title, .blur)
+            XCTAssertEqual(document.saveState, .failed(title))
+        }
+        type(String(repeating: "a", count: 300), .title, in: document)
+        await document.commit(.title, .blur)
+        XCTAssertEqual(document.saveState, .failed("Formola can't save this text. It may be too long."))
+        await document.escape(.title)
+        type("One\u{1b}[31mtwo", in: document)
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .failed("Formola can't save this text. It holds characters nobody can see, such as from a terminal."))
+
+        // What is pasted loses them on the way in.
+        XCTAssertEqual(pasted("One\u{1b}[31m two\u{85}three\tfour\r\nfive\u{0}", oneLine: false), "One[31m two\nthree\tfour\nfive")
+        XCTAssertEqual(pasted("\nOne\ttwo\r\n\r\nthree\u{2028}four\u{7}\n", oneLine: true), "One two three four")
+        XCTAssertEqual([pasted(" and more", oneLine: true), pasted("e\u{301}\u{200d}", oneLine: true)], [" and more", "e\u{301}\u{200d}"])
+        type(pasted("One\u{1b}[31mtwo", oneLine: false), in: document)
+        await document.commit(.body, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+    }
+
     func testPastedLineEndingsAreNoChange() async throws {
         let (_, _, _, document) = try await desk()
         type("Day one\r\nDay two", in: document)
@@ -343,8 +400,9 @@ final class TypingTests: TypingDesk {
         XCTAssertEqual(document.comments.map(\.body), ["Who brings the tickets?", "I do."])
     }
 
-    /// Someone goes on writing before Formola shows what they wrote the last time.
-    func testAReplyThatWaitedComesFirst() async throws {
+    /// Someone goes on writing before Formola shows what they wrote the last time. That joins
+    /// below, so what they are typing stays where it is.
+    func testAReplyThatWaitedJoinsWhatIsTyped() async throws {
         let (_, app, workspace, document) = try await desk()
         document.reply = "Written before"
         await workspace.close(document.id)
@@ -353,10 +411,167 @@ final class TypingTests: TypingDesk {
         XCTAssertNil(again.detail)
         again.reply = "Written at once"
         await again.load()
-        XCTAssertEqual(again.reply, "Written before\n\nWritten at once")
+        XCTAssertEqual(again.reply, "Written at once\n\nWritten before")
         await again.store()
         let kept = try await notes(again)
-        XCTAssertEqual(kept, ["Written before\n\nWritten at once"])
+        XCTAssertEqual(kept, ["Written at once\n\nWritten before"])
+    }
+
+    /// The issue can be read, but not its discussion. What showed before stays, and it says so.
+    func testAFailedLookHidesNothing() async throws {
+        let (_, app, workspace, document) = try await desk()
+        _ = try await say("I have the tickets.", on: document)
+        let added = await document.addSubIssue(title: "Pack the bags")
+        XCTAssertTrue(added)
+        document.reply = "Who brings the food?"
+        await document.store()
+        for command in ["comment.list", "issue.history", "plan.list"] {
+            try keeper.next(command, .refused("busy"), times: 99)
+            await document.refresh()
+            XCTAssertEqual(document.discussionUnread, command != "plan.list")
+            XCTAssertEqual(document.discussion.count { if case .comment = $0 { true } else { false } }, 1)
+            XCTAssertEqual(document.plan.map(\.title), ["Pack the bags"])
+        }
+        try keeper.next("comment.list", .refused("busy"), times: 99)
+        await workspace.close(document.id)
+        let again = workspace.open(document.id)
+        await again.load()
+        XCTAssertEqual(again.reply, "")
+        XCTAssertTrue(again.discussionUnread)
+        try keeper.next("", .stopped)
+        await again.load()
+        XCTAssertFalse(again.discussionUnread)
+        XCTAssertEqual(again.reply, "Who brings the food?")
+        _ = app
+    }
+
+    /// Formola starts while the engine is busy for a moment, or its helper stops. No tab goes
+    /// for that, and every reply in them is still there.
+    func testTabsThatCannotBeReadComeBack() async throws {
+        for fate in [Keeper.Fate.refused("busy"), .stopped] {
+            let (_, app, workspace, first) = try await desk()
+            for number in 2...3 { await workspace.open(try await issue(app, "Issue \(number)")).load() }
+            first.reply = "Who brings the food?"
+            await first.store()
+            let tabs = workspace.documents.map(\.id)
+            // The first look at an issue asks for its text.
+            try keeper.next("read", fate)
+            let next = try await relaunch(app)
+            let there = try XCTUnwrap(next.workspace)
+            XCTAssertEqual(there.documents.map(\.id), tabs)
+            let unread = try XCTUnwrap(there.documents.first)
+            XCTAssertNotNil(unread.failure)
+            if there.disconnected { await next.reopen() } else { await unread.load() }
+            XCTAssertNil(unread.failure)
+            XCTAssertEqual(unread.reply, "Who brings the food?")
+            XCTAssertEqual(there.documents.map(\.title), ["Plan the trip", "Issue 2", "Issue 3"])
+        }
+    }
+
+    /// The answer to Send got lost, and they typed on. They press Reopen and close the tab
+    /// before that is through. The rest of the reply is there once, whoever opens it next.
+    func testAClosedTabBringsNothingBack() async throws {
+        let (_, app, workspace, _) = try await desk()
+        for wait in [0, 40, 60, 80, 100] {
+            var document = workspace.open(try await issue(app, "After \(wait) ms"))
+            await document.load()
+            try keeper.next("comment.create", .unanswered)
+            document.reply = "Who brings the tickets?"
+            await document.send()
+            document.reply += " Not me."
+            let reopening = Task { await app.reopen() }
+            try await Task.sleep(for: .milliseconds(wait))
+            await workspace.close(document.id)
+            document = workspace.open(document.id)
+            await document.load()
+            document.reply += " Ada does."
+            await reopening.value
+            await document.store()
+            try await until("nothing is kept of the rest") { document.own.count == 1 }
+            let kept = try await notes(document)
+            XCTAssertEqual(kept, ["Not me. Ada does."])
+            await workspace.close(document.id)
+        }
+    }
+
+    // MARK: The helper
+
+    /// It stops while nobody types. Whatever reads next finds that out, and says how to go on.
+    func testReadingFindsAStoppedHelperToo() async throws {
+        let (_, app, workspace, _) = try await desk()
+        let other = try await issue(app, "Another")
+        let stopped = "Formola's helper stopped. Reopen the workspace to continue."
+        try keeper.next("issue.get", .stopped)
+        let document = workspace.open(other)
+        await document.load()
+        XCTAssertEqual(document.failure, stopped)
+        XCTAssertTrue(workspace.disconnected)
+        await app.reopen()
+        XCTAssertNil(document.failure)
+        XCTAssertEqual(document.title, "Another")
+
+        try keeper.next("issue.list", .stopped)
+        await workspace.reload()
+        XCTAssertEqual(workspace.toast?.message, stopped)
+        XCTAssertTrue(workspace.disconnected)
+        // Choosing the same workspace in the menu opens it again as well.
+        let registration = try XCTUnwrap(app.registrations.first)
+        let opened = await app.open(registration)
+        XCTAssertTrue(opened)
+        let now = try XCTUnwrap(app.workspace)
+        XCTAssertFalse(now === workspace || now.disconnected)
+        XCTAssertEqual(Set(now.documents.map(\.title)), ["Plan the trip", "Another"])
+    }
+
+    /// A session takes only so many requests. Another one goes on in its place, and nobody
+    /// notices, with a letter typed at that moment or without.
+    func testAnotherSessionGoesOnUnnoticed() async throws {
+        let (_, _, workspace, document) = try await desk()
+        await leave("Ada brings", in: document)
+        let requests: @Sendable (Session) -> Int = { $0.frames }
+        try await workspace.engine.run { $0.frames = 59_999 }
+        let before = try await workspace.engine.run(requests)
+        XCTAssertEqual(before, 59_999)
+        type("Ada brings the tickets", in: document)
+        await document.commit(.body, .blur)
+        let after = try await workspace.engine.run(requests)
+        XCTAssertLessThan(after, 100)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertFalse(workspace.disconnected)
+        XCTAssertNil(workspace.toast)
+        // Changes are still noticed, by the same list and the same window.
+        try await change(document, ["title": .string("Plan the trip north")])
+        try await until("the list hears of it") { workspace.rows.map(\.title) == ["Plan the trip north"] }
+        XCTAssertEqual(document.title, "Plan the trip north")
+    }
+
+    /// Return twice, or Return and straight on with the next title.
+    func testSubIssuesOneAfterAnother() async throws {
+        let (_, _, _, document) = try await desk()
+        document.subIssue = "Buy the tickets"
+        let (one, two) = (Task { await document.addSubIssue() }, Task { await document.addSubIssue() })
+        await one.value
+        await two.value
+        XCTAssertEqual(document.plan.map(\.title), ["Buy the tickets"])
+        document.subIssue = "Rent a car"
+        let three = Task { await document.addSubIssue() }
+        try await until("the field is empty") { document.subIssue.isEmpty }
+        document.subIssue = "Pack the bags"
+        await three.value
+        XCTAssertEqual(document.subIssue, "Pack the bags")
+        // It comes back when it isn't there, but never over the next one.
+        for typed in ["", "Lock the door"] {
+            document.subIssue = "Pack the bags"
+            try keeper.next("issue.create", .refused("storage"))
+            let hold = await Hold(document.engine)
+            let adding = Task { await document.addSubIssue() }
+            try await until("the field is empty") { document.subIssue.isEmpty }
+            document.subIssue = typed
+            hold.release()
+            await adding.value
+            XCTAssertEqual(document.subIssue, typed.isEmpty ? "Pack the bags" : typed)
+        }
+        XCTAssertEqual(document.plan.map(\.title), ["Buy the tickets", "Rent a car"])
     }
 
     func testWhatIsWrittenForADeletedIssueIsKept() async throws {
@@ -582,7 +797,7 @@ final class TypingTests: TypingDesk {
         await document.store()
         let hold = await Hold(document.engine)
         let saving = Task { await document.save(comment) }
-        await moment("it is being saved") { workspace.working.contains(document.id) }
+        await moment("it is being saved") { document.edits[comment.comment]?.asked.isEmpty == false }
         document.type("First thoughts, one more, and a third", in: comment)
         hold.release()
         await saving.value

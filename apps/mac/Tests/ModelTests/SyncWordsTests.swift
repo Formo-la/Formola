@@ -200,6 +200,9 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(try ended(.newKey, .offline, ["rotationPending": .bool(true)]) { $0.savedKey = true }.detail,
                        "The new key is saved, but sync.example.com doesn't have the copy it opens yet.\(silent) Keep both files, then choose Finish.")
         XCTAssertTrue(try ended(.person("Bo"), .offline, ["change": Self.coming]) { $0.invited = true }.detail.hasPrefix("Bo's Mac is still being added.\(silent) "))
+        // Everyone who leaves with them is named.
+        let two: [String: Value] = ["change": .object(["removes": .array([Self.laptop, Self.second])])]
+        XCTAssertTrue(try ended(.remove, .cancelled, two).detail.hasPrefix("Bo's Mac and Bo's iMac may still read new changes"))
         // The first try had no new key with it, and this one never got to make it.
         let goes = "Bo's Mac may still read new changes until Formola finishes this with sync.example.com."
         XCTAssertEqual(try ended(.remove, .offline, ["change": Self.leaving]).detail, goes + silent)
@@ -228,6 +231,9 @@ final class SyncWordsTests: XCTestCase {
         }
         for reason in [SyncFailure.Reason.throttled, .cancelled, .busy, .unknown] {
             XCTAssertFalse(try ended(.end, reason) { $0.end(SyncFailure(reason)); XCTAssertFalse($0.isCutOff) }.detail.contains(alone), "\(reason)")
+        }
+        for purpose in [SyncRun.Purpose.remove, .finish, .newKey, .person("Cy")] {
+            _ = try ended(purpose, .offline) { $0.end(SyncFailure(.offline)); XCTAssertFalse($0.isCutOff) }
         }
         XCTAssertEqual(try ended(.recover, nil, nil) { $0.late = true }.detail,
                        "Everything is on this Mac now, but it isn't open. Choose it from your list of workspaces.")
@@ -296,10 +302,13 @@ final class SyncWordsTests: XCTestCase {
             (old.merging(["change": Self.leaving]) { $1 }, [:], "Bo's Mac wasn't removed. Remove it again. The new recovery key you saved opens nothing. Delete its file."),
             (two, alone, "Bo's Mac and Bo's iMac were removed."),
             (two, everyone, "Bo's Mac and Bo's iMac weren't removed. Remove them again."),
+            (two, Self.group(Self.desk, Self.second), "Bo's Mac and Bo's iMac weren't removed. Remove them again."),
             (stopped("change", .object(["removes": .array([Self.laptop, Self.nameless])])), alone, "2 devices were removed after all. The server had that already."),
             // Something else waits by now, and the earlier change is just as over.
             (["change": Self.coming], alone.merging(["change": Self.leaving]) { $1 }, "Bo's Mac wasn't added. Invite it again."),
             (["change": Self.leaving], alone.merging(old) { $1 }, "Bo's Mac was removed."),
+            (stopped("change", Self.leaving).merging(old) { $1 }, old,
+             "Bo's Mac wasn't removed. The new recovery key you saved opens nothing. Delete its file."),
             (old.merging(["change": Self.leaving]) { $1 }, ["checkpointPending": .bool(true)],
              "Bo's Mac wasn't removed. Remove it again. The new recovery key you saved opens nothing. Delete its file."),
             (old, ["keyLost": .bool(true)], nil),
@@ -312,6 +321,7 @@ final class SyncWordsTests: XCTestCase {
             ([:], [:], nil),
         ]
         for (before, after, text) in news { XCTAssertEqual(SyncWords.settled(try status(before), try status(after)), text) }
+        XCTAssertEqual(SyncWords.settled(try status(old.merging(["change": Self.leaving]) { $1 }), try status(alone), lostKey: true), "Bo's Mac was removed.")
     }
 
     /// The last answer of a run can get lost after everything it was for has happened.
@@ -436,6 +446,9 @@ final class SyncWordsTests: XCTestCase {
         let both = try removed(three, alone.merging(second) { $1 })
         XCTAssertEqual(both.0, SyncWords.Ending(title: "Bo's Mac and Bo's iMac were removed", detail: "\(several) \(key)"))
         XCTAssertEqual(both.1, "Bo's Mac and Bo's iMac were removed. \(key)")
+        // Someone else who is out by now is no part of it.
+        let their = try removed(three, alone) { ($0.targets, $0.newKey) = (["d2"], false) }
+        XCTAssertEqual(their.0.title, "Bo's Mac was removed")
         // They were out already, and the new key never came to be.
         let known = "If they may have it, make a new one."
         let given = try removed([:], alone, .cancelled)
@@ -444,6 +457,11 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(given.1, "Bo's Mac was removed. The recovery key wasn't replaced, so the one from before still counts. \(known)")
         XCTAssertEqual(try removed([:], alone, .offline) { $0.savedKey = true }.0.detail,
                        "The recovery key wasn't replaced, so the one from before still counts. Formola couldn't reach the server. Check the address and your connection. The key you just saved isn't in use. Delete its file and keep the earlier one. \(known)")
+        XCTAssertEqual(try removed(["keyLost": .bool(true)], alone.merging(["keyLost": .bool(true)]) { $1 }, .cancelled).0.detail,
+                       "The recovery key wasn't replaced. \(known)", "Nobody has the one from before")
+        // Something else waits as well. That changes nothing about who is out.
+        let behind = try removed([:], alone.merging(["change": .object(["adds": Self.second])]) { $1 }, .conflict)
+        XCTAssertEqual(behind.0.title, "Bo's Mac was removed")
         // It is saved and only waits for its copy.
         let waits = try removed([:], alone.merging(["rotationPending": .bool(true)]) { $1 }, .offline) { $0.savedKey = true }
         XCTAssertEqual(waits.0.title, "The new key isn't in use yet")
@@ -485,6 +503,8 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertEqual(try detail(.newKey, first, waiting, saved),
                        "The new key is saved, but sync.example.com doesn't have the copy it opens yet. Keep both files, then choose Finish.\(useless)")
         XCTAssertFalse(try detail(.newKey, [:], waiting, saved).contains(useless))
+        // Another message told of a key that went with a removal.
+        XCTAssertFalse(try detail(.newKey, first.merging(["change": Self.leaving]) { $1 }, waiting, saved).contains(useless))
         XCTAssertFalse(try detail(.newKey, first, waiting.merging(["keyLost": .bool(true)]) { $1 }, saved).contains(useless))
         let both = waiting.merging(["change": Self.leaving]) { $1 }
         XCTAssertTrue(try detail(.remove, both, both) { try saved($0); $0.newKey = true }.hasSuffix("so keep its file.\(useless)"))
