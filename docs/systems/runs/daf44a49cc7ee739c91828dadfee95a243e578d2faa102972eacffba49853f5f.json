@@ -1,0 +1,140 @@
+{
+  "cache": "hit",
+  "commands": [
+    {
+      "actual": 0,
+      "command": [
+        "python3",
+        "tools/check.py",
+        "--graph"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 25837568,
+      "seconds": 0.633
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "fmt",
+        "-p",
+        "formola-web",
+        "--",
+        "--check"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 9981952,
+      "seconds": 0.104
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "clippy",
+        "--locked",
+        "-p",
+        "formola-web",
+        "--all-targets",
+        "--no-deps",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 7,
+      "sampled_link_rss": 155287552,
+      "sampled_tree_rss": 1400967168,
+      "seconds": 19.031
+    },
+    {
+      "actual": 0,
+      "command": [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        "formola-web"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 5,
+      "sampled_link_rss": 166420480,
+      "sampled_tree_rss": 1310937088,
+      "seconds": 18.485
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "ci",
+        "--ignore-scripts"
+      ],
+      "cwd": "apps/web",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 815570944,
+      "seconds": 6.616
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "check"
+      ],
+      "cwd": "apps/web",
+      "expected": 0,
+      "link_samples": 5,
+      "sampled_link_rss": 123396096,
+      "sampled_tree_rss": 1454661632,
+      "seconds": 37.311
+    },
+    {
+      "actual": 0,
+      "command": [
+        "npm",
+        "run",
+        "test"
+      ],
+      "cwd": "apps/web",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 1645797376,
+      "seconds": 16.494
+    },
+    {
+      "actual": 0,
+      "command": [
+        "node",
+        "apps/web/test/raster.mjs"
+      ],
+      "cwd": ".",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 1172799488,
+      "seconds": 1.306
+    }
+  ],
+  "commit": "d56cb028f810d19a5271f54a7172cff79f7857f6",
+  "completed": true,
+  "group": "web",
+  "image": "20261129.29.1",
+  "inputs": {
+    "Cargo.lock": "99684bec26fa9a5472f52e29cdd0eb2a78a0a2a0598dd0dd88e9b7962e382093",
+    "contracts/local/v2/manifest.json": "daa6b9ad95896c360001fb33bbd0810481ef0bb1096ff848c503246f8d300a5c",
+    "governance/bible.lock": "58fb4010bfe173714f68eb42f13bb93dfbef1b52e43f92fe5c037410b56f47af"
+  },
+  "lanes": [
+    "web"
+  ]
+}

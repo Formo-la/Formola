@@ -1,0 +1,217 @@
+{
+  "version": 2,
+  "valid": [
+    {
+      "v": 2,
+      "id": "1",
+      "method": "hello",
+      "params": {
+        "workspace": "00000000-0000-4000-8000-000000000001",
+        "maxMinor": 0,
+        "require": [
+          "issue.create"
+        ]
+      }
+    },
+    {
+      "v": 2,
+      "id": "2",
+      "method": "issue.create",
+      "params": {
+        "issue": "00000000-0000-4000-8000-000000000003",
+        "fields": {
+          "title": "One offline issue"
+        },
+        "op": "00000000-0000-4000-8000-000000000004",
+        "incarnation": "00000000-0000-4000-8000-000000000002"
+      }
+    },
+    {
+      "v": 2,
+      "id": "3",
+      "method": "issue.list",
+      "params": {
+        "status": "open",
+        "limit": 1
+      }
+    },
+    {
+      "v": 2,
+      "id": "4",
+      "method": "issue.update",
+      "params": {
+        "issue": "00000000-0000-4000-8000-000000000003",
+        "op": "00000000-0000-4000-8000-000000000005",
+        "incarnation": "00000000-0000-4000-8000-000000000002",
+        "expected": "00000000-0000-4000-8000-000000000006",
+        "patch": {
+          "status": "done"
+        }
+      }
+    },
+    {
+      "v": 2,
+      "id": "5",
+      "method": "operation.get",
+      "params": {
+        "op": "00000000-0000-4000-8000-000000000005"
+      }
+    },
+    {
+      "v": 2,
+      "id": "6",
+      "method": "cancel",
+      "params": {
+        "requestId": "4"
+      }
+    },
+    {
+      "v": 2,
+      "id": "2",
+      "result": {
+        "issue": "00000000-0000-4000-8000-000000000003",
+        "op": "00000000-0000-4000-8000-000000000004",
+        "revision": "00000000-0000-4000-8000-000000000006",
+        "key": "COR-1",
+        "changed": [
+          "title"
+        ],
+        "durability": "local"
+      }
+    },
+    {
+      "v": 2,
+      "id": "4",
+      "error": {
+        "code": "stale",
+        "outcome": "unchanged",
+        "retryable": false,
+        "recovery": "reread"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "v": 1,
+      "id": "1",
+      "method": "hello",
+      "params": {
+        "workspace": "00000000-0000-4000-8000-000000000001",
+        "maxMinor": 0,
+        "require": [
+          "issue.create"
+        ]
+      }
+    },
+    {
+      "v": 2,
+      "id": "1",
+      "method": "hello",
+      "params": {
+        "workspace": "00000000-0000-4000-8000-000000000001",
+        "maxMinor": 0,
+        "require": [
+          "issue.create"
+        ]
+      },
+      "actor": "self"
+    },
+    {
+      "v": 2,
+      "id": "8",
+      "method": "issue.list",
+      "params": {
+        "limit": 101
+      }
+    },
+    {
+      "v": 2,
+      "id": "9",
+      "method": "issue.get",
+      "params": {
+        "issue": "00000000-0000-4000-8000-000000000003",
+        "key": "COR-1"
+      }
+    },
+    {
+      "v": 2,
+      "id": "4",
+      "method": "issue.update",
+      "params": {
+        "issue": "00000000-0000-4000-8000-000000000003",
+        "op": "00000000-0000-4000-8000-000000000005",
+        "incarnation": "00000000-0000-4000-8000-000000000002",
+        "expected": "00000000-0000-4000-8000-000000000006",
+        "patch": {
+          "status": "open"
+        }
+      }
+    },
+    {
+      "v": 2,
+      "id": null,
+      "result": {}
+    },
+    {
+      "v": 2,
+      "id": "1",
+      "method": "hello",
+      "params": {
+        "workspace": "00000000-0000-4000-8000-000000000001",
+        "maxMinor": 0,
+        "require": [
+          "issue.create"
+        ]
+      },
+      "result": {}
+    }
+  ],
+  "setup": {
+    "name": "Core"
+  },
+  "expect": {
+    "V1": {
+      "wrongMajor": "incompatible",
+      "disabled": "unsupported",
+      "unknownField": "invalid",
+      "migration": "read-only"
+    },
+    "V2": {
+      "create": "todo",
+      "after": "done",
+      "stale": "stale",
+      "replayCount": 1,
+      "changed": "op_reused",
+      "denied": "denied"
+    },
+    "V3": {
+      "concurrent": [
+        "A",
+        "B"
+      ],
+      "missing": "conflict",
+      "intervening": "stale"
+    },
+    "V4": {
+      "before": "unchanged",
+      "lost": "unknown",
+      "reconcile": "operation.get"
+    },
+    "V5": {
+      "mine": 2,
+      "urgent": 1,
+      "open": 7,
+      "showDone": 8,
+      "exhausted": "key_exhausted",
+      "emptyPage": {
+        "items": [],
+        "next": "more",
+        "counts": null
+      }
+    }
+  },
+  "rawInvalid": [
+    "{\"v\":2,\"v\":2}",
+    "{\"method\":\"a\",\"params\":{\"x\":1,\"x\":2}}"
+  ]
+}

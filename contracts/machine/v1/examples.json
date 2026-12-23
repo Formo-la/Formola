@@ -1,0 +1,140 @@
+{
+  "valid": [
+    {
+      "v": 1,
+      "id": "hello",
+      "method": "access.hello",
+      "params": {
+        "maxMinor": 0,
+        "required": [
+          "access.read"
+        ]
+      }
+    },
+    {
+      "v": 1,
+      "id": "read",
+      "method": "access.read",
+      "params": {}
+    },
+    {
+      "v": 1,
+      "id": "observe",
+      "method": "access.observe",
+      "params": {
+        "after": "0"
+      }
+    },
+    {
+      "v": 1,
+      "id": "progress",
+      "method": "access.progress",
+      "params": {
+        "op": "a2778bb8-92d1-4654-beca-bab1acf130a1",
+        "expected": "ec4f565a-bcba-407f-a9e4-87e59fb94025",
+        "comment": "ec4f565a-bcba-407f-a9e4-87e59fb94025",
+        "body": "Checked locally."
+      }
+    },
+    {
+      "v": 1,
+      "id": "review",
+      "method": "access.review",
+      "params": {
+        "op": "a2778bb8-92d1-4654-beca-bab1acf130a1",
+        "expected": "ec4f565a-bcba-407f-a9e4-87e59fb94025"
+      }
+    },
+    {
+      "v": 1,
+      "id": "receipt",
+      "method": "access.receipt",
+      "params": {
+        "op": "a2778bb8-92d1-4654-beca-bab1acf130a1"
+      }
+    },
+    {
+      "v": 1,
+      "id": "cancel",
+      "method": "access.cancel",
+      "params": {
+        "requestId": "review"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "v": 1,
+      "id": "read",
+      "method": "access.read",
+      "params": {
+        "issue": "a2778bb8-92d1-4654-beca-bab1acf130a1"
+      }
+    },
+    {
+      "v": 1,
+      "id": "read",
+      "method": "access.read",
+      "params": {
+        "field": "body"
+      }
+    },
+    {
+      "v": 1,
+      "id": "review",
+      "method": "access.review",
+      "params": {
+        "op": "A2778BB8-92D1-4654-BECA-BAB1ACF130A1",
+        "expected": "ec4f565a-bcba-407f-a9e4-87e59fb94025"
+      }
+    },
+    {
+      "v": 1,
+      "id": "cancel",
+      "method": "access.cancel",
+      "params": {
+        "requestId": ""
+      }
+    },
+    {
+      "v": 1,
+      "id": "receipt",
+      "method": "access.receipt",
+      "params": {
+        "op": "7"
+      }
+    },
+    {
+      "v": 1,
+      "id": "delete",
+      "method": "access.delete",
+      "params": {}
+    },
+    {
+      "v": 1,
+      "id": "observe",
+      "method": "access.observe",
+      "params": {
+        "after": "01"
+      }
+    },
+    {
+      "v": 1,
+      "id": "hello",
+      "method": "access.hello",
+      "params": {
+        "maxMinor": 0,
+        "required": [
+          "a",
+          "a"
+        ]
+      }
+    },
+    {
+      "v": 2,
+      "id": "read",
+      "method": "access.read",
+      "params": {}
+    }
+  ]
+}

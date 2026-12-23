@@ -1,0 +1,29 @@
+{
+  "name":"@formola/local-browser",
+  "version":"0.1.0",
+  "private":true,
+  "type":"module",
+  "exports":{".":{"types":"./src/client.ts","default":"./dist/client.js"}},
+  "engines":{"node":"24.22.3"},
+  "scripts":{
+    "bindings":"python3 tools/bindings.py",
+    "check":"npm run bindings && npm run check:source",
+    "check:source":"npm run types && biome ci src test && python3 tools/negative.py",
+    "types":"tsc -p tsconfig.json --noEmit && effect-tsgo tsc@7.0.2 -p tsconfig.json --noEmit",
+    "test":"npm run build && npm run test:built",
+    "test:built":"python3 tools/package.py --document test/fixture.html --out gen/test && vitest run --maxWorkers=1",
+    "build":"npm run bindings && esbuild src/client.ts --bundle --platform=browser --format=esm --minify --target=es2022 --outfile=gen/client.js && esbuild src/worker.ts --bundle --platform=browser --format=esm --minify --target=es2022 --outfile=gen/worker.js && python3 tools/package.py"
+  },
+  "dependencies":{"effect":"4.2.1"},
+  "devDependencies":{
+    "@biomejs/biome":"2.6.11",
+    "@effect/tsgo":"0.78.0",
+    "@effect/vitest":"4.2.1",
+    "@types/node":"24.10.1",
+    "esbuild":"0.28.2",
+    "playwright-core":"1.62.0",
+    "typescript":"7.0.2",
+    "vite":"8.4.2",
+    "vitest":"5.1.2"
+  }
+}

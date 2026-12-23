@@ -1,0 +1,30 @@
+{
+  "assets": {
+    "NOTICE.txt": {
+      "bytes": 45869,
+      "gzip": 4545,
+      "sha256": "2c5aca69263d50f399957394fb43cd3dada4c91e40ebfd44ed907054b7690166"
+    },
+    "client.js": {
+      "bytes": 121970,
+      "gzip": 41313,
+      "sha256": "b1493d1b0667e960b91acbf62fecf9e104414e58ef36f3ec918498a1353eefc8"
+    },
+    "formola_web_bg.wasm": {
+      "bytes": 853553,
+      "gzip": 283009,
+      "sha256": "861b2b5063717ff62de030deacf33964d2cb57bee85a653683cfdbf72e696daf"
+    },
+    "open": {
+      "bytes": 163,
+      "gzip": 137,
+      "sha256": "4c795f42a4eec4c1163efec71c61d936ca3d09390c84094727c77068a764d51b"
+    },
+    "worker.js": {
+      "bytes": 58700,
+      "gzip": 20858,
+      "sha256": "b3917870461fe28f7152da397c524cd545d0a105290316c7c2eea7d7659e8110"
+    }
+  },
+  "generation": "6b7fc8879d0526b1c3fbb5d0b0dbfd44d183af82184b5c521ef1d956b45c1f18"
+}

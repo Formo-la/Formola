@@ -1,0 +1,4841 @@
+{
+  "candidate": "dd41374af4a4547afc2d018af2d23a7a52490b82",
+  "candidate_browser": {
+    "assets": {
+      "NOTICE.txt": "2c5aca69263d50f399957394fb43cd3dada4c91e40ebfd44ed907054b7690166",
+      "client.js": "3ca1262e10154ca2db66a89a6d83fceda3e5f592733bd31f60afac7fc9971ca9",
+      "formola_web_bg.wasm": "9e541194c015f2fc7ce8e736059c36932b581c2104c5a39fd25363a9d09773ec",
+      "open": "4c795f42a4eec4c1163efec71c61d936ca3d09390c84094727c77068a764d51b",
+      "worker.js": "05f76fbf1edfa9574d2fe181957879b310f1bea1b25fd040276cebdf5df6465c"
+    },
+    "fixture": {
+      "sha256": "da33ed55e6ef6c065564146bc95118eabf84b35843721b3726a6f8468897de33",
+      "size": 26876786
+    },
+    "import": {
+      "elapsed": 27793.09999999404,
+      "entries": 1,
+      "ready": 431.70000000298023,
+      "restored": true,
+      "startWrites": 16666.90000000596,
+      "writes": 10472
+    },
+    "profiles": [],
+    "samples": [
+      {
+        "before": "none",
+        "count1": [
+          60.599999994039536,
+          "ok"
+        ],
+        "count10": [
+          34.8999999910593,
+          "ok"
+        ],
+        "count11": [
+          30.200000002980232,
+          "ok"
+        ],
+        "count12": [
+          36.599999994039536,
+          "ok"
+        ],
+        "count13": [
+          46.30000001192093,
+          "ok"
+        ],
+        "count14": [
+          17.19999998807907,
+          "ok"
+        ],
+        "count15": [
+          25.200000002980232,
+          "ok"
+        ],
+        "count16": [
+          45.400000005960464,
+          "ok"
+        ],
+        "count17": [
+          21.099999994039536,
+          "ok"
+        ],
+        "count18": [
+          31,
+          "ok"
+        ],
+        "count19": [
+          51.69999998807907,
+          "ok"
+        ],
+        "count2": [
+          245.5,
+          "ok"
+        ],
+        "count20": [
+          14.700000002980232,
+          "ok"
+        ],
+        "count21": [
+          24.200000002980232,
+          "ok"
+        ],
+        "count22": [
+          50.599999994039536,
+          "ok"
+        ],
+        "count23": [
+          116.6000000089407,
+          "ok"
+        ],
+        "count24": [
+          126.5,
+          "ok"
+        ],
+        "count25": [
+          65,
+          "ok"
+        ],
+        "count26": [
+          67.90000000596046,
+          "ok"
+        ],
+        "count27": [
+          56.5,
+          "ok"
+        ],
+        "count28": [
+          15.599999994039536,
+          "ok"
+        ],
+        "count29": [
+          18.700000002980232,
+          "ok"
+        ],
+        "count3": [
+          61.29999999701977,
+          "ok"
+        ],
+        "count30": [
+          45.79999999701977,
+          "ok"
+        ],
+        "count31": [
+          36.20000000298023,
+          "ok"
+        ],
+        "count32": [
+          52.79999999701977,
+          "ok"
+        ],
+        "count33": [
+          14.200000002980232,
+          "ok"
+        ],
+        "count34": [
+          15.5,
+          "ok"
+        ],
+        "count35": [
+          14.400000005960464,
+          "ok"
+        ],
+        "count36": [
+          20.099999994039536,
+          "ok"
+        ],
+        "count37": [
+          44.900000005960464,
+          "ok"
+        ],
+        "count38": [
+          28.200000002980232,
+          "ok"
+        ],
+        "count39": [
+          13,
+          "ok"
+        ],
+        "count4": [
+          39.79999999701977,
+          "ok"
+        ],
+        "count40": [
+          18.5,
+          "ok"
+        ],
+        "count5": [
+          21.900000005960464,
+          "ok"
+        ],
+        "count6": [
+          69.20000000298023,
+          "ok"
+        ],
+        "count7": [
+          20.799999997019768,
+          "ok"
+        ],
+        "count8": [
+          23.100000008940697,
+          "ok"
+        ],
+        "count9": [
+          26.700000002980232,
+          "ok"
+        ],
+        "countMs": 1769.6000000089407,
+        "countPages": 40,
+        "edit": [
+          8246.300000011921,
+          "ok"
+        ],
+        "first": [
+          6881.29999999702,
+          "ok"
+        ],
+        "get": [
+          60,
+          "ok"
+        ],
+        "next": [
+          130.20000000298023,
+          "ok"
+        ],
+        "rare": 100,
+        "setup": 83.09999999403954,
+        "total": 18353.925381,
+        "usage": 12828120,
+        "verify": [
+          404,
+          "ok"
+        ]
+      },
+      {
+        "before": "urgent",
+        "count1": [
+          14.700000002980232,
+          "ok"
+        ],
+        "count10": [
+          12,
+          "ok"
+        ],
+        "count11": [
+          10.200000002980232,
+          "ok"
+        ],
+        "count12": [
+          16.400000005960464,
+          "ok"
+        ],
+        "count13": [
+          33.599999994039536,
+          "ok"
+        ],
+        "count14": [
+          11.100000008940697,
+          "ok"
+        ],
+        "count15": [
+          9.599999994039536,
+          "ok"
+        ],
+        "count16": [
+          13.5,
+          "ok"
+        ],
+        "count17": [
+          11.800000011920929,
+          "ok"
+        ],
+        "count18": [
+          8.299999997019768,
+          "ok"
+        ],
+        "count19": [
+          15.700000002980232,
+          "ok"
+        ],
+        "count2": [
+          65.19999998807907,
+          "ok"
+        ],
+        "count20": [
+          31.799999997019768,
+          "ok"
+        ],
+        "count21": [
+          10.5,
+          "ok"
+        ],
+        "count22": [
+          12,
+          "ok"
+        ],
+        "count23": [
+          11.200000002980232,
+          "ok"
+        ],
+        "count24": [
+          8,
+          "ok"
+        ],
+        "count25": [
+          7.399999991059303,
+          "ok"
+        ],
+        "count26": [
+          12.900000005960464,
+          "ok"
+        ],
+        "count27": [
+          10.700000002980232,
+          "ok"
+        ],
+        "count28": [
+          26.099999994039536,
+          "ok"
+        ],
+        "count29": [
+          15,
+          "ok"
+        ],
+        "count3": [
+          24.30000001192093,
+          "ok"
+        ],
+        "count30": [
+          12.099999994039536,
+          "ok"
+        ],
+        "count31": [
+          8.200000002980232,
+          "ok"
+        ],
+        "count32": [
+          9.200000002980232,
+          "ok"
+        ],
+        "count33": [
+          9.100000008940697,
+          "ok"
+        ],
+        "count34": [
+          9.299999997019768,
+          "ok"
+        ],
+        "count35": [
+          10.600000008940697,
+          "ok"
+        ],
+        "count36": [
+          29.099999994039536,
+          "ok"
+        ],
+        "count37": [
+          9.100000008940697,
+          "ok"
+        ],
+        "count38": [
+          12.299999997019768,
+          "ok"
+        ],
+        "count39": [
+          7.899999991059303,
+          "ok"
+        ],
+        "count4": [
+          47,
+          "ok"
+        ],
+        "count40": [
+          5.700000002980232,
+          "ok"
+        ],
+        "count5": [
+          133,
+          "ok"
+        ],
+        "count6": [
+          18.900000005960464,
+          "ok"
+        ],
+        "count7": [
+          17.400000005960464,
+          "ok"
+        ],
+        "count8": [
+          35,
+          "ok"
+        ],
+        "count9": [
+          12.700000002980232,
+          "ok"
+        ],
+        "countMs": 779.7000000029802,
+        "countPages": 40,
+        "edit": [
+          13669.70000000298,
+          "ok"
+        ],
+        "first": [
+          6234.399999991059,
+          "ok"
+        ],
+        "get": [
+          23.799999997019768,
+          "ok"
+        ],
+        "next": [
+          81,
+          "ok"
+        ],
+        "rare": 100,
+        "setup": 108.59999999403954,
+        "total": 21993.250772,
+        "usage": 12832216,
+        "verify": [
+          198.59999999403954,
+          "ok"
+        ]
+      },
+      {
+        "before": "high",
+        "count1": [
+          26.100000008940697,
+          "ok"
+        ],
+        "count10": [
+          19.399999991059303,
+          "ok"
+        ],
+        "count11": [
+          17.299999997019768,
+          "ok"
+        ],
+        "count12": [
+          48.79999999701977,
+          "ok"
+        ],
+        "count13": [
+          36.30000001192093,
+          "ok"
+        ],
+        "count14": [
+          48.8999999910593,
+          "ok"
+        ],
+        "count15": [
+          30,
+          "ok"
+        ],
+        "count16": [
+          30.400000005960464,
+          "ok"
+        ],
+        "count17": [
+          48.400000005960464,
+          "ok"
+        ],
+        "count18": [
+          21.899999991059303,
+          "ok"
+        ],
+        "count19": [
+          26.5,
+          "ok"
+        ],
+        "count2": [
+          23.5,
+          "ok"
+        ],
+        "count20": [
+          47,
+          "ok"
+        ],
+        "count21": [
+          33.400000005960464,
+          "ok"
+        ],
+        "count22": [
+          20.900000005960464,
+          "ok"
+        ],
+        "count23": [
+          51.599999994039536,
+          "ok"
+        ],
+        "count24": [
+          37,
+          "ok"
+        ],
+        "count25": [
+          20.900000005960464,
+          "ok"
+        ],
+        "count26": [
+          64.19999998807907,
+          "ok"
+        ],
+        "count27": [
+          36.20000000298023,
+          "ok"
+        ],
+        "count28": [
+          47.79999999701977,
+          "ok"
+        ],
+        "count29": [
+          20.30000001192093,
+          "ok"
+        ],
+        "count3": [
+          50.5,
+          "ok"
+        ],
+        "count30": [
+          23.69999998807907,
+          "ok"
+        ],
+        "count31": [
+          34.5,
+          "ok"
+        ],
+        "count32": [
+          30.5,
+          "ok"
+        ],
+        "count33": [
+          31.900000005960464,
+          "ok"
+        ],
+        "count34": [
+          40.70000000298023,
+          "ok"
+        ],
+        "count35": [
+          24.700000002980232,
+          "ok"
+        ],
+        "count36": [
+          27.099999994039536,
+          "ok"
+        ],
+        "count37": [
+          46,
+          "ok"
+        ],
+        "count38": [
+          24.099999994039536,
+          "ok"
+        ],
+        "count39": [
+          43.1000000089407,
+          "ok"
+        ],
+        "count4": [
+          30.299999997019768,
+          "ok"
+        ],
+        "count40": [
+          207,
+          "ok"
+        ],
+        "count5": [
+          54.099999994039536,
+          "ok"
+        ],
+        "count6": [
+          20.5,
+          "ok"
+        ],
+        "count7": [
+          31,
+          "ok"
+        ],
+        "count8": [
+          55.400000005960464,
+          "ok"
+        ],
+        "count9": [
+          24.900000005960464,
+          "ok"
+        ],
+        "countMs": 1557.300000011921,
+        "countPages": 40,
+        "edit": [
+          15400.20000000298,
+          "ok"
+        ],
+        "first": [
+          7882.199999988079,
+          "ok"
+        ],
+        "get": [
+          43.79999999701977,
+          "ok"
+        ],
+        "next": [
+          168.3999999910593,
+          "ok"
+        ],
+        "rare": 100,
+        "setup": 311.30000001192093,
+        "total": 26652.496979999996,
+        "usage": 12836312,
+        "verify": [
+          91.79999999701977,
+          "ok"
+        ]
+      }
+    ],
+    "unserved": 0,
+    "unservedByPath": {},
+    "version": "156.0.8078.79"
+  },
+  "candidate_capacity": {
+    "L": [
+      {
+        "checkpoint": [
+          false,
+          811,
+          811
+        ],
+        "complete_or_relabel": {
+          "max_us": 217390,
+          "median_us": 498,
+          "n": 99990,
+          "p95_us": 4196
+        },
+        "count_pages": 391,
+        "count_us": 213406,
+        "create": {
+          "max_us": 218590,
+          "median_us": 495,
+          "n": 99990,
+          "p95_us": 4555
+        },
+        "db_bytes": 968445952,
+        "debug": false,
+        "distant_hit_us": 475989,
+        "distant_pages": 801,
+        "edit": {
+          "max_us": 221367,
+          "median_us": 501,
+          "n": 99990,
+          "p95_us": 4170
+        },
+        "fill_ms": 456125,
+        "fixture_sha256": "fc10e4547672592e5cd4eee5cf8f23222a76049fed6e6576d1fa5d6183416bc7",
+        "issues": 100000,
+        "process_hwm_kib": 12440,
+        "reads": {
+          "filter": {
+            "max_us": 56339,
+            "median_us": 18417,
+            "n": 200,
+            "p95_us": 30263
+          },
+          "get": {
+            "max_us": 2546,
+            "median_us": 86,
+            "n": 200,
+            "p95_us": 675
+          },
+          "history": {
+            "max_us": 3024,
+            "median_us": 102,
+            "n": 200,
+            "p95_us": 1116
+          },
+          "search": {
+            "max_us": 3311,
+            "median_us": 307,
+            "n": 200,
+            "p95_us": 1700
+          }
+        },
+        "reopen_ms": 4,
+        "sampled_max_wal_bytes": 4313672,
+        "seed": 41,
+        "sidecars_bytes": 4346480,
+        "verify_ms": 26107,
+        "version": 1
+      },
+      {
+        "command_sha256": "0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8",
+        "first_launch_after_generation_us": 21663,
+        "fixture": {
+          "checkpoint": [
+            false,
+            811,
+            811
+          ],
+          "complete_or_relabel": {
+            "max_us": 217390,
+            "median_us": 498,
+            "n": 99990,
+            "p95_us": 4196
+          },
+          "count_pages": 391,
+          "count_us": 213406,
+          "create": {
+            "max_us": 218590,
+            "median_us": 495,
+            "n": 99990,
+            "p95_us": 4555
+          },
+          "db_bytes": 968445952,
+          "debug": false,
+          "distant_hit_us": 475989,
+          "distant_pages": 801,
+          "edit": {
+            "max_us": 221367,
+            "median_us": 501,
+            "n": 99990,
+            "p95_us": 4170
+          },
+          "fill_ms": 456125,
+          "fixture_sha256": "fc10e4547672592e5cd4eee5cf8f23222a76049fed6e6576d1fa5d6183416bc7",
+          "issues": 100000,
+          "process_hwm_kib": 12440,
+          "reads": {
+            "filter": {
+              "max_us": 56339,
+              "median_us": 18417,
+              "n": 200,
+              "p95_us": 30263
+            },
+            "get": {
+              "max_us": 2546,
+              "median_us": 86,
+              "n": 200,
+              "p95_us": 675
+            },
+            "history": {
+              "max_us": 3024,
+              "median_us": 102,
+              "n": 200,
+              "p95_us": 1116
+            },
+            "search": {
+              "max_us": 3311,
+              "median_us": 307,
+              "n": 200,
+              "p95_us": 1700
+            }
+          },
+          "reopen_ms": 4,
+          "sampled_max_wal_bytes": 4313672,
+          "seed": 41,
+          "sidecars_bytes": 4346480,
+          "verify_ms": 26107,
+          "version": 1
+        },
+        "generator_sha256": "69abebbd370f7add64f8b71da7d5de1db772636cf4b9d77f7ef15015a9b3ad07",
+        "helper_first_page_us": 13001,
+        "helper_hello_us": 7696,
+        "helper_hwm_kib": 6208,
+        "max_generator_or_cli_kib": 80516,
+        "warm_launch_us": [
+          13421,
+          11939,
+          9002,
+          8317,
+          7064,
+          6468,
+          6888,
+          8231,
+          10020,
+          9249,
+          8813,
+          9533,
+          9108,
+          9375,
+          8833,
+          9029,
+          11556,
+          8837,
+          7477,
+          8831,
+          9558,
+          10582,
+          13828,
+          9159,
+          8699,
+          7437,
+          10462,
+          11498,
+          9386,
+          6243,
+          9246,
+          10413,
+          16796,
+          7760,
+          10086,
+          8001,
+          9655,
+          8870,
+          7002,
+          7017,
+          7758,
+          9128,
+          9711,
+          23188,
+          7278,
+          10308,
+          8899,
+          8009,
+          8788,
+          8815,
+          11866,
+          8839,
+          12588,
+          9382,
+          10003,
+          7771,
+          11626,
+          6794,
+          7766,
+          11505,
+          8414,
+          8102,
+          9640,
+          11623,
+          8607,
+          8725,
+          10264,
+          9146,
+          10731,
+          9277,
+          16731,
+          9844,
+          15257,
+          8774,
+          19078,
+          8326,
+          15309,
+          10742,
+          121191,
+          31408,
+          16494,
+          20939,
+          14416,
+          19788,
+          15956,
+          14397,
+          10637,
+          13224,
+          8114,
+          10760,
+          7721,
+          7646,
+          8498,
+          12395,
+          11102,
+          9716,
+          9820,
+          9413,
+          9063,
+          12062
+        ],
+        "warm_median_us": 9384.0,
+        "warm_p95_us": 19078
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 4829184,
+          "issue_comments": 4096,
+          "issue_cycle": 4829184,
+          "issue_history": 22769664,
+          "issue_number": 5726208,
+          "issue_placement": 4829184,
+          "issue_priority": 5328896,
+          "issue_recent": 9285632,
+          "issue_status": 10174464,
+          "issues": 9068544,
+          "label_value": 5632000,
+          "labels": 5779456,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 821272576,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 5599232,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 53260288,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "count": [
+            "SEARCH issues USING PRIMARY KEY (id>?)"
+          ],
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "label": [
+            "SEARCH issues USING PRIMARY KEY (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH labels USING COVERING INDEX label_value (label=?)",
+            "USE TEMP B-TREE FOR GROUP BY"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 300000,
+          "history": 300000,
+          "issue": 100000,
+          "local": 1,
+          "person": 1,
+          "receipt": 300000
+        },
+        "size": "L"
+      },
+      {
+        "backup_bytes": 968445952,
+        "backup_us": 49518122,
+        "peak_child_kib": 80516,
+        "recovered": true,
+        "restore_us": 57007798,
+        "verify_us": 14446185
+      }
+    ],
+    "M": [
+      {
+        "checkpoint": [
+          false,
+          937,
+          937
+        ],
+        "complete_or_relabel": {
+          "max_us": 94967,
+          "median_us": 512,
+          "n": 9990,
+          "p95_us": 4823
+        },
+        "count_pages": 40,
+        "count_us": 66173,
+        "create": {
+          "max_us": 132270,
+          "median_us": 690,
+          "n": 9990,
+          "p95_us": 6236
+        },
+        "db_bytes": 96821248,
+        "debug": false,
+        "distant_hit_us": 131534,
+        "distant_pages": 81,
+        "edit": {
+          "max_us": 92550,
+          "median_us": 508,
+          "n": 9990,
+          "p95_us": 4904
+        },
+        "fill_ms": 55577,
+        "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+        "issues": 10000,
+        "process_hwm_kib": 7768,
+        "reads": {
+          "filter": {
+            "max_us": 86806,
+            "median_us": 7271,
+            "n": 200,
+            "p95_us": 31361
+          },
+          "get": {
+            "max_us": 5690,
+            "median_us": 80,
+            "n": 200,
+            "p95_us": 1339
+          },
+          "history": {
+            "max_us": 14938,
+            "median_us": 99,
+            "n": 200,
+            "p95_us": 1852
+          },
+          "search": {
+            "max_us": 24262,
+            "median_us": 300,
+            "n": 200,
+            "p95_us": 4288
+          }
+        },
+        "reopen_ms": 9,
+        "sampled_max_wal_bytes": 4276592,
+        "seed": 41,
+        "sidecars_bytes": 4309400,
+        "verify_ms": 6666,
+        "version": 1
+      },
+      {
+        "command_sha256": "0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8",
+        "first_launch_after_generation_us": 51969,
+        "fixture": {
+          "checkpoint": [
+            false,
+            937,
+            937
+          ],
+          "complete_or_relabel": {
+            "max_us": 94967,
+            "median_us": 512,
+            "n": 9990,
+            "p95_us": 4823
+          },
+          "count_pages": 40,
+          "count_us": 66173,
+          "create": {
+            "max_us": 132270,
+            "median_us": 690,
+            "n": 9990,
+            "p95_us": 6236
+          },
+          "db_bytes": 96821248,
+          "debug": false,
+          "distant_hit_us": 131534,
+          "distant_pages": 81,
+          "edit": {
+            "max_us": 92550,
+            "median_us": 508,
+            "n": 9990,
+            "p95_us": 4904
+          },
+          "fill_ms": 55577,
+          "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+          "issues": 10000,
+          "process_hwm_kib": 7768,
+          "reads": {
+            "filter": {
+              "max_us": 86806,
+              "median_us": 7271,
+              "n": 200,
+              "p95_us": 31361
+            },
+            "get": {
+              "max_us": 5690,
+              "median_us": 80,
+              "n": 200,
+              "p95_us": 1339
+            },
+            "history": {
+              "max_us": 14938,
+              "median_us": 99,
+              "n": 200,
+              "p95_us": 1852
+            },
+            "search": {
+              "max_us": 24262,
+              "median_us": 300,
+              "n": 200,
+              "p95_us": 4288
+            }
+          },
+          "reopen_ms": 9,
+          "sampled_max_wal_bytes": 4276592,
+          "seed": 41,
+          "sidecars_bytes": 4309400,
+          "verify_ms": 6666,
+          "version": 1
+        },
+        "generator_sha256": "69abebbd370f7add64f8b71da7d5de1db772636cf4b9d77f7ef15015a9b3ad07",
+        "helper_first_page_us": 13964,
+        "helper_hello_us": 10207,
+        "helper_hwm_kib": 6244,
+        "max_generator_or_cli_kib": 14464,
+        "warm_launch_us": [
+          22719,
+          18457,
+          17255,
+          21099,
+          31633,
+          14926,
+          21301,
+          23938,
+          21546,
+          33917,
+          20233,
+          17891,
+          19069,
+          36509,
+          19562,
+          21907,
+          21425,
+          35860,
+          17332,
+          19968,
+          30803,
+          31182,
+          21437,
+          27695,
+          43418,
+          14399,
+          16981,
+          16756,
+          27385,
+          33802,
+          15108,
+          21808,
+          15211,
+          13380,
+          58462,
+          28428,
+          23804,
+          37432,
+          21429,
+          34785,
+          42520,
+          27816,
+          27428,
+          44298,
+          29823,
+          29951,
+          35901,
+          24085,
+          16082,
+          18741,
+          26833,
+          18683,
+          17313,
+          22918,
+          36810,
+          16159,
+          17676,
+          20300,
+          52419,
+          13892,
+          11256,
+          19617,
+          9272,
+          12901,
+          26307,
+          8708,
+          11139,
+          12719,
+          13185,
+          12449,
+          14539,
+          31450,
+          12313,
+          10006,
+          10961,
+          14137,
+          11860,
+          13327,
+          28006,
+          13545,
+          9803,
+          12777,
+          12696,
+          11218,
+          65432,
+          15371,
+          13801,
+          16015,
+          29858,
+          12273,
+          11864,
+          11520,
+          16088,
+          12638,
+          30361,
+          12900,
+          10086,
+          11064,
+          12722,
+          14451
+        ],
+        "warm_median_us": 18712.0,
+        "warm_p95_us": 42520
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 487424,
+          "issue_comments": 4096,
+          "issue_cycle": 487424,
+          "issue_history": 2265088,
+          "issue_number": 565248,
+          "issue_placement": 487424,
+          "issue_priority": 536576,
+          "issue_recent": 897024,
+          "issue_status": 987136,
+          "issues": 876544,
+          "label_value": 589824,
+          "labels": 581632,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 82128896,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 557056,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 5312512,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "count": [
+            "SEARCH issues USING PRIMARY KEY (id>?)"
+          ],
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "label": [
+            "SEARCH issues USING PRIMARY KEY (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH labels USING COVERING INDEX label_value (label=?)",
+            "USE TEMP B-TREE FOR GROUP BY"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 30000,
+          "history": 30000,
+          "issue": 10000,
+          "local": 1,
+          "person": 1,
+          "receipt": 30000
+        },
+        "size": "M"
+      },
+      {
+        "backup_bytes": 96821248,
+        "backup_us": 9601422,
+        "peak_child_kib": 19460,
+        "recovered": true,
+        "restore_us": 12113656,
+        "verify_us": 1340587
+      }
+    ],
+    "S": [
+      {
+        "checkpoint": [
+          false,
+          744,
+          744
+        ],
+        "complete_or_relabel": {
+          "max_us": 17833,
+          "median_us": 533,
+          "n": 90,
+          "p95_us": 4651
+        },
+        "count_pages": 1,
+        "count_us": 152,
+        "create": {
+          "max_us": 11970,
+          "median_us": 433,
+          "n": 90,
+          "p95_us": 3009
+        },
+        "db_bytes": 1105920,
+        "debug": false,
+        "distant_hit_us": 343,
+        "distant_pages": 1,
+        "edit": {
+          "max_us": 15717,
+          "median_us": 492,
+          "n": 90,
+          "p95_us": 3377
+        },
+        "fill_ms": 411,
+        "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+        "issues": 100,
+        "process_hwm_kib": 6060,
+        "reads": {
+          "filter": {
+            "max_us": 25137,
+            "median_us": 484,
+            "n": 200,
+            "p95_us": 3744
+          },
+          "get": {
+            "max_us": 24289,
+            "median_us": 79,
+            "n": 200,
+            "p95_us": 2375
+          },
+          "history": {
+            "max_us": 15805,
+            "median_us": 113,
+            "n": 200,
+            "p95_us": 1943
+          },
+          "search": {
+            "max_us": 19691,
+            "median_us": 291,
+            "n": 200,
+            "p95_us": 2516
+          }
+        },
+        "reopen_ms": 2,
+        "sampled_max_wal_bytes": 4202432,
+        "seed": 41,
+        "sidecars_bytes": 4235240,
+        "verify_ms": 31,
+        "version": 1
+      },
+      {
+        "command_sha256": "0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8",
+        "first_launch_after_generation_us": 37494,
+        "fixture": {
+          "checkpoint": [
+            false,
+            744,
+            744
+          ],
+          "complete_or_relabel": {
+            "max_us": 17833,
+            "median_us": 533,
+            "n": 90,
+            "p95_us": 4651
+          },
+          "count_pages": 1,
+          "count_us": 152,
+          "create": {
+            "max_us": 11970,
+            "median_us": 433,
+            "n": 90,
+            "p95_us": 3009
+          },
+          "db_bytes": 1105920,
+          "debug": false,
+          "distant_hit_us": 343,
+          "distant_pages": 1,
+          "edit": {
+            "max_us": 15717,
+            "median_us": 492,
+            "n": 90,
+            "p95_us": 3377
+          },
+          "fill_ms": 411,
+          "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+          "issues": 100,
+          "process_hwm_kib": 6060,
+          "reads": {
+            "filter": {
+              "max_us": 25137,
+              "median_us": 484,
+              "n": 200,
+              "p95_us": 3744
+            },
+            "get": {
+              "max_us": 24289,
+              "median_us": 79,
+              "n": 200,
+              "p95_us": 2375
+            },
+            "history": {
+              "max_us": 15805,
+              "median_us": 113,
+              "n": 200,
+              "p95_us": 1943
+            },
+            "search": {
+              "max_us": 19691,
+              "median_us": 291,
+              "n": 200,
+              "p95_us": 2516
+            }
+          },
+          "reopen_ms": 2,
+          "sampled_max_wal_bytes": 4202432,
+          "seed": 41,
+          "sidecars_bytes": 4235240,
+          "verify_ms": 31,
+          "version": 1
+        },
+        "generator_sha256": "69abebbd370f7add64f8b71da7d5de1db772636cf4b9d77f7ef15015a9b3ad07",
+        "helper_first_page_us": 26725,
+        "helper_hello_us": 15527,
+        "helper_hwm_kib": 6180,
+        "max_generator_or_cli_kib": 14336,
+        "warm_launch_us": [
+          27769,
+          28476,
+          29888,
+          12642,
+          28735,
+          17905,
+          27253,
+          32966,
+          21653,
+          23280,
+          37699,
+          18201,
+          23042,
+          17895,
+          17370,
+          31845,
+          19696,
+          21927,
+          20046,
+          62963,
+          27636,
+          22710,
+          29468,
+          24091,
+          13608,
+          26312,
+          52927,
+          37060,
+          13843,
+          31868,
+          11119,
+          31209,
+          22590,
+          31782,
+          23414,
+          31242,
+          26377,
+          33836,
+          24762,
+          59339,
+          24565,
+          15513,
+          26410,
+          25049,
+          26694,
+          34973,
+          47134,
+          17974,
+          24849,
+          27079,
+          33321,
+          28859,
+          16145,
+          16285,
+          27772,
+          16540,
+          17054,
+          14841,
+          20516,
+          30173,
+          12481,
+          20690,
+          14903,
+          16635,
+          49280,
+          32728,
+          17062,
+          14236,
+          21023,
+          15848,
+          13753,
+          13824,
+          39070,
+          25765,
+          16750,
+          14683,
+          17307,
+          22150,
+          18388,
+          12185,
+          17236,
+          18998,
+          17299,
+          41249,
+          17773,
+          29187,
+          13707,
+          36986,
+          18748,
+          16210,
+          17668,
+          23360,
+          57426,
+          36057,
+          57385,
+          49255,
+          45427,
+          17255,
+          17702,
+          43125
+        ],
+        "warm_median_us": 23320.0,
+        "warm_p95_us": 49280
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 12288,
+          "issue_comments": 4096,
+          "issue_cycle": 12288,
+          "issue_history": 24576,
+          "issue_number": 12288,
+          "issue_placement": 12288,
+          "issue_priority": 12288,
+          "issue_recent": 12288,
+          "issue_status": 12288,
+          "issues": 12288,
+          "label_value": 12288,
+          "labels": 12288,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 827392,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 12288,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 57344,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "count": [
+            "SEARCH issues USING PRIMARY KEY (id>?)"
+          ],
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "label": [
+            "SEARCH issues USING PRIMARY KEY (id=?)",
+            "LIST SUBQUERY 1",
+            "SEARCH labels USING COVERING INDEX label_value (label=?)",
+            "USE TEMP B-TREE FOR GROUP BY"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 300,
+          "history": 300,
+          "issue": 100,
+          "local": 1,
+          "person": 1,
+          "receipt": 300
+        },
+        "size": "S"
+      },
+      {
+        "backup_bytes": 1105920,
+        "backup_us": 235311,
+        "peak_child_kib": 19272,
+        "recovered": true,
+        "restore_us": 138411,
+        "verify_us": 30127
+      }
+    ]
+  },
+  "candidate_embedded": [
+    {
+      "command": {
+        "gzip_stripped": 2088262,
+        "raw": 5210528,
+        "sha256": "0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8",
+        "stripped": 4485640
+      },
+      "corpus": {
+        "gzip_stripped": 487469,
+        "raw": 1342832,
+        "sha256": "9a1e6551618d10ee7600992d58abd4527750f4f9184ba2fc5f0ae9a27f9f42f6",
+        "stripped": 1062160
+      },
+      "embedded": {
+        "gzip_stripped": 466980,
+        "raw": 1286056,
+        "sha256": "dd42bdee4479fde2ac39ba8fa47a9486bf7d7ad15413adb55b17b921607146f8",
+        "stripped": 1017000
+      },
+      "empty": {
+        "gzip_stripped": 162677,
+        "raw": 332416,
+        "sha256": "a82de6e08522966c69d30aa43dc3b2d6557665a40bebde7c6ae8104885d663bf",
+        "stripped": 332416
+      },
+      "seed": {
+        "gzip_stripped": 1885264,
+        "raw": 4564472,
+        "sha256": "69abebbd370f7add64f8b71da7d5de1db772636cf4b9d77f7ef15015a9b3ad07",
+        "stripped": 3954872
+      }
+    },
+    {
+      "report": [
+        "seed=41 size=100 input_sha256=3a8cdc4412b9ca75635d2e7828503a20e996e80f08707f113a1aff5e4ee80508 setup_us=213072",
+        "probe=get iterations=20 p50_us=17 p95_us=137 max_us=1623",
+        "probe=filter iterations=20 p50_us=115 p95_us=8673 max_us=9865",
+        "probe=history iterations=20 p50_us=24 p95_us=83 max_us=148",
+        "probe=rare iterations=20 p50_us=92 p95_us=4650 max_us=31983",
+        "probe=common iterations=20 p50_us=2367 p95_us=25642 max_us=33462",
+        "probe=miss iterations=20 p50_us=85 p95_us=215 max_us=396"
+      ],
+      "rss_kib": 26504,
+      "size": 100,
+      "sys_s": 0.062334999999999995,
+      "usr_s": 0.094331
+    },
+    {
+      "report": [
+        "seed=41 size=10000 input_sha256=17c4d676b8cd59c22915534e9e001bdc66ede17af1fb22fe1628a8227c029a3f setup_us=11427040",
+        "probe=get iterations=20 p50_us=16 p95_us=70 max_us=86117",
+        "probe=filter iterations=20 p50_us=90915 p95_us=129315 max_us=714021",
+        "probe=history iterations=20 p50_us=55265 p95_us=116797 max_us=438089",
+        "probe=rare iterations=20 p50_us=81285 p95_us=434085 max_us=482155",
+        "probe=common iterations=20 p50_us=88088 p95_us=311800 max_us=945023",
+        "probe=miss iterations=20 p50_us=72036 p95_us=117145 max_us=132414"
+      ],
+      "rss_kib": 291104,
+      "size": 10000,
+      "sys_s": 2.916733,
+      "usr_s": 11.515672
+    }
+  ],
+  "candidate_process": {
+    "columns": "true, help, list each [wall to received stdout and exit us without JSON, child CPU us]",
+    "command_sha256": "0f33ec64059e742c826084e841b752ce6b622a22f6e3438626a92a6583aa54b8",
+    "median_p95_us": {
+      "help": [
+        [
+          3666.5,
+          8389
+        ],
+        [
+          3055.5,
+          6271
+        ]
+      ],
+      "list": [
+        [
+          11757.5,
+          22194
+        ],
+        [
+          10426.0,
+          16536
+        ]
+      ],
+      "true": [
+        [
+          3009.5,
+          5219
+        ],
+        [
+          1840.0,
+          4182
+        ]
+      ]
+    },
+    "samples": [
+      [
+        [
+          3939,
+          2540
+        ],
+        [
+          5502,
+          5229
+        ],
+        [
+          10543,
+          10300
+        ]
+      ],
+      [
+        [
+          4823,
+          3028
+        ],
+        [
+          2214,
+          1840
+        ],
+        [
+          13374,
+          10766
+        ]
+      ],
+      [
+        [
+          1566,
+          1290
+        ],
+        [
+          3211,
+          2891
+        ],
+        [
+          13109,
+          12780
+        ]
+      ],
+      [
+        [
+          2440,
+          1302
+        ],
+        [
+          4897,
+          3834
+        ],
+        [
+          11122,
+          10790
+        ]
+      ],
+      [
+        [
+          3029,
+          1261
+        ],
+        [
+          3034,
+          1785
+        ],
+        [
+          10297,
+          9206
+        ]
+      ],
+      [
+        [
+          3677,
+          1357
+        ],
+        [
+          2043,
+          1745
+        ],
+        [
+          14548,
+          11277
+        ]
+      ],
+      [
+        [
+          4251,
+          4026
+        ],
+        [
+          2427,
+          1880
+        ],
+        [
+          9445,
+          9033
+        ]
+      ],
+      [
+        [
+          5368,
+          5045
+        ],
+        [
+          2762,
+          1678
+        ],
+        [
+          7685,
+          7400
+        ]
+      ],
+      [
+        [
+          3326,
+          1253
+        ],
+        [
+          3504,
+          3189
+        ],
+        [
+          11796,
+          11476
+        ]
+      ],
+      [
+        [
+          2523,
+          1278
+        ],
+        [
+          2678,
+          1754
+        ],
+        [
+          19317,
+          11401
+        ]
+      ],
+      [
+        [
+          5010,
+          3427
+        ],
+        [
+          7444,
+          4227
+        ],
+        [
+          24060,
+          21208
+        ]
+      ],
+      [
+        [
+          7993,
+          6583
+        ],
+        [
+          9363,
+          6647
+        ],
+        [
+          19175,
+          10122
+        ]
+      ],
+      [
+        [
+          1908,
+          1390
+        ],
+        [
+          7609,
+          5538
+        ],
+        [
+          14327,
+          9179
+        ]
+      ],
+      [
+        [
+          1927,
+          1574
+        ],
+        [
+          6012,
+          4334
+        ],
+        [
+          14660,
+          12953
+        ]
+      ],
+      [
+        [
+          4557,
+          4140
+        ],
+        [
+          31759,
+          27169
+        ],
+        [
+          15687,
+          15159
+        ]
+      ],
+      [
+        [
+          1481,
+          1306
+        ],
+        [
+          4977,
+          4809
+        ],
+        [
+          12272,
+          12081
+        ]
+      ],
+      [
+        [
+          1673,
+          1432
+        ],
+        [
+          8389,
+          5203
+        ],
+        [
+          9750,
+          9574
+        ]
+      ],
+      [
+        [
+          2240,
+          2045
+        ],
+        [
+          1983,
+          1811
+        ],
+        [
+          16265,
+          10265
+        ]
+      ],
+      [
+        [
+          3165,
+          2981
+        ],
+        [
+          4718,
+          4447
+        ],
+        [
+          9964,
+          9655
+        ]
+      ],
+      [
+        [
+          2887,
+          2053
+        ],
+        [
+          3107,
+          1785
+        ],
+        [
+          14722,
+          11492
+        ]
+      ],
+      [
+        [
+          2573,
+          1296
+        ],
+        [
+          6966,
+          6764
+        ],
+        [
+          8272,
+          8098
+        ]
+      ],
+      [
+        [
+          2563,
+          2395
+        ],
+        [
+          2675,
+          1808
+        ],
+        [
+          8989,
+          8777
+        ]
+      ],
+      [
+        [
+          2384,
+          2225
+        ],
+        [
+          3006,
+          2852
+        ],
+        [
+          11745,
+          11582
+        ]
+      ],
+      [
+        [
+          1845,
+          1615
+        ],
+        [
+          1987,
+          1846
+        ],
+        [
+          11082,
+          10026
+        ]
+      ],
+      [
+        [
+          2397,
+          2205
+        ],
+        [
+          5961,
+          5789
+        ],
+        [
+          9123,
+          8897
+        ]
+      ],
+      [
+        [
+          2704,
+          2398
+        ],
+        [
+          3071,
+          1756
+        ],
+        [
+          10461,
+          10014
+        ]
+      ],
+      [
+        [
+          3089,
+          2854
+        ],
+        [
+          1938,
+          1757
+        ],
+        [
+          11049,
+          10823
+        ]
+      ],
+      [
+        [
+          1539,
+          1277
+        ],
+        [
+          3183,
+          3018
+        ],
+        [
+          8434,
+          8249
+        ]
+      ],
+      [
+        [
+          6737,
+          1227
+        ],
+        [
+          2541,
+          2345
+        ],
+        [
+          11886,
+          10702
+        ]
+      ],
+      [
+        [
+          3202,
+          2972
+        ],
+        [
+          6158,
+          5197
+        ],
+        [
+          9297,
+          8989
+        ]
+      ],
+      [
+        [
+          4243,
+          3282
+        ],
+        [
+          2100,
+          1827
+        ],
+        [
+          11672,
+          11339
+        ]
+      ],
+      [
+        [
+          1570,
+          1257
+        ],
+        [
+          3230,
+          1704
+        ],
+        [
+          10792,
+          10459
+        ]
+      ],
+      [
+        [
+          1496,
+          1227
+        ],
+        [
+          3369,
+          3093
+        ],
+        [
+          8815,
+          8499
+        ]
+      ],
+      [
+        [
+          1801,
+          1279
+        ],
+        [
+          2947,
+          2474
+        ],
+        [
+          11333,
+          11007
+        ]
+      ],
+      [
+        [
+          2095,
+          1873
+        ],
+        [
+          3176,
+          2946
+        ],
+        [
+          11599,
+          9699
+        ]
+      ],
+      [
+        [
+          1615,
+          1320
+        ],
+        [
+          6443,
+          3428
+        ],
+        [
+          11982,
+          11176
+        ]
+      ],
+      [
+        [
+          3157,
+          2919
+        ],
+        [
+          2988,
+          2334
+        ],
+        [
+          13999,
+          12707
+        ]
+      ],
+      [
+        [
+          1560,
+          1337
+        ],
+        [
+          4030,
+          3798
+        ],
+        [
+          11971,
+          10285
+        ]
+      ],
+      [
+        [
+          1547,
+          1366
+        ],
+        [
+          6451,
+          6271
+        ],
+        [
+          7251,
+          6989
+        ]
+      ],
+      [
+        [
+          3897,
+          1359
+        ],
+        [
+          5276,
+          4750
+        ],
+        [
+          8566,
+          8267
+        ]
+      ],
+      [
+        [
+          2613,
+          2294
+        ],
+        [
+          5290,
+          5014
+        ],
+        [
+          14045,
+          12032
+        ]
+      ],
+      [
+        [
+          1941,
+          1428
+        ],
+        [
+          9886,
+          5611
+        ],
+        [
+          9282,
+          9006
+        ]
+      ],
+      [
+        [
+          2569,
+          2396
+        ],
+        [
+          2492,
+          1905
+        ],
+        [
+          8615,
+          8365
+        ]
+      ],
+      [
+        [
+          2649,
+          2052
+        ],
+        [
+          4849,
+          4627
+        ],
+        [
+          12297,
+          10289
+        ]
+      ],
+      [
+        [
+          1527,
+          1340
+        ],
+        [
+          5085,
+          4834
+        ],
+        [
+          9682,
+          9476
+        ]
+      ],
+      [
+        [
+          4672,
+          2888
+        ],
+        [
+          1908,
+          1733
+        ],
+        [
+          29670,
+          12888
+        ]
+      ],
+      [
+        [
+          2695,
+          2442
+        ],
+        [
+          4172,
+          2748
+        ],
+        [
+          8520,
+          8285
+        ]
+      ],
+      [
+        [
+          5626,
+          3007
+        ],
+        [
+          2067,
+          1734
+        ],
+        [
+          15333,
+          14088
+        ]
+      ],
+      [
+        [
+          1580,
+          1296
+        ],
+        [
+          3297,
+          1781
+        ],
+        [
+          11389,
+          10904
+        ]
+      ],
+      [
+        [
+          3160,
+          2630
+        ],
+        [
+          2170,
+          1827
+        ],
+        [
+          14679,
+          12198
+        ]
+      ],
+      [
+        [
+          4054,
+          1280
+        ],
+        [
+          3551,
+          3340
+        ],
+        [
+          9718,
+          9214
+        ]
+      ],
+      [
+        [
+          3974,
+          2373
+        ],
+        [
+          5490,
+          4352
+        ],
+        [
+          11552,
+          11238
+        ]
+      ],
+      [
+        [
+          1990,
+          1820
+        ],
+        [
+          3327,
+          1704
+        ],
+        [
+          12181,
+          11830
+        ]
+      ],
+      [
+        [
+          3166,
+          2930
+        ],
+        [
+          2050,
+          1778
+        ],
+        [
+          11615,
+          7616
+        ]
+      ],
+      [
+        [
+          4336,
+          3761
+        ],
+        [
+          2013,
+          1723
+        ],
+        [
+          12933,
+          11052
+        ]
+      ],
+      [
+        [
+          5189,
+          4121
+        ],
+        [
+          2202,
+          1617
+        ],
+        [
+          8293,
+          8003
+        ]
+      ],
+      [
+        [
+          5049,
+          1214
+        ],
+        [
+          2412,
+          1705
+        ],
+        [
+          10468,
+          10074
+        ]
+      ],
+      [
+        [
+          2990,
+          1280
+        ],
+        [
+          4863,
+          4547
+        ],
+        [
+          11817,
+          10393
+        ]
+      ],
+      [
+        [
+          1476,
+          1266
+        ],
+        [
+          3517,
+          1627
+        ],
+        [
+          10566,
+          7413
+        ]
+      ],
+      [
+        [
+          4439,
+          4182
+        ],
+        [
+          2190,
+          1944
+        ],
+        [
+          10148,
+          8038
+        ]
+      ],
+      [
+        [
+          1537,
+          1334
+        ],
+        [
+          5993,
+          5736
+        ],
+        [
+          9650,
+          9333
+        ]
+      ],
+      [
+        [
+          2562,
+          1267
+        ],
+        [
+          5470,
+          3159
+        ],
+        [
+          12582,
+          12272
+        ]
+      ],
+      [
+        [
+          2083,
+          1208
+        ],
+        [
+          2582,
+          2326
+        ],
+        [
+          12239,
+          10776
+        ]
+      ],
+      [
+        [
+          4806,
+          3399
+        ],
+        [
+          4265,
+          4011
+        ],
+        [
+          11305,
+          10226
+        ]
+      ],
+      [
+        [
+          1485,
+          1245
+        ],
+        [
+          5063,
+          3924
+        ],
+        [
+          8430,
+          7945
+        ]
+      ],
+      [
+        [
+          3252,
+          1979
+        ],
+        [
+          3417,
+          3132
+        ],
+        [
+          12670,
+          10534
+        ]
+      ],
+      [
+        [
+          1579,
+          1246
+        ],
+        [
+          3148,
+          2876
+        ],
+        [
+          10024,
+          9731
+        ]
+      ],
+      [
+        [
+          2098,
+          1860
+        ],
+        [
+          5349,
+          4999
+        ],
+        [
+          9217,
+          8826
+        ]
+      ],
+      [
+        [
+          3214,
+          2716
+        ],
+        [
+          2105,
+          1783
+        ],
+        [
+          11248,
+          9145
+        ]
+      ],
+      [
+        [
+          4316,
+          4099
+        ],
+        [
+          3977,
+          3670
+        ],
+        [
+          11182,
+          10045
+        ]
+      ],
+      [
+        [
+          1698,
+          1478
+        ],
+        [
+          5253,
+          2860
+        ],
+        [
+          8960,
+          8669
+        ]
+      ],
+      [
+        [
+          3227,
+          1690
+        ],
+        [
+          5550,
+          5299
+        ],
+        [
+          9566,
+          9219
+        ]
+      ],
+      [
+        [
+          3651,
+          3423
+        ],
+        [
+          4060,
+          3486
+        ],
+        [
+          9505,
+          9162
+        ]
+      ],
+      [
+        [
+          3645,
+          3274
+        ],
+        [
+          4812,
+          4502
+        ],
+        [
+          10629,
+          10112
+        ]
+      ],
+      [
+        [
+          3502,
+          3211
+        ],
+        [
+          2171,
+          1708
+        ],
+        [
+          16808,
+          12301
+        ]
+      ],
+      [
+        [
+          4005,
+          3483
+        ],
+        [
+          4371,
+          2670
+        ],
+        [
+          11352,
+          8803
+        ]
+      ],
+      [
+        [
+          3139,
+          1247
+        ],
+        [
+          2972,
+          1743
+        ],
+        [
+          11918,
+          10202
+        ]
+      ],
+      [
+        [
+          3193,
+          1236
+        ],
+        [
+          3241,
+          2570
+        ],
+        [
+          12185,
+          9547
+        ]
+      ],
+      [
+        [
+          2266,
+          1315
+        ],
+        [
+          8218,
+          4356
+        ],
+        [
+          45909,
+          44040
+        ]
+      ],
+      [
+        [
+          4416,
+          1549
+        ],
+        [
+          10879,
+          8583
+        ],
+        [
+          25061,
+          19071
+        ]
+      ],
+      [
+        [
+          2435,
+          1786
+        ],
+        [
+          6100,
+          5815
+        ],
+        [
+          30718,
+          30381
+        ]
+      ],
+      [
+        [
+          3875,
+          1541
+        ],
+        [
+          4609,
+          4440
+        ],
+        [
+          11770,
+          11612
+        ]
+      ],
+      [
+        [
+          6081,
+          5457
+        ],
+        [
+          4762,
+          4474
+        ],
+        [
+          10302,
+          10128
+        ]
+      ],
+      [
+        [
+          1560,
+          1304
+        ],
+        [
+          6448,
+          6288
+        ],
+        [
+          11782,
+          11504
+        ]
+      ],
+      [
+        [
+          1545,
+          1364
+        ],
+        [
+          6725,
+          4540
+        ],
+        [
+          22194,
+          17697
+        ]
+      ],
+      [
+        [
+          3674,
+          1369
+        ],
+        [
+          5527,
+          5257
+        ],
+        [
+          11223,
+          10878
+        ]
+      ],
+      [
+        [
+          3267,
+          2174
+        ],
+        [
+          2097,
+          1951
+        ],
+        [
+          13205,
+          11247
+        ]
+      ],
+      [
+        [
+          5219,
+          4967
+        ],
+        [
+          3299,
+          3011
+        ],
+        [
+          14864,
+          12599
+        ]
+      ],
+      [
+        [
+          4918,
+          4738
+        ],
+        [
+          3078,
+          2916
+        ],
+        [
+          13716,
+          10249
+        ]
+      ],
+      [
+        [
+          2696,
+          2441
+        ],
+        [
+          2529,
+          1846
+        ],
+        [
+          12341,
+          12145
+        ]
+      ],
+      [
+        [
+          2198,
+          1541
+        ],
+        [
+          5305,
+          5020
+        ],
+        [
+          16030,
+          12469
+        ]
+      ],
+      [
+        [
+          1484,
+          1312
+        ],
+        [
+          4997,
+          4806
+        ],
+        [
+          12196,
+          12022
+        ]
+      ],
+      [
+        [
+          4858,
+          3467
+        ],
+        [
+          3782,
+          2593
+        ],
+        [
+          16134,
+          11211
+        ]
+      ],
+      [
+        [
+          4007,
+          3808
+        ],
+        [
+          2058,
+          1877
+        ],
+        [
+          14341,
+          11684
+        ]
+      ],
+      [
+        [
+          3823,
+          3375
+        ],
+        [
+          4907,
+          3655
+        ],
+        [
+          13114,
+          8206
+        ]
+      ],
+      [
+        [
+          4353,
+          4154
+        ],
+        [
+          7215,
+          4865
+        ],
+        [
+          11174,
+          10860
+        ]
+      ],
+      [
+        [
+          2729,
+          1271
+        ],
+        [
+          2231,
+          2083
+        ],
+        [
+          11933,
+          11756
+        ]
+      ],
+      [
+        [
+          1653,
+          1292
+        ],
+        [
+          7210,
+          5901
+        ],
+        [
+          15367,
+          11751
+        ]
+      ],
+      [
+        [
+          1902,
+          1340
+        ],
+        [
+          9394,
+          5641
+        ],
+        [
+          14959,
+          11315
+        ]
+      ],
+      [
+        [
+          4943,
+          4004
+        ],
+        [
+          3089,
+          2832
+        ],
+        [
+          16726,
+          16536
+        ]
+      ]
+    ],
+    "seed": {
+      "checkpoint": [
+        false,
+        937,
+        937
+      ],
+      "complete_or_relabel": {
+        "max_us": 55855,
+        "median_us": 429,
+        "n": 9990,
+        "p95_us": 3317
+      },
+      "count_pages": 40,
+      "count_us": 15290,
+      "create": {
+        "max_us": 113381,
+        "median_us": 514,
+        "n": 9990,
+        "p95_us": 3853
+      },
+      "db_bytes": 96821248,
+      "debug": false,
+      "distant_hit_us": 28019,
+      "distant_pages": 81,
+      "edit": {
+        "max_us": 33220,
+        "median_us": 435,
+        "n": 9990,
+        "p95_us": 3294
+      },
+      "fill_ms": 32572,
+      "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+      "issues": 10000,
+      "process_hwm_kib": 7784,
+      "reads": {
+        "filter": {
+          "max_us": 19732,
+          "median_us": 3746,
+          "n": 200,
+          "p95_us": 6963
+        },
+        "get": {
+          "max_us": 2676,
+          "median_us": 49,
+          "n": 200,
+          "p95_us": 102
+        },
+        "history": {
+          "max_us": 3076,
+          "median_us": 57,
+          "n": 200,
+          "p95_us": 109
+        },
+        "search": {
+          "max_us": 3128,
+          "median_us": 152,
+          "n": 200,
+          "p95_us": 1379
+        }
+      },
+      "reopen_ms": 4,
+      "sampled_max_wal_bytes": 4276592,
+      "seed": 41,
+      "sidecars_bytes": 4309400,
+      "verify_ms": 3551,
+      "version": 1
+    },
+    "version": 1
+  },
+  "environment": "Shared x86-64 Linux 6.18.64, four CPU quota, 16 GiB memory cgroup, Rust 1.100.1. Locked default features, release.",
+  "first": {
+    "L": [
+      {
+        "checkpoint": [
+          false,
+          811,
+          811
+        ],
+        "complete_or_relabel": {
+          "max_us": 714316,
+          "median_us": 657,
+          "n": 99990,
+          "p95_us": 23747
+        },
+        "create": {
+          "max_us": 610015,
+          "median_us": 703,
+          "n": 99990,
+          "p95_us": 24579
+        },
+        "db_bytes": 968445952,
+        "debug": false,
+        "distant_hit_us": 1216617,
+        "distant_pages": 801,
+        "edit": {
+          "max_us": 1424519,
+          "median_us": 660,
+          "n": 99990,
+          "p95_us": 23845
+        },
+        "fill_ms": 1434713,
+        "fixture_sha256": "fc10e4547672592e5cd4eee5cf8f23222a76049fed6e6576d1fa5d6183416bc7",
+        "issues": 100000,
+        "process_hwm_kib": 12240,
+        "reads": {
+          "filter": {
+            "max_us": 576388,
+            "median_us": 156836,
+            "n": 200,
+            "p95_us": 421282
+          },
+          "get": {
+            "max_us": 29955,
+            "median_us": 118,
+            "n": 200,
+            "p95_us": 4426
+          },
+          "history": {
+            "max_us": 15679,
+            "median_us": 157,
+            "n": 200,
+            "p95_us": 1970
+          },
+          "search": {
+            "max_us": 34170,
+            "median_us": 296,
+            "n": 200,
+            "p95_us": 3695
+          }
+        },
+        "reopen_ms": 23,
+        "sampled_max_wal_bytes": 4313672,
+        "seed": 41,
+        "sidecars_bytes": 4346480,
+        "verify_ms": 111009,
+        "version": 1
+      },
+      {
+        "command_sha256": "2831f087e792e7c26e04e95ba9f2c60265dbcca9af4253ba97ee5740dd1eff76",
+        "first_launch_after_generation_us": 119644,
+        "fixture": {
+          "checkpoint": [
+            false,
+            811,
+            811
+          ],
+          "complete_or_relabel": {
+            "max_us": 714316,
+            "median_us": 657,
+            "n": 99990,
+            "p95_us": 23747
+          },
+          "create": {
+            "max_us": 610015,
+            "median_us": 703,
+            "n": 99990,
+            "p95_us": 24579
+          },
+          "db_bytes": 968445952,
+          "debug": false,
+          "distant_hit_us": 1216617,
+          "distant_pages": 801,
+          "edit": {
+            "max_us": 1424519,
+            "median_us": 660,
+            "n": 99990,
+            "p95_us": 23845
+          },
+          "fill_ms": 1434713,
+          "fixture_sha256": "fc10e4547672592e5cd4eee5cf8f23222a76049fed6e6576d1fa5d6183416bc7",
+          "issues": 100000,
+          "process_hwm_kib": 12240,
+          "reads": {
+            "filter": {
+              "max_us": 576388,
+              "median_us": 156836,
+              "n": 200,
+              "p95_us": 421282
+            },
+            "get": {
+              "max_us": 29955,
+              "median_us": 118,
+              "n": 200,
+              "p95_us": 4426
+            },
+            "history": {
+              "max_us": 15679,
+              "median_us": 157,
+              "n": 200,
+              "p95_us": 1970
+            },
+            "search": {
+              "max_us": 34170,
+              "median_us": 296,
+              "n": 200,
+              "p95_us": 3695
+            }
+          },
+          "reopen_ms": 23,
+          "sampled_max_wal_bytes": 4313672,
+          "seed": 41,
+          "sidecars_bytes": 4346480,
+          "verify_ms": 111009,
+          "version": 1
+        },
+        "generator_sha256": "ccab9c5821ca0e94acb3e2e23186c3bd5002f5fab97c86818c577fac115089fa",
+        "helper_first_page_us": 122963,
+        "helper_hello_us": 97780,
+        "helper_hwm_kib": 6180,
+        "max_generator_or_cli_kib": 80560,
+        "warm_launch_us": [
+          82479,
+          66344,
+          125790,
+          65881,
+          134848,
+          55267,
+          67662,
+          41400,
+          89809,
+          84724,
+          111281,
+          94934,
+          109268,
+          107364,
+          153552,
+          105851,
+          114931,
+          91966,
+          70485,
+          62914,
+          162962,
+          249710,
+          78024,
+          196193,
+          249298,
+          155142,
+          146526,
+          116457,
+          105512,
+          106349,
+          201199,
+          113390,
+          155096,
+          105030,
+          131239,
+          84213,
+          79817,
+          99561,
+          76552,
+          160868,
+          126731,
+          138260,
+          100968,
+          68527,
+          143859,
+          125520,
+          131167,
+          73801,
+          64960,
+          42776,
+          53065,
+          55179,
+          102502,
+          135133,
+          73022,
+          83290,
+          90553,
+          84339,
+          96337,
+          44126,
+          100204,
+          105043,
+          96074,
+          107915,
+          193845,
+          152247,
+          37291,
+          20851,
+          46645,
+          21165,
+          18815,
+          64813,
+          38943,
+          78711,
+          152940,
+          51859,
+          107866,
+          188081,
+          117505,
+          128560,
+          122979,
+          104917,
+          148834,
+          139996,
+          46959,
+          173742,
+          161591,
+          148828,
+          110392,
+          148566,
+          109507,
+          54106,
+          102238,
+          151744,
+          87174,
+          148075,
+          92120,
+          100694,
+          153655,
+          99168
+        ],
+        "warm_median_us": 104973.5,
+        "warm_p95_us": 188081
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 4829184,
+          "issue_comments": 4096,
+          "issue_cycle": 4829184,
+          "issue_history": 22769664,
+          "issue_number": 5726208,
+          "issue_placement": 4829184,
+          "issue_priority": 5328896,
+          "issue_recent": 9285632,
+          "issue_status": 10174464,
+          "issues": 9068544,
+          "label_value": 5632000,
+          "labels": 5779456,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 821272576,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 5599232,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 53260288,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 300000,
+          "history": 300000,
+          "issue": 100000,
+          "local": 1,
+          "person": 1,
+          "receipt": 300000
+        },
+        "size": "L"
+      }
+    ],
+    "L_failure": "backup exit 6, error envelope not recorded",
+    "M": [
+      {
+        "checkpoint": [
+          false,
+          937,
+          937
+        ],
+        "complete_or_relabel": {
+          "max_us": 633364,
+          "median_us": 18944,
+          "n": 9990,
+          "p95_us": 76004
+        },
+        "create": {
+          "max_us": 691424,
+          "median_us": 19944,
+          "n": 9990,
+          "p95_us": 77860
+        },
+        "db_bytes": 96821248,
+        "debug": false,
+        "distant_hit_us": 554531,
+        "distant_pages": 81,
+        "edit": {
+          "max_us": 578969,
+          "median_us": 18752,
+          "n": 9990,
+          "p95_us": 75777
+        },
+        "fill_ms": 858166,
+        "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+        "issues": 10000,
+        "process_hwm_kib": 7748,
+        "reads": {
+          "filter": {
+            "max_us": 243102,
+            "median_us": 72137,
+            "n": 200,
+            "p95_us": 132256
+          },
+          "get": {
+            "max_us": 93474,
+            "median_us": 109,
+            "n": 200,
+            "p95_us": 16108
+          },
+          "history": {
+            "max_us": 43204,
+            "median_us": 132,
+            "n": 200,
+            "p95_us": 15242
+          },
+          "search": {
+            "max_us": 110868,
+            "median_us": 490,
+            "n": 200,
+            "p95_us": 34323
+          }
+        },
+        "reopen_ms": 121,
+        "sampled_max_wal_bytes": 4276592,
+        "seed": 41,
+        "sidecars_bytes": 4309400,
+        "verify_ms": 29339,
+        "version": 1
+      },
+      {
+        "command_sha256": "2831f087e792e7c26e04e95ba9f2c60265dbcca9af4253ba97ee5740dd1eff76",
+        "first_launch_after_generation_us": 198732,
+        "fixture": {
+          "checkpoint": [
+            false,
+            937,
+            937
+          ],
+          "complete_or_relabel": {
+            "max_us": 633364,
+            "median_us": 18944,
+            "n": 9990,
+            "p95_us": 76004
+          },
+          "create": {
+            "max_us": 691424,
+            "median_us": 19944,
+            "n": 9990,
+            "p95_us": 77860
+          },
+          "db_bytes": 96821248,
+          "debug": false,
+          "distant_hit_us": 554531,
+          "distant_pages": 81,
+          "edit": {
+            "max_us": 578969,
+            "median_us": 18752,
+            "n": 9990,
+            "p95_us": 75777
+          },
+          "fill_ms": 858166,
+          "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+          "issues": 10000,
+          "process_hwm_kib": 7748,
+          "reads": {
+            "filter": {
+              "max_us": 243102,
+              "median_us": 72137,
+              "n": 200,
+              "p95_us": 132256
+            },
+            "get": {
+              "max_us": 93474,
+              "median_us": 109,
+              "n": 200,
+              "p95_us": 16108
+            },
+            "history": {
+              "max_us": 43204,
+              "median_us": 132,
+              "n": 200,
+              "p95_us": 15242
+            },
+            "search": {
+              "max_us": 110868,
+              "median_us": 490,
+              "n": 200,
+              "p95_us": 34323
+            }
+          },
+          "reopen_ms": 121,
+          "sampled_max_wal_bytes": 4276592,
+          "seed": 41,
+          "sidecars_bytes": 4309400,
+          "verify_ms": 29339,
+          "version": 1
+        },
+        "generator_sha256": "ccab9c5821ca0e94acb3e2e23186c3bd5002f5fab97c86818c577fac115089fa",
+        "helper_first_page_us": 103573,
+        "helper_hello_us": 66020,
+        "helper_hwm_kib": 6224,
+        "max_generator_or_cli_kib": 14464,
+        "warm_launch_us": [
+          120099,
+          142825,
+          213958,
+          126189,
+          104264,
+          84498,
+          69593,
+          69045,
+          76881,
+          70009,
+          113228,
+          72930,
+          38048,
+          65539,
+          26796,
+          66007,
+          26464,
+          35767,
+          65440,
+          125316,
+          78624,
+          89158,
+          23611,
+          64654,
+          17199,
+          30927,
+          57792,
+          29321,
+          87372,
+          72266,
+          94288,
+          71035,
+          106458,
+          69145,
+          62598,
+          29462,
+          62677,
+          103231,
+          77301,
+          157580,
+          90546,
+          70070,
+          41132,
+          162017,
+          215017,
+          102578,
+          83313,
+          32325,
+          112048,
+          88922,
+          89238,
+          94558,
+          83227,
+          67683,
+          93905,
+          103142,
+          138585,
+          55160,
+          90918,
+          83551,
+          86648,
+          139093,
+          63360,
+          52498,
+          86276,
+          66766,
+          76952,
+          52901,
+          85756,
+          222405,
+          256823,
+          403795,
+          425511,
+          108890,
+          107599,
+          200500,
+          130563,
+          59690,
+          101247,
+          459344,
+          185357,
+          64498,
+          71517,
+          152925,
+          554222,
+          264541,
+          288253,
+          549086,
+          107051,
+          68735,
+          88676,
+          100032,
+          85226,
+          119194,
+          93025,
+          81399,
+          71834,
+          227658,
+          100294,
+          100447
+        ],
+        "warm_median_us": 87010.0,
+        "warm_p95_us": 288253
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 487424,
+          "issue_comments": 4096,
+          "issue_cycle": 487424,
+          "issue_history": 2265088,
+          "issue_number": 565248,
+          "issue_placement": 487424,
+          "issue_priority": 536576,
+          "issue_recent": 897024,
+          "issue_status": 987136,
+          "issues": 876544,
+          "label_value": 589824,
+          "labels": 581632,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 82128896,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 557056,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 5312512,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 30000,
+          "history": 30000,
+          "issue": 10000,
+          "local": 1,
+          "person": 1,
+          "receipt": 30000
+        },
+        "size": "M"
+      },
+      {
+        "idle": {
+          "elapsed_ns": 600074808844,
+          "end": {
+            "VmHWM": 6092,
+            "VmRSS": 6092,
+            "disk_read": 0,
+            "disk_write": 32768,
+            "switches": 17,
+            "threads": 3,
+            "ticks": 2
+          },
+          "hz": 100,
+          "settle_s": 60,
+          "start": {
+            "VmHWM": 6172,
+            "VmRSS": 6172,
+            "disk_read": 0,
+            "disk_write": 32768,
+            "switches": 17,
+            "threads": 3,
+            "ticks": 2
+          }
+        }
+      },
+      {
+        "backup_bytes": 96821248,
+        "backup_us": 26605939,
+        "peak_child_kib": 19328,
+        "recovered": true,
+        "restore_us": 29969142,
+        "verify_us": 6201574
+      }
+    ],
+    "S": [
+      {
+        "checkpoint": [
+          false,
+          744,
+          744
+        ],
+        "complete_or_relabel": {
+          "max_us": 191164,
+          "median_us": 29706,
+          "n": 90,
+          "p95_us": 110252
+        },
+        "create": {
+          "max_us": 93837,
+          "median_us": 24764,
+          "n": 90,
+          "p95_us": 82954
+        },
+        "db_bytes": 1105920,
+        "debug": false,
+        "distant_hit_us": 264,
+        "distant_pages": 1,
+        "edit": {
+          "max_us": 112661,
+          "median_us": 30373,
+          "n": 90,
+          "p95_us": 81525
+        },
+        "fill_ms": 11377,
+        "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+        "issues": 100,
+        "process_hwm_kib": 5844,
+        "reads": {
+          "filter": {
+            "max_us": 34763,
+            "median_us": 349,
+            "n": 200,
+            "p95_us": 6805
+          },
+          "get": {
+            "max_us": 7710,
+            "median_us": 76,
+            "n": 200,
+            "p95_us": 180
+          },
+          "history": {
+            "max_us": 24980,
+            "median_us": 92,
+            "n": 200,
+            "p95_us": 2161
+          },
+          "search": {
+            "max_us": 37111,
+            "median_us": 218,
+            "n": 200,
+            "p95_us": 5203
+          }
+        },
+        "reopen_ms": 10,
+        "sampled_max_wal_bytes": 4202432,
+        "seed": 41,
+        "sidecars_bytes": 4235240,
+        "verify_ms": 76,
+        "version": 1
+      },
+      {
+        "command_sha256": "2831f087e792e7c26e04e95ba9f2c60265dbcca9af4253ba97ee5740dd1eff76",
+        "first_launch_after_generation_us": 93112,
+        "fixture": {
+          "checkpoint": [
+            false,
+            744,
+            744
+          ],
+          "complete_or_relabel": {
+            "max_us": 191164,
+            "median_us": 29706,
+            "n": 90,
+            "p95_us": 110252
+          },
+          "create": {
+            "max_us": 93837,
+            "median_us": 24764,
+            "n": 90,
+            "p95_us": 82954
+          },
+          "db_bytes": 1105920,
+          "debug": false,
+          "distant_hit_us": 264,
+          "distant_pages": 1,
+          "edit": {
+            "max_us": 112661,
+            "median_us": 30373,
+            "n": 90,
+            "p95_us": 81525
+          },
+          "fill_ms": 11377,
+          "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+          "issues": 100,
+          "process_hwm_kib": 5844,
+          "reads": {
+            "filter": {
+              "max_us": 34763,
+              "median_us": 349,
+              "n": 200,
+              "p95_us": 6805
+            },
+            "get": {
+              "max_us": 7710,
+              "median_us": 76,
+              "n": 200,
+              "p95_us": 180
+            },
+            "history": {
+              "max_us": 24980,
+              "median_us": 92,
+              "n": 200,
+              "p95_us": 2161
+            },
+            "search": {
+              "max_us": 37111,
+              "median_us": 218,
+              "n": 200,
+              "p95_us": 5203
+            }
+          },
+          "reopen_ms": 10,
+          "sampled_max_wal_bytes": 4202432,
+          "seed": 41,
+          "sidecars_bytes": 4235240,
+          "verify_ms": 76,
+          "version": 1
+        },
+        "generator_sha256": "ccab9c5821ca0e94acb3e2e23186c3bd5002f5fab97c86818c577fac115089fa",
+        "helper_first_page_us": 105334,
+        "helper_hello_us": 94661,
+        "helper_hwm_kib": 6144,
+        "max_generator_or_cli_kib": 14464,
+        "warm_launch_us": [
+          34354,
+          61638,
+          30172,
+          51054,
+          62063,
+          67784,
+          90248,
+          86609,
+          81864,
+          56013,
+          110010,
+          64428,
+          303113,
+          93105,
+          96273,
+          116167,
+          123380,
+          179520,
+          119570,
+          92756,
+          210253,
+          105252,
+          387589,
+          218746,
+          421929,
+          112253,
+          58456,
+          80893,
+          185278,
+          106162,
+          356845,
+          411543,
+          192440,
+          363017,
+          552106,
+          94210,
+          47246,
+          267789,
+          179315,
+          161871,
+          156310,
+          285774,
+          160409,
+          127919,
+          104817,
+          113971,
+          101290,
+          500766,
+          424364,
+          218548,
+          294416,
+          641746,
+          354053,
+          112813,
+          132770,
+          331062,
+          626761,
+          148934,
+          112371,
+          106845,
+          80606,
+          111543,
+          120465,
+          198187,
+          226897,
+          172829,
+          193707,
+          120147,
+          268106,
+          684082,
+          260996,
+          162221,
+          189629,
+          735913,
+          254414,
+          1097659,
+          449717,
+          97945,
+          79481,
+          108499,
+          164399,
+          126871,
+          114244,
+          89174,
+          62624,
+          53090,
+          136933,
+          125223,
+          95852,
+          100572,
+          378636,
+          441668,
+          156504,
+          115953,
+          389594,
+          278506,
+          302186,
+          710226,
+          231693,
+          468604
+        ],
+        "warm_median_us": 142933.5,
+        "warm_p95_us": 626761
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 12288,
+          "issue_comments": 4096,
+          "issue_cycle": 12288,
+          "issue_history": 24576,
+          "issue_number": 12288,
+          "issue_placement": 12288,
+          "issue_priority": 12288,
+          "issue_recent": 12288,
+          "issue_status": 12288,
+          "issues": 12288,
+          "label_value": 12288,
+          "labels": 12288,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 827392,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 12288,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 57344,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 300,
+          "history": 300,
+          "issue": 100,
+          "local": 1,
+          "person": 1,
+          "receipt": 300
+        },
+        "size": "S"
+      },
+      {
+        "backup_bytes": 1105920,
+        "backup_us": 433729,
+        "peak_child_kib": 19332,
+        "recovered": true,
+        "restore_us": 488486,
+        "verify_us": 110409
+      }
+    ]
+  },
+  "intermediate": {
+    "M": [
+      {
+        "checkpoint": [
+          false,
+          937,
+          937
+        ],
+        "complete_or_relabel": {
+          "max_us": 494109,
+          "median_us": 346,
+          "n": 9990,
+          "p95_us": 7580
+        },
+        "count_pages": 40,
+        "count_us": 34157,
+        "create": {
+          "max_us": 199696,
+          "median_us": 404,
+          "n": 9990,
+          "p95_us": 8554
+        },
+        "db_bytes": 96821248,
+        "debug": false,
+        "distant_hit_us": 28440,
+        "distant_pages": 81,
+        "edit": {
+          "max_us": 207127,
+          "median_us": 355,
+          "n": 9990,
+          "p95_us": 6794
+        },
+        "fill_ms": 62492,
+        "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+        "issues": 10000,
+        "process_hwm_kib": 7812,
+        "reads": {
+          "filter": {
+            "max_us": 164117,
+            "median_us": 5959,
+            "n": 200,
+            "p95_us": 29994
+          },
+          "get": {
+            "max_us": 22843,
+            "median_us": 52,
+            "n": 200,
+            "p95_us": 1295
+          },
+          "history": {
+            "max_us": 3751,
+            "median_us": 60,
+            "n": 200,
+            "p95_us": 133
+          },
+          "search": {
+            "max_us": 27008,
+            "median_us": 129,
+            "n": 200,
+            "p95_us": 1947
+          }
+        },
+        "reopen_ms": 1,
+        "sampled_max_wal_bytes": 4276592,
+        "seed": 41,
+        "sidecars_bytes": 4309400,
+        "verify_ms": 3840,
+        "version": 1
+      },
+      {
+        "command_sha256": "6a9a30cd7cee1c1715a11c3e8251c872f60d8e2b72d0157e38798add8d8b8403",
+        "first_launch_after_generation_us": 136310,
+        "fixture": {
+          "checkpoint": [
+            false,
+            937,
+            937
+          ],
+          "complete_or_relabel": {
+            "max_us": 494109,
+            "median_us": 346,
+            "n": 9990,
+            "p95_us": 7580
+          },
+          "count_pages": 40,
+          "count_us": 34157,
+          "create": {
+            "max_us": 199696,
+            "median_us": 404,
+            "n": 9990,
+            "p95_us": 8554
+          },
+          "db_bytes": 96821248,
+          "debug": false,
+          "distant_hit_us": 28440,
+          "distant_pages": 81,
+          "edit": {
+            "max_us": 207127,
+            "median_us": 355,
+            "n": 9990,
+            "p95_us": 6794
+          },
+          "fill_ms": 62492,
+          "fixture_sha256": "6d7987f17f011b28fa6ff7e06b9511c0dc1f75fca4f9a477cd4abf41413cd7fe",
+          "issues": 10000,
+          "process_hwm_kib": 7812,
+          "reads": {
+            "filter": {
+              "max_us": 164117,
+              "median_us": 5959,
+              "n": 200,
+              "p95_us": 29994
+            },
+            "get": {
+              "max_us": 22843,
+              "median_us": 52,
+              "n": 200,
+              "p95_us": 1295
+            },
+            "history": {
+              "max_us": 3751,
+              "median_us": 60,
+              "n": 200,
+              "p95_us": 133
+            },
+            "search": {
+              "max_us": 27008,
+              "median_us": 129,
+              "n": 200,
+              "p95_us": 1947
+            }
+          },
+          "reopen_ms": 1,
+          "sampled_max_wal_bytes": 4276592,
+          "seed": 41,
+          "sidecars_bytes": 4309400,
+          "verify_ms": 3840,
+          "version": 1
+        },
+        "generator_sha256": "98518ed531b067be9ddfbfc37f8264344c54e521044b10dc7a0680602f26f69a",
+        "helper_first_page_us": 57721,
+        "helper_hello_us": 38721,
+        "helper_hwm_kib": 6208,
+        "max_generator_or_cli_kib": 14336,
+        "warm_launch_us": [
+          46884,
+          66048,
+          57731,
+          78683,
+          54851,
+          35998,
+          138827,
+          138763,
+          57797,
+          66261,
+          35538,
+          37799,
+          114142,
+          133232,
+          85415,
+          77249,
+          84003,
+          24021,
+          220823,
+          124335,
+          141395,
+          105235,
+          54267,
+          155820,
+          98434,
+          92638,
+          116039,
+          186905,
+          129390,
+          66299,
+          94809,
+          130659,
+          45249,
+          17936,
+          78750,
+          59464,
+          52998,
+          25742,
+          106276,
+          98505,
+          87909,
+          141104,
+          86296,
+          73556,
+          88217,
+          96321,
+          79940,
+          69328,
+          60129,
+          91775,
+          49631,
+          43541,
+          39766,
+          59806,
+          59916,
+          37587,
+          38704,
+          278085,
+          122756,
+          62646,
+          49279,
+          38162,
+          21395,
+          32993,
+          49587,
+          26804,
+          68771,
+          138185,
+          88510,
+          72965,
+          107878,
+          39921,
+          286494,
+          141901,
+          29866,
+          20528,
+          29588,
+          61029,
+          41165,
+          54847,
+          24683,
+          55266,
+          26697,
+          35628,
+          68752,
+          118796,
+          268220,
+          138435,
+          168329,
+          112165,
+          77029,
+          57019,
+          84965,
+          72519,
+          36229,
+          43760,
+          33528,
+          29061,
+          56620,
+          75386
+        ],
+        "warm_median_us": 68761.5,
+        "warm_p95_us": 168329
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 487424,
+          "issue_comments": 4096,
+          "issue_cycle": 487424,
+          "issue_history": 2265088,
+          "issue_number": 565248,
+          "issue_placement": 487424,
+          "issue_priority": 536576,
+          "issue_recent": 897024,
+          "issue_status": 987136,
+          "issues": 876544,
+          "label_value": 589824,
+          "labels": 581632,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 82128896,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 557056,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 5312512,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "count": [
+            "SEARCH issues USING PRIMARY KEY (id>?)"
+          ],
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 30000,
+          "history": 30000,
+          "issue": 10000,
+          "local": 1,
+          "person": 1,
+          "receipt": 30000
+        },
+        "size": "M"
+      },
+      {
+        "backup_bytes": 96821248,
+        "backup_us": 14293889,
+        "peak_child_kib": 19328,
+        "recovered": true,
+        "restore_us": 10068859,
+        "verify_us": 5565725
+      }
+    ],
+    "S": [
+      {
+        "checkpoint": [
+          false,
+          744,
+          744
+        ],
+        "complete_or_relabel": {
+          "max_us": 33269,
+          "median_us": 458,
+          "n": 90,
+          "p95_us": 9367
+        },
+        "count_pages": 1,
+        "count_us": 118,
+        "create": {
+          "max_us": 34258,
+          "median_us": 425,
+          "n": 90,
+          "p95_us": 9342
+        },
+        "db_bytes": 1105920,
+        "debug": false,
+        "distant_hit_us": 214,
+        "distant_pages": 1,
+        "edit": {
+          "max_us": 31363,
+          "median_us": 700,
+          "n": 90,
+          "p95_us": 9922
+        },
+        "fill_ms": 1032,
+        "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+        "issues": 100,
+        "process_hwm_kib": 6048,
+        "reads": {
+          "filter": {
+            "max_us": 80552,
+            "median_us": 395,
+            "n": 200,
+            "p95_us": 9799
+          },
+          "get": {
+            "max_us": 25114,
+            "median_us": 88,
+            "n": 200,
+            "p95_us": 2645
+          },
+          "history": {
+            "max_us": 56838,
+            "median_us": 114,
+            "n": 200,
+            "p95_us": 5968
+          },
+          "search": {
+            "max_us": 29433,
+            "median_us": 252,
+            "n": 200,
+            "p95_us": 8725
+          }
+        },
+        "reopen_ms": 9,
+        "sampled_max_wal_bytes": 4202432,
+        "seed": 41,
+        "sidecars_bytes": 4235240,
+        "verify_ms": 160,
+        "version": 1
+      },
+      {
+        "command_sha256": "6a9a30cd7cee1c1715a11c3e8251c872f60d8e2b72d0157e38798add8d8b8403",
+        "first_launch_after_generation_us": 140937,
+        "fixture": {
+          "checkpoint": [
+            false,
+            744,
+            744
+          ],
+          "complete_or_relabel": {
+            "max_us": 33269,
+            "median_us": 458,
+            "n": 90,
+            "p95_us": 9367
+          },
+          "count_pages": 1,
+          "count_us": 118,
+          "create": {
+            "max_us": 34258,
+            "median_us": 425,
+            "n": 90,
+            "p95_us": 9342
+          },
+          "db_bytes": 1105920,
+          "debug": false,
+          "distant_hit_us": 214,
+          "distant_pages": 1,
+          "edit": {
+            "max_us": 31363,
+            "median_us": 700,
+            "n": 90,
+            "p95_us": 9922
+          },
+          "fill_ms": 1032,
+          "fixture_sha256": "6d295bb306a1d9c40e22c2dbb4f199a32f727c9d9d6a1d222c0a43f68cb3e7a1",
+          "issues": 100,
+          "process_hwm_kib": 6048,
+          "reads": {
+            "filter": {
+              "max_us": 80552,
+              "median_us": 395,
+              "n": 200,
+              "p95_us": 9799
+            },
+            "get": {
+              "max_us": 25114,
+              "median_us": 88,
+              "n": 200,
+              "p95_us": 2645
+            },
+            "history": {
+              "max_us": 56838,
+              "median_us": 114,
+              "n": 200,
+              "p95_us": 5968
+            },
+            "search": {
+              "max_us": 29433,
+              "median_us": 252,
+              "n": 200,
+              "p95_us": 8725
+            }
+          },
+          "reopen_ms": 9,
+          "sampled_max_wal_bytes": 4202432,
+          "seed": 41,
+          "sidecars_bytes": 4235240,
+          "verify_ms": 160,
+          "version": 1
+        },
+        "generator_sha256": "98518ed531b067be9ddfbfc37f8264344c54e521044b10dc7a0680602f26f69a",
+        "helper_first_page_us": 123653,
+        "helper_hello_us": 55793,
+        "helper_hwm_kib": 6192,
+        "max_generator_or_cli_kib": 14464,
+        "warm_launch_us": [
+          47280,
+          59906,
+          39771,
+          63932,
+          36120,
+          58296,
+          42123,
+          48753,
+          33835,
+          62973,
+          29225,
+          69653,
+          46158,
+          18578,
+          32340,
+          22117,
+          69701,
+          56279,
+          67629,
+          107776,
+          75602,
+          59316,
+          81598,
+          72774,
+          48208,
+          168792,
+          113365,
+          61098,
+          45687,
+          52505,
+          111535,
+          24577,
+          67370,
+          50557,
+          76549,
+          76679,
+          37078,
+          73516,
+          38365,
+          69639,
+          63247,
+          172545,
+          62117,
+          102324,
+          82794,
+          79428,
+          43613,
+          56310,
+          56193,
+          45330,
+          235378,
+          91380,
+          663661,
+          61511,
+          47685,
+          20589,
+          218159,
+          123331,
+          36229,
+          145699,
+          246363,
+          52540,
+          26012,
+          331097,
+          74374,
+          284370,
+          155986,
+          35557,
+          83036,
+          72350,
+          51637,
+          45935,
+          32512,
+          128826,
+          36092,
+          17980,
+          22233,
+          16767,
+          31616,
+          131586,
+          237676,
+          56937,
+          79268,
+          94583,
+          53487,
+          53834,
+          261511,
+          137304,
+          60635,
+          168261,
+          126259,
+          138629,
+          44585,
+          35615,
+          283940,
+          101847,
+          49926,
+          34449,
+          65401,
+          85564
+        ],
+        "warm_median_us": 61814.0,
+        "warm_p95_us": 246363
+      },
+      {
+        "layout": 3,
+        "objects": {
+          "consistency": 4096,
+          "delegations": 4096,
+          "issue_assignee": 12288,
+          "issue_comments": 4096,
+          "issue_cycle": 12288,
+          "issue_history": 24576,
+          "issue_number": 12288,
+          "issue_placement": 12288,
+          "issue_priority": 12288,
+          "issue_recent": 12288,
+          "issue_status": 12288,
+          "issues": 12288,
+          "label_value": 12288,
+          "labels": 12288,
+          "metadata": 4096,
+          "outbox": 4096,
+          "records": 827392,
+          "sqlite_autoindex_delegations_1": 4096,
+          "sqlite_autoindex_delegations_2": 4096,
+          "sqlite_autoindex_issues_2": 12288,
+          "sqlite_autoindex_outbox_1": 4096,
+          "sqlite_autoindex_records_1": 57344,
+          "sqlite_schema": 16384,
+          "sync_record": 4096,
+          "tombstones": 4096,
+          "totals": 4096
+        },
+        "plans": {
+          "count": [
+            "SEARCH issues USING PRIMARY KEY (id>?)"
+          ],
+          "first": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=?)"
+          ],
+          "history": [
+            "SEARCH records USING INDEX issue_history (<expr>=?)"
+          ],
+          "seek": [
+            "SEARCH issues USING INDEX issue_status (live=? AND status=? AND seq<?)"
+          ]
+        },
+        "rows": {
+          "event": 300,
+          "history": 300,
+          "issue": 100,
+          "local": 1,
+          "person": 1,
+          "receipt": 300
+        },
+        "size": "S"
+      },
+      {
+        "backup_bytes": 1105920,
+        "backup_us": 612735,
+        "peak_child_kib": 19456,
+        "recovered": true,
+        "restore_us": 646749,
+        "verify_us": 207968
+      }
+    ]
+  },
+  "offline_fork": [
+    {
+      "copy_bytes": 968445952,
+      "program_sha": "2831f087e792e7c26e04e95ba9f2c60265dbcca9af4253ba97ee5740dd1eff76",
+      "sha": "a5ff6c8fd24b2d0eba06fb5ca2e3d5f7534af8e55b601f0952ed4ada25fc4c50"
+    },
+    {
+      "command": [
+        "workspace",
+        "restore"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78596,
+      "us": 286482278
+    },
+    {
+      "command": [
+        "workspace",
+        "select"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78596,
+      "us": 98568
+    },
+    {
+      "command": [
+        "issue",
+        "get"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78596,
+      "us": 45586
+    },
+    {
+      "command": [
+        "issue",
+        "list"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78596,
+      "us": 82472
+    },
+    {
+      "command": [
+        "workspace",
+        "verify"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78596,
+      "us": 47666755
+    },
+    {
+      "command": [
+        "workspace",
+        "backup"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 78964,
+      "us": 116427767
+    },
+    {
+      "command": [
+        "workspace",
+        "restore"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 79032,
+      "us": 133260872
+    },
+    {
+      "command": [
+        "workspace",
+        "select"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 79032,
+      "us": 37171
+    },
+    {
+      "command": [
+        "issue",
+        "get"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 79032,
+      "us": 28566
+    },
+    {
+      "command": [
+        "issue",
+        "list"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 79032,
+      "us": 61786
+    },
+    {
+      "command": [
+        "workspace",
+        "verify"
+      ],
+      "error": null,
+      "exit": 0,
+      "peak": 79032,
+      "us": 32110202
+    },
+    {
+      "authenticated_backup": false,
+      "fork_backup_bytes": 452141056,
+      "recovered": true
+    }
+  ],
+  "staging": [
+    {
+      "actual": "wal",
+      "copy_s": 34.47182804399927,
+      "cpu_s": 15.641446295000001,
+      "mode": "delete",
+      "pages": 128,
+      "size_at_copy": 968445952,
+      "sqlite": "3.53.1",
+      "total_s": 34.48302506399341
+    },
+    {
+      "actual": "wal",
+      "copy_s": 11.032887067995034,
+      "cpu_s": 22.550013803000002,
+      "mode": "wal",
+      "pages": 128,
+      "size_at_copy": 976025112,
+      "sqlite": "3.53.1",
+      "total_s": 34.61187643799349
+    },
+    {
+      "actual": "wal",
+      "copy_s": 16.10206896100135,
+      "cpu_s": 30.766135218000002,
+      "mode": "wal",
+      "pages": 128,
+      "size_at_copy": 976025112,
+      "sqlite": "3.53.1",
+      "total_s": 52.933053650995134
+    },
+    {
+      "actual": "wal",
+      "copy_s": 21.83557886799099,
+      "cpu_s": 15.167025949000006,
+      "mode": "delete",
+      "pages": 128,
+      "size_at_copy": 968445952,
+      "sqlite": "3.53.1",
+      "total_s": 21.843562612993992
+    }
+  ]
+}

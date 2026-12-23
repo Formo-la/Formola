@@ -7,40 +7,87 @@ permissions:
 concurrency:
   group: probe
   cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: 4
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 12
+  arrangement:
+    runs-on: macos-15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - run: sw_vers && swift --version && swift build --build-tests
-      - name: Each way in its own process
+      - name: Install Rust in a job-local home
         run: |
-          for t in testOutside testReads testReadsInOneBreath testWorksTheWindow testSheetAndSecondWindow; do
-            echo "=== $t"
-            perl -e 'alarm 75; exec @ARGV' swift test --skip-build --filter "ProbeTests/$t" 2>&1 | grep -v "^\[" || true
+          export RUSTUP_HOME="$RUNNER_TEMP/formola-rustup"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          cargo fetch --locked
+      - name: The driver as the required checks run it
+        run: |
+          python3 -u - <<'PY'
+          import subprocess, sys, time
+          start = time.monotonic()
+          child = subprocess.Popen([sys.executable, "tests/native.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+          for line in child.stdout:
+              print(f"{time.monotonic() - start:6.1f} {line}", end="")
+          print("exit", child.wait(), "after", round(time.monotonic() - start, 1))
+          sys.exit(child.returncode)
+          PY
+  load:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Install Rust in a job-local home
+        run: |
+          export RUSTUP_HOME="$RUNNER_TEMP/formola-rustup"
+          echo "RUSTUP_HOME=$RUSTUP_HOME" >> "$GITHUB_ENV"
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          cargo fetch --locked
+          cargo build --locked -p formola-cli
+      - name: Three ways to build the tests
+        run: |
+          sysctl hw.ncpu hw.memsize
+          for way in "--jobs 2" "--jobs 2 --disable-index-store" "--jobs 3 --disable-index-store"; do
+            rm -rf apps/mac/.build
+            echo "== $way"
+            ( time swift build --build-tests $way --package-path apps/mac | tail -n 1 ) 2>&1
           done
-      - name: Where it crashed
-        if: always()
+      - name: The windows beside a whole compile, three times
         run: |
-          sleep 5
-          python3 - <<'PY'
-          import glob, json, os
-          for path in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips"))):
-              text = open(path).read()
-              head, body = text.split("\n", 1)
-              try: body = json.loads(body)
-              except ValueError: continue
-              print("REPORT", os.path.basename(path), body.get("termination"), body.get("exception"), body.get("asi"))
-              images = body["usedImages"]
-              for thread in body["threads"]:
-                  if not thread.get("triggered"): continue
-                  for frame in thread["frames"][:60]:
-                      print("  ", images[frame["imageIndex"]].get("name"), frame.get("symbol"), frame.get("symbolLocation"), frame.get("sourceFile"), frame.get("sourceLine"))
+          python3 -u - <<'PY'
+          import os, re, subprocess, sys, time
+          from pathlib import Path
+          ask = lambda *c: subprocess.check_output(c, text=True).strip()
+          platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
+          bundle = ask("swift", "build", "--build-tests", "--package-path", "apps/mac", "--show-bin-path") + "/FormolaProcessPackageTests.xctest"
+          root = os.getcwd()
+          env = {**os.environ, "TEST_HELPER": root + "/target/debug/formola",
+                 "DYLD_FRAMEWORK_PATH": platform + "/Developer/Library/Frameworks", "DYLD_LIBRARY_PATH": platform + "/Developer/usr/lib"}
+          test = [ask("xcrun", "--find", "xctest"), "-XCTest", "InterfaceTests.InterfaceTests", bundle]
+          bad = 0
+          for turn in range(4):
+              start = time.monotonic()
+              compile = None
+              if turn:
+                  there = {**os.environ, "CARGO_TARGET_DIR": f"{os.environ['RUNNER_TEMP']}/t{turn}"}
+                  compile = subprocess.Popen(["nice", "-n", "15", "cargo", "build", "--locked", "-p", "formola-sync", "-p", "formola-self-host", "--bins"],
+                                             env=there, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              said = subprocess.run(test, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+              windows = time.monotonic() - start
+              text = said.stdout.decode(errors="replace")
+              if compile: compile.communicate()
+              whole = time.monotonic() - start
+              print(f"== turn {turn}: {'beside a compile' if turn else 'alone'}: windows {windows:.1f} s, exit {said.returncode}; compile {whole:.1f} s, exit {compile.returncode if compile else '-'}")
+              for name, took in re.findall(r"InterfaceTests (test\w+)\]' (?:passed|failed) \(([0-9.]+) seconds\)", text): print("  ", took, name)
+              if said.returncode:
+                  bad += 1
+                  print("\n".join(l for l in text.splitlines() if "error:" in l)[:6000])
+              report = Path(root, ".local/evidence/mac-ui/timings.json")
+              if report.exists(): print(report.read_text())
+          sys.exit(bool(bad))
           PY

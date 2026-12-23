@@ -1,0 +1,8 @@
+[workspace]
+members = [
+    "crates/formola-core", "crates/formola-store", "crates/formola-protocol",
+    "apps/cli", "crates/formola-web", "crates/formola-sync",
+    "integrations/github", "integrations/powers", "integrations/publication", "services/self-host",
+]
+default-members = ["crates/formola-core", "crates/formola-store", "crates/formola-protocol", "apps/cli"]
+resolver = "3"

@@ -1,0 +1,120 @@
+{
+  "commit": "635692ce8dba3fdff92818b4766c514784f74328",
+  "iteration": 3,
+  "results": [
+    {
+      "actual": 0,
+      "case": "existing dependencies",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 3,
+      "sampled_link_rss": 187092992,
+      "sampled_tree_rss": 378413056,
+      "seconds": 3.178
+    },
+    {
+      "actual": 0,
+      "case": "identical",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 46141440,
+      "seconds": 0.214
+    },
+    {
+      "actual": 0,
+      "case": "private implementation",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 3,
+      "sampled_link_rss": 216850432,
+      "sampled_tree_rss": 383447040,
+      "seconds": 0.97
+    },
+    {
+      "actual": 0,
+      "case": "public protocol API and client",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 2,
+      "sampled_link_rss": 199950336,
+      "sampled_tree_rss": 370417664,
+      "seconds": 1.278
+    },
+    {
+      "actual": 0,
+      "case": "check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 206102528,
+      "seconds": 0.635
+    },
+    {
+      "actual": 0,
+      "case": "identical check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 46182400,
+      "seconds": 0.368
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "compilerOptions": {
+    "target": "ES2024",
+    "moduleResolution": "Bundler",
+    "module": "ESNext",
+    "strict": true,
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [
+      "@cloudflare/workers-types"
+    ],
+    "lib": [
+      "ES2024"
+    ],
+    "paths": {
+      "effect/*": [
+        "./node_modules/effect/dist/*.d.ts"
+      ]
+    },
+    "plugins": [
+      {
+        "name": "@effect/language-service",
+        "diagnosticSeverity": {
+          "floatingEffect": "error",
+          "duplicatePackage": "error",
+          "missingEffectContext": "error",
+          "promiseInEffectSuccess": "error"
+        }
+      }
+    ]
+  },
+  "include": [
+    "src/**/*.ts",
+    "cloudflare.config.ts",
+    "vite.config.ts",
+    "../boundary.ts",
+    "./*.test.ts"
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "name": "@formola/publication",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.22.3"
+  },
+  "scripts": {
+    "types": "CF_SEND_TELEMETRY=false cf workers types --mode staging",
+    "check": "tsc -p tsconfig.json --noEmit && effect-tsgo tsc@7.0.2 -p tsconfig.json --noEmit && biome ci src *.ts",
+    "test": "vitest run",
+    "build": "CF_SEND_TELEMETRY=false cf build --mode staging",
+    "dry": "CF_SEND_TELEMETRY=false cf deploy --prebuilt --mode staging --dry-run"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@cloudflare/workers-types": "5.20261217.1",
+    "@cloudflare/vite-plugin": "2.2.0",
+    "@effect/tsgo": "0.78.0",
+    "@effect/vitest": "4.2.1",
+    "cf": "1.1.0",
+    "typescript": "7.0.2",
+    "vite": "8.4.4",
+    "vitest": "5.1.2",
+    "miniflare": "5.20261216.0"
+  }
+}

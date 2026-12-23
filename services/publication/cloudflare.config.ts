@@ -1,0 +1,26 @@
+import { bindings, defineConfig, exports, triggers } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
+export default defineConfig(({ mode }) => {
+	if (mode !== "development" && mode !== "staging")
+		throw new Error("Explicit staging or development mode required");
+	const name = "formola-publication-" + mode;
+	return {
+		worker: {
+			name,
+			entrypoint,
+			compatibilityDate: "2026-12-16",
+			observability: { enabled: false },
+			logpush: false,
+			exports: { Publications: exports.durableObject({ storage: "sqlite" }) },
+			triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
+			env: {
+				DB: bindings.durableObject({ worker: name, exportName: "Publications" }),
+				PUBLIC_ORIGIN: bindings.text("https://public.invalid"),
+				MANAGE_ORIGIN: bindings.text("https://publish.invalid"),
+				ENABLE: bindings.text("closed"),
+				OPERATOR_DIGEST: bindings.secret(),
+				CONSENT: bindings.worker({ worker: "formola-relay-" + mode, exportName: "Consume" }),
+			},
+		},
+	};
+});

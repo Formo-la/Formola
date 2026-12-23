@@ -1,0 +1,2541 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:formola:local:2:0",
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+    },
+    "patch": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "body": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "backlog",
+            "todo",
+            "progress",
+            "review",
+            "done",
+            "canceled"
+          ]
+        },
+        "priority": {
+          "enum": [
+            "urgent",
+            "high",
+            "medium",
+            "low",
+            "none"
+          ]
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "due": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "cycle": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1
+    },
+    "request": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 2
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9]{1,64}$"
+        },
+        "method": {
+          "enum": [
+            "hello",
+            "cancel",
+            "issue.get",
+            "issue.list",
+            "issue.count",
+            "issue.alternatives",
+            "issue.create",
+            "issue.update",
+            "issue.resolve",
+            "issue.history",
+            "plan.list",
+            "comment.list",
+            "plan.move",
+            "issue.deletePreview",
+            "issue.delete",
+            "issue.restore",
+            "comment.create",
+            "comment.alternatives",
+            "person.alternatives",
+            "comment.update",
+            "comment.delete",
+            "comment.restore",
+            "comment.react",
+            "people.list",
+            "changes.list",
+            "person.update",
+            "workspace.settings",
+            "workspace.status",
+            "workspace.export",
+            "workspace.update",
+            "operation.get",
+            "job.get",
+            "job.stop",
+            "sync.pending",
+            "sync.run",
+            "github.startWork",
+            "github.refresh",
+            "github.pullRequests",
+            "session.start",
+            "session.get",
+            "session.stop"
+          ]
+        },
+        "params": {
+          "type": "object"
+        },
+        "timeoutMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        }
+      },
+      "required": [
+        "v",
+        "id",
+        "method",
+        "params"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "hello"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.hello"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "cancel"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.cancel"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.get"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.count"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.count"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.alternatives"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.alternatives"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.create"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.create"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.resolve"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.resolve"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.history"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.history"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "plan.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.plan.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "plan.move"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.plan.move"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.deletePreview"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.deletePreview"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.delete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.delete"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "issue.restore"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.issue.restore"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.create"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.create"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.alternatives"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.alternatives"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "person.alternatives"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.person.alternatives"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.delete"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.delete"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.restore"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.restore"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "comment.react"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.comment.react"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "people.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.people.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "changes.list"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.changes.list"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "person.update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.person.update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "workspace.settings"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.workspace.settings"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "workspace.status"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.workspace.status"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "workspace.export"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.workspace.export"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "workspace.update"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.workspace.update"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "operation.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.operation.get"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "job.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.job.get"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "job.stop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.job.stop"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "sync.pending"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.sync.pending"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "sync.run"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.sync.run"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "github.startWork"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.github.startWork"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "github.refresh"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.github.refresh"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "github.pullRequests"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.github.pullRequests"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "session.start"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.session.start"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "session.get"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.session.get"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "method": {
+                "const": "session.stop"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "params": {
+                "$ref": "#/$defs/params.session.stop"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "invalid",
+            "limit",
+            "unsupported",
+            "absent",
+            "stale",
+            "conflict",
+            "cursor_reset",
+            "op_reused",
+            "denied",
+            "read_only",
+            "busy",
+            "timeout",
+            "cancelled",
+            "unavailable",
+            "storage",
+            "incompatible",
+            "internal",
+            "key_exhausted"
+          ]
+        },
+        "retryable": {
+          "type": "boolean"
+        },
+        "outcome": {
+          "enum": [
+            "unchanged",
+            "unknown"
+          ]
+        },
+        "recovery": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "retryable",
+        "outcome",
+        "recovery"
+      ],
+      "additionalProperties": true
+    },
+    "response": {
+      "type": "object",
+      "properties": {
+        "v": {
+          "const": 2
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9]{1,64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "result": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "v",
+        "id"
+      ],
+      "additionalProperties": true,
+      "oneOf": [
+        {
+          "required": [
+            "error"
+          ]
+        },
+        {
+          "required": [
+            "result"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9]{1,64}$"
+            }
+          }
+        }
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "method"
+            ]
+          },
+          {
+            "required": [
+              "params"
+            ]
+          }
+        ]
+      }
+    },
+    "params.hello": {
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "$ref": "#/$defs/uuid"
+        },
+        "maxMinor": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "require": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "workspace",
+        "maxMinor",
+        "require"
+      ],
+      "additionalProperties": false
+    },
+    "params.cancel": {
+      "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9]{1,64}$"
+        }
+      },
+      "required": [
+        "requestId"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.get": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.issue.list": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "open",
+            "backlog",
+            "todo",
+            "progress",
+            "review",
+            "done",
+            "canceled"
+          ]
+        },
+        "showDone": {
+          "type": "boolean"
+        },
+        "priority": {
+          "enum": [
+            "urgent",
+            "high",
+            "medium",
+            "low",
+            "none"
+          ]
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "const": "me"
+            }
+          ]
+        },
+        "cycle": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "view": {
+          "enum": [
+            "active",
+            "trash"
+          ]
+        },
+        "groupBy": {
+          "enum": [
+            "status",
+            "none"
+          ]
+        },
+        "sortBy": {
+          "enum": [
+            "latestChange",
+            "key"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.issue.count": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "enum": [
+            "open",
+            "backlog",
+            "todo",
+            "progress",
+            "review",
+            "done",
+            "canceled"
+          ]
+        },
+        "showDone": {
+          "type": "boolean"
+        },
+        "priority": {
+          "enum": [
+            "urgent",
+            "high",
+            "medium",
+            "low",
+            "none"
+          ]
+        },
+        "assignee": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            {
+              "const": "me"
+            }
+          ]
+        },
+        "cycle": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "view": {
+          "enum": [
+            "active",
+            "trash"
+          ]
+        },
+        "groupBy": {
+          "enum": [
+            "status",
+            "none"
+          ]
+        },
+        "sortBy": {
+          "enum": [
+            "latestChange",
+            "key"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.issue.alternatives": {
+      "type": "object",
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "revision"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.issue.create": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "fields": {
+          "type": "object",
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "body": {
+              "type": "string"
+            },
+            "status": {
+              "enum": [
+                "backlog",
+                "todo",
+                "progress",
+                "review",
+                "done",
+                "canceled"
+              ]
+            },
+            "priority": {
+              "enum": [
+                "urgent",
+                "high",
+                "medium",
+                "low",
+                "none"
+              ]
+            },
+            "assignee": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "due": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cycle": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "labels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "parent": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "rank": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^(0|-?[1-9][0-9]*)$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "issue": {
+              "$ref": "#/$defs/uuid"
+            },
+            "revision": {
+              "$ref": "#/$defs/uuid"
+            },
+            "start": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 8192
+            },
+            "end": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 8192
+            }
+          },
+          "required": [
+            "issue",
+            "revision",
+            "start",
+            "end"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "fields"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.update": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "patch": {
+          "$ref": "#/$defs/patch"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.resolve": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "patch": {
+          "$ref": "#/$defs/patch"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.history": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.plan.list": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.comment.list": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.plan.move": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "parent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rank": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^(0|-?[1-9][0-9]*)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "viewSequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "rewrite": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "issue": {
+                "$ref": "#/$defs/uuid"
+              },
+              "expected": {
+                "$ref": "#/$defs/uuid"
+              },
+              "rank": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^(0|-?[1-9][0-9]*)$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "issue",
+              "expected",
+              "rank"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "parent",
+        "rank",
+        "viewSequence"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.deletePreview": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "enum": [
+            "delete",
+            "restore"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "issue"
+          ]
+        },
+        {
+          "required": [
+            "key"
+          ]
+        }
+      ]
+    },
+    "params.issue.delete": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scopeDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "viewSequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "action": {
+          "enum": [
+            "delete",
+            "restore"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "scopeDigest",
+        "viewSequence"
+      ],
+      "additionalProperties": false
+    },
+    "params.issue.restore": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "scopeDigest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "viewSequence": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)$"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "action": {
+          "enum": [
+            "delete",
+            "restore"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "scopeDigest",
+        "viewSequence"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.create": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "body": {
+          "type": "string"
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "person": {
+                "$ref": "#/$defs/uuid"
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              }
+            },
+            "required": [
+              "person",
+              "start",
+              "end"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "comment",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.alternatives": {
+      "type": "object",
+      "properties": {
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "field": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "comment",
+        "field",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "params.person.alternatives": {
+      "type": "object",
+      "properties": {
+        "person": {
+          "$ref": "#/$defs/uuid"
+        },
+        "field": {
+          "type": "string"
+        },
+        "revision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "person",
+        "field",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.update": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issueRevision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "body": {
+          "type": "string"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "person": {
+                "$ref": "#/$defs/uuid"
+              },
+              "start": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8192
+              },
+              "end": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 8192
+              }
+            },
+            "required": [
+              "person",
+              "start",
+              "end"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "comment",
+        "issueRevision",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.delete": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issueRevision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "comment",
+        "issueRevision"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.restore": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issueRevision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "comment",
+        "issueRevision"
+      ],
+      "additionalProperties": false
+    },
+    "params.comment.react": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "comment": {
+          "$ref": "#/$defs/uuid"
+        },
+        "issueRevision": {
+          "$ref": "#/$defs/uuid"
+        },
+        "plusOne": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "issue",
+        "expected",
+        "comment",
+        "issueRevision",
+        "plusOne"
+      ],
+      "additionalProperties": false
+    },
+    "params.people.list": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.changes.list": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.person.update": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "person": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "patch": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "avatar": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "minProperties": 1
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "person",
+        "expected",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "params.workspace.settings": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.workspace.status": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.workspace.export": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.workspace.update": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "patch": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "palette": {
+              "type": "object",
+              "additionalProperties": {
+                "enum": [
+                  "neutral",
+                  "red",
+                  "orange",
+                  "yellow",
+                  "green",
+                  "teal",
+                  "blue",
+                  "purple",
+                  "pink"
+                ]
+              }
+            },
+            "cycles": {
+              "type": "object",
+              "properties": {
+                "enabled": {
+                  "type": "boolean"
+                },
+                "anchor": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 365
+                }
+              },
+              "required": [
+                "enabled",
+                "anchor",
+                "length"
+              ],
+              "additionalProperties": false
+            },
+            "publishing": {
+              "type": "boolean"
+            },
+            "membersMayPublish": {
+              "type": "boolean"
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "minProperties": 1
+        },
+        "observed": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "required": [
+        "op",
+        "incarnation",
+        "expected",
+        "patch"
+      ],
+      "additionalProperties": false
+    },
+    "params.operation.get": {
+      "type": "object",
+      "properties": {
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "additionalProperties": false
+    },
+    "params.job.get": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "type": "string"
+        },
+        "ordinal": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "additionalProperties": false
+    },
+    "params.job.stop": {
+      "type": "object",
+      "properties": {
+        "job": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "additionalProperties": false
+    },
+    "params.sync.pending": {
+      "type": "object",
+      "properties": {
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.sync.run": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.github.startWork": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.github.refresh": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.github.pullRequests": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.session.start": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.session.get": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "params.session.stop": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "$ref": "#/$defs/uuid"
+        },
+        "expected": {
+          "$ref": "#/$defs/uuid"
+        },
+        "grant": {
+          "type": "string"
+        },
+        "op": {
+          "$ref": "#/$defs/uuid"
+        },
+        "incarnation": {
+          "$ref": "#/$defs/uuid"
+        },
+        "session": {
+          "type": "string"
+        },
+        "cursor": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ]
+}

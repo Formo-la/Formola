@@ -1,0 +1,148 @@
+{
+  "cargo": "cargo 1.100.1 (3acc79c0c 2026-11-05)",
+  "commit": "dd41374af4a4547afc2d018af2d23a7a52490b82",
+  "completed": true,
+  "free_bytes": 4002902016,
+  "iteration": 0,
+  "jobs": 2,
+  "kernel": "6.18.64",
+  "probe": "c9f1f83f74cc48904e8e7b814a558afdf38da51f3144fe8c202fde66b7411652",
+  "results": [
+    {
+      "actual": 0,
+      "case": "clean",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 38,
+      "sampled_link_rss": 222519296,
+      "sampled_tree_rss": 710148096,
+      "seconds": 293.696
+    },
+    {
+      "actual": 0,
+      "case": "identical",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 46571520,
+      "seconds": 1.771
+    },
+    {
+      "actual": 0,
+      "case": "fresh check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 28,
+      "sampled_link_rss": 86904832,
+      "sampled_tree_rss": 648785920,
+      "seconds": 134.503
+    },
+    {
+      "actual": 0,
+      "case": "identical check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 46845952,
+      "seconds": 0.836
+    },
+    {
+      "actual": 0,
+      "case": "private implementation",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 9,
+      "sampled_link_rss": 227274752,
+      "sampled_tree_rss": 392310784,
+      "seconds": 2.919
+    },
+    {
+      "actual": 0,
+      "case": "incremental check",
+      "command": [
+        "cargo",
+        "check",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 0,
+      "sampled_link_rss": 0,
+      "sampled_tree_rss": 113295360,
+      "seconds": 0.384
+    },
+    {
+      "actual": 0,
+      "case": "public protocol API and client",
+      "command": [
+        "cargo",
+        "build",
+        "--locked",
+        "--offline",
+        "-p",
+        "formola-cli",
+        "--timings"
+      ],
+      "cwd": "disposable",
+      "expected": 0,
+      "link_samples": 4,
+      "sampled_link_rss": 207560704,
+      "sampled_tree_rss": 376066048,
+      "seconds": 3.75
+    }
+  ],
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)\nbinary: rustc\ncommit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf\ncommit-date: 2026-11-25\nhost: x86_64-unknown-linux-gnu\nrelease: 1.100.1\nLLVM version: 23.1.5",
+  "sources": "0940747ba404f5f68378536bc493c718d9a98cf494dcadc716a5249e6aa363e9",
+  "system": "Linux"
+}

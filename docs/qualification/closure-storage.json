@@ -1,0 +1,333 @@
+{
+  "cardinality": {
+    "import": {
+      "elapsed": 11699,
+      "version": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+    },
+    "measure": {
+      "logs": [
+        {
+          "point": 43.2,
+          "count": 241.6,
+          "advance": 297.6,
+          "index": 600.2,
+          "ixAdvance": 498.9,
+          "keys": 312.7,
+          "compact": 42,
+          "pages": 47.3,
+          "all": 97.8
+        },
+        {
+          "point": 5.7,
+          "all": 97.7,
+          "pages": 47.8,
+          "compact": 41.5,
+          "keys": 250.2,
+          "ixAdvance": 205.5,
+          "index": 162.1,
+          "advance": 85.3,
+          "count": 88.3
+        },
+        {
+          "advance": 185.3,
+          "index": 259.3,
+          "ixAdvance": 359.4,
+          "keys": 264.3,
+          "compact": 39.6,
+          "pages": 78.1,
+          "all": 94.9,
+          "point": 1.1,
+          "count": 140.7
+        },
+        {
+          "advance": 155.8,
+          "count": 121.9,
+          "point": 3,
+          "all": 146.1,
+          "pages": 80.9,
+          "compact": 100.2,
+          "keys": 312.3,
+          "ixAdvance": 476.9,
+          "index": 585.5
+        },
+        {
+          "ixAdvance": 377.5,
+          "keys": 395.7,
+          "compact": 49.7,
+          "pages": 73.6,
+          "all": 119.2,
+          "point": 10.2,
+          "count": 144.3,
+          "advance": 184.5,
+          "index": 207.9
+        },
+        {
+          "ixAdvance": 398,
+          "index": 498,
+          "advance": 129.4,
+          "count": 175.8,
+          "point": 6.6,
+          "all": 174.1,
+          "pages": 95.9,
+          "compact": 79.2,
+          "keys": 328.6
+        },
+        {
+          "compact": 201.8,
+          "pages": 114.2,
+          "all": 170.5,
+          "point": 7.7,
+          "count": 211.2,
+          "advance": 204.8,
+          "index": 394.9,
+          "ixAdvance": 402.9,
+          "keys": 256.5
+        },
+        {
+          "compact": 62.5,
+          "keys": 251.8,
+          "ixAdvance": 386.4,
+          "index": 272.7,
+          "advance": 147.7,
+          "count": 112.4,
+          "point": 6.4,
+          "all": 185.8,
+          "pages": 185.3
+        },
+        {
+          "all": 343,
+          "point": 10.3,
+          "count": 394.9,
+          "advance": 205.8,
+          "index": 508.7,
+          "ixAdvance": 360.9,
+          "keys": 330.8,
+          "compact": 201,
+          "pages": 239.9
+        },
+        {
+          "all": 362.3,
+          "pages": 93.8,
+          "compact": 96,
+          "keys": 378.5,
+          "ixAdvance": 402.1,
+          "index": 358.2,
+          "advance": 274.6,
+          "count": 209.2,
+          "point": 7.3
+        }
+      ],
+      "cases": {
+        "missing": {
+          "count": true,
+          "advance": true,
+          "index": true,
+          "ixAdvance": true,
+          "keys": true,
+          "all": true
+        },
+        "extra": {
+          "count": true,
+          "advance": true,
+          "index": true,
+          "ixAdvance": true,
+          "keys": true,
+          "all": true
+        }
+      }
+    }
+  },
+  "buckets": {
+    "setup": {
+      "elapsed": 8191.20000000298,
+      "version": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/156.0.0.0 Safari/537.36"
+    },
+    "trials": [
+      {
+        "n": 16,
+        "round": 0,
+        "expected": 1094,
+        "count": 276.7,
+        "point": 25.8,
+        "edit": 58.8,
+        "batch": 53.3,
+        "count2": 135
+      },
+      {
+        "n": 64,
+        "round": 0,
+        "expected": 275,
+        "count": 12.3,
+        "point": 23.7,
+        "edit": 83.2,
+        "batch": 383.8,
+        "count2": 4.9
+      },
+      {
+        "n": 128,
+        "round": 0,
+        "expected": 138,
+        "count": 0.9,
+        "point": 9,
+        "edit": 84.9,
+        "batch": 168.3,
+        "count2": 7
+      },
+      {
+        "n": 128,
+        "round": 1,
+        "expected": 138,
+        "count": 7.1,
+        "point": 8.7,
+        "edit": 36.5,
+        "batch": 348.8,
+        "count2": 14.7
+      },
+      {
+        "n": 64,
+        "round": 1,
+        "expected": 275,
+        "count": 16.2,
+        "point": 10.5,
+        "edit": 39.2,
+        "batch": 134.9,
+        "count2": 43
+      },
+      {
+        "n": 16,
+        "round": 1,
+        "expected": 1094,
+        "count": 88.8,
+        "point": 2.5,
+        "edit": 10.9,
+        "batch": 16.8,
+        "count2": 113.9
+      },
+      {
+        "n": 16,
+        "round": 2,
+        "expected": 1094,
+        "count": 89.7,
+        "point": 6.8,
+        "edit": 6.2,
+        "batch": 22,
+        "count2": 206.9
+      },
+      {
+        "n": 64,
+        "round": 2,
+        "expected": 275,
+        "count": 14,
+        "point": 8.4,
+        "edit": 51.2,
+        "batch": 118.3,
+        "count2": 4.3
+      },
+      {
+        "n": 128,
+        "round": 2,
+        "expected": 138,
+        "count": 6,
+        "point": 24.4,
+        "edit": 65.9,
+        "batch": 154.1,
+        "count2": 51.5
+      },
+      {
+        "n": 128,
+        "round": 3,
+        "expected": 138,
+        "count": 18.9,
+        "point": 21.8,
+        "edit": 110.7,
+        "batch": 199.8,
+        "count2": 4.8
+      },
+      {
+        "n": 64,
+        "round": 3,
+        "expected": 275,
+        "count": 4.8,
+        "point": 9.2,
+        "edit": 36.4,
+        "batch": 144.1,
+        "count2": 7.6
+      },
+      {
+        "n": 16,
+        "round": 3,
+        "expected": 1094,
+        "count": 130.1,
+        "point": 5.3,
+        "edit": 73.3,
+        "batch": 32.1,
+        "count2": 130.5
+      },
+      {
+        "n": 16,
+        "round": 4,
+        "expected": 1094,
+        "count": 84.6,
+        "point": 4.2,
+        "edit": 10.5,
+        "batch": 31.5,
+        "count2": 146.4
+      },
+      {
+        "n": 64,
+        "round": 4,
+        "expected": 275,
+        "count": 31.1,
+        "point": 74.6,
+        "edit": 68.3,
+        "batch": 125.3,
+        "count2": 11.9
+      },
+      {
+        "n": 128,
+        "round": 4,
+        "expected": 138,
+        "count": 13.7,
+        "point": 17.9,
+        "edit": 64.9,
+        "batch": 244.7,
+        "count2": 12.1
+      },
+      {
+        "n": 128,
+        "round": 5,
+        "expected": 138,
+        "count": 6.7,
+        "point": 16.8,
+        "edit": 72.2,
+        "batch": 225.9,
+        "count2": 1.8
+      },
+      {
+        "n": 64,
+        "round": 5,
+        "expected": 275,
+        "count": 4,
+        "point": 3.6,
+        "edit": 33.3,
+        "batch": 109.5,
+        "count2": 1.7
+      },
+      {
+        "n": 16,
+        "round": 5,
+        "expected": 1094,
+        "count": 93.1,
+        "point": 8.7,
+        "edit": 9.1,
+        "batch": 25.7,
+        "count2": 78.4
+      }
+    ],
+    "deleted": "detected in all three stores"
+  },
+  "setup": {
+    "cardinality": "Disposable on-disk Chromium after restart. Same random seed buffer truncated for each row. 10,000 issues x 1600 bytes, history (30,000 x 340 bytes, 64 per record), local, person, one other workspace. Compact omits payloads. Pages group 16 issues. Timings in ms.",
+    "buckets": "Independent random payloads with n issues and 4n history entries per physical record. Alternate 16/64/128 and reverse. Count, one point, overwrite, scattered batch and second count. Timings in ms."
+  }
+}

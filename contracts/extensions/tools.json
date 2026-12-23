@@ -1,0 +1,58 @@
+[
+  {
+    "name": "issue.read",
+    "description": "Read only the approved issue snapshot.",
+    "inputSchema": {
+      "type": "object",
+      "required": [],
+      "additionalProperties": false,
+      "properties": {}
+    }
+  },
+  {
+    "name": "issue.propose",
+    "description": "Suggest an edit to the approved title or description. For selected text use selection alone. Changes need separate human approval.",
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "expected",
+        "patch"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "expected": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$"
+        },
+        "patch": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 240
+            },
+            "body": {
+              "type": "string",
+              "maxLength": 8192
+            },
+            "selection": {
+              "type": "string",
+              "maxLength": 8192
+            }
+          },
+          "minProperties": 1,
+          "if": {
+            "required": [
+              "selection"
+            ]
+          },
+          "then": {
+            "maxProperties": 1
+          }
+        }
+      }
+    }
+  }
+]

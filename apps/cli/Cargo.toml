@@ -1,0 +1,32 @@
+[package]
+name = "formola-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+publish = false
+
+[[bin]]
+name = "formola"
+path = "src/main.rs"
+
+[dependencies]
+formola-core = {path = "../../crates/formola-core"}
+formola-store = {path = "../../crates/formola-store"}
+formola-protocol = {path = "../../crates/formola-protocol"}
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+sha2 = { version = "0.11", default-features = false }
+hex = "0.4"
+tempfile = { version = "3", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "fs"] }
+signal-hook = "0.3"
+
+[features]
+powers = ["dep:formola-powers"]
+
+[dependencies.formola-powers]
+path = "../../integrations/powers"
+optional = true

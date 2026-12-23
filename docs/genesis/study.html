@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Formola | Historical layout study</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#15262c;--soft:#48616b;--accent:#006354;--line:#d4dfe2;--active:#e1f3ed;--fine:#f3f7f8}
+body{margin:0;color:var(--ink);font:1rem/1.5 system-ui,sans-serif;overflow-wrap:anywhere}
+main{max-width:74rem;margin:auto;padding:2.6rem max(1rem,3.5vw) 4rem}
+h1,h2,h3,p{margin:0;text-wrap:pretty}
+h1{font-size:clamp(1.75rem,4vw,2.625rem);font-weight:680;letter-spacing:-.042em;line-height:1.15}
+h2{font-size:clamp(1.2rem,3vw,1.48rem);font-weight:660;letter-spacing:-.025em;line-height:1.3}
+h3{font-size:1.25rem;line-height:1.3;letter-spacing:-.02em;font-weight:620}
+header{padding-bottom:1rem;border-bottom:1px solid var(--ink)}
+header p,section>p{margin:.55rem 0;color:var(--soft);max-width:69ch}
+nav{display:flex;flex-wrap:wrap;gap:0 1.25rem}
+a{color:var(--accent);font-size:.95rem;text-underline-offset:.23em;font-weight:600;display:inline-flex;align-items:center;min-height:44px}
+a:focus-visible{outline:3px solid #125abe;outline-offset:2px}
+section{padding-top:1.9rem}
+.heading{display:flex;align-items:baseline;gap:.55rem 1rem;justify-content:space-between;flex-wrap:wrap;margin-bottom:1rem}
+.sample{font-size:.83rem;color:var(--soft);font-weight:560}
+.mock{border:1px solid #99acb1;font-size:.926rem;margin-bottom:1rem;line-height:1.4}
+.top,.scope,.item,.actions{display:flex;align-items:center;gap:1.2rem}
+.top{padding:.85rem 1.2rem;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+.top strong{font-size:1.05rem;letter-spacing:-.02em;font-weight:630;margin-right:auto}
+.find{flex:0 1 17rem;display:flex;align-items:center;gap:.55rem;padding:.45rem .7rem;border:1px solid #70848b;color:var(--soft)}
+.button{background:var(--accent);color:white;font-weight:600;display:inline-flex;align-items:center;justify-content:center;padding:.45rem .92rem}
+.scope{padding:0 1.2rem;gap:1.45rem;flex-wrap:wrap;color:var(--soft);font-size:.88rem;border-bottom:1px solid var(--line)}
+.scope>*{padding:.72rem 0}
+.scope b{color:var(--accent);font-weight:650;box-shadow:inset 0 -3px var(--accent)}
+.scope span:last-child{margin-left:auto}
+.split{display:grid;grid-template-columns: minmax(0,59%) minmax(0,41%)}
+.rows{margin:0;padding:0;list-style:none}
+.rows li+li{border-top:1px solid var(--line)}
+.item{padding:.78rem 1.2rem;gap:1rem}
+.state{min-width:3rem;color:var(--soft);font-size:.83rem}
+.name{flex:1 1 auto;line-height:1.45}
+.label{color:var(--soft);font-size:.83rem;flex-shrink:0}
+.complete{font-weight:650;color:var(--accent)}
+.selected>.item{box-shadow:inset 4px 0 var(--accent);background:var(--active)}
+.selected .name{font-weight:630}
+.detail{padding:1.35rem 1.55rem}
+.split .detail{border-left:1px solid var(--line);background:var(--fine)}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem 1.6rem;margin:1.25rem 0}
+dt{color:var(--soft)}
+dd{margin:0}
+dt:has(+.description){margin-top:.4rem;grid-column:1/-1}
+.description{grid-column:1/-1;line-height:1.55;max-width:62ch}
+.actions{color:var(--accent);font-weight:600;flex-wrap:wrap}
+.sync{margin-top:1.35rem;font-size:.83rem;color:var(--soft)}
+.inline .detail{margin-left:3.8rem;padding:.6rem 1.4rem 1.1rem}
+.inline dl{margin:0 0 .95rem}
+.inline .sync{margin-top:.9rem}
+.terminal{background:#10252c;color:#e9f2f2;padding:1.2rem;line-height:1.55;font-size:clamp(.8rem,1.25vw,.95rem);font-family:ui-monospace,monospace;max-width:85ch;margin:0 0 1rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.terminal strong{color:#8fe7cd;font-weight:600}
+.terminal mark{color:#11252b;background:#9aebd1}
+.terminal .keys{color:#b9d2d9}
+footer{margin-top:2.2rem;padding-top:1rem;border-top:1px solid var(--line);color:var(--soft);font-size:.96rem}
+@media(max-width:56rem){
+.split{display:block}.split .detail{border-left:none}
+.split .rows{display:none}
+.split .item{display:none}
+.split .detail:before{content:"Back to 7 issues";color:var(--accent);display:block;margin-bottom:1rem;font-weight:600}
+.detail{padding:1rem 1.2rem}
+}
+@media(max-width:40rem){
+main{padding-top:1.5rem}
+.top{gap:.7rem;justify-content:space-between;padding:.8rem}
+.top strong{font-size:.975rem}
+.button{min-height:44px;padding:.55rem .72rem}
+.find{flex-basis:100%;order:3;min-height:44px}
+.scope{gap:.9rem;padding:0 .8rem}
+.item{display:grid;grid-template-columns:auto 1fr;gap:.18rem .8rem;padding:.7rem .8rem}
+.state{min-width:0}
+.name{grid-column:1/-1;grid-row:1}
+.inline .detail{margin:0;padding:.55rem .8rem 1rem}
+.detail{padding:1rem .8rem}
+.actions{gap:1rem}
+nav{gap:0 1rem}
+.terminal{padding:.9rem;white-space:normal}
+.terminal span,.terminal mark,.terminal strong{display:block;margin:.3rem 0}
+}
+@media(forced-colors:active){.selected>.item,.scope b{outline:2px solid Highlight;outline-offset:-2px}.button{border:1px solid ButtonText}}
+@media print{main{padding:0}header nav{display:none}section{break-inside:avoid}.mock{font-size:10pt}}
+</style>
+<main>
+<header id="top">
+<h1>Historical Formola layout study</h1>
+<p><strong>Superseded.</strong> This December 13, 2026 comparison uses Community hall preview data. The December 15 design canvas supersedes its layouts, colors, words and keys. See the <a href="design.md">current experience specification</a>.</p>
+<p>Find the issue about wheelchair access, check its description, then mark it done. Compare where your attention moves and which issues stay visible.</p>
+<p>Only the study links work. The controls and sample data are static.</p>
+<nav aria-label="Study sections"><a href="#split">Split view</a><a href="#inline">Inline view</a><a href="#terminal">Terminal</a></nav>
+</header>
+<section id="split">
+<div class="heading"><h2>Split view</h2><span class="sample">Static preview · Sample data</span></div>
+<div class="mock"><div class="top"><strong>Community hall</strong><div class="find"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6.6" cy="6.6" r="4.8"/><path d="m10.3 10.3 4.5 4.5"/></svg>Find issues</div><span class="button">New issue</span></div>
+ <div class="scope"><b>All 7</b><span>Open 6</span><span>Done 1</span><span>Filter</span></div>
+ <div class="split"><ul class="rows"><li class=""><div class="item"><span class="state ">Open</span><span class="name">Reserve the rehearsal room</span><span class="label">Booking</span></div></li><li class="selected"><div class="item"><span class="state ">Open</span><span class="name">Confirm wheelchair access at the east entrance</span><span class="label">Access</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Print the bilingual welcome signs</span><span class="label">Access</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Replace the folding table near the main stage before the neighborhood supper</span><span class="label">Setup</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name"><bdi lang="ar" dir="rtl">تأكيد موعد التسليم</bdi></span><span class="label">Supplies</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Send the volunteer schedule</span><span class="label">Staffing</span></div></li><li class=""><div class="item"><span class="state complete">Done</span><span class="name">Collect the spare keys</span><span class="label">Setup</span></div></li></ul><div class="detail"><h3>Confirm wheelchair access at the east entrance</h3>
+ <dl><dt>Status</dt><dd>Open</dd><dt>Labels</dt><dd>Access</dd><dt>Description</dt><dd class="description">Check the ramp and door width before sending invitations. Record the accessible route on the venue plan.</dd></dl>
+ <div class="actions"><span class="button">Mark done</span><span>Edit</span><span>History</span></div>
+ <div class="sync">Saved on this device</div></div></div></div>
+<p>Former recommendation. The list stays in place while you compare issues. A narrow window shows the selected issue with a way back to the list.</p>
+</section>
+<section id="inline">
+<div class="heading"><h2>Inline view</h2><span class="sample">Static preview · Sample data</span></div>
+<div class="mock"><div class="top"><strong>Community hall</strong><div class="find"><svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="6.6" cy="6.6" r="4.8"/><path d="m10.3 10.3 4.5 4.5"/></svg>Find issues</div><span class="button">New issue</span></div>
+ <div class="scope"><b>All 7</b><span>Open 6</span><span>Done 1</span><span>Filter</span></div>
+ <div class="inline"><ul class="rows"><li class=""><div class="item"><span class="state ">Open</span><span class="name">Reserve the rehearsal room</span><span class="label">Booking</span></div></li><li class="selected"><div class="item"><span class="state ">Open</span><span class="name">Confirm wheelchair access at the east entrance</span><span class="label">Access</span></div><div class="detail">
+ <dl><dt>Description</dt><dd class="description">Check the ramp and door width before sending invitations. Record the accessible route on the venue plan.</dd></dl>
+ <div class="actions"><span class="button">Mark done</span><span>Edit</span><span>History</span></div>
+ <div class="sync">Saved on this device</div></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Print the bilingual welcome signs</span><span class="label">Access</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Replace the folding table near the main stage before the neighborhood supper</span><span class="label">Setup</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name"><bdi lang="ar" dir="rtl">تأكيد موعد التسليم</bdi></span><span class="label">Supplies</span></div></li><li class=""><div class="item"><span class="state ">Open</span><span class="name">Send the volunteer schedule</span><span class="label">Staffing</span></div></li><li class=""><div class="item"><span class="state complete">Done</span><span class="name">Collect the spare keys</span><span class="label">Setup</span></div></li></ul></div></div>
+<p>The title and description stay together. Expanding an issue moves the rows below it, which can slow repeated review.</p>
+</section>
+<section id="terminal">
+<div class="heading"><h2>Terminal adaptation</h2><span class="sample">Static preview · Sample data</span></div>
+<div class="terminal"><strong>Community hall    All 7    Open 6    Done 1</strong>
+
+<span>  Open  Reserve the rehearsal room</span>
+<mark>&gt; Open  Confirm wheelchair access at the east entrance</mark>
+<span>  Open  Print the bilingual welcome signs</span>
+<span>  Open  Replace the folding table near the main stage before the...</span>
+<span>  Open  <bdi lang="ar" dir="rtl">تأكيد موعد التسليم</bdi></span>
+<span>  Open  Send the volunteer schedule</span>
+<span>  Done  Collect the spare keys</span>
+
+<strong>Access    Saved on this device</strong>
+<span>Check the ramp and door width before sending invitations.
+Record the accessible route on the venue plan.</span>
+
+<span class="keys">Enter Details   / Find   n New   e Edit   d Mark done   ? Commands</span></div>
+<p>Keep status and selection readable without color. Give actions short keys in the list and let text fields own all printable input.</p>
+</section>
+<footer><p>Both layouts use the same seven issues. A review should also compare adding an issue, changing a label and returning to the previous selection.</p>
+<a href="#top">Back to comparison</a></footer>
+</main>
+</html>

@@ -1,0 +1,26 @@
+[package]
+name="formola-github"
+version="0.1.0"
+edition="2024"
+rust-version="1.100.1"
+publish=false
+
+[features]
+https=["dep:ureq"]
+
+[dependencies]
+formola-core={path="../../crates/formola-core"}
+formola-store={path="../../crates/formola-store"}
+serde_json="1"
+uuid={version="1",features=["v4"]}
+sha2={version="0.11",default-features=false}
+ureq={version="=3.6.0",default-features=false,features=["rustls"],optional=true}
+zeroize="1"
+hex="0.4"
+rusqlite={version="=0.44.0",default-features=false,features=["bundled"]}
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[dev-dependencies]
+tempfile={version="3",default-features=false}
