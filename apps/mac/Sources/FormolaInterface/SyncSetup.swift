@@ -22,19 +22,19 @@ struct BeforeSyncPage: View {
             } else {
                 Note(text: app.account.server == nil ? "Hosted sync isn’t available in this build. You can connect your own server." : "There’s no room for another hosted workspace right now.")
             }
-            Note(text: "The server can see your network address, device connections, transfer sizes and times. It receives sign-in credentials and can tell which device manages access.")
+            Note(text: "The server sees your network address, which devices connect and manage access, and the sizes and times of transfers.")
             DisclosureGroup("What the service can see") {
-            HStack(alignment: .top, spacing: Gap.panel) {
-                Facts(title: "THE SERVER SEES", icon: "eye", facts:
-                    ["That a workspace exists"] + (app.account.server == nil ? [] : ["Your GitHub account"])
-                    + ["Your network address", "Sizes and times of changes", "Which devices connect, join and leave",
-                       "Which one adds and removes them"])
-                Facts(title: "ENCRYPTED ON THIS MAC", icon: "lock", facts:
-                    ["Titles and descriptions", "Comments and labels", "Names, people, branches"])
-            }
-            if available {
-                Note(text: "The service links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
-            }
+                HStack(alignment: .top, spacing: Gap.panel) {
+                    Facts(title: "THE SERVER SEES", icon: "eye", facts:
+                        ["That a workspace exists"] + (available ? ["Your GitHub account on Formola Sync"] : [])
+                        + ["Your network address", "Sizes and times of changes", "Which devices connect, join and leave",
+                           "Which one adds and removes them"])
+                    Facts(title: "ENCRYPTED ON THIS MAC", icon: "lock", facts:
+                        ["Titles and descriptions", "Comments and labels", "Names, people, branches"])
+                }
+                if available {
+                    Note(text: "The service links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
+                }
             }.foregroundStyle(Palette.ink)
             Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect.")
             PreviewNote()

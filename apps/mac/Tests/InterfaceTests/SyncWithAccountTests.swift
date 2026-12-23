@@ -60,6 +60,22 @@ final class SyncWithAccountTests: WindowJourneys {
         return (desk, window, ui, key)
     }
 
+    func testJoinAfterTheOwnerHasLeft() async throws {
+        let ada = Cloud.Someone(id: 7281, login: "ada-invites", name: "Ada")
+        let bo = Cloud.Someone(id: 7282, login: "bo-joins", name: "Bo")
+        let (owner, window, _, _) = try await share("Before Bo joined", as: ada)
+        await owner.app.setMyName("Ada")
+        let guest = try await desk("Laptop", service: cloud.server)
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Copy device request")
+        try await signIn(guest.app, in: join, as: bo)
+        let original = try XCTUnwrap(owner.app.workspace?.me?.person)
+        try await finishInvitation(from: join, guest: guest, through: window, owner: owner, teammate: "Bo")
+        XCTAssertEqual(guest.app.workspace?.me?.name, "Bo")
+        XCTAssertNotEqual(guest.app.workspace?.me?.person, original)
+        XCTAssertEqual(guest.app.workspace?.rows.first?.title, "Before Bo joined")
+    }
+
     func testOneAccountOnTwoMacs() async throws {
         let ada = Cloud.Someone(id: 7201, login: "ada-tester", name: "Ada Tester")
         let (owner, window, ui, _) = try await share("Written before any account", as: ada)

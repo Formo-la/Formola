@@ -94,38 +94,17 @@ final class SyncInterfaceTests: WindowJourneys {
 
     func testJoinFromADeviceRequestAndPrivateReply() async throws {
         let owner = try await desk("Desk")
-        let sync = try await turnOn(owner, at: relay.server)
+        _ = try await turnOn(owner, at: relay.server)
         await owner.app.setMyName("Ada")
         _ = try await issue(owner.app, "On the second device")
         let guest = try await desk("Laptop")
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
         try await activate(join, "Copy device request")
-        try await says(join, "Copied for Laptop")
-        let request = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
         let window = try await manage(owner, "181-invite-owner")
-        try await activate(window, "Add a device")
-        try await fill(window, "Device request", request)
-        try await activate(window, "Review access")
-        try await says(window, "Grant access")
-        try await take(window, "182-review-device")
-        await proceed(window)
-        XCTAssertTrue(sync.run?.isAsking == true, "Return cannot grant access")
-        try await activate(window, "Grant access")
-        _ = await wait(30) { sync.status?.privateInvitation != nil && sync.run?.isOver == true }
-        try await activate(window, "Copy invitation link")
-        let invitation = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
-        XCTAssertNotEqual(request, invitation)
-        try await activate(window, "Done")
-        try await fill(join, "Invitation or code", invitation)
-        try await activate(join, "Continue")
-        try await says(join, "You’ll join as Ada")
-        try await take(join, "183-review-join")
-        try await activate(join, "Join")
-        let arrived = await wait(30) { guest.app.arrival?.outcome == .done }
-        XCTAssertTrue(arrived)
-        XCTAssertEqual(guest.app.workspace?.me?.person, owner.app.workspace?.me?.person)
+        let original = try XCTUnwrap(owner.app.workspace?.me?.person)
+        try await finishInvitation(from: join, guest: guest, through: window, owner: owner, teammate: nil)
+        XCTAssertEqual(guest.app.workspace?.me?.person, original)
         XCTAssertEqual(guest.app.workspace?.rows.first?.title, "On the second device")
-        try await take(join, "184-open-reply")
     }
 
     func testSettingUpInvitingAndJoining() async throws {

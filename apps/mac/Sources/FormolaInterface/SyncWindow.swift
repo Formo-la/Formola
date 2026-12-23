@@ -41,6 +41,7 @@ struct SyncWindow: View {
 
     private func startAgain() {
         ui.page = .overview
+        ui.invitee = nil
         problem = nil
     }
 
@@ -98,7 +99,7 @@ private struct SyncPages: View {
             }
         } else if let run = followed {
             VStack(spacing: 0) {
-                if run.purpose == .turnOn { steps(run.isSending ? 4 : 3) }
+                if run.purpose == .turnOn { steps(run.isSending ? 3 : 2) }
                 RunView(run: run, name: workspace.name, handle: sync.status?.handle, origin: sync.status?.origin,
                         person: name(of:), me: workspace.me?.person, isNew: sync.isNew, close: { close(run) },
                         again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil,
@@ -130,7 +131,9 @@ private struct SyncPages: View {
     }
 
     private func steps(_ step: Int) -> some View {
-        StepBar(step: step).padding(.horizontal, 22).padding(.top, Gap.section)
+        // Choose a destination, keep the key, send the first copy. An optional server
+        // address belongs to the first decision, even when it has its own page.
+        StepBar(step: step, steps: 3).padding(.horizontal, 22).padding(.top, Gap.section)
     }
 
     private func name(of person: String) -> String? { workspace.people.first { $0.person == person }?.name }
@@ -162,7 +165,7 @@ private struct SyncPages: View {
 
     private var setup: some View {
         VStack(spacing: 0) {
-            steps(ui.page == .server ? 2 : 1)
+            steps(1)
             if ui.page == .server || startingOver {
                 ServerPage(app: app, name: workspace.name, back: { back() }) { server in
                     if case .hosted = server, app.account.signedIn == nil { startSignIn() } else { turnOn(server) }

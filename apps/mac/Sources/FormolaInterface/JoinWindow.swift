@@ -14,10 +14,9 @@ struct JoinWindow: View {
     @State private var problem: String?
     @State private var draft = JoinDraft()
     @State private var scanning = false
-    @State private var request: DeviceRequest?
-    @State private var useHosted = false
-    @State private var preparing = false
-    @State private var replace = false
+    @State private var copied: (request: DeviceRequest, hosted: Bool)?
+    @State private var preparing: Task<Void, Never>?
+    @State private var replacement: Bool?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -33,8 +32,8 @@ struct JoinWindow: View {
             .workspaceFrame(WindowSize.join, minimumHeight: 420)
             .background(Palette.floor)
             .navigationTitle("Join a workspace")
-            .onChange(of: app.account.signedIn) {
-                request = nil
+            .onChange(of: app.account.signedIn?.id) {
+                copied = nil
                 let text = draft.text
                 draft = JoinDraft()
                 draft.text = text
@@ -45,7 +44,10 @@ struct JoinWindow: View {
                 signIn = nil
                 scanning = false
                 draft = JoinDraft()
-                request = nil
+                preparing?.cancel()
+                preparing = nil
+                copied = nil
+                replacement = nil
                 next = nil
                 (leaving, problem) = (.no, nil)
             }
@@ -74,11 +76,13 @@ struct JoinWindow: View {
         } else if scanning {
             ScanPage(found: scanned) { scanning = false }
         } else {
-            JoinPage(app: app, draft: draft, service: service, request: request, preparing: preparing, problem: problem, useHosted: useHosted,
+            JoinPage(app: app, draft: draft, service: service, request: copied?.request, preparing: preparing != nil, problem: problem, useHosted: copied?.hosted ?? false,
                      prepare: prepare, authenticate: authenticate, join: join, scan: { scanning = true }) { _ = app.recover() }
-                .confirmationDialog("Replace the request on this Mac?", isPresented: $replace) {
-                    Button("Replace request", role: .destructive) { makeRequest(replacing: true) }
-                } message: { Text("Invitations for the previous request won’t open. Ask the owner to remove that device if they already granted access.") }
+                .confirmationDialog("Replace the request on this Mac?", isPresented: Binding(
+                    get: { replacement != nil }, set: { if !$0 { replacement = nil } }
+                ), presenting: replacement) { hosted in
+                    Button("Replace request", role: .destructive) { makeRequest(hosted, replacing: true) }
+                } message: { _ in Text("Invitations for the previous request won’t open. Ask the owner to remove that device if they already granted access.") }
         }
     }
 
@@ -89,42 +93,38 @@ struct JoinWindow: View {
     }
 
     private func prepare(_ hosted: Bool, _ replacing: Bool) {
-        useHosted = hosted
-        if replacing { replace = true }
-        else { makeRequest(replacing: false) }
+        if replacing { replacement = hosted }
+        else { makeRequest(hosted, replacing: false) }
     }
 
-    private func makeRequest(replacing: Bool) {
-        let hosted = useHosted
-        if hosted && !app.account.isRead {
-            Task {
+    private func makeRequest(_ hosted: Bool, replacing: Bool) {
+        guard preparing == nil else { return }
+        preparing = Task {
+            defer { if !Task.isCancelled { preparing = nil } }
+            if hosted {
                 await app.account.load()
-                if app.account.isRead { makeRequest(replacing: replacing) }
-                else { problem = "Unlock the keychain, then try again." }
+                guard !Task.isCancelled else { return }
+                guard app.account.isRead else {
+                    problem = "Unlock the keychain, then try again."
+                    return
+                }
+                guard app.account.signedIn != nil else {
+                    next = { makeRequest(hosted, replacing: replacing) }
+                    signIn = app.account.signIn()
+                    return
+                }
             }
-            return
-        }
-        if hosted && app.account.signedIn == nil {
-            next = { makeRequest(replacing: replacing) }
-            signIn = app.account.signIn()
-            return
-        }
-        guard !preparing else { return }
-        preparing = true
-        let identity = app.account.signedIn
-        let current = draft
-        Task {
-            defer { preparing = false }
+            let identity = app.account.signedIn?.id
             let reply = await app.requestDevice(hosted: hosted, replace: replacing)
-            guard current === draft, !hosted || identity == app.account.signedIn else { return }
+            guard !Task.isCancelled, !hosted || identity == app.account.signedIn?.id else { return }
             switch reply {
             case .success(let found):
-                request = found
+                copied = (found, hosted)
                 problem = nil
                 Pasteboard.copy(found.link, secret: true)
                 announce("Device request copied")
             case .failure(let failure):
-                request = nil
+                copied = nil
                 problem = failure.reason == .authentication
                     ? "Use the account or service that made the request, or replace it."
                     : SyncWords.failure(failure)

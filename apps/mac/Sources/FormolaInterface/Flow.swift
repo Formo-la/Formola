@@ -53,7 +53,7 @@ struct FlowPage<Content: View, Actions: View>: View {
 /// How far a guided set-up is. The page itself says what this step is.
 struct StepBar: View {
     let step: Int
-    var steps = 4
+    let steps: Int
     @Environment(\.look) private var look
 
     var body: some View {
