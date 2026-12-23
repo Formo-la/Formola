@@ -105,6 +105,8 @@ public final class IssueDocument: Identifiable {
     var unread: Set<DraftField> = []
     /// Nobody knows what became of the last command. The engine's next word says it.
     var lost = false
+    /// Text of this window is on its way to the engine.
+    var isTelling = false
     /// Texts of this window that the engine may have, by place. Any other text there was
     /// typed in another running copy of Formola.
     var own: [Place: Set<String>] = [:]

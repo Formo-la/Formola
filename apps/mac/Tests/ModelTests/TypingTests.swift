@@ -124,9 +124,8 @@ final class TypingTests: TypingDesk {
         await document.commit(.body, .blur)
         workspace.engine.close()
         type("The train leaves at nine. Then the museum.", in: document)
-        try await until("Formola noticed") { workspace.disconnected }
         let stopped = "Formola's helper stopped. Reopen the workspace to continue."
-        XCTAssertEqual(document.saveState, .failed(stopped))
+        try await until("Formola noticed") { workspace.disconnected && document.saveState == .failed(stopped) }
         workspace.show(stopped)
         await app.reopen()
         XCTAssertNil(workspace.toast, "There is a helper again")
@@ -740,6 +739,40 @@ final class TypingTests: TypingDesk {
     }
 
     /// The same while an issue opens: it changes after the engine said what waits there.
+    /// Text that was only found makes every look at the issue ask for it. Such a look and the
+    /// first letters of a reply cross on their way.
+    func testALookFromBeforeTheFirstLetters() async throws {
+        let (_, _, workspace, first) = try await desk()
+        let comment = try await say("First thoughts", on: first)
+        first.change(comment)
+        first.type("Second thoughts", in: comment)
+        await workspace.close(first.id)
+        let document = workspace.open(first.id)
+        await document.ready()
+        XCTAssertEqual(document.edits[comment.comment]?.isFound, true)
+        let (engine, gate) = (document.engine, DispatchSemaphore(value: 0))
+        func queued() async throws { try await Task.sleep(for: .milliseconds(30)) }
+        // The engine does one thing after another: it reads the issue, waits, says what it has
+        // of the text, and gets the first letters.
+        let hold = await Hold(engine)
+        let look = Task { await document.refresh() }
+        try await queued()
+        let waiting = Task { try? await engine.run { _ in gate.wait() } }
+        try await queued()
+        hold.release()
+        try await queued()
+        document.reply = "Who brings"
+        let storing = Task { await document.store() }
+        try await queued()
+        gate.signal()
+        await look.value
+        _ = await (waiting.value, storing.value)
+        document.reply += " the tickets?"
+        await document.store()
+        let kept = try await notes(document)
+        XCTAssertEqual(kept, ["Second thoughts", "Who brings the tickets?"])
+    }
+
     /// A look and a save cross on their way back. What the look says is older by then.
     func testOnlyTheLastWordOfTheEngineCounts() async throws {
         let (_, _, _, document) = try await desk()

@@ -291,11 +291,13 @@ extension IssueDocument {
         typing.values.contains { $0.at == 0 } || replyIsFound || edits.values.contains(where: \.isFound)
     }
 
-    /// What the engine has by now of text that was only found here.
+    /// What the engine has by now of text that was only found here. While something typed here
+    /// is on its way there, the answer to that is the later word.
     func found() async -> DraftWord? {
         guard follows else { return nil }
         let issue = id
-        return try? await word { try $0.settledDraft(issue: issue) }
+        let word = try? await word { try $0.settledDraft(issue: issue) }
+        return isTelling ? nil : word
     }
 
     /// Asks again what became of a save whose answer was lost.
@@ -324,6 +326,8 @@ extension IssueDocument {
     /// Then `command` says what is still to be done, if anything is.
     private func tell(_ command: (String?) -> DraftAction?) async throws {
         let issue = id
+        isTelling = true
+        defer { isTelling = false }
         for last in [false, true] {
             guard let next = command(kept?.generation) else { return }
             do {
@@ -474,7 +478,11 @@ extension IssueDocument {
         for last in [false, false, true] {
             // Whatever becomes of saving it, the engine has every letter first.
             try await clear()
-            try await write(place)
+            do { try await write(place) } catch let failure as Failure where failure.code == "limit" {
+                // Everything typed on an issue shares one entry. Another text can be shorter by now.
+                for other in places where other != place { try await write(other) }
+                try await write(place)
+            }
             guard typing[field] != nil, let text = waiting(place), !isElsewhere(place),
                   let generation = kept?.generation else { return }
             isSaving = true
