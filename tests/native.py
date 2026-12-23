@@ -10,7 +10,13 @@ import tempfile
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
-CLI = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug/formola"
+sys.path.insert(0, str(ROOT / "tools"))
+from beside import together
+
+BUILT = Path(os.getenv("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug"
+CLI = BUILT / "formola"
+CARGO = ["cargo", "build", "--locked"]
+SWIFT = ["swift", "build", "--build-tests", "--jobs", "2", "--package-path", "apps/mac"]
 
 # Build a valid hello with the actual helper. Each test changes one property
 # or waits for an in-flight control frame. No fixture has a stable identity.
@@ -108,6 +114,10 @@ print(json.dumps({"v": 2, "id": request["id"], **body}), flush=True)
 '''
 
 
+# The tests build beside the programs they drive. The helper is built on its own, before the
+# dependencies that only the sync worker and its server have.
+together([SWIFT], [[*CARGO, "-p", "formola-cli"],
+                   [*CARGO, "-p", "formola-sync", "-p", "formola-self-host", "--bins"]], cwd=ROOT)
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp).resolve()
     stub = home / "wrong-major"
@@ -186,10 +196,9 @@ with tempfile.TemporaryDirectory() as tmp:
         peer.write_text(f"#!{sys.executable} -I\ncaps = {caps!r}\nhelper = {str(CLI)!r}\n" + PEER)
         peer.chmod(0o700)
     swift = ["swift", "test", "--skip-build", "--package-path", "apps/mac"]
-    build = ["swift", "build", "--build-tests", "--jobs", "2", "--package-path", "apps/mac"]
     env = {**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
-           "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub)}
-    subprocess.run(build, env=env, check=True, cwd=ROOT)
+           "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub),
+           "TEST_SYNC_WORKER": str(BUILT / "formola-sync"), "TEST_SYNC_RELAY": str(BUILT / "formola-self-host")}
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
     apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
@@ -203,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp:
         platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
         paths = {"DYLD_FRAMEWORK_PATH": f"{platform}/Developer/Library/Frameworks",
                  "DYLD_LIBRARY_PATH": f"{platform}/Developer/usr/lib"}
-        bundle = Path(ask(*build, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
+        bundle = Path(ask(*SWIFT, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
         for tests in ["InterfaceTests.SyncInterfaceTests",
                       "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests"]:
             log = open(home/f"{tests}.log", "w+")

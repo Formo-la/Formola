@@ -121,6 +121,29 @@ class TypingDesk: Journeys {
     func release() { gate.signal() }
 }
 
+/// Keeps a document busy, so that whatever is asked of it waits for its turn.
+@MainActor final class Busy {
+    private var goOn: CheckedContinuation<Void, Never>?
+
+    init(_ document: IssueDocument) async {
+        await withCheckedContinuation { begun in
+            Task {
+                await document.turns.take {
+                    await withCheckedContinuation {
+                        self.goOn = $0
+                        begun.resume()
+                    }
+                }
+            }
+        }
+    }
+
+    func release() {
+        goOn?.resume()
+        goOn = nil
+    }
+}
+
 /// Writes down what a window shows, every time it changes.
 @MainActor final class Witness {
     private let look: () -> String

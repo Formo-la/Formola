@@ -304,10 +304,43 @@ final class TypingTests: TypingDesk {
         try keeper.next("comment.create", .unanswered)
         again.reply = "I do."
         await again.send()
-        let (_, last) = try await reopened(next, document.id)
+        let (third, last) = try await reopened(next, document.id)
         XCTAssertEqual(last.reply, "")
         XCTAssertEqual(last.comments.map(\.body), ["Who brings the tickets?", "I do."])
         try await until("nothing is kept of it") { last.kept?.draft?.notes.isEmpty != false }
+        // The engine had more by then than what they sent.
+        try keeper.next("comment.create", .unanswered)
+        last.reply = "At nine?"
+        let busy = await Busy(last)
+        let sending = Task { await last.send() }
+        try await until("it is on its way") { last.sending }
+        last.reply += " Or at ten?"
+        busy.release()
+        await sending.value
+        let (_, rest) = try await reopened(third, document.id)
+        XCTAssertEqual(rest.reply, "Or at ten?")
+        XCTAssertEqual(rest.comments.map(\.body), ["Who brings the tickets?", "I do.", "At nine?"])
+    }
+
+    /// An earlier try got there after all. The window hears of it after they pressed Send again.
+    func testWhatIsThereAlreadyIsNotSentAgain() async throws {
+        let (_, _, _, document) = try await desk()
+        document.reply = "Who brings the tickets?"
+        await document.store()
+        let engine = document.engine
+        let _: Receipt = try await engine.call("comment.create", engine.write([
+            "issue": .string(document.id), "expected": .string(try await stored(document).revision),
+            "comment": .string(try XCTUnwrap(document.replyID)), "body": .string(document.reply)], op: newID()))
+        document.reply += " I do."
+        let busy = await Busy(document)
+        let sending = Task { await document.send() }
+        try await until("it is on its way") { document.sending }
+        await document.refresh()
+        XCTAssertEqual(document.reply, "I do.")
+        busy.release()
+        await sending.value
+        XCTAssertEqual(document.reply, "")
+        XCTAssertEqual(document.comments.map(\.body), ["Who brings the tickets?", "I do."])
     }
 
     /// Someone goes on writing before Formola shows what they wrote the last time.
@@ -413,9 +446,11 @@ final class TypingTests: TypingDesk {
         XCTAssertEqual(second.body, "Theirs, and one more thought")
 
         document.reply = "The train leaves at nine."
+        let busy = await Busy(document)
         let sending = Task { await document.send() }
         try await until("it is on its way") { document.sending }
         document.reply += " And bring the tickets"
+        busy.release()
         await sending.value
         XCTAssertEqual(document.comments.compactMap(\.body), ["The train leaves at nine."])
         XCTAssertEqual(document.reply, "And bring the tickets")
@@ -513,6 +548,30 @@ final class TypingTests: TypingDesk {
         XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
         await workspace.close(document.id)
         XCTAssertTrue(workspace.documents.isEmpty)
+    }
+
+    /// They press Save and go on typing before its turn comes.
+    func testACommentIsSavedAsItStood() async throws {
+        let (_, _, _, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        for (typed, more) in [("First thoughts", "First thoughts, and a second"),
+                              ("First thoughts, and a third", "First thoughts, a third, and a fourth")] {
+            document.type(typed, in: comment)
+            let (busy, pressed) = (await Busy(document), Mark())
+            let saving = Task {
+                pressed.set()
+                await document.save(comment)
+            }
+            try await until("they pressed Save") { pressed.isSet }
+            document.type(more, in: comment)
+            busy.release()
+            await saving.value
+            let saved = try XCTUnwrap(document.comments.first)
+            XCTAssertEqual(saved.body, typed)
+            XCTAssertEqual(document.edits[comment.comment]?.text, more)
+            XCTAssertNil(document.latest(saved), "It goes on from what was saved")
+        }
     }
 
     func testWhatIsTypedInACommentMeanwhileStays() async throws {

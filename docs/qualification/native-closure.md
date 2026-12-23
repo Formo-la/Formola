@@ -115,13 +115,10 @@ covers a copy that leaves its group.
 
 ## Reproduction
 
-Use disposable workspaces and the pinned local toolchains.
+Use disposable workspaces and the pinned local toolchains. The driver
+builds the CLI, the worker, the server and the tests.
 
 ```sh
-cargo build --locked -p formola-cli
-cargo build --locked -p formola-sync -p formola-self-host --bins
-TEST_SYNC_WORKER="$PWD/target/debug/formola-sync" \
-TEST_SYNC_RELAY="$PWD/target/debug/formola-self-host" \
 python3 tests/native.py
 ```
 
@@ -130,8 +127,9 @@ and the [joined journeys](../../apps/mac/Tests/SessionTests/SyncTests.swift)
 substitute in-memory slots and an explicit test identity only within the
 [fixtures](../../apps/mac/Tests/SyncFixtures/Mac.swift). The journeys use the
 actual CLI, worker, disposable loopback server and independent temporary key
-files, with two installations that pair, edit apart and recover. Supplying
-either test executable requires both. The [session suite](../../apps/mac/Tests/SessionTests/HostTests.swift)
+files, with two installations that pair, edit apart and recover. A direct
+`swift test` skips them unless `TEST_HELPER`, `TEST_SYNC_WORKER` and
+`TEST_SYNC_RELAY` name the three programs. The [session suite](../../apps/mac/Tests/SessionTests/HostTests.swift)
 exercises recovery, stale attempts, reviewed copy, Undo, observation
 and archive import with disposable registrations.
 

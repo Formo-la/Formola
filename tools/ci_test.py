@@ -4,6 +4,8 @@ import hashlib
 import itertools
 import json
 from pathlib import Path
+import subprocess as sp
+import sys
 import tempfile
 import shutil
 
@@ -88,9 +90,12 @@ def plans():
     joined = plan("services", placement(LANES)["services"])
     require(served(joined) == [["cargo","test","--locked","-p","formola-sync","--test","worker",
                                 "--","--ignored","hosted::"]], "missing hosted worker journeys")
-    alone = [s["command"] for s in [*joined, *plan("rust", {"sync"})]]
-    require([c[-2:] for c in alone if c[:5] == ["cargo","test","--locked","-p","formola-sync"]]
-            == [["--skip","hosted::"]]*2, "hosted journeys without a service")
+    tests = ["cargo","test","--locked","-p","formola-sync"]
+    halves = ["python3","tools/beside.py",
+              *tests,"--","--include-ignored","--skip","hosted::","--skip","e2e::team16_","+",
+              *tests,"--lib","--","--include-ignored","e2e::team16_"]
+    require([s["command"] for s in [*joined, *plan("rust", {"sync"})] if s["command"][:2] == halves[:2]]
+            == [halves]*2, "a sync test nobody runs, or hosted journeys without a service")
     model = plan("rust", {"journeys"})
     require([c[:2] + c[-2:] for c in served(model)] == [["swift","test","--filter","AccountJourneyTests"]]
             and set(model[-1]["extra"]) == {"TEST_HELPER","TEST_SYNC_WORKER","TEST_SYNC_RELAY"},
@@ -98,15 +103,18 @@ def plans():
     require({f"services/{name}" for name in ("accounts","publication","relay")} ==
             {s["cwd"] for s in model if s["command"] == ["npm","run","build"]}, "missing Worker")
 
-    apple = plan("mac", {"mac"})
-    require([s["command"] for s in apple[-3:]] == [
-        ["cargo","build","--locked","-p","formola-cli"],
-        ["cargo","build","--locked","-p","formola-sync","-p","formola-self-host","--bins"],
-        ["python3","tests/native.py"],
-    ] and apple[-1]["extra"] == {
-        "TEST_SYNC_WORKER":"@target/debug/formola-sync",
-        "TEST_SYNC_RELAY":"@target/debug/formola-self-host",
-    }, "missing independent CLI or private worker exercise")
+    require([s["command"] for s in plan("mac", {"mac"})] == [
+        ["python3","tools/check.py","--graph"], ["python3","tests/native.py"],
+    ], "missing native exercise")
+
+
+def beside():
+    with tempfile.TemporaryDirectory() as tmp:
+        def run(*words):
+            return sp.run([sys.executable, ROOT/"tools/beside.py", *words], cwd=tmp, capture_output=True).returncode
+        require(run("touch","one","+","touch","two words") == 0, "commands beside each other")
+        require(run("false","+","touch","three") != 0, "a failure beside others is lost")
+        require({p.name for p in Path(tmp).iterdir()} == {"one","two words","three"}, "a failure ends its neighbours")
 
 
 def sample(steps):
@@ -134,7 +142,7 @@ def receipts():
         rejects(lambda: replay({**good,**change}), error)
     for change, error in [
         ({"command":["true"]},"unexpected command"), ({"actual":1},"unexpected actual"),
-        ({"extra":{}},"unexpected extra"),
+        ({"extra":{"TEST_HELPER":"another"}},"unexpected extra"),
         ({"expected":1, "actual":1},"unexpected expected"), ({"seconds":float("nan")},"duration")
     ]:
         bad = deepcopy(good)
@@ -239,6 +247,7 @@ def budgets():
 if __name__ == "__main__":
     snapshot()
     plans()
+    beside()
     receipts()
     bindings()
     downloads()

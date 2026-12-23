@@ -1,6 +1,6 @@
 # Connect a native workspace
 
-`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root build `cargo build --locked -p formola-cli` then run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md).
+`FormolaProcess` is a Swift library with no graphical framework or Rust build dependency. Run `swift test --package-path apps/mac` for codec and local preferences checks. From the root run `python3 tests/native.py` for [the complete host exercise](../../docs/qualification/native.md). It builds the programs it needs.
 
 ## Run the interface
 
@@ -78,8 +78,8 @@ thread, so use a dedicated queue. Call `finishInterrupted` once at start.
 [The boundary](../../docs/qualification/native-closure.md) and
 [its custody](../../docs/qualification/custody.md) are separate from the
 general helper. Local protocol sessions carry none of the sync secrets. Run
-the joined journeys with `python3 tests/native.py` and the two executables
-named there. They use in-memory storage and a server on this computer.
+the joined journeys with `python3 tests/native.py`. They use in-memory
+storage and a server on this computer.
 
 A signed release uses `SyncWorker(signed:)`. A preview build uses the
 development keychain item, for test workspaces only.

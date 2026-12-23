@@ -289,7 +289,7 @@ A person, an account, a device and a membership stay four things. Naming yoursel
 | [The worker](../../crates/formola-sync/tests/worker), 37 with an own server and 9 with Formola's services | A process per action, as the app starts it: setting up, two devices, two people, removal, every interruption, a server restored from a backup, one account on two devices, sign-out, a full account, recovery, closing. A server in between cuts, delays or changes single answers |
 | [The Swift process layer](../../apps/mac/Tests/SessionTests/SyncTests.swift), 8, and [the preview's keychain](../../apps/mac/Tests/SessionTests/DevelopmentCustodyTests.swift), 3 on macOS | Protected slots, saved keys, separated and joined copies, helpers whose digest differs |
 | [The Mac model](../../apps/mac/Tests/ModelTests), 36 with an own server and 10 with an account | Offline start, connecting an account without a second person, two Macs, a disagreement of every kind, someone joining and being removed, recovery, sign-out and closing without losing work. [Twenty-seven of them](../../apps/mac/Tests/ModelTests/SyncTroubleTests.swift) cut a connection, a keychain, a person or Formola itself off in the middle and check that what the app says afterwards is true |
-| [Typed text](../../apps/mac/Tests/ModelTests/TypingTests.swift), 16 in the model and [5 in windows](../../apps/mac/Tests/InterfaceTests/TypingWindowTests.swift) | A helper that stops, refuses or never answers, a second window, a second copy of Formola, an input method, an issue that is deleted for good while someone writes in it |
+| [Typed text](../../apps/mac/Tests/ModelTests/TypingTests.swift), 31 in the model, 7 more with [two copies of Formola](../../apps/mac/Tests/ModelTests/TypingCopiesTests.swift) and [5 in windows](../../apps/mac/Tests/InterfaceTests/TypingWindowTests.swift) | A helper that stops, refuses or never answers, a second window, a second copy, an input method, an issue that is deleted for good while someone writes in it |
 | [The windows](../../apps/mac/Tests/InterfaceTests), 8 with an own server and 2 with an account, on macOS | The same through real windows. The tests find controls the way VoiceOver does, by name, and fail on a control without one. Pictures of each page are kept |
 
 **Independent review.** Four reviewers read `c6f930e` on their own, one each for the engine with sync, the services, the Mac's process and model layers, and the windows. The first two also ran their own probes against the real programs. All 64 findings are resolved. These changed the most.
@@ -336,6 +336,20 @@ One reviewer broke 133 runs of setting up, removing and changing the key on purp
 | Writing while a new copy arrived stopped sync with a false alarm | It simply runs again | `writing_while_a_new_copy_arrives_is_no_fault` |
 | A backup from the middle of a change wasn't recognised, a removal waited for ever on a restored server, and an owner was told to leave their own group | Every device recognises it, the removal goes on, and the owner is shown how to turn sync off and on again | [Restored servers](../../crates/formola-sync/tests/worker/restored.rs), `testAServerThatForgotSomethingHoldsNobodyBack` |
 | A server that asked for one second each time was asked every second without end | One more try by itself, then the next edit or look | `testAServerThatAsksForABreakGetsOne` |
+
+**Every rule broken once.** A test that has never failed proves little. So each rule the third review added was broken on purpose, one at a time: 89 in typed text on the Mac, 57 in the engine's drafts, 38 in the worker and its library, 58 in what the app says and 37 in how it runs sync. Of these 279 mistakes 102 went unnoticed at first, some only because the wrong test was asked. Now a test fails for each. A few rules turned out to be needed by nobody and are gone, and one mistake changed nothing anyone could tell apart.
+
+Writing those tests found faults the reviewers hadn't:
+
+- A helper that had stopped was explained as a wrong version of Formola.
+- Text that another running copy was storing at that very moment was refused at once. It now waits a quarter of a second for its turn.
+- After a lost answer the window could stay at "Could not confirm the save." when the next helper was busy at its first look.
+- Letters typed right after pressing Send went into the comment that was being sent whenever the engine was busy for a moment. What is sent, or saved in a comment, is now what stood there at that press.
+- A reply sent just after another running copy went on with it stayed in its field, ready to be sent twice.
+- A removal asked for again after a Stop was called pending while the server was silent.
+- Edits held back by a new key whose file got lost stayed on this Mac after the key was replaced, until the next edit or look.
+
+The first runs on real Macs found more. The Pause switch had no name for VoiceOver, and a press on a tab's close button was reported as failed although the tab closed. A confirmation opened below the edge of the window. AppKit tells nobody about letters an input method is still putting together, so they were lost when another tab came in front.
 
 **Kept for a person at a real Mac.** Comparing six words on two screens, reading an invitation with a camera, the keychain question a new preview build asks, VoiceOver and keyboard use of these windows, and how the new motion feels.
 

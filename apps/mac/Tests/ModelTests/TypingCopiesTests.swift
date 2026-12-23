@@ -142,6 +142,25 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(left, [])
     }
 
+    /// The other copy went on with this very reply, and this window has just heard of it.
+    func testEachSendsItsOwnReply() async throws {
+        let (mac, _, _, one) = try await desk()
+        one.reply = "Who brings the tickets?"
+        await one.store()
+        let two = try await copy(of: one, on: mac)
+        two.reply = "Who brings the tickets? Not me."
+        await two.store()
+        one.adopt(try XCTUnwrap(two.kept))
+        await one.send()
+        XCTAssertEqual(one.reply, "")
+        XCTAssertEqual(one.comments.map(\.body), ["Who brings the tickets?"])
+        try await until("nothing is kept of it") { one.own.isEmpty }
+        let left = try await notes(one)
+        XCTAssertEqual(left, ["Who brings the tickets? Not me."])
+        await two.send()
+        XCTAssertEqual(two.comments.map(\.body), ["Who brings the tickets?", "Who brings the tickets? Not me."])
+    }
+
     func testBothChangeTheSameComment() async throws {
         let (mac, _, _, one) = try await desk()
         let comment = try await say("First thoughts", on: one)
