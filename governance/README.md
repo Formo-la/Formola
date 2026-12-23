@@ -1,6 +1,6 @@
 # Verify the Bible pin
 
-The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/160c2107b26695fb9dc061e725df16074af8aa71/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.2.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
+The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/c2b306ca7c7698e95371349f2b8aa4cafff3d614/BIBLE.md). The [lock](bible.lock) records tag `bible-v6.0.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
 
 Use [the offline entry point](snapshot/BIBLE.md) for routine work. The [snapshot](snapshot/README.md) is a read-only copy of upstream guidance. Its files have the same paths and bytes as the selected source. It is excluded from the product runtime.
 
@@ -37,3 +37,5 @@ On 21 December 2026 [5.1.0](https://github.com/Formo-la/Bible/releases/tag/bible
 ## Adopt Bible 5.2
 
 On 23 December 2026 [5.2.0](https://github.com/Formo-la/Bible/releases/tag/bible-v5.2.0) keeps all 71 rule identities. Apply SE-01/03/07/08/10 and QA-06/07 to active changes, including account and sync consumers. The [interface contract](../docs/qualification/interface.md#recovery-after-pr-29) assigns state and the [installed draft operation](../docs/qualification/drafts.md) hides receipt coordination. Preserve decision 60's host clock exception and the stricter release gates. Reproduce the checks from the [tracker](../docs/qualification/resume.md). This pin changes no workspace format or runtime dependency.
+
+On 23 December 2026 [6.0.0](https://github.com/Formo-la/Bible/releases/tag/bible-v6.0.0) adds binding Journey Before Implementation to the profile. Independent review challenges necessity and experience as well as technical design on consequential changes. Use the existing [journey record](../docs/qualification/account-journeys.md) for the active redesign. Keep missing evidence explicit. The same 71 identities and format 2 remain in force.

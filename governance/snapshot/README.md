@@ -10,4 +10,4 @@ Use [BIBLE.md](BIBLE.md) to decide how a change should behave and what would pro
 
 See [source dispositions](chapters/sources.md) and [revision history](CHANGES.md). The checks here are specifications. Adopting repositories own executable controls and evidence.
 
-Version 5.2.0 · 23 December 2026
+Version 6.0.0 · 23 December 2026

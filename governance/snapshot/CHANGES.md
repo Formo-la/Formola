@@ -1,5 +1,13 @@
 # Revision history
 
+## 6.0.0 · 2026-12-23
+
+Major under PIN-02. [Journey Before Implementation](chapters/interaction.md#journey-before-implementation) changes acceptance under CORE-01, UI-04 and QA-02. Previously a reviewer could start from a finished implementation. Consequential changes now require a prior challenge to the proposed experience and independent review of its necessity as well as its architecture. WR-01 and AG-03 clarify audience and continuity. All 71 identifiers, the 13 snapshot paths and lock format 2 are preserved, including the typed failure and ownership rules from 5.2.0.
+
+Adopt with the existing [pin procedure](chapters/agents.md#pin-a-snapshot). For active work walk the affected journey now, before further consequential construction. Compare a simpler alternative and revisit the same task on the integrated product. Record any evidence still missing. Do not backdate a walkthrough or create an approval gate for ordinary work. See [the evidence](chapters/sources.md#journey-evidence).
+
+Independent review checked the preceding release, evidence and examples. Review narrowed the scope and retained comparable fixtures and density. Verification covered 71 identifiers, 13 files, 73 relative links and four negative controls. Adopters still own integrated evidence.
+
 ## 5.2.0 · 2026-12-23
 
 Minor under PIN-02. [SE-07](chapters/engineering.md) adds a compatible naming default. SE-01, SE-03, SE-08 and SE-10 make existing typed failure, ownership and information hiding obligations explicit across consumer boundaries. QA-07 and AG-03 illustrate independent regression review and recovery. See [failure identity](chapters/sources.md#failure-identity). The 71 rule identities, binding outcomes, snapshot paths and format 2 remain in force.

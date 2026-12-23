@@ -6,7 +6,7 @@ Resume with `git status -sb`, `git fetch origin main` and `git diff 971f936`. Bi
 
 ### Extension after the owner used dev.85
 
-Keep [PR 31](https://github.com/Formo-la/Formola/pull/31) and its evidence. Extend this assignment through account continuity, simpler setup, asynchronous access, status, recovery and discoverability. Apply [the journey review](account-journeys.md) before construction and repeat it against the integrated product. Revise Bible 5.2.0 at `160c210` on `engineering/journey-first` under CORE-01, UI-04, QA-02, WR-01 and AG-03. Update the pin after independent review. Work includes the private worker, installed hosts, contracts and isolated services where required. Preserve existing local identity, self-hosting, protected custody and the SY-08 hold. No deployment, paid service, real account or visibility change.
+Keep [PR 31](https://github.com/Formo-la/Formola/pull/31) and its evidence. Extend this assignment through account continuity, simpler setup, asynchronous access, status, recovery and discoverability. Apply [the journey review](account-journeys.md) before construction and repeat it against the integrated product. Bible 6.0.0 published at `c2b306c` and adopted after independent review. The walkthrough now starts with the receiving device, then a private invitation in reply. Reproduce setup, quit between steps and reopen both installations. Do not claim physical Mac verification from Linux tests. Work includes the private worker, installed hosts, contracts and isolated services where required. Preserve existing local identity, self-hosting, protected custody and the SY-08 hold. No deployment, paid service, real account or visibility change.
 
 ## Previous checkpoint — accounts, people and sync
 

@@ -1,6 +1,8 @@
 # Work on Formola
 
-Use the Bible 5.2.0 at `160c2107b26695fb9dc061e725df16074af8aa71` with [the Formola profile](docs/genesis/README.md) at the approved project commit. Check the [lock and offline snapshot](governance/README.md). Read [BIBLE.md](governance/snapshot/BIBLE.md) and the relevant rules and contract. Start substantial work from the [project tracker](docs/qualification/resume.md). Apply SE-10 to the cost of changing and verifying a real operation. Record the revision, applicable IDs, intended outcome, owned paths and evidence before substantive work.
+Use the Bible 6.0.0 at `c2b306ca7c7698e95371349f2b8aa4cafff3d614` with [the Formola profile](docs/genesis/README.md) at the approved project commit. Check the [lock and offline snapshot](governance/README.md). Read [BIBLE.md](governance/snapshot/BIBLE.md) and the relevant rules and contract. Start substantial work from the [project tracker](docs/qualification/resume.md). Apply SE-10 to the cost of changing and verifying a real operation. Record the revision, applicable IDs, intended outcome, owned paths and evidence before substantive work.
+
+Apply [Journey Before Implementation](governance/snapshot/chapters/interaction.md#journey-before-implementation) under CORE-01, UI-04 and QA-02. Walk the real entry, decisions, failure, recovery and return before building. Challenge each step against conventions, the canvas and a simpler alternative. Replay the journey in the integrated product. Scale evidence to risk. Routine work needs no approval ceremony. See the [account walkthrough](docs/qualification/account-journeys.md).
 
 - Edit project research and decisions under `docs/genesis/`. Submit shared changes to the upstream Bible. Treat `governance/snapshot/` as read-only. Its AGENTS file concerns authors of the upstream repository.
 - Preserve unrelated edits. Use isolated checkouts for independent writers. Coordinate shared contracts, pin updates and integration with one owner.

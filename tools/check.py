@@ -14,8 +14,8 @@ from copy import deepcopy
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PIN = "160c2107b26695fb9dc061e725df16074af8aa71"
-DIGEST = "fba876f990a1c23ed6f01dc067b71771c507b0a47b0350624c76577f5b309528"
+PIN = "c2b306ca7c7698e95371349f2b8aa4cafff3d614"
+DIGEST = "55e2aa8d5c55444a55e24c42be20cb2fd2d5f4a655517223951a0cdc7becfb79"
 LOCAL = ROOT / "contracts/local/v2"
 LANES = {"native", "web", "sync", "powers", "relay", "accounts", "publication", "mac","publication-client",
          "journeys"}
@@ -62,8 +62,8 @@ def sha(contents):
 
 
 def governance(pin, upstream=None, *, root=ROOT):
-    expected = dict(source="https://github.com/Formo-la/Bible.git", version="5.2.0",
-                    tag="bible-v5.2.0", commit=PIN, sha256=DIGEST, format=2,
+    expected = dict(source="https://github.com/Formo-la/Bible.git", version="6.0.0",
+                    tag="bible-v6.0.0", commit=PIN, sha256=DIGEST, format=2,
                     snapshot="governance/snapshot", profile="docs/genesis/README.md")
     require(pin == expected, "unreviewed pin")
     files = {}
