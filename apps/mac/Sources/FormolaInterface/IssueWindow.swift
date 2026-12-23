@@ -841,10 +841,13 @@ struct TabBar: View {
     }
 
     /// A click on the button leaves the cursor in the text, where an input method may still be
-    /// putting letters together.
+    /// putting letters together. The button is done before the field changes. Otherwise
+    /// VoiceOver hears that the press failed.
     private func close(_ document: IssueDocument) {
-        if document.id == active.id { PlaceholderTextView.finishComposing() }
-        Task { await workspace.close(document.id) }
+        Task {
+            if document.id == active.id { PlaceholderTextView.finishComposing() }
+            await workspace.close(document.id)
+        }
     }
 }
 

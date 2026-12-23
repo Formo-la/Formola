@@ -87,6 +87,35 @@ final class TypingTests: TypingDesk {
         XCTAssertEqual(document.history.filter { $0.changed.contains("title") }.count, 2, "Creating it and one change")
     }
 
+    /// The same, and the next helper is busy at the first look. Whatever they do then goes on
+    /// from what was saved.
+    func testASaveNobodyHeardOfIsNoticedLater() async throws {
+        for next in ["leaves", "types", "escapes", "waits"] {
+            let (_, app, workspace, document) = try await desk()
+            await leave("Saved anyway", in: document)
+            try keeper.next("commit", .unanswered)
+            await document.commit(.body, .blur)
+            try keeper.next("issue.get", .refused("busy"))
+            await app.reopen()
+            XCTAssertEqual(document.saveState, .uncertain, next)
+            switch next {
+            case "leaves": await document.commit(.body, .blur)
+            case "types":
+                type("Saved anyway, and more", in: document)
+                await document.commit(.body, .blur)
+            case "escapes": await document.escape(.body)
+            default:
+                try await change(document, ["title": .string("Something else")])
+                await workspace.catchUp()
+            }
+            let text = next == "types" ? "Saved anyway, and more" : "Saved anyway"
+            XCTAssertEqual(document.saveState, .saved, next)
+            XCTAssertEqual([document.body, document.detail?.body], [text, text], next)
+            let kept = try await waiting(document)
+            XCTAssertEqual(kept?.unsaved ?? [], [], next)
+        }
+    }
+
     // MARK: The helper stops
 
     func testTypingGoesOnAfterTheHelperStopped() async throws {

@@ -242,9 +242,9 @@ extension IssueDocument {
     }
 
     /// Text that only waits here belongs to another running copy as much as to this one, and
-    /// it goes on with whoever types or saves it there.
+    /// it goes on with whoever types or saves it there. This also settles what is still unclear.
     func follow() async {
-        guard typing.values.contains(where: { $0.at == 0 }) else { return }
+        guard lost || typing.values.contains(where: { $0.at == 0 }) else { return }
         await turns.take {
             try? await self.reread()
             self.showStored()
@@ -259,7 +259,9 @@ extension IssueDocument {
 
     /// Nothing may be unclear about an earlier save before anything else happens to the text.
     private func clear() async throws {
-        if lost || kept?.draft?.pending != nil { try await reread() }
+        guard lost || kept?.draft?.pending != nil else { return }
+        try await reread()
+        await refresh()
     }
 
     /// Sends one command. Another running copy or a lost answer can have moved the text on.
@@ -464,11 +466,8 @@ extension IssueDocument {
     /// Escape shows the stored text again, at once. Letters typed after it begin anew.
     public func escape(_ field: DraftField) async {
         guard typing[field] != nil else { return }
-        // A save on its way can have got there first. Then its text is the stored one.
-        let unclear = isSaving || lost || kept?.draft?.pending != nil
         drop(field)
         await store()
-        if unclear { await refresh() }
     }
 
     /// Puts my text over what this window shows as the latest, and saves it. The engine asks

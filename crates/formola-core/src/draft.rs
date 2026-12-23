@@ -426,9 +426,6 @@ impl Draft {
     fn note(&mut self, v: &Value) -> Result<()> {
         let comment = id(v, "comment")?;
         let written = text(v, "text")?;
-        if written.len() > 256 * 1024 {
-            return Err(LIMIT);
-        }
         let over = v.get("over").map(|_| text(v, "over")).transpose()?;
         check(over.is_none_or(|over| body(over).is_ok_and(|b| b == over)))?;
         if written == over.unwrap_or_default() {
@@ -977,14 +974,14 @@ impl Draft {
     }
 
     /// The same waiting text for this person's next copy of the workspace, once
-    /// nothing is unclear about it here.
+    /// nothing is unclear about it here. The events that say which edits belong
+    /// together stay behind.
     pub fn carry(mut self, next: &Value, fresh: &str) -> Result<Vec<u8>> {
         if self.pending().is_some() {
             return Err(CONFLICT);
         }
         let next = identity(next)?;
         self.incarnation = Incarnation::parse(id(&next, "incarnation")?)?;
-        self.group = None;
         self.ranges.clear();
         self.checkpoint(fresh, &next)
     }

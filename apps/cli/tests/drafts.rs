@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
+use formola_store::Workspace;
 use serde_json::{Value, json};
 use std::{
-    io::Write,
-    path::Path,
+    fs,
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -77,9 +79,95 @@ fn query(home: &Path, ws: &str, method: &str, params: Value) -> Value {
         .clone()
 }
 
+fn store(home: &Path, ws: &str) -> PathBuf {
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(home.join("registry.json")).unwrap()).unwrap();
+    home.join(format!(
+        "{}.sqlite",
+        manifest["stores"][ws].as_str().unwrap()
+    ))
+}
+
+/// The disk gives out in the middle of a save. The text counts as on its way
+/// until somebody looks again.
+#[cfg(unix)]
+#[test]
+fn a_save_that_breaks_off_stays_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("installation");
+    let slot = call(&home, &["workspace", "create"], json!({"name":"Core"}));
+    let workspace = slot["result"]["workspace"].as_str().unwrap();
+    let incarnation = &slot["result"]["incarnation"];
+    let id = || uuid::Uuid::new_v4().to_string();
+    // This copy stays open, so all it writes is still in the log. The helper
+    // can't make that any longer.
+    let mut db = Workspace::open(&store(&home, workspace), workspace).unwrap();
+    let go = || false;
+    let mut issue = id();
+    for _ in 0..4 {
+        issue = id();
+        let fields = json!({"title":"Initial","body":"x".repeat(8000)});
+        let made = json!({"issue":issue,"incarnation":incarnation,"op":id(),"fields":fields});
+        db.execute("issue.create", &made, &go).unwrap();
+    }
+    let log = fs::read_dir(&home).unwrap().map(|e| e.unwrap());
+    let log = log.filter(|e| e.file_name().to_str().unwrap().ends_with("-wal"));
+    assert!(log.map(|e| e.metadata().unwrap().len()).sum::<u64>() > 65_536);
+    let mut draft = |action: Value| {
+        let mut ask = json!({"v":1,"issue":issue,"incarnation":incarnation});
+        let more = action.as_object().unwrap().clone();
+        ask.as_object_mut().unwrap().extend(more);
+        db.edit_draft(&ask).unwrap()
+    };
+    let typed = draft(
+        json!({"action":"input","generation":null,"over":"Initial","field":"title",
+        "text":"Mine","composing":false,"editedAt":"0"}),
+    );
+    let sent = draft(
+        json!({"action":"submit","generation":typed["generation"],"field":"title",
+        "trigger":"blur","now":"1","op":id()}),
+    );
+    let op = &sent["draft"]["pending"]["op"];
+    assert!(op.is_string());
+
+    let limited = "trap '' XFSZ; ulimit -f 64; exec \"$0\" serve --stdio --device-v1";
+    let mut helper = Command::new("sh")
+        .args(["-c", limited, env!("CARGO_BIN_EXE_formola")])
+        .env("FORMOLA_HOME", &home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (mut to, from) = (helper.stdin.take().unwrap(), helper.stdout.take().unwrap());
+    let mut from = BufReader::new(from);
+    let mut say = |packet: Value| {
+        writeln!(to, "{packet}").unwrap();
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    let hello = json!({"workspace":workspace,"maxMinor":0,"require":[]});
+    let hello = say(json!({"v":2,"id":"1","method":"hello","params":hello}));
+    assert_eq!(hello["result"]["workspace"], workspace);
+    let save = json!({"issue":issue,"incarnation":incarnation,"op":op,
+        "generation":sent["generation"]});
+    let answer = say(json!({"device":1,"id":"2","action":"commit","input":save}));
+    assert_eq!(answer["error"]["outcome"], "unknown", "{answer}");
+    drop(to);
+    assert!(helper.wait().unwrap().success());
+
+    assert_eq!(draft(json!({"action":"read"})), sent);
+    let settle = json!({"action":"settle","generation":sent["generation"],"op":op});
+    let left = draft(settle)["draft"].take();
+    assert_eq!(left["pending"], Value::Null);
+    assert_eq!(left["unsaved"], json!(["title"]));
+    assert_eq!(left["title"], "Mine");
+    let now = db.query("issue.get", &json!({"issue":issue}), &go).unwrap();
+    assert_eq!(now["title"], "Initial");
+}
+
 #[test]
 fn sample_removal_checks_identity_head_exclusive_use_and_unsaved_input() {
-    use std::fs;
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap().join("installation");
     let ordinary = call(&home, &["workspace", "create"], json!({"name":"Keep"}));
@@ -119,13 +207,8 @@ fn sample_removal_checks_identity_head_exclusive_use_and_unsaved_input() {
         )["error"]["code"],
         "stale"
     );
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(home.join("registry.json")).unwrap()).unwrap();
-    let path = home.join(format!(
-        "{}.sqlite",
-        manifest["stores"][ws].as_str().unwrap()
-    ));
-    let mut db = formola_store::Workspace::open(&path, ws).unwrap();
+    let path = store(&home, ws);
+    let mut db = Workspace::open(&path, ws).unwrap();
     assert_eq!(remove(ws, confirm.clone())["error"]["code"], "busy");
     let issue = db.query("issue.list", &json!({}), &|| false).unwrap()["items"][0]["issue"].clone();
     let row = db

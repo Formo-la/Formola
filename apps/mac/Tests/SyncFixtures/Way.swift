@@ -97,7 +97,7 @@ final class Mark: @unchecked Sendable {
 /// A bad connection, or whatever else stands between every Mac and the server. A test
 /// decides what becomes of each request.
 final class Way: @unchecked Sendable {
-    enum Act {
+    enum Act: Sendable {
         case pass
         /// It never gets there, and nobody answers.
         case cut
@@ -158,13 +158,13 @@ final class Way: @unchecked Sendable {
         return begun
     }
 
-    /// Holds the first request with this name until the test lets it `go`. Then nobody
-    /// answers that one, and everything after it passes. The `slow` one takes a second.
-    func hold(_ name: String, slow: String? = nil) -> Held {
+    /// Holds the first request with this name until the test lets it `go`. That one ends
+    /// as `act` says, and everything after it passes. The `slow` one takes a second.
+    func hold(_ name: String, slow: String? = nil, then act: Act = .cut) -> Held {
         let held = Held()
         set { now in
             if now == slow { Thread.sleep(forTimeInterval: 1) }
-            return now == name && held.catches() ? .cut : .pass
+            return now == name && held.catches() ? act : .pass
         }
         return held
     }

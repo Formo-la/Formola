@@ -160,8 +160,7 @@ package final class SyncModel {
     private func block(_ failure: SyncFailure) {
         if failure.isOnThisMac { refused = now }
         state = .blocked(failure)
-        // An earlier run of this Mac ends within a minute.
-        if failure.reason == .busy, !closing { again(in: 5) }
+        if failure.reason == .busy { again(in: 5) }
     }
 
     private func take(_ status: SyncStatus) {
@@ -314,16 +313,15 @@ package final class SyncModel {
                 schedule.hold(until: now + UInt64(seconds) * 1000)
                 schedule.signal(.reconnect, at: now)
             case .limit: rest = now + 600_000
-            // An earlier run of this Mac ends within a minute.
-            case .busy:
-                rest = now + 5_000
-                schedule.signal(.reconnect, at: now)
+            case .busy: again(in: 5)
             default: break
             }
         }
     }
 
+    /// Such as when an earlier run of this Mac is still there. That ends within a minute.
     private func again(in seconds: Double) {
+        guard !closing else { return }
         second?.cancel()
         second = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
@@ -426,9 +424,8 @@ package final class SyncModel {
             await job?.value
             current.before = status
             let answer = await body(current)
-            let failure = current.isMet ? nil : answer
-            current.end(failure)
-            if failure == nil { problem = nil }
+            current.end(current.isMet ? nil : answer)
+            if current.outcome == .done { worked(current) }
             errand = nil
             if current.isLeft { tell(current) } else if current.isDismissed, run === current { run = nil }
             // While a change to the group is half made, nobody else can send anything. One
@@ -442,6 +439,20 @@ package final class SyncModel {
 
     private func attend(_ purpose: SyncRun.Purpose, _ action: SyncAction) -> SyncRun? {
         attend(purpose) { await self.ask(action, $0).failure }
+    }
+
+    /// What someone asked for has happened, whatever became of the last answer.
+    private func worked(_ run: SyncRun) {
+        switch run.purpose {
+        // Looking at a key asks nobody, so it says nothing about the server.
+        case .checkKey, .updateKey: return
+        // Each of these gave everyone a new copy of all that the server had.
+        case .turnOn, .device, .person, .remove, .newKey, .finish: status.map(verified)
+        default: break
+        }
+        (problem, rest, cameBack) = (nil, 0, false)
+        // Nothing holds this Mac's edits back any more.
+        if waiting > 0 { signal(.syncNow) }
     }
 
     /// Nobody has its window open any more.
@@ -466,17 +477,12 @@ package final class SyncModel {
             // The server chosen now, and not the one an earlier group was on.
             if let server { run.hosted = server.isHosted }
             if again || !self.isUnfinished, let failure = await self.ask(.enroll(label: label), server: server, run).failure { return failure }
-            while true {
-                guard let failure = await self.ask(.activate, run).failure, !run.isMet else { break }
+            while let failure = await self.ask(.activate, run).failure {
                 // A used, old or mistyped code. Ask for another one right away.
                 guard [.authentication, .revoked].contains(failure.reason), !run.hosted,
                       self.isUnfinished, !run.stopping else { return failure }
                 run.problem = SyncFailure(.authentication)
             }
-            if let status = self.status { self.verified(status) }
-            self.problem = nil
-            // Edits made while the copy was on its way.
-            if self.waiting > 0 { self.signal(.commit) }
             return nil
         }
     }
@@ -509,13 +515,7 @@ package final class SyncModel {
     }
 
     /// Shows who would get the edits held back on this Mac, and sends them after a yes.
-    package func reviewRecipients() -> SyncRun? {
-        attend(.recipients) { run in
-            let failure = await self.review(run)
-            if failure == nil { self.goOn() }
-            return failure
-        }
-    }
+    package func reviewRecipients() -> SyncRun? { attend(.recipients) { await self.review($0) } }
 
     private func review(_ run: SyncRun) async -> SyncFailure? {
         guard let status else { return SyncFailure(.conflict) }
@@ -532,17 +532,9 @@ package final class SyncModel {
     /// new key that came with it, or makes another one if that file got lost.
     package func finish() -> SyncRun? {
         attend(.finish) { run in
-            var failure = await self.ask(.finish, run).failure
-            if run.purpose == .newKey { failure = await self.ask(.rotateKit, run).failure }
-            if failure == nil || run.isMet { self.goOn() }
-            return failure
+            let failure = await self.ask(.finish, run).failure
+            return run.purpose == .newKey ? await self.ask(.rotateKit, run).failure : failure
         }
-    }
-
-    /// Nothing holds this Mac's edits back any more, so they go out now.
-    private func goOn() {
-        problem = nil
-        signal(.syncNow)
     }
 
     /// Also when the file of a new key that isn't in use yet got lost.

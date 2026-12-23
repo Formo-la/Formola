@@ -100,9 +100,10 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
             .extend(more.as_object().unwrap().clone());
         p
     };
+    let session = id();
     let send = |w: &mut Workspace, issue: &str, over: &Value, text: &str| {
         let typing = json!({"action":"input","generation":null,"over":over,"field":"title",
-            "text":text,"composing":false,"editedAt":"0"});
+            "text":text,"composing":false,"editedAt":"0","session":session});
         let typing = w.edit_draft(&draft(issue, typing)).unwrap();
         let submit = json!({"action":"submit","generation":typing["generation"],"field":"title",
             "trigger":"blur","now":"1","op":id()});
@@ -116,6 +117,16 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
     let typing = json!({"action":"input","generation":sent["generation"],"field":"comment",
         "comment":reply,"text":"Half a reply"});
     w.edit_draft(&draft(&unsent, typing)).unwrap();
+    // One more save that happened, with other text behind it.
+    let both = id();
+    let plan = json!({"issue":both,"fields":{"title":"Plan"}});
+    write(&mut w, "issue.create", plan);
+    let done = send(&mut w, &both, &json!("Plan"), "Saved too");
+    w.execute("issue.update", &done["draft"]["pending"], &|| false)
+        .unwrap();
+    let typing = json!({"action":"input","generation":done["generation"],"over":"","field":"body",
+        "text":"And more","composing":false,"editedAt":"2"});
+    w.edit_draft(&draft(&both, typing)).unwrap();
     drop(w);
     assert_eq!(code(Workspace::separate(&old, &id(), &new)), "denied");
     // A power cut in the middle of a letter leaves this behind.
@@ -164,6 +175,36 @@ fn a_separated_copy_keeps_the_person_and_every_change_and_frees_the_identity() {
         waits["notes"],
         json!([{"comment":reply,"text":"Half a reply"}])
     );
+    let waits = look(&mut kept, &both);
+    assert_eq!(waits["title"], "Saved too");
+    assert_eq!(waits["unsaved"], json!(["body"]));
+    assert!(waits.get("group").is_none());
+    // Saved here, it leaves nothing. What the old history would need for an
+    // undo stayed with that history.
+    let here = json!({"v":1,"incarnation":kept.incarnation(),"issue":both});
+    let ask = |more: Value| {
+        let mut ask = here.clone();
+        let more = more.as_object().unwrap().clone();
+        ask.as_object_mut().unwrap().extend(more);
+        ask
+    };
+    let typed = kept.edit_draft(&ask(json!({"action":"read"}))).unwrap();
+    let submit = json!({"action":"submit","generation":typed["generation"],"field":"body",
+        "trigger":"blur","now":"3","op":id()});
+    let sent = kept.edit_draft(&ask(submit)).unwrap();
+    let pending = &sent["draft"]["pending"];
+    kept.execute("issue.update", pending, &|| false).unwrap();
+    let settle = json!({"action":"settle","generation":sent["generation"],"op":pending["op"]});
+    kept.edit_draft(&ask(settle)).unwrap();
+    let discard = kept.edit_draft(&ask(json!({"action":"read"}))).unwrap();
+    let discard = json!({"action":"discard","generation":discard["generation"]});
+    kept.edit_draft(&ask(discard)).unwrap();
+    let folder = dir.path().join(format!(".drafts-{}", kept.incarnation()));
+    let names = fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name());
+    let names: Vec<_> = names.collect();
+    assert_eq!(names, [unsent.as_str()]);
     let after = read(&mut kept, "people.list", json!({}));
     let names = |list: &Value| -> Vec<(String, String, bool)> {
         list["items"]

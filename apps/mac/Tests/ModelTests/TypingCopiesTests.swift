@@ -120,7 +120,9 @@ final class TypingCopiesTests: TypingDesk {
         let early = try await copy(of: one, on: mac)
         one.reply = "Who brings the tickets?"
         await one.store()
-        await early.refresh()
+        await leave("Plan the trip to Rome", .title, in: early)
+        XCTAssertEqual(early.kept?.draft?.notes.map(\.text), ["Who brings the tickets?"])
+        await early.commit(.title, .blur)
         XCTAssertEqual(early.reply, "", "It is being written somewhere else")
         let two = try await copy(of: one, on: mac)
         XCTAssertEqual(two.reply, "Who brings the tickets?")

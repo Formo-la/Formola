@@ -54,6 +54,19 @@ final class SyncTroubleTests: OwnServer {
         try await until("the desk sees Bo") { desk.workspace?.people.count == 2 }
         XCTAssertEqual(sync.status?.members.map(\.label), ["Desk", "Bo's Mac"])
         XCTAssertNil(sync.status?.change)
+
+        // Another change waits, and the next one that is asked for finishes it first. Its
+        // own page is about someone else.
+        way.cut(from: "transition")
+        let silence = try await follow(sync.remove([bo.device], newKey: false)) { _, _ in nil }
+        XCTAssertEqual(silence?.reason, .offline)
+        way.clear()
+        let next = try XCTUnwrap(sync.add(person: nil, name: "Cy"))
+        _ = try await invitation(next)
+        next.stop()
+        try await until("that is over") { next.isOver }
+        XCTAssertEqual(desk.workspace?.toast?.message, "Bo's Mac was removed.")
+        XCTAssertEqual(sync.status?.members.map(\.label), ["Desk"])
     }
 
     func testStoppingAfterTheSixWordsAddsNobody() async throws {
@@ -171,10 +184,16 @@ final class SyncTroubleTests: OwnServer {
         try await until("it still waits") { after.status != nil && after.background == nil }
         XCTAssertEqual(after.glance.text, "Removal pending")
         XCTAssertEqual(after.status?.members.count, 2)
+        let earlier = after.checked
         let done = try await follow(after.finish()) { _, question in question == .findKey ? .file(key) : nil }
         XCTAssertNil(done)
         XCTAssertEqual(after.status?.members.map(\.label), ["Desk"])
         XCTAssertNil(after.status?.change)
+        // The page of that run says so already.
+        XCTAssertNil(again.workspace?.toast)
+        // What it sent is all there is.
+        XCTAssertNotEqual(after.checked, earlier)
+        XCTAssertNil(after.background)
         guest.workspace?.sync.syncNow()
         try await until("Bo hears about it") { guest.workspace?.sync.problem?.reason == .revoked }
         let right = try await follow(after.checkKey()) { _, question in question == .findKey ? .file(key) : nil }
@@ -383,9 +402,16 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertTrue(sync.isUnfinished)
         let over = try await halfway(sync.turnOn(server, label: "Desk", again: true), "Again.key")
         XCTAssertEqual(over?.detail, "The set-up you began earlier still waits, with the key you saved then. You can finish it any time. The key you just saved opens nothing. Delete its file.")
-        let on = try await follow(sync.turnOn(nil, label: "Desk"), careful(key, sync))
+        let held = way.hold("publish")
+        let going = sync.turnOn(nil, label: "Desk")
+        let gone = Task { try await follow(going, careful(key, sync)) }
+        try await until("the first copy is on its way") { held.isWaiting }
+        _ = try await issue(desk, "Written meanwhile")
+        held.go()
+        let on = try await gone.value
         XCTAssertNil(on)
-        try await settled(desk)
+        XCTAssertNotNil(sync.checked)
+        try await until("the edit follows by itself") { sync.waiting == 0 && sync.background == nil }
         let next = try await halfway(sync.newKey(), "Next.key")
         XCTAssertEqual(next?.title, "The new key isn't in use")
         XCTAssertEqual(next?.detail, "Your key opens the encrypted copy as before. The key you just saved isn't in use. Delete its file and keep the earlier one.")
@@ -461,12 +487,32 @@ final class SyncTroubleTests: OwnServer {
         try await until("it came back and was refused again") { sync.welcome == nil && sync.background == nil }
         let second = asked.count
         XCTAssertGreaterThan(second, first)
-        try await Task.sleep(for: .milliseconds(1500))
+        try await Task.sleep(for: .milliseconds(1200))
+        // Not even a look asks again so soon.
+        sync.focused()
+        try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(asked.count, second)
         XCTAssertEqual(sync.problem?.reason, .throttled)
+        // A click does, and then it comes back once more.
+        sync.syncNow()
+        try await until("it is refused") { sync.welcome != nil && sync.background == nil }
+        try await until("it came back and was refused again") { sync.welcome == nil && sync.background == nil }
+        // Now Formola keeps quiet for a while, until someone asks for something else.
         way.clear()
-        try await settled(desk)
+        _ = try await issue(desk, "Written in the break")
+        await sync.setPaused(true)
+        await sync.setPaused(false)
+        try await until("it goes out") { sync.waiting == 0 && sync.background == nil }
         XCTAssertNil(sync.problem)
+
+        // Once it was let in, the next break is a first one again.
+        for _ in 0..<2 {
+            way.set { _ in .refuse(429, #"{"v":1,"error":"throttled","retryAfter":1}"#) }
+            sync.focused()
+            try await until("it is refused") { sync.welcome != nil && sync.background == nil }
+            way.clear()
+            try await until("it comes back by itself") { sync.problem == nil && sync.background == nil }
+        }
 
         // For longer than anyone would wait, or than a clock can count.
         way.set { _ in .refuse(429, #"{"v":1,"error":"throttled","retryAfter":18446744073709551615}"#) }
@@ -485,18 +531,24 @@ final class SyncTroubleTests: OwnServer {
 
     func testSyncGoesOnOnceWhatStoodInTheWayIsGone() async throws {
         let (owner, desk) = try await mac("Desk")
-        let (sync, _) = try await share(desk, owner)
+        let (sync, key) = try await share(desk, owner)
         try await settled(desk)
 
         // Something else answers at that address, such as a page to sign in to a network.
-        way.set { _ in .refuse(200, "<html>Welcome</html>") }
+        let held = way.hold("capabilities", then: .refuse(200, "<html>Welcome</html>"))
         sync.syncNow()
+        try await until("it is asking") { held.isWaiting }
+        _ = try await issue(desk, "Written while it asked")
+        held.go()
         try await until("nobody there speaks its language") { sync.problem?.reason == .incompatible && sync.background == nil }
-        // An edit changes nothing about that. Looking again or another network may.
-        _ = try await issue(desk, "Written meanwhile")
+        // An edit changes nothing about that, and neither does a look at the key. Looking
+        // again or another network may.
+        _ = try await issue(desk, "Written later")
+        let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(key) : nil }
+        XCTAssertNil(right)
         try await Task.sleep(for: .milliseconds(2300))
         XCTAssertEqual(sync.problem?.reason, .incompatible)
-        way.clear()
+        XCTAssertEqual(sync.waiting, 2)
         sync.reconnected()
         try await until("it goes out") { sync.waiting == 0 && sync.background == nil && sync.problem == nil }
 
@@ -536,6 +588,20 @@ final class SyncTroubleTests: OwnServer {
         try await until("the earlier run is in the way") { sync.state == .blocked(SyncFailure(.busy)) }
         leave()
         try await until("it goes on by itself") { sync.isShared && sync.background == nil && sync.justChecked }
+
+        // It is over just after this Mac ran into it.
+        let (gone, looks) = (try owner.occupy(), Mark())
+        for slot in owner.vault.entries.values {
+            slot.afterRead = {
+                looks.set()
+                if looks.count == 3 { gone() }
+            }
+        }
+        sync.syncNow()
+        try await until("it ran into that") { sync.problem?.reason == .busy }
+        XCTAssertTrue(sync.isShared)
+        let earlier = sync.checked
+        try await until("it goes on by itself") { sync.problem == nil && sync.background == nil && sync.checked != earlier }
     }
 
     func testALockedKeychainKeepsNobodyFromWorking() async throws {
@@ -552,11 +618,10 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(sync.glance.action, .tryAgain)
         _ = try await issue(again, "Written while it was locked")
         // The keychain's own window just closed. Nobody is asked right again.
+        owner.vault.refuse(nil)
         sync.focused()
         try await Task.sleep(for: .milliseconds(200))
         XCTAssertEqual(sync.state, .blocked(SyncFailure(.locked)))
-
-        owner.vault.refuse(nil)
         XCTAssertTrue(sync.perform(.tryAgain))
         try await until("the edit goes out") { sync.isShared && sync.waiting == 0 && sync.background == nil && sync.checked != nil }
         XCTAssertNil(sync.problem)
@@ -877,6 +942,7 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertEqual(guest.workspace?.rows.map(\.title), ["Here to stay"])
         try await turnOff()
         _ = try await turnOn(desk, owner)
+        XCTAssertNil(sync.problem)
 
         try relay.loseData()
         try await look(sync, .revoked)

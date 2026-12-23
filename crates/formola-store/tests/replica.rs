@@ -682,8 +682,14 @@ fn typing_joins_the_kept_text_once_its_issue_is_gone() {
         json!({"items":[waits, answer],"next":null})
     );
     let read = draft(&gone, json!({"action":"read"}));
-    let kept = w.edit_draft(&read).unwrap();
+    let mut kept = w.edit_draft(&read).unwrap();
     assert_eq!(kept["draft"]["body"], "Half a thought");
+    // Its window hasn't heard of that yet. The issue keeps its name.
+    let mut more = typed(&gone, "body", "", "Half a thought, and more");
+    more["generation"] = kept["generation"].take();
+    w.edit_draft(&more).unwrap();
+    let waits = row(&gone, "REP-1", "Plan", "Half a thought, and more");
+    assert_eq!(w.kept(&ask).unwrap()["items"][0], waits);
 
     let mut discard = ask.clone();
     discard["discard"] = json!(gone);

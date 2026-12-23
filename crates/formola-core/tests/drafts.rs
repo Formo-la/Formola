@@ -205,18 +205,21 @@ fn only_a_change_of_the_same_text_stands_in_the_way() {
     assert_eq!(pending["expected"], id(9));
     assert_eq!(pending["patch"], json!({"body":"Mine"}));
 
-    // Text typed during a save goes on from it, whatever its writer says.
-    let more = replacing("Body", typed("body", 10, "Mine, longer"));
-    let (view, data) = on(&renamed, more, data.as_deref(), 11).unwrap();
-    assert_eq!(view["draft"]["stale"], json!([]));
-    // The save was refused, since somebody was faster.
-    let refused = json!({"action":"rejected","generation":id(11),"op":id(20)});
-    let (view, data) = call(refused, data.as_deref(), 12).unwrap();
-    assert_eq!(view["draft"]["body"], "Mine, longer");
-    let theirs = later(13, "Theirs", "Their body");
-    let (view, _) = on(&theirs, save("body", 12), data.as_deref(), 14).unwrap();
-    assert_eq!(view["draft"]["stale"], json!(["body"]));
-    assert_eq!(view["draft"]["pending"], Value::Null);
+    // Text typed during a save goes on from it, whatever its writer says: what
+    // stood there before, or what is being saved.
+    for saw in ["Body", "Mine"] {
+        let more = replacing(saw, typed("body", 10, "Mine, longer"));
+        let (view, data) = on(&renamed, more, data.as_deref(), 11).unwrap();
+        assert_eq!(view["draft"]["stale"], json!([]), "{saw}");
+        // The save was refused, since somebody was faster.
+        let refused = json!({"action":"rejected","generation":id(11),"op":id(20)});
+        let (view, data) = call(refused, data.as_deref(), 12).unwrap();
+        assert_eq!(view["draft"]["body"], "Mine, longer");
+        let theirs = later(13, "Theirs", "Their body");
+        let (view, _) = on(&theirs, save("body", 12), data.as_deref(), 14).unwrap();
+        assert_eq!(view["draft"]["stale"], json!(["body"]));
+        assert_eq!(view["draft"]["pending"], Value::Null);
+    }
 }
 
 /// Another text came where this one was written. Both are kept, and only the

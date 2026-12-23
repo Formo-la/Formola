@@ -284,6 +284,26 @@ final class SyncWordsTests: XCTestCase {
         XCTAssertTrue(try isMet(.remove, [:], alone.merging(second) { $1 }) { $0.newKey = true })
     }
 
+    /// Whoever follows a run reads there how the change it was for ended. Nobody hears it twice.
+    func testARunTellsHowItsOwnChangeEnded() async throws {
+        let key: [String: Value] = ["rotationPending": .bool(true)]
+        let (leaves, comes) = (["change": Self.leaving], ["change": Self.coming])
+        let cases: [(SyncRun.Purpose, [String: Value], Bool)] = [
+            (.finish, leaves, true), (.finish, key, true), (.end, leaves, true),
+            (.newKey, key, true), (.newKey, leaves, false),
+            (.remove, leaves, true), (.remove, comes, false), (.remove, key, false),
+            (.person("Cy"), leaves, false), (.person("Cy"), comes, false), (.quiet, leaves, false),
+        ]
+        for (purpose, earlier, itsOwn) in cases {
+            let run = SyncRun(purpose)
+            run.targets = ["d2"]
+            XCTAssertEqual(run.isAbout(try status(earlier)), itsOwn, "\(purpose) \(earlier)")
+        }
+        let other = SyncRun(.remove)
+        other.targets = ["d3"]
+        XCTAssertFalse(other.isAbout(try status(leaves)))
+    }
+
     /// Someone was told to keep two files, or that a device may still read along.
     func testWhatWaitedIsNamedOnceItIsOver() async throws {
         func finished(_ before: [String: Value]) throws -> SyncWords.Ending {

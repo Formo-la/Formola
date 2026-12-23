@@ -174,6 +174,7 @@ final class SyncJourneyTests: OwnServer {
         XCTAssertEqual(Set(body.versions.map(\.words)), ["From the desk", "From the laptop"])
         document.body = "From both"
         document.edit(.body)
+        document.typing[.body]?.at -= 3_000
         await document.commit(.body, .pause)
         XCTAssertEqual(document.conflicts.count, 1)
         // What they write while that is being saved goes on from it.
