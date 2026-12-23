@@ -71,6 +71,9 @@ public final class WorkspaceModel {
     public private(set) var pending: [PendingWrite] = []
     /// Pending writes that Check again found without a receipt. Only these may be resent.
     public private(set) var absent: Set<String> = []
+    /// One interrupted Undo offer lives with the window. Only the original
+    /// operation needs durable recovery in the journal.
+    @ObservationIgnored private var interruptedBatch: (op: String, confirmed: [UndoIntent])?
     /// The helper stopped. Further work needs Reopen.
     public private(set) var disconnected = false
     /// A write was confirmed in this session, so "Saved" is backed by evidence.
@@ -265,6 +268,7 @@ public final class WorkspaceModel {
     public func signal() { engine.invalidations.signal() }
 
     func catchUp() async {
+        guard !disconnected else { return }
         // A personal view write leaves no change-feed item, so the catalog is read on every
         // catch-up: activation, a receipt or a notice (decision 49).
         let observed = cursor
@@ -417,6 +421,7 @@ public final class WorkspaceModel {
                ticket == query, page.viewSequence == viewSequence { counts = result }
         } catch {
             guard ticket == query else { return }
+            if disconnected, case .check = toast?.action { return }
             if rows.isEmpty { phase = .failed(Words.unread(error)) } else { show(Words.unread(error)) }
         }
     }
@@ -549,27 +554,34 @@ public final class WorkspaceModel {
         let targets = ids.compactMap { known[$0] }
         guard !targets.isEmpty else { show(Words.gone); return 0 }
         var saved: [UndoIntent] = []
-        var messages: [String] = []
-        var problems: [String] = []
+        var firstFailure: (any Error)?
+        var summary = ""
         for row in targets {
             let op = newID()
             let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
                                        "patch": .object(patch)], op: op)
-            switch await send("issue.update", params, op: op, summary: describe(row), issue: row.issue) {
+            summary = describe(row)
+            switch await send("issue.update", params, op: op, summary: summary, issue: row.issue) {
             case .saved(let receipt):
                 apply(patch, to: row.issue, revision: receipt.revision)
                 saved.append(UndoIntent(issue: row.issue, original: op, op: newID()))
-                messages.append(describe(row))
-            case .failed(let message):
-                problems.append(message)
-                if disconnected { break }
-            case .uncertain:
-                problems.append(Words.lostReply)
+            case .failed(let error):
+                firstFailure = firstFailure ?? error
+            case .uncertain(let operation, _):
+                interruptedBatch = (operation, saved)
+                return saved.count
             }
-            // After an uncertain or lost connection, stop: the rest would only fail or race.
             if disconnected { break }
         }
-        report(saved: saved, messages: messages, problems: problems, total: targets.count)
+        if saved.isEmpty, let firstFailure {
+            show(Words.failure(firstFailure))
+        } else {
+            let remaining = targets.count - saved.count
+            let message = remaining == 0
+                ? (saved.count == 1 ? summary : "Saved \(saved.count) changes.")
+                : "Saved \(saved.count) of \(targets.count) changes. \(remaining == 1 ? "One needs" : "\(remaining) need") review."
+            offer(message, undo: .undo(saved))
+        }
         await reload()
         return saved.count
     }
@@ -579,37 +591,40 @@ public final class WorkspaceModel {
         do {
             let proposals = try await engine.run { try $0.prepareUndo(intents) }
             var undone = 0
-            var problems: [String] = []
+            var problem: String?
             for proposal in proposals {
                 switch proposal {
                 case let .command(intent, method, params):
                     switch await send(method, params, op: intent.op, summary: "Undo", issue: intent.issue) {
                     case .saved: undone += 1
-                    case .failed(let message): problems.append(message)
-                    case .uncertain: problems.append(Words.lostReply)
+                    case .failed(let error): problem = problem ?? Words.failure(error)
+                    case .uncertain: return
                     }
                 case .unavailable:
-                    problems.append("This change can't be undone because the issue changed since.")
+                    problem = problem ?? "This change can't be undone because the issue changed since."
                 }
             }
-            if problems.isEmpty { show(undone == 1 ? "Undone" : "Undid \(undone) changes") }
-            else { show(problems[0]) }
+            show(problem ?? (undone == 1 ? "Undone" : "Undid \(undone) changes"))
         } catch {
             show(Words.failure(error))
         }
         await reload()
     }
 
-    enum Outcome { case saved(WriteReceipt), failed(String), uncertain }
+    enum WriteOutcome {
+        case saved(WriteReceipt)
+        case failed(any Error)
+        case uncertain(operation: String, cause: any Error)
+    }
 
     /// Journals the exact intent, sends it once and keeps it if the reply is lost.
     func send(_ method: String, _ params: [String: Value], op: String, summary: String,
-              issue: String?) async -> Outcome {
+              issue: String?) async -> WriteOutcome {
         let engine = engine
-        guard !disconnected else { return .failed(Words.failure(ProcessFailure.unavailable)) }
+        guard !disconnected else { return .failed(ProcessFailure.unavailable) }
         let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
                                  summary: summary)
-        do { try journal.add(write) } catch { return .failed("Formola couldn't record the change safely. Nothing changed.") }
+        do { try journal.add(write) } catch { return .failed(Journal.WriteError(cause: error)) }
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
         let outcome = await dispatch(write, to: engine)
@@ -618,39 +633,47 @@ public final class WorkspaceModel {
     }
 
     /// Sends a journaled write. The journal entry goes only when the outcome is known.
-    private func dispatch(_ write: PendingWrite, to engine: Engine) async -> Outcome {
+    private func dispatch(_ write: PendingWrite, to engine: Engine) async -> WriteOutcome {
         do {
             let receipt: WriteReceipt = try await engine.call(write.method, write.params)
             journal.remove(write.op)
             pending = journal.load()
             savedOnce = true
             return .saved(receipt)
-        } catch let failure as Failure where failure.outcome == "unchanged" {
-            journal.remove(write.op)
-            pending = journal.load()
-            return .failed(Words.failure(failure))
-        } catch ProcessFailure.unknown {
-            return lost(write, by: engine)
-        } catch is Failure {
-            return lost(write, by: engine)
         } catch {
-            // Refused before anything was sent: unavailable, incompatible, invalid or untrusted.
+            if case ProcessFailure.unknown = error { return lost(write, by: engine, cause: error) }
+            if let failure = error as? Failure, failure.outcome != "unchanged" {
+                return lost(write, by: engine, cause: failure)
+            }
+            // The engine refused, or the helper never sent it.
             journal.remove(write.op)
             pending = journal.load()
             if case ProcessFailure.unavailable = error { stopped(engine) }
-            return .failed(Words.failure(error))
+            return .failed(error)
         }
     }
 
-    private func lost(_ write: PendingWrite, by engine: Engine) -> Outcome {
+    private func lost(_ write: PendingWrite, by engine: Engine, cause: any Error) -> WriteOutcome {
         pending = journal.load()
         stopped(engine)
         toast = Toast(message: Words.lostReply, action: .check(write.op))
-        return .uncertain
+        return .uncertain(operation: write.op, cause: cause)
     }
 
     /// A helper's session ends with it, and after a lost reply. Reopen goes on with a new one.
     func stopped(_ engine: Engine) { if engine === self.engine { disconnected = true } }
+
+    /// Keep the earlier rows undoable after Check again. Only a receipt
+    /// permits adding the interrupted row to the same conditional undo.
+    private func reportCheck(_ message: String, write: PendingWrite, confirmed: Bool) {
+        guard let batch = interruptedBatch, batch.op == write.op else { return show(message) }
+        var intents = batch.confirmed
+        if confirmed, let issue = write.params["issue"]?.string {
+            intents.append(UndoIntent(issue: issue, original: write.op, op: newID()))
+            interruptedBatch = nil
+        }
+        present(message, action: intents.isEmpty ? nil : .undo(intents))
+    }
 
     /// Looks up the original operation. Absent means not saved yet; never resend blindly.
     public func check(_ op: String) async {
@@ -660,10 +683,10 @@ public final class WorkspaceModel {
                 "op": .string(op), "incarnation": .string(write.incarnation)])
             journal.remove(op)
             absent.remove(op)
-            show("The change was saved: \(write.summary).")
+            reportCheck("The change was saved: \(write.summary).", write: write, confirmed: true)
         } catch let failure as Failure where failure.code == "absent" {
             absent.insert(op)
-            show("The change wasn't saved: \(write.summary). You can send it again.")
+            reportCheck("The change wasn't saved: \(write.summary). You can send it again.", write: write, confirmed: false)
         } catch {
             show(Words.failure(error))
         }
@@ -676,14 +699,17 @@ public final class WorkspaceModel {
         guard absent.contains(op), let write = pending.first(where: { $0.op == op }) else { return }
         absent.remove(op)
         switch await dispatch(write, to: engine) {
-        case .saved: show("Saved: \(write.summary).")
-        case .failed(let message): show("Not saved: \(write.summary). \(message)")
-        case .uncertain: break
+        case .saved: reportCheck("Saved: \(write.summary).", write: write, confirmed: true)
+        case .failed(let error):
+            reportCheck("Not saved: \(write.summary). \(Words.failure(error))", write: write, confirmed: false)
+            if interruptedBatch?.op == op { interruptedBatch = nil }
+        case .uncertain: return
         }
         await reload()
     }
 
     public func forget(_ op: String) {
+        if interruptedBatch?.op == op { interruptedBatch = nil }
         journal.remove(op)
         absent.remove(op)
         pending = journal.load()
@@ -717,18 +743,6 @@ public final class WorkspaceModel {
         rows[index] = row
     }
 
-    private func report(saved: [UndoIntent], messages: [String], problems: [String], total: Int) {
-        guard !messages.isEmpty else {
-            // A lost reply already left a Check again toast in place.
-            if let first = problems.first(where: { $0 != Words.lostReply }) { show(first) }
-            return
-        }
-        let message = problems.isEmpty
-            ? (messages.count == 1 ? messages[0] : "Saved \(messages.count) changes.")
-            : "Saved \(messages.count) of \(total) changes. \(problems.count == 1 ? "One needs" : "\(problems.count) need") review."
-        toast = Toast(message: message, action: .undo(saved))
-    }
-
     public func show(_ message: String) { toast = Toast(message: message, action: nil) }
     func present(_ message: String, action: Toast.Action?) { toast = Toast(message: message, action: action) }
     func offer(_ message: String, undo: Toast.Action) { toast = Toast(message: message, action: undo) }
@@ -752,8 +766,8 @@ public final class WorkspaceModel {
         let params = engine.write(["expected": .string(settings.revision), "patch": .object(patch)], op: op)
         switch await send("workspace.update", params, op: op, summary: describe, issue: nil) {
         case .saved: show(describe)
-        case .failed(let message) where message == Words.needsReview && conflict != nil: show(conflict ?? message)
-        case .failed(let message): show(message)
+        case .failed(let error as Failure) where error.kind == .conflict: show(conflict ?? Words.failure(error))
+        case .failed(let error): show(Words.failure(error))
         case .uncertain: break
         }
         self.settings = try? await engine.call("workspace.settings")
@@ -820,7 +834,7 @@ public final class WorkspaceModel {
 
     // MARK: Creating and deleting
 
-    public enum Created: Equatable { case visible(String), outside(String), failed(String) }
+    public enum Created: Equatable { case visible(String), outside(String), failed(String), uncertain(operation: String) }
 
     public func create(title: String, with prefill: [Prefill] = []) async -> Created {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -840,8 +854,8 @@ public final class WorkspaceModel {
             }
             toast = Toast(message: "\(receipt.key ?? "Issue") created. \(Words.createdOutside)", action: .open(issue))
             return .outside(issue)
-        case .failed(let message): return .failed(message)
-        case .uncertain: return .failed(Words.lostReply)
+        case .failed(let error): return .failed(Words.failure(error))
+        case .uncertain(let op, _): return .uncertain(operation: op)
         }
     }
 
@@ -866,7 +880,7 @@ public final class WorkspaceModel {
             let message = others > 0 ? "Moved \(row.key) and \(others)\(more) sub-issue\(others == 1 && more.isEmpty ? "" : "s") to Trash"
                 : "Moved \(row.key) to Trash"
             toast = Toast(message: message, action: .undo([UndoIntent(issue: row.issue, original: op, op: newID())]))
-        case .failed(let message): show(message)
+        case .failed(let error): show(Words.failure(error))
         case .uncertain: break
         }
         await reload()
@@ -899,7 +913,7 @@ public final class WorkspaceModel {
                 show("Restored \(row.key)")
                 await reload()
                 return true
-            case .failed(let message): show(message)
+            case .failed(let error): show(Words.failure(error))
             case .uncertain: break
             }
         } catch {

@@ -23,11 +23,10 @@ struct Typing {
     var chosen: String?
 }
 
-/// The engine's word about everything typed on an issue, and when it gave it. Two of them can
-/// arrive the other way round.
-struct DraftWord: Sendable {
+/// The main actor can receive replies out of order. Timestamp them on the serial queue.
+struct DraftReply: Sendable {
     let checkpoint: DraftCheckpoint
-    let given: UInt64
+    let receivedAt: UInt64
 }
 
 /// The engine gets every letter soon and keeps it through a crash, a change from another
@@ -40,7 +39,12 @@ extension IssueDocument {
         if isSaving { return .saving }
         if lost { return .uncertain }
         if !staleFields.isEmpty { return .stale }
-        if let words = trouble[.field(.title)] ?? trouble[.field(.body)] ?? trouble.values.min() { return .failed(words) }
+        if !trouble.isEmpty {
+            // Field priority and comment identity are stable across translations.
+            if let message = trouble[.field(.title)] ?? trouble[.field(.body)] { return .failed(message) }
+            let first = trouble.keys.lazy.compactMap { if case .comment(let id) = $0 { id } else { nil } }.min()
+            if let first, let message = trouble[.comment(first)] { return .failed(message) }
+        }
         return typing.isEmpty ? .saved : .unsaved
     }
 
@@ -167,13 +171,13 @@ extension IssueDocument {
 
     /// Whatever waits here goes on like something just typed. Text that was only found here
     /// waits for its writer, except where they were told it gets saved.
-    func goOn(promised: Bool = false) {
-        passOn()
+    func resumeAutosave(promised: Bool = false) {
+        scheduleCheckpoint()
         for (field, typed) in typing where promised || typed.at > 0 { saveSoon(field) }
     }
 
     /// The engine gets whatever it has differently from this window.
-    func passOn() {
+    func scheduleCheckpoint() {
         if hasLooseText || own.keys.contains(where: { typed($0) == nil }) { storeSoon(after: 0) }
     }
 
@@ -224,18 +228,18 @@ extension IssueDocument {
     // MARK: What the engine has
 
     /// Asks the engine about the text, or tells it something new.
-    func word(_ ask: @escaping @Sendable (Session) throws -> DraftCheckpoint) async throws -> DraftWord {
-        try await engine.run { DraftWord(checkpoint: try ask($0), given: DispatchTime.now().uptimeNanoseconds) }
+    func requestDraft(_ ask: @escaping @Sendable (Session) throws -> DraftCheckpoint) async throws -> DraftReply {
+        try await engine.run { DraftReply(checkpoint: try ask($0), receivedAt: DispatchTime.now().uptimeNanoseconds) }
     }
 
-    /// Only its last word counts. An earlier one says nothing about what was stored since.
-    func adopt(_ word: DraftWord) {
-        guard word.given > heard else { return }
-        heard = word.given
-        adopt(word.checkpoint)
+    /// Never let a late reply replace a newer checkpoint.
+    func adopt(_ response: DraftReply) {
+        guard response.receivedAt > lastDraftReplyAt else { return }
+        lastDraftReplyAt = response.receivedAt
+        adopt(response.checkpoint)
     }
 
-    /// Takes in the engine's word about everything typed here.
+    /// Compare the checkpoint with the edits owned by this window.
     func adopt(_ checkpoint: DraftCheckpoint) {
         let known = DraftField.allCases.filter(isOvertaken)
         kept = checkpoint
@@ -282,7 +286,7 @@ extension IssueDocument {
     /// Asks where the text stands. That also settles a save whose answer was lost.
     private func reread() async throws {
         let issue = id
-        adopt(try await word { try $0.settledDraft(issue: issue) })
+        adopt(try await requestDraft { try $0.settledDraft(issue: issue) })
     }
 
     /// Some text was only found here. It belongs to another running copy as much as to this
@@ -292,12 +296,12 @@ extension IssueDocument {
     }
 
     /// What the engine has by now of text that was only found here. While something typed here
-    /// is on its way there, the answer to that is the later word.
-    func found() async -> DraftWord? {
+    /// is on its way there, the answer to that is the later response.
+    func readSharedDraft() async -> DraftReply? {
         guard follows else { return nil }
         let issue = id
-        let word = try? await word { try $0.settledDraft(issue: issue) }
-        return isTelling ? nil : word
+        let response = try? await requestDraft { try $0.settledDraft(issue: issue) }
+        return isTelling ? nil : response
     }
 
     /// Asks again what became of a save whose answer was lost.
@@ -331,7 +335,7 @@ extension IssueDocument {
         for last in [false, true] {
             guard let next = command(kept?.generation) else { return }
             do {
-                return adopt(try await word { try $0.draft(issue: issue, next) })
+                return adopt(try await requestDraft { try $0.draft(issue: issue, next) })
             } catch let failure as Failure where failure.code == "stale" && !last {
                 try await reread()
             }
@@ -493,7 +497,7 @@ extension IssueDocument {
             defer { isSaving = false }
             let issue = id
             do {
-                adopt(try await word {
+                adopt(try await requestDraft {
                     try $0.commitDraft(issue: issue, generation: generation, field: field, trigger: trigger, now: nowMilliseconds())
                 })
                 await refresh()
@@ -541,7 +545,7 @@ extension IssueDocument {
             await refresh()
             if text(field) == typed { drop(field) }
         }
-        goOn()
+        resumeAutosave()
         return done
     }
 
@@ -574,7 +578,7 @@ extension IssueDocument {
         }
         await store()
         await refresh()
-        goOn()
+        resumeAutosave()
     }
 
     /// Closing and quitting follow the same rule as leaving a field. False when something
@@ -587,7 +591,7 @@ extension IssueDocument {
         await turns.take {
             guard self.typing.isEmpty, self.kept?.draft?.settled == true, let generation = self.kept?.generation else { return }
             let issue = self.id
-            if let left = try? await self.word({ try $0.draft(issue: issue, .discard(generation: generation)) }) {
+            if let left = try? await self.requestDraft({ try $0.draft(issue: issue, .discard(generation: generation)) }) {
                 self.adopt(left)
             }
         }

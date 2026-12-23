@@ -123,13 +123,18 @@ struct QuickCaptureView: View {
     private func create() {
         guard let workspace = app.workspace, !creating else { return }
         creating = true
+        let submitted = title
         Task {
             defer { creating = false }
-            switch await workspace.create(title: title) {
+            switch await workspace.create(title: submitted) {
             case .visible, .outside:
+                guard title == submitted else { return }
                 title = ""
                 note = nil
                 close()
+            case .uncertain:
+                if title == submitted { title = "" }
+                note = Words.lostReply
             case .failed(let message):
                 note = message
             }

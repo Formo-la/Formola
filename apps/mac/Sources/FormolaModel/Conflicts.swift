@@ -175,9 +175,9 @@ extension IssueDocument {
             await workspace.reload()
             await workspace.sync.recount()
             return true
-        case .failed(let message):
+        case .failed(let error):
             await refresh()
-            workspace.show(message == Words.stale ? "Another version arrived. Look at them again." : message)
+            workspace.show((error as? Failure)?.kind == .stale ? "Another version arrived. Look at them again." : Words.failure(error))
             return false
         case .uncertain: return false
         }

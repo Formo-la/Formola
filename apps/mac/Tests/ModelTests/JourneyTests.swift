@@ -1171,7 +1171,14 @@ final class JourneyTests: XCTestCase {
             "issue": .string(document.id), "expected": .string(theirs.revision), "comment": .string(theirs.comment),
             "issueRevision": .string(try XCTUnwrap(document.detail).revision), "body": .string("Not mine to change")], op: op),
             op: op, summary: "Edit a comment", issue: document.id)
-        guard case .failed("You don't have permission to do that here.") = refused else { return XCTFail("\(refused)") }
+        guard case .failed(let reason as Failure) = refused else { return XCTFail("\(refused)") }
+
+        XCTAssertEqual(reason.kind, .denied)
+        XCTAssertEqual(reason.outcome, "unchanged")
+        XCTAssertEqual(reason.recovery, "review_access")
+        XCTAssertFalse(reason.retryable)
+        XCTAssertFalse(workspace.pending.contains { $0.op == op })
+        XCTAssertEqual(Words.failure(reason), "You don't have permission to do that here.")
 
         document.change(mine)
         document.type("Checked: the recovered title is right.", in: mine)

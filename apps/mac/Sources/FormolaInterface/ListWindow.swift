@@ -270,6 +270,9 @@ struct ListWindow: View {
                 Task { captureFocused = true }
             case .outside:
                 break
+            case .uncertain:
+                // The operation and title are in the journal. Keep any new typing.
+                captureNote = Words.lostReply
             case .failed(let message):
                 if draft.isEmpty { draft = title }
                 captureNote = message

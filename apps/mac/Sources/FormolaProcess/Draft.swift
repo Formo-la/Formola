@@ -186,17 +186,26 @@ extension Session {
         return result
     }
 
-    /// Where the text of an issue stands, with nothing unclear about it any more. Another
-    /// running copy can settle the same save first.
+    /// The installed store reads and settles the current entry under one private
+    /// lease. A reader without write access can only inspect a settled entry.
     public func settledDraft(issue: String) throws -> DraftCheckpoint {
-        let stored = try draft(issue: issue)
-        guard let op = stored.draft?.pending?["op"]?.string,
-              let generation = stored.generation else { return stored }
-        do {
-            return try draft(issue: issue, .settle(generation: generation, op: op))
-        } catch let failure as Failure where failure.code == "stale" {
-            return try draft(issue: issue)
+        guard let caps = capabilities else { throw ProcessFailure.unavailable }
+        guard canonicalUUID(issue) else { throw ProcessFailure.invalid }
+        guard caps.rights.contains("write") else {
+            let stored = try draft(issue: issue)
+            guard stored.draft?.pending == nil else { throw ProcessFailure.incompatible }
+            return stored
         }
+        let result: DraftCheckpoint = try device(.draft, [
+            "v": .integer(1), "action": .string("resume"), "issue": .string(issue),
+            "incarnation": .string(caps.incarnation)
+        ])
+        guard result.valid(issue: issue, incarnation: caps.incarnation), result.history == nil,
+              result.draft?.pending == nil else {
+            close()
+            throw ProcessFailure.unknown(operation: nil)
+        }
+        return result
     }
 
     /// Sends the stored intent of this generation and operation. A racing receipt is safe

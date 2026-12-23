@@ -26,6 +26,8 @@ final class Journal: @unchecked Sendable {
         lock.withLock { read() }
     }
 
+    struct WriteError: Error { let cause: any Error }
+
     func add(_ write: PendingWrite) throws {
         try lock.withLock {
             var items = read()

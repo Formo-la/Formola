@@ -80,25 +80,27 @@ public enum Words {
     public static func failure(_ error: Error) -> String {
         switch error {
         case let failure as Failure:
-            switch failure.code {
-            case "stale": return stale
-            case "denied": return "You don't have permission to do that here."
-            case "read_only": return readOnly
-            case "busy": return "Formola is busy with another change. Try again in a moment."
-            case "timeout", "cancelled":
+            switch failure.kind {
+            case .stale: return stale
+            case .denied: return "You don't have permission to do that here."
+            case .readOnly: return readOnly
+            case .busy: return "Formola is busy with another change. Try again in a moment."
+            case .timeout, .cancelled:
                 return failure.outcome == "unknown" ? lostReply : "That took too long. Nothing changed. Try again."
-            case "absent": return gone
-            case "conflict": return needsReview
-            case "limit": return "That's more than Formola can do at once."
-            case "storage": return "Storage is full. Copy your draft before closing."
-            case "key_exhausted": return "No issue keys are available. Your draft is open."
-            case "unsupported", "incompatible": return "This version of Formola can't do that with this workspace."
-            case "unavailable": return "Formola's helper stopped. Reopen the workspace to continue."
-            case "invalid": return refusedValue
-            default: return failure.outcome == "unknown" ? lostReply : "Something went wrong. Nothing changed."
+            case .absent: return gone
+            case .conflict: return needsReview
+            case .limit: return "That's more than Formola can do at once."
+            case .storage: return "Storage is full. Copy your draft before closing."
+            case .keyExhausted: return "No issue keys are available. Your draft is open."
+            case .unsupported, .incompatible: return "This version of Formola can't do that with this workspace."
+            case .unavailable: return "Formola's helper stopped. Reopen the workspace to continue."
+            case .invalid: return refusedValue
+            case .internal, .opReused, .cursorReset: return failure.outcome == "unknown" ? lostReply : "Something went wrong. Nothing changed."
             }
         case let failure as SyncFailure:
             return SyncWords.failure(failure)
+        case is Journal.WriteError:
+            return "Formola couldn't record the change safely. Nothing changed."
         case ProcessFailure.unknown:
             return lostReply
         case ProcessFailure.untrusted:
@@ -114,8 +116,9 @@ public enum Words {
 
     /// The same for something that was only read. Nothing was to be saved.
     static func unread(_ error: Error) -> String {
-        let words = failure(error)
-        return words == lostReply ? failure(ProcessFailure.unavailable) : words
+        if case ProcessFailure.unknown = error { return failure(ProcessFailure.unavailable) }
+        if let reason = error as? Failure, reason.outcome == "unknown" { return failure(ProcessFailure.unavailable) }
+        return failure(error)
     }
 
     /// One history event in words. History records which fields changed, not their
