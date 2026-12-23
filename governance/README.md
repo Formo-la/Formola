@@ -1,6 +1,6 @@
 # Verify the Bible pin
 
-The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/1ae939b7c8e227abd908f7b9de898ae86df0c4f0/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.1.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
+The source for shared guidance is [the Bible at the adopted commit](https://github.com/Formo-la/Bible/blob/160c2107b26695fb9dc061e725df16074af8aa71/BIBLE.md). The [lock](bible.lock) records tag `bible-v5.2.0`, the full commit and the SHA-256 digest of the snapshot. Formola owns the [adoption profile](../docs/genesis/README.md) separately. Its revision is the project commit under review.
 
 Use [the offline entry point](snapshot/BIBLE.md) for routine work. The [snapshot](snapshot/README.md) is a read-only copy of upstream guidance. Its files have the same paths and bytes as the selected source. It is excluded from the product runtime.
 
@@ -33,3 +33,7 @@ Revert a pin only by restoring the entire previously reviewed adoption, includin
 ## Adopt Bible 5.1
 
 On 21 December 2026 [5.1.0](https://github.com/Formo-la/Bible/releases/tag/bible-v5.1.0) carries forward all 70 rules and adds [UI-11](snapshot/chapters/interaction.md#adapt-to-a-host). The [integration owner](../docs/qualification/resume.md) applies it to the current consolidation. Preserve the approved canvas and native behavior. Verify a changed shared default against its Mac mapping, including a stale output. Keep layout, window, keyboard, font fallback and accessibility with the host. Apply SE-08 and SE-10 to preset execution, page totals and nested plan reads. Keep the existing AG-05 tracker, interruption test route and QA-06 budgets. The original Genesis release and its evidence remain historical.
+
+## Adopt Bible 5.2
+
+On 23 December 2026 [5.2.0](https://github.com/Formo-la/Bible/releases/tag/bible-v5.2.0) keeps all 71 rule identities. Apply SE-01/03/07/08/10 and QA-06/07 to active changes, including account and sync consumers. The [interface contract](../docs/qualification/interface.md#recovery-after-pr-29) assigns state and the [installed draft operation](../docs/qualification/drafts.md) hides receipt coordination. Preserve decision 60's host clock exception and the stricter release gates. Reproduce the checks from the [tracker](../docs/qualification/resume.md). This pin changes no workspace format or runtime dependency.

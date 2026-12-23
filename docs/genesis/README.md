@@ -2,7 +2,7 @@
 
 Issues that stay small until you select one.
 
-Genesis 3.0.0 · 18 December 2026, governance adoption updated 21 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 5.1.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
+Genesis 3.0.0 · 18 December 2026, governance adoption updated 23 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 5.2.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
 
 See the [foundation amendment and release boundary](foundation.md) for decisions 28 to 33, evidence and remaining gates.
 

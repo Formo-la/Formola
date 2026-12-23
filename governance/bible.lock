@@ -1,10 +1,10 @@
 {
   "format": 2,
   "source": "https://github.com/Formo-la/Bible.git",
-  "version": "5.1.0",
-  "tag": "bible-v5.1.0",
-  "commit": "1ae939b7c8e227abd908f7b9de898ae86df0c4f0",
+  "version": "5.2.0",
+  "tag": "bible-v5.2.0",
+  "commit": "160c2107b26695fb9dc061e725df16074af8aa71",
   "profile": "docs/genesis/README.md",
   "snapshot": "governance/snapshot",
-  "sha256": "efabaab71564b23c7b7a4fa81c6b2875cf3645d57fe950016474aa137874011a"
+  "sha256": "fba876f990a1c23ed6f01dc067b71771c507b0a47b0350624c76577f5b309528"
 }
