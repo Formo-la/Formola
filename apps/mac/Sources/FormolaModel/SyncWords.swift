@@ -627,7 +627,7 @@ extension SyncWords {
         case .turnOn: Ending(title: "\(name) is syncing", detail: "This Mac is the only device so far. Add one when you need it.")
         case .device:
             Ending(title: "The device was added",
-                   detail: "It gets every issue in \(name) and stays up to date by itself. History from before isn't included.")
+                   detail: "It can open every issue in \(name) and sync changes when connected. Earlier history isn't included.")
         case .person(let person):
             Ending(title: "\(person) was added",
                    detail: "They can see and change every issue in \(name). Remove people in Settings, under Account.")
@@ -646,7 +646,7 @@ extension SyncWords {
         case .end: Ending(title: "Sync is off", detail: "Every device keeps its own full copy of \(name).")
         case .join:
             Ending(title: "You're in",
-                   detail: "Every issue is on this Mac now and stays up to date by itself. History from before you joined isn't included.")
+                   detail: "Every issue is on this Mac. Changes sync when you’re connected. History from before you joined isn't included.")
         case .recover: Ending(title: "Recovered", detail: "It is a workspace of its own now. Turn on sync to use it on more devices.")
         case .signIn: Ending(title: "Signed in", detail: "Signing in opened no workspace and sent no issues.")
         case .automatic, .quiet, .remove: Ending(title: "Done", detail: "")

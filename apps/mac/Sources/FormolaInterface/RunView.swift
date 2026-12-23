@@ -52,9 +52,15 @@ struct RunView: View {
         case .findKey: FindKeyPage(run: run)
         case .ticket: TicketPage(run: run, handle: handle)
         case .admission(let grant):
-            FlowPage(title: grant.label == nil ? "Join \(grant.title)?" : "Give \(grant.name) access to \(grant.title)?",
-                     detail: grant.label.map { "Only continue if \(grant.name) sent the request for \($0) directly to you. This gives that device a copy and permission to make changes." }
-                         ?? "You’ll join as \(grant.name). Continue only if this link came directly from the owner.") {
+            let own = run.purpose == .device(for: nil)
+            let title = grant.label.map { own ? "Add \($0) to \(grant.title)?" : "Give \(grant.name) access to \(grant.title)?" }
+            let detail = grant.label.map { device in
+                let check = own ? "Continue only if you made this request on \(device)."
+                    : "Continue only if \(grant.name) sent you the request for \(device) directly."
+                return "\(check) That device will get a copy and can change issues as \(grant.name)."
+            }
+            FlowPage(title: title ?? "Join \(grant.title)?",
+                     detail: detail ?? "You’ll join as \(grant.name). Continue only if this link came directly from the owner.") {
                 Note(text: run.hosted ? "Formola Sync" : grant.origin)
                 PreviewNote()
             } actions: {

@@ -365,6 +365,10 @@ final class SyncInterfaceTests: WindowJourneys {
 
         // The window is as low as it gets, so a question at its foot has to come into view.
         let window = try await manage(owner, "134-sync-low", size: CGSize(width: WindowSize.sync.width, height: 460))
+        // With details collapsed the action now fits. Open them to exercise scrolling
+        // from the same short window, including the server and last check.
+        try await activate(window, "Sync details")
+        try await says(window, "Last checked, ")
         let before = await isInSight(window, "Disconnect this Mac…")
         XCTAssertFalse(before)
         try await activate(window, "Disconnect this Mac…")

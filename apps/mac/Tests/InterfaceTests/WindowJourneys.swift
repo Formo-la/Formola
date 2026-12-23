@@ -79,6 +79,7 @@ class WindowJourneys: HostedTests {
         if let teammate { try await fill(window, "Their name", teammate) }
         try await fill(window, "Device request", request)
         try await activate(window, "Review access")
+        try await says(window, teammate == nil ? "you made this request on Laptop" : "sent you the request for Laptop directly")
         try await says(window, "Grant access")
         try await take(window, "182-review-device")
         await proceed(window)
