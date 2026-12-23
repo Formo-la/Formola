@@ -115,8 +115,15 @@ impl PendingRequest {
             self.claimed.as_ref().map(|value| Bytes::new(value)),
             route,
         ))?);
-        if bytes.len() + if self.claimed.is_none() { 33 } else { 0 } > 1024 {
-            return Err(Error::Limit);
+        // The encoded 32-byte receipt replaces a one-byte null. Reject before
+        // apply if the eventual claim would not fit this same protected item.
+        let reserve = if self.claimed.is_none() { 33 } else { 0 };
+        if bytes.len() + reserve > 1024 {
+            return Err(if self.route.is_some() {
+                Error::Domain("invitation_size")
+            } else {
+                Error::Limit
+            });
         }
         Ok(bytes)
     }

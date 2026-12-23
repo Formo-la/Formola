@@ -1,8 +1,10 @@
 # Encrypted replicas
 
-This crate is the encrypted side of a shared workspace: the owner's device, its members, the relay client and the client of Formola's account service ([W8 and W12](../../docs/genesis/work.md)). [The private worker](src/bin/formola-sync) runs it for the Mac app, one action per process. [Decisions 53 to 67](../../docs/genesis/decisions.md) hold the choices behind it. Use disposable workspaces and [the self-host relay](../../services/self-host). No release build starts it before the review in [SY-08](../../docs/genesis/replication.md).
+This crate is the encrypted side of a shared workspace: the owner's device, its members, the relay client and the client of Formola's account service ([W8 and W12](../../docs/genesis/work.md)). [The private worker](src/bin/formola-sync) runs it for the Mac app, one action per process. [Decisions 53 to 71](../../docs/genesis/decisions.md) hold the choices behind it. Use disposable workspaces and [the self-host relay](../../services/self-host). No release build starts it before the review in [SY-08](../../docs/genesis/replication.md).
 
 A relay is reached over HTTPS and must present a certificate this computer trusts. Plain HTTP works only on the loopback address, for tests and local operators. The address is normalized and pinned per workspace. No redirect and no proxy is followed.
+
+[One invitation](../../contracts/sync/README.md#invitation-links) reuses the device request, age reply, membership transition and verified installation. Only these two ciphertexts travel through the service slot. No operator approval, private reply transfer or extra account identifier belongs in the ordinary UI. Use an independent operator for initial self-host setup. Keep incoming links and both credentials out of logs.
 
 ## Run it
 

@@ -1237,7 +1237,7 @@ fn ordinary(
             approved["error"]
         );
     }
-    let sent = owner.quiet(workspace, json!("refreshOffer"));
+    let sent = owner.sync(workspace);
     assert_eq!(
         sent["result"]["offer"]["state"], "sent",
         "{}",

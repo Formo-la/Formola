@@ -355,7 +355,7 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         case present
         /// The chosen file isn't a recovery key, holds another one than the change needs, is
         /// already there, or is where others could change it.
-        case kit, kitOther, kitExists, kitPlace
+        case kit, kitOther, kitExists, kitPlace, invitationSize
     }
     package let reason: Reason
     /// How long the server wants to be left alone, if it said.
@@ -376,6 +376,7 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         // Two refusals of this Mac's own store say more than that it refused.
         let code = error == "domain" ? try fields.decodeIfPresent(String.self, forKey: .code) : nil
         reason = switch code {
+        case "invitation_size": .invitationSize
         case "busy": .busy
         case "storage": .storage
         // Every reason comes from this build's own worker, so an unknown one is a mismatch.

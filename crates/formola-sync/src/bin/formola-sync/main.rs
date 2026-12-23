@@ -138,7 +138,6 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
         return Group::enroll(host, &mut link, w, slot, (label, *team, *again))?.done(None);
     }
     let mut group = Group::open(host, w, slot)?;
-    let mut progress = None;
     match &req.action {
         // Local facts and local switches. No connection and no account.
         Action::Status => {}
@@ -187,7 +186,10 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
                     (person.as_deref(), name, recipient.as_deref()),
                 )?,
                 Action::Relink => group.d.relink(&mut group.w, link.relay()?)?,
-                Action::Sync { once } => progress = Some(group.sync(link.relay()?, *once)?),
+                Action::Sync { once } => {
+                    let progress = group.sync(link.relay()?, *once)?;
+                    return group.done(Some((&progress, &mut link)));
+                }
                 Action::Adopt { generation } => group.adopt_reviewed(link.relay()?, *generation)?,
                 Action::Finish => {
                     group.finish(link.relay()?)?;
@@ -209,7 +211,7 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             }
         }
     }
-    group.done(progress.as_ref())
+    group.done(None)
 }
 
 fn serve() -> Result<()> {

@@ -139,6 +139,7 @@ package enum SyncWords {
         case .expired: "Time ran out. Start again for a new code."
         case .incompatible: "This Mac and the server don't have the same version of Formola's sync. Update the older one."
         case .invalid: "Formola can't use that. Check it for missing or extra characters."
+        case .invitationSize: "The server address and device name are too long to save together. Shorten the device name. If the address alone is too long, use Other ways to pair."
         case .limit: "The server has no more room for this."
         case .large: "This workspace is larger than the 32 MB that one encrypted copy can hold."
         case .offline: "Formola couldn't reach the server. Check the address and your connection."

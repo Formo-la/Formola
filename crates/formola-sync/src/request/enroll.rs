@@ -508,6 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn oversized_address_refuses_before_application() {
+        let origin = format!("https://example.org/{}", "a".repeat(180));
+        assert_eq!(origin.len(), origin::MAX);
+        let relay = Relay::at(&origin).unwrap();
+        let link = AccessLink {
+            origin,
+            handle: [1; 32],
+            secret: [2; 32],
+            expires: now().unwrap() + 600,
+            hosted: false,
+        };
+        let request =
+            PendingRequest::begin(&link.link().unwrap(), "A", &Mail::Independent(&relay)).unwrap();
+        assert!(matches!(
+            request.save(),
+            Err(Error::Domain("invitation_size"))
+        ));
+    }
+
+    #[test]
     fn private_and_routed_custody_are_separate() -> Result<()> {
         let relay = Relay::at("https://sync.example.org")?;
         let mail = Mail::Independent(&relay);
