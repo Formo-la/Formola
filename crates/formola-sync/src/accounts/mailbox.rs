@@ -107,6 +107,20 @@ impl<B: Boundary> Hosted<B> {
         invitation.live()?;
         let offer = invitation.offer.as_ref().ok_or(Error::Invalid)?;
         check(!invitation.opened && invitation.directory.is_none())?;
+        let alias = self.register(w, d, offer, invitation.mailbox(), Some(recipient), cancel)?;
+        invitation.directory = Some(Binding::new(&self.grant.session, alias));
+        Ok(invitation)
+    }
+
+    fn register(
+        &mut self,
+        w: &Workspace,
+        d: &mut Device,
+        offer: &crate::pairing::Offer,
+        reference: Hash,
+        recipient: Option<&str>,
+        cancel: Cancel<'_>,
+    ) -> Result<Id> {
         let _lease = crate::SyncLease::take(w)?;
         let r = d.load(w)?;
         r.active(self.relay()?)?;
@@ -118,26 +132,74 @@ impl<B: Boundary> Hosted<B> {
                 && r.pending.is_none()
                 && w.sync_pending()? == 0,
         )?;
+        let mut input = json!({"handle":hex::encode(r.scope.handle),"owner":hex::encode(r.access.slot),
+                   "ref":hex::encode(reference)});
+        if let Some(who) = recipient {
+            input["recipient"] = json!(who);
+        }
         let auth = Zeroizing::new(format!("Bearer {}", hex::encode(r.access.bearer)));
         let result = post(
             &mut self.boundary,
             "/v1/invite",
             Some((SESSION, &self.grant.session)),
             Some(&auth),
-            json!({"handle":hex::encode(r.scope.handle),"owner":hex::encode(r.access.slot),
-                   "ref":hex::encode(invitation.mailbox()),"recipient":recipient}),
+            input,
             cancel,
         )?;
         let assigned: Invitation = parse(&result, 200)?;
         expires(self.boundary.now(), assigned.expires, 300)?;
         let alias = unhex(&assigned.alias)?;
+        // When the account is already present, adding a device must reuse
+        // that person. Never silently create another identity for it.
+        if recipient.is_none()
+            && r.roster.iter().any(|m| m.alias == alias)
+            && !r
+                .roster
+                .iter()
+                .any(|m| m.alias == alias && m.person == offer.person)
+        {
+            return Err(Error::Recipient);
+        }
         check(
             r.roster
                 .iter()
                 .all(|m| m.person != offer.person || m.alias == alias),
         )?;
-        invitation.directory = Some(Binding::new(&self.grant.session, alias));
-        Ok(invitation)
+        Ok(alias)
+    }
+
+    /// Bind a device request to this verified account before sharing its public link.
+    pub fn request(&mut self, pending: &crate::PendingRequest, cancel: Cancel<'_>) -> Result<()> {
+        #[derive(Deserialize)]
+        struct Saved {
+            saved: bool,
+        }
+        pending.for_account(Some(self.grant.account()))?;
+        let request = pending.address()?;
+        let (slot, digest) = request.proof();
+        let saved: Saved = self.call(
+            "/v1/request",
+            json!({"ref":hex::encode(request.reference()?),"expires":request.expires(),
+            "slot":hex::encode(slot),"digest":hex::encode(digest)}),
+            cancel,
+        )?;
+        check(saved.saved)
+    }
+
+    /// Same owner, account and generation checks as live admission.
+    pub fn approve(
+        &mut self,
+        w: &Workspace,
+        d: &mut Device,
+        request: crate::DeviceRequest,
+        person: Option<&str>,
+        name: &str,
+        cancel: Cancel<'_>,
+    ) -> Result<crate::Admission> {
+        check(request.hosted() && d.account(w)?.as_deref() == Some(self.grant.account()))?;
+        let offer = d.offer(w, person, name)?;
+        let alias = self.register(w, d, &offer, request.reference()?, None, cancel)?;
+        request.approve(offer, Some(alias), w.state()?.name())
     }
 
     /// Advance at most one incoming and one outgoing flight. Call after each

@@ -1351,3 +1351,35 @@ fn team_selection_refuses_an_ordinary_operator_before_enrollment() -> Result<()>
     Enrollment::prepare(&w, &relay, None, 1)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn only_the_current_published_cut_can_reshare_a_private_reply() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let (server, relay) = Server::start(dir.path());
+    let mut a = Workspace::create(&dir.path().join("a.db"), "Synthetic")?;
+    let (enroll, kit) = Enrollment::prepare(&a, &relay, None, 10)?;
+    let ticket = server.ticket("ticket", &enroll.handle());
+    let mut owner = enroll.confirm(&mut a, &kit.export()?, guard())?;
+    owner.publish(&mut a, &relay, 30, Some(&ticket), None, &|| false)?;
+    let guest = PendingRequest::create("Tablet", None)?;
+    let addition = owner.approve(&a, guest.address()?, None, "Guest")?;
+    owner.prepare(&mut a, &relay, addition.into(), 40, false)?;
+    assert!(owner.status(&a)?.private_invitation.is_none());
+    owner.publish(&mut a, &relay, 50, None, None, &|| false)?;
+    let first = owner.status(&a)?.private_invitation.ok_or(Error::Review)?;
+    let other = PendingRequest::create("Phone", None)?;
+    let addition = owner.approve(&a, other.address()?, None, "Other")?;
+    owner.prepare(&mut a, &relay, addition.into(), 60, false)?;
+    assert!(owner.withdraw(&mut a, &relay)?);
+    assert_eq!(
+        owner.status(&a)?.private_invitation.as_deref(),
+        Some(first.as_str())
+    );
+    owner.prepare(&mut a, &relay, Change::Refresh, 70, false)?;
+    owner.publish(&mut a, &relay, 80, None, None, &|| false)?;
+    assert!(owner.status(&a)?.private_invitation.is_none());
+    let mut missed = guest.open(&first)?.join(None)?;
+    assert_eq!(missed.fetch(&relay, &|| false), Err(Error::Missed));
+    Ok(())
+}

@@ -16,6 +16,7 @@ use zeroize::Zeroizing;
 // a question. The app answers every frame before this side sends another.
 const TALK: u8 = 2;
 const ACCOUNT: u8 = 3;
+const PENDING: u8 = 4;
 const REQUEST: u8 = 0;
 const RESPONSE: u8 = 1;
 const SAVE: u8 = 2;
@@ -203,16 +204,34 @@ impl Host {
             _ => Err(Error::Storage),
         }
     }
+    pub fn pending(&self) -> Result<Option<formola_sync::PendingRequest>> {
+        self.write(PENDING, 1, &[])?;
+        match self.read(APP)? {
+            ([PENDING, 0], bytes) => formola_sync::PendingRequest::restore(&bytes).map(Some),
+            ([PENDING, 1], bytes) if bytes.is_empty() => Ok(None),
+            ([PENDING, 2], _) => Err(Error::Paused),
+            _ => Err(Error::Storage),
+        }
+    }
+    pub fn claim(&self, bytes: &[u8]) -> Result<()> {
+        self.store(PENDING, 2, bytes)
+    }
+    pub fn save_pending(&self, request: Option<&formola_sync::PendingRequest>) -> Result<()> {
+        match request {
+            Some(request) => self.store(PENDING, 2, &request.save()?),
+            None => self.store(PENDING, 3, &[]),
+        }
+    }
     pub fn keep_account(&self, grant: &Grant) -> Result<()> {
-        self.store(2, &grant.seal()?)
+        self.store(ACCOUNT, 2, &grant.seal()?)
     }
     pub fn forget_account(&self) -> Result<()> {
-        self.store(3, &[])
+        self.store(ACCOUNT, 3, &[])
     }
-    fn store(&self, kind: u8, bytes: &[u8]) -> Result<()> {
-        self.write(ACCOUNT, kind, bytes)?;
+    fn store(&self, version: u8, kind: u8, bytes: &[u8]) -> Result<()> {
+        self.write(version, kind, bytes)?;
         match self.read(APP)? {
-            ([ACCOUNT, 0], bytes) if bytes.is_empty() => Ok(()),
+            ([v, 0], bytes) if v == version && bytes.is_empty() => Ok(()),
             ([ACCOUNT, 2], _) => Err(Error::Paused),
             _ => Err(Error::Storage),
         }

@@ -35,6 +35,9 @@ pub(crate) struct Member {
 pub(crate) type Trash = std::collections::BTreeMap<String, u64>;
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
+    /// Only the owner can reshare the encrypted reply. Never part of a replica.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<crate::request::Reply>,
     #[serde(skip)]
     pub profile: Profile,
     pub trash: Trash,
@@ -521,6 +524,14 @@ impl Device {
     }
     /// No traffic. Requires current continuity, owner authority and a verified complete base.
     pub fn invite(&mut self, w: &Workspace, person: Option<&str>, name: &str) -> Result<Pairing> {
+        Pairing::invite(self.offer(w, person, name)?)
+    }
+    pub(crate) fn offer(
+        &mut self,
+        w: &Workspace,
+        person: Option<&str>,
+        name: &str,
+    ) -> Result<pairing::Offer> {
         let _lock = crate::SyncLease::take(w)?;
         let r = self.settled(w)?;
         let person = person.map_or_else(id, str::to_owned);
@@ -530,7 +541,7 @@ impl Device {
         }
         r.base.state(Some(w))?;
         let me = r.member(r.scope.owner)?;
-        Pairing::invite(pairing::Offer {
+        Ok(pairing::Offer {
             profile: r.profile,
             scope: r.scope.clone(),
             workspace: w.workspace().into(),
@@ -571,6 +582,8 @@ impl Device {
 /// Local facts only. A published generation and a queued operation count do
 /// not establish current reachability or delivery to another device.
 pub struct LocalStatus {
+    pub private_invitation: Option<String>,
+    pub invited_device: Option<String>,
     pub handle: String,
     pub origin: String,
     /// The account it was set up with. None where an operator admitted it.
@@ -649,7 +662,16 @@ impl Device {
         } else {
             None
         };
+        let reply = r.reply.as_ref().filter(|v| {
+            v.current()
+                && !r.changing()
+                && !r.retired
+                && !r.unlinked
+                && r.roster.iter().any(|m| m.device == v.device)
+        });
         Ok(LocalStatus {
+            private_invitation: reply.map(|v| v.link.clone()),
+            invited_device: reply.map(|v| v.device.clone()),
             handle: hex::encode(r.scope.handle),
             origin: r.scope.origin.clone(),
             account: r.access.account.map(hex::encode),

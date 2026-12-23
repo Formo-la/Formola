@@ -79,8 +79,18 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             let team = relay.require_team().is_ok();
             return Ok(json!({"origin":relay.origin(),"team":team}));
         }
+        Action::RequestDevice { label, replace } => {
+            req.only("setup")?;
+            return pair::request(host, req, label, *replace);
+        }
         Action::Read { invitation } => {
             req.only("setup")?;
+            if formola_sync::PrivateInvite::matches(invitation) {
+                let read = pair::read(host, invitation)?;
+                return Ok(
+                    json!({"origin":read.origin(),"handle":read.handle(),"title":read.title(),"name":read.name()}),
+                );
+            }
             let read = Invitation::read(invitation)?;
             return Ok(json!({"origin":read.origin,"handle":read.handle}));
         }
@@ -133,6 +143,11 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             let mut link = group.link(req)?;
             match action {
                 Action::Activate => group.activate(&mut link)?,
+                Action::Approve {
+                    request,
+                    person,
+                    name,
+                } => pair::approve(&mut group, &mut link, request, person.as_deref(), name)?,
                 Action::Invite {
                     person,
                     name,

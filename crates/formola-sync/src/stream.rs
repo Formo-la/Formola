@@ -720,6 +720,7 @@ mod tests {
             },
         ];
         let mut r = Record {
+            reply: None,
             profile,
             scope,
             access,
