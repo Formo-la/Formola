@@ -355,7 +355,7 @@ struct DocumentView: View {
                     }
                     .frame(minHeight: 30)
                 } else if workspace.canWrite {
-                    Button { document.isAddingSubIssue = true } label: {
+                    Button { asItStands { document.isAddingSubIssue = true } } label: {
                         Label("Add sub-issue", systemImage: "plus").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)
                     }
                     .buttonStyle(.plain)

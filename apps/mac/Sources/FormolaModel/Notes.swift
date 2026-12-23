@@ -179,7 +179,7 @@ extension IssueDocument {
         guard !text.isEmpty else { return workspace.show("A comment can't be empty. Delete it instead.") }
         // If its answer gets lost, the engine has the text, and what was to be saved.
         if edits[id]?.asked.last != text { edits[id]?.asked.append(text) }
-        let earlier = saved.updateValue(text, forKey: id)
+        saved[id] = text
         try? await write(.comment(id))
         guard let edit = edits[id], edit.id == stretch, latest(comment) == nil else { return }
         guard comment.versions != nil || text != comment.body else {
@@ -198,7 +198,6 @@ extension IssueDocument {
             await put(typed, in: id, of: stretch, last: true)
         case .failed(let message):
             edits[id]?.asked.removeAll { $0 == text }
-            saved[id] = earlier
             workspace.show(message == Words.refusedValue ? refusal(of: text, at: .comment(id)) : message)
         case .uncertain: break
         }

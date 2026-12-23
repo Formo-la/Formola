@@ -78,6 +78,23 @@ final class SendingTests: TypingDesk {
         XCTAssertEqual(document.reply, "")
     }
 
+    /// The same when the window knows of a change, and couldn't read which.
+    func testTheRestGoesAlthoughTheDiscussionWasUnread() async throws {
+        let (_, _, _, document) = try await desk()
+        document.reply = "Who brings the tickets?"
+        await document.store()
+        try keeper.next("comment.list", .refused("busy"), times: 99)
+        try await put("Who brings the tickets?", as: try XCTUnwrap(document.replyID), on: document)
+        await document.refresh()
+        XCTAssertTrue(document.discussionUnread)
+        document.reply += " I do."
+        try keeper.next("", .stopped)
+        await document.send()
+        let all = try await said(document)
+        XCTAssertEqual(all, ["Who brings the tickets?", "I do."])
+        XCTAssertEqual(document.reply, "")
+    }
+
     /// The rest of a reply is stored under its new name first. Formola stopped before the engine
     /// let go of the old one.
     func testTheRestComesBackOnce() async throws {
@@ -371,6 +388,7 @@ final class SendingTests: TypingDesk {
         }
         XCTAssertEqual(document.comments.first?.body, "Second thoughts")
         document.type("Second thoughts", in: comment)
+        XCTAssertNil(document.typed(.comment(comment.comment)))
         await document.store()
         let kept = try await notes(document)
         XCTAssertEqual(kept, [])
