@@ -297,8 +297,11 @@ extension IssueDocument {
 
     /// What the engine has by now of text that was only found here. While something typed here
     /// is on its way there, the answer to that is the later response.
-    func readSharedDraft() async -> DraftReply? {
-        guard follows else { return nil }
+    func readSharedDraft(at revision: String) async -> DraftReply? {
+        // An arrival can change the observed versions during active editing,
+        // before any pause. Ask Rust about that checkpoint on this revision.
+        let advanced = !typing.isEmpty && kept?.draft.map { $0.base != revision } == true
+        guard follows || advanced else { return nil }
         let issue = id
         let response = try? await requestDraft { try $0.settledDraft(issue: issue) }
         return isTelling ? nil : response

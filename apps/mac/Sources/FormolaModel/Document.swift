@@ -164,7 +164,6 @@ public final class IssueDocument: Identifiable {
             isGone = false
             failure = nil
             adopt(response)
-            unread = []
             takeOver()
             showStored()
             await loadRelated()
@@ -185,10 +184,9 @@ public final class IssueDocument: Identifiable {
             return
         }
         let returns = isInTrash && fresh.life == "live"
-        let found = await readSharedDraft()
+        let found = await readSharedDraft(at: fresh.revision)
         (detail, failure) = (fresh, nil)
         if let found { adopt(found) }
-        unread = []
         workspace.noticed(fresh)
         showStored()
         // It is back, so whatever waited for that is saved now.
@@ -204,6 +202,17 @@ public final class IssueDocument: Identifiable {
     }
 
     private func loadRelated() async {
+        // A choice is actionable only after its alternatives arrived for
+        // this revision. An older refresh cannot release a newer decision.
+        let revision = detail?.revision
+        defer {
+            if let detail, detail.revision == revision {
+                unread = unread.filter { field in
+                    detail.conflicts.contains(.string(field.rawValue))
+                        && !conflicts.contains { $0.field == field.rawValue }
+                }
+            }
+        }
         let scope: [String: Value] = ["issue": .string(id)]
         // Walk up a bounded number of levels; a missing or unreadable parent ends the path.
         var ancestors: [IssueRow] = []
