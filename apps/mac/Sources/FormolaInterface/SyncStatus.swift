@@ -32,9 +32,12 @@ final class SyncUI {
     /// No parsing or network request. The worker inspects it on this Mac first.
     var incoming: URL?
 
+    static func isInvitation(_ text: String) -> Bool {
+        text.utf8.count <= 6144 && text.hasPrefix("formola://invite/v1#")
+    }
+
     func receive(_ url: URL) -> Bool {
-        guard incoming == nil, url.absoluteString.utf8.count <= 6144,
-              url.absoluteString.hasPrefix("formola://invite/v1#") else { return false }
+        guard incoming == nil, Self.isInvitation(url.absoluteString) else { return false }
         incoming = url
         return true
     }

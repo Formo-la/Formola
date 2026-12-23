@@ -149,7 +149,14 @@ struct JoinWindow: View {
         let result = await app.pendingInvite()
         guard !Task.isCancelled, identity == app.account.signedIn?.id, preparing == nil else { return }
         switch result {
-        case .success(let found): pending = found
+        case .success(let found):
+            pending = found
+            // Opening the directory after quitting should rediscover workspaces.
+            // A link preview, pending acceptance and sign-in have their own paths.
+            if found == nil, identity != nil, app.account.facts?.workspaces == nil,
+               ui?.incoming == nil, problem == nil, idle, draft.trimmed.isEmpty, app.account.run == nil {
+                await app.account.refresh()
+            }
         case .failure(let failure): problem = SyncWords.failure(failure)
         }
     }
@@ -293,6 +300,7 @@ struct JoinWindow: View {
     private func scanned(_ text: String) {
         scanning = false
         problem = nil
+        if SyncUI.isInvitation(text), let url = URL(string: text) { return inspect(url) }
         draft.text = text
         Task { await draft.read(app) }
     }
@@ -399,8 +407,8 @@ final class JoinDraft {
 
     var news: String? {
         switch problem?.reason {
-        case .expired: "This Mac no longer has a matching request. Ask the owner to remove an uncollected device before trying again."
-        case .unverified: "This invitation doesn’t match this Mac’s request. Check the sender and use the Mac that made the request."
+        case .expired: "This invitation or its request has expired. Ask the owner for another link. If they already granted access, they should remove that device first."
+        case .unverified: "This Mac couldn’t verify the invitation. Check the sender and open the original link on the intended device."
         case .authentication: "Sign in with the account you used to make the request."
         default: problem.map(SyncWords.failure)
         }

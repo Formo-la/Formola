@@ -539,10 +539,15 @@ final class SyncInterfaceTests: WindowJourneys {
 
     /// The code on screen is one a camera can read.
     func testTheInvitationsCodeCanBeRead() async throws {
-        let text = String(repeating: "FORMOLA234567", count: 13)
-        let window = try await show(QRCode(text: text), CGSize(width: 220, height: 220), "140-code")
-        let picture = try XCTUnwrap(picture(window).cgImage)
-        XCTAssertEqual(CodeReader().text(in: CIImage(cgImage: picture)), text)
+        // A URL uses mixed case and punctuation, unlike a live pairing code.
+        let live = String(repeating: "FORMOLA234567", count: 13)
+        let link = "formola://invite/v1#" + String(repeating: "FRmla_2-p89Dk", count: 14)
+        for (text, side, name) in [(live, CGFloat(164), "140-code"), (link, CGFloat(220), "201-link-code")] {
+            let window = try await show(QRCode(text: text, size: side), CGSize(width: side + 56, height: side + 56), name)
+            let image = try XCTUnwrap(picture(window).cgImage)
+            XCTAssertEqual(CodeReader().text(in: CIImage(cgImage: image)), text)
+            await shut(window)
+        }
         XCTAssertNil(CodeReader().text(in: CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 200, height: 200))))
     }
 }
