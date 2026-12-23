@@ -66,6 +66,43 @@ class WindowJourneys: HostedTests {
         return window
     }
 
+    /// The requester quits before approval and returns after the owner quits.
+    func finishInvitation(from first: NSWindow, guest: Desk, through window: NSWindow,
+                          owner: Desk, teammate: String?) async throws {
+        let sync = try XCTUnwrap(owner.app.workspace?.sync)
+        try await says(first, "Copied for Laptop")
+        let request = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        await shut(first)
+        await guest.relaunch()
+        window.makeKeyAndOrderFront(nil)
+        try await activate(window, teammate == nil ? "Add a device" : "Add a person")
+        if let teammate { try await fill(window, "Their name", teammate) }
+        try await fill(window, "Device request", request)
+        try await activate(window, "Review access")
+        try await says(window, teammate == nil ? "you made this request on Laptop" : "sent you the request for Laptop directly")
+        try await says(window, "Grant access")
+        try await take(window, "182-review-device")
+        await proceed(window)
+        XCTAssertTrue(sync.run?.isAsking == true, "Return cannot grant access")
+        try await activate(window, "Grant access")
+        _ = await wait(30) { sync.status?.privateInvitation != nil && sync.run?.isOver == true }
+        try await activate(window, "Copy invitation link")
+        let invitation = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        XCTAssertNotEqual(request, invitation)
+        try await activate(window, "Done")
+        await shut(window)
+        await owner.app.finish()
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "185-return-to-join")
+        try await fill(join, "Invitation or code", invitation)
+        try await activate(join, "Continue")
+        try await says(join, "You’ll join as " + (teammate ?? "Ada"))
+        try await take(join, "183-review-join")
+        try await activate(join, "Join")
+        let arrived = await wait(30) { guest.app.arrival?.outcome == .done }
+        XCTAssertTrue(arrived)
+        try await take(join, "184-open-reply")
+    }
+
     /// The sync window from its first page to the choice of a server.
     func openSync(_ desk: Desk) async throws -> (window: NSWindow, ui: SyncUI) {
         let ui = SyncUI()

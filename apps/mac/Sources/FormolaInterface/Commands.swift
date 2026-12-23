@@ -13,6 +13,7 @@ struct FormolaCommands: Commands {
     @FocusedBinding(\.propertiesShown) private var propertiesShown
     @FocusedBinding(\.addingSubIssue) private var addingSubIssue
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     private var workspace: WorkspaceModel? { app.workspace }
 
@@ -113,6 +114,17 @@ struct FormolaCommands: Commands {
                 openWindow(id: WindowID.sync)
             }
             .disabled(workspace == nil || !app.canSync)
+            Button("Account…") {
+                syncUI.settingsTab = "account"
+                openSettings()
+            }
+            Button("Invite Someone…") {
+                syncUI.addPerson()
+                openWindow(id: WindowID.sync)
+            }.disabled(workspace?.sync.canInvite != true)
+            Button("Add a Device…") {
+                if let me = workspace?.me { syncUI.addDevice(for: me); openWindow(id: WindowID.sync) }
+            }.disabled(workspace?.sync.canInvite != true || workspace?.me == nil)
             Button("Sync Now") { workspace?.sync.syncNow() }.disabled(workspace?.sync.isConnected != true)
             Button(workspace?.sync.status?.paused == true ? "Resume Sync" : "Pause Sync") {
                 guard let sync = workspace?.sync, let paused = sync.status?.paused else { return }
@@ -219,6 +231,8 @@ struct CommandField: View {
     let open: (String) -> Void
     @Environment(\.look) private var look
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Environment(SyncUI.self) private var syncUI: SyncUI?
     @State private var query = ""
     @State private var issues: [IssueRow] = []
     @State private var highlighted = 0
@@ -254,6 +268,24 @@ struct CommandField: View {
                 },
                 Action(id: "join", title: "Join a workspace…", key: nil) { openWindow(id: WindowID.join) },
             ]
+        }
+        if let syncUI {
+            list.append(Action(id: "account", title: "Account settings…", key: nil) {
+                syncUI.settingsTab = "account"
+                openSettings()
+            })
+        }
+        if let syncUI, workspace.sync.canInvite {
+            list.append(Action(id: "invite", title: "Invite someone…", key: nil) {
+                syncUI.addPerson()
+                openWindow(id: WindowID.sync)
+            })
+            if let me = workspace.me {
+                list.append(Action(id: "device", title: "Add a device…", key: nil) {
+                    syncUI.addDevice(for: me)
+                    openWindow(id: WindowID.sync)
+                })
+            }
         }
         if workspace.sync.isConnected {
             list.append(Action(id: "syncNow", title: "Sync now", key: nil) { workspace.sync.syncNow() })

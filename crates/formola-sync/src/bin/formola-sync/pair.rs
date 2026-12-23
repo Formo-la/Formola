@@ -203,6 +203,18 @@ pub fn join(
     slot: ChannelProtector,
 ) -> Result<Value> {
     let path = req.vacant("join", vacant)?;
+    if formola_sync::PrivateInvite::matches(invitation) {
+        let invite = read(host, invitation)?;
+        let link = Link::reviewed(host, req.server.as_ref().ok_or(Error::Invalid)?)?;
+        let relay = link.relay()?;
+        if relay.origin() != invite.origin() {
+            return Err(Error::Invalid);
+        }
+        host.confirm(&json!({"review":"admission","workspace":invite.workspace(),"title":invite.title(),"name":invite.name(),"origin":invite.origin()}),None)?;
+        let claim = invite.claim()?;
+        let joiner = invite.join(account(&link))?;
+        return install(host, relay, joiner, path, slot, Some(&claim));
+    }
     let invitation = Invitation::read(invitation)?;
     let server = req.server.as_ref().ok_or(Error::Invalid)?;
     let link = Link::reviewed(host, server)?;
@@ -278,7 +290,16 @@ fn enter(
         }
         host.wait(pace.next(e)?, &json!({"step":"admitting"}))?;
     }
-    let relay = line.relay()?;
+    install(host, line.relay()?, joiner, path, slot, None)
+}
+fn install(
+    host: &Host,
+    relay: &Relay,
+    joiner: formola_sync::Joiner,
+    path: std::path::PathBuf,
+    slot: ChannelProtector,
+    claim: Option<&[u8]>,
+) -> Result<Value> {
     host.step(&json!({"step":"opening"}))?;
     let mut identity = Value::Null;
     let (device, workspace) = joiner.install(
@@ -286,11 +307,88 @@ fn enter(
         relay,
         |state| {
             identity = host.named(state)?;
+            if let Some(claim) = claim {
+                host.claim(claim)?;
+            }
             Ok(Box::new(slot))
         },
         &|| host.stopped(),
     )?;
+    if claim.is_some() {
+        host.save_pending(None)?;
+    }
     let mut group = Group::new(host, workspace, device);
     let status = group.done(None)?;
     Ok(json!({"joined":identity,"status":status}))
+}
+
+fn account(link: &Link) -> Option<&str> {
+    match link {
+        Link::Hosted(h) => Some(h.grant().account()),
+        Link::Own(_) => None,
+    }
+}
+pub fn request(host: &Host, req: &Request, label: &str, replace: bool) -> Result<Value> {
+    use formola_sync::PendingRequest;
+    let mut link = req
+        .server
+        .as_ref()
+        .map(|server| Link::reviewed(host, server))
+        .transpose()?;
+    let account = link.as_ref().and_then(account);
+    let pending = match host.pending() {
+        Ok(Some(pending)) if !replace => {
+            pending.for_account(account)?;
+            pending
+        }
+        Ok(_) | Err(Error::Expired) => {
+            let fresh = PendingRequest::create(label, account)?;
+            host.save_pending(Some(&fresh))?;
+            fresh
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(Link::Hosted(h)) = &mut link {
+        h.request(&pending, &|| host.stopped())?;
+    }
+    let address = pending.address()?;
+    Ok(json!({"link":address.link()?,"expires":address.expires(),"label":address.label()}))
+}
+pub fn read(host: &Host, text: &str) -> Result<formola_sync::PrivateInvite> {
+    let pending = host.pending()?.ok_or(Error::Expired)?;
+    if pending.hosted() {
+        let grant = host.account()?.ok_or(Error::Authentication)?;
+        if grant.expires() <= crate::now()? {
+            return Err(Error::Authentication);
+        }
+        pending.for_account(Some(grant.account()))?;
+    }
+    pending.open(text)
+}
+
+pub fn approve(
+    group: &mut Group<'_>,
+    link: &mut Link,
+    text: &str,
+    person: Option<&str>,
+    name: &str,
+) -> Result<()> {
+    let request = formola_sync::DeviceRequest::read(text)?;
+    let host = group.host;
+    let title = group.w.state()?.name().to_owned();
+    host.confirm(
+        &json!({"review":"admission","workspace":group.w.workspace(),"title":title,
+        "name":name,"label":request.label(),"origin":link.relay()?.origin()}),
+        None,
+    )?;
+    group.settle(link.relay()?)?;
+    let admission = match link {
+        Link::Own(_) => group.d.approve(&group.w, request, person, name)?,
+        Link::Hosted(h) => h.approve(&group.w, &mut group.d, request, person, name, &|| {
+            host.stopped()
+        })?,
+    };
+    host.step(&json!({"step":"adding"}))?;
+    let done = group.cut(link.relay()?, admission.into(), false);
+    group.unless_stopped(link.relay()?, done)
 }

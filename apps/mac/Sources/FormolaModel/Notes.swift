@@ -21,7 +21,7 @@ public struct CommentEdit: Equatable, Sendable {
     var isChanged: Bool { text != over || !asked.isEmpty }
 
     /// Their own text stands there now.
-    mutating func goOn(from saved: String) {
+    mutating func rebase(from saved: String) {
         past.insert(over)
         (over, observed, asked) = (saved, nil, [])
     }
@@ -76,18 +76,18 @@ extension IssueDocument {
         case .saved:
             if replyID == comment { posted(text) }
             await refresh()
-        case .failed(Words.stale) where !last:
+        case .failed(let error as Failure) where error.kind == .stale && !last:
             // Something else changed on the issue. A comment goes with any of it, and an earlier
             // try can turn out to have worked.
             await refresh()
             await post(last: true)
-        case .failed(Words.needsReview):
+        case .failed(let error as Failure) where error.kind == .conflict:
             // This very comment is there already, with this text or an earlier one.
             await refresh()
             guard replyID == comment else { return last ? () : await post(last: true) }
             replyID = newID()
             workspace.show("Part of this may be there already. Look before you send it again.")
-        case .failed(let message): workspace.show(message == Words.refusedValue ? refusal(of: text, at: .comment(comment)) : message)
+        case .failed(let error): workspace.show((error as? Failure)?.kind == .invalid ? refusal(of: text, at: .comment(comment)) : Words.failure(error))
         case .uncertain: break
         }
     }
@@ -184,7 +184,7 @@ extension IssueDocument {
         guard let edit = edits[id], edit.id == stretch, latest(comment) == nil else { return }
         guard comment.versions != nil || text != comment.body else {
             changed(to: typed, in: id, of: stretch)
-            return passOn()
+            return scheduleCheckpoint()
         }
         var params: [String: Value] = ["body": .string(text)]
         if comment.versions != nil { params["observed"] = .object(["content": .string(edit.observed ?? "")]) }
@@ -192,13 +192,13 @@ extension IssueDocument {
         case .saved:
             changed(to: typed, in: id, of: stretch)
             await refresh()
-        case .failed(Words.stale) where !last:
+        case .failed(let error as Failure) where error.kind == .stale && !last:
             // Something else changed on the issue, or the comment itself. Then they choose.
             await refresh()
             await put(typed, in: id, of: stretch, last: true)
-        case .failed(let message):
+        case .failed(let error):
             edits[id]?.asked.removeAll { $0 == text }
-            workspace.show(message == Words.refusedValue ? refusal(of: text, at: .comment(id)) : message)
+            workspace.show((error as? Failure)?.kind == .invalid ? refusal(of: text, at: .comment(id)) : Words.failure(error))
         case .uncertain: break
         }
     }
@@ -206,12 +206,12 @@ extension IssueDocument {
     /// The comment says that by now. What was typed meanwhile goes on from there.
     private func changed(to typed: String, in id: String, of stretch: String) {
         guard var edit = edits[id], edit.id == stretch else { return }
-        edit.goOn(from: plain(sendable(typed)))
+        edit.rebase(from: plain(sendable(typed)))
         edits[id] = edit.text == typed ? nil : edit
     }
 
     private func ask(_ method: String, _ comment: Comment, _ extra: [String: Value], _ detail: IssueDetail,
-                     summary: String) async -> WorkspaceModel.Outcome {
+                     summary: String) async -> WorkspaceModel.WriteOutcome {
         let op = newID()
         let params = engine.write(["issue": .string(id), "expected": .string(comment.revision),
                                    "comment": .string(comment.comment), "issueRevision": .string(detail.revision)]
@@ -224,39 +224,46 @@ extension IssueDocument {
     /// Compares what is typed here with the comments that are there.
     func compare(_ found: Paged<Comment>) {
         comments = found.items
-        // A reply that is there was sent, even if its answer never arrived.
-        while let there = comments.first(where: { $0.comment == replyID }) { posted(there.body ?? "") }
+        // No index on an ordinary refresh. When recovering several edits, use
+        // just this bounded page and preserve the first occurrence across pages.
+        let notes = foundNotes ? [] : kept?.draft?.notes ?? []
+        guard replyID != nil || !edits.isEmpty || !notes.isEmpty else {
+            if kept != nil { foundNotes = true }
+            return scheduleCheckpoint()
+        }
+        let byID = Dictionary(comments.lazy.map { ($0.comment, $0) }, uniquingKeysWith: { first, _ in first })
+        while let id = replyID, let there = byID[id] { posted(there.body ?? "") }
         var orphans: [DraftNote] = []
         for (id, edit) in edits {
-            let comment = comments.first { $0.comment == id }
+            let comment = byID[id]
             if let comment, comment.life == "live", let body = comment.body {
-                edits[id] = goesOn(edit, from: comment, body)
+                edits[id] = reconcile(edit, from: comment, body)
             } else if comment != nil || !found.partial {
                 edits[id] = nil
                 if edit.text != edit.over { orphans.append(DraftNote(comment: id, text: edit.text)) }
             }
         }
-        if !foundNotes, let kept {
+        if !foundNotes, kept != nil {
             foundNotes = true
-            orphans += takeOver(kept.draft?.notes ?? [], partial: found.partial)
+            orphans += takeOver(notes, byID: byID, partial: found.partial)
         }
         if !orphans.isEmpty {
             // The comment they were changing is gone. What they typed isn't.
             write(on: orphans.map { DraftNote(comment: following($0.comment), text: $0.text) })
             workspace.show("A comment you were changing was deleted. Your text is in the reply.")
         }
-        passOn()
+        scheduleCheckpoint()
     }
 
     /// How the change of a comment goes on from what that says by now. Nil once it says the same.
-    private func goesOn(_ edit: CommentEdit, from comment: Comment, _ body: String) -> CommentEdit? {
+    private func reconcile(_ edit: CommentEdit, from comment: Comment, _ body: String) -> CommentEdit? {
         var next = edit
         if !edit.isChanged {
             (next.text, next.over, next.observed) = (body, body, comment.versions)
         } else if comment.versions == nil {
             if body == plain(sendable(edit.text)) { return nil }
             // It was their own save that got there, even if its answer never arrived.
-            if edit.asked.contains(body) || saved[comment.comment] == body { next.goOn(from: body) }
+            if edit.asked.contains(body) || saved[comment.comment] == body { next.rebase(from: body) }
         }
         return next
     }
@@ -264,13 +271,13 @@ extension IssueDocument {
     /// Shows replies and changed comments that wait in the engine: from before Formola
     /// stopped or their tab closed, or from another running copy. Returns what was meant for
     /// comments that are gone.
-    private func takeOver(_ notes: [DraftNote], partial: Bool) -> [DraftNote] {
+    private func takeOver(_ notes: [DraftNote], byID: [String: Comment], partial: Bool) -> [DraftNote] {
         var (replies, orphans): ([DraftNote], [DraftNote]) = ([], [])
         // What was left of a text has a name of its own by then. The engine can have both, when
         // Formola stopped before it let go of the first one.
-        func isThere(_ comment: String) -> Bool { notes.contains { $0.comment == comment } }
+        let pending = Set(notes.map(\.comment))
         for note in notes where self.note(note.comment) == nil && !isDropped(.comment(note.comment)) {
-            let comment = comments.first { $0.comment == note.comment }
+            let comment = byID[note.comment]
             // Nobody can say yet what became of a comment this list doesn't reach.
             if note.over != nil, comment == nil, partial { continue }
             own[.comment(note.comment)] = [note.text]
@@ -278,9 +285,9 @@ extension IssueDocument {
                 let edit = CommentEdit(text: note.text, over: over, observed: note.observed,
                                        asked: note.asked.map { [$0] } ?? [], isFound: true)
                 if let comment, comment.life == "live", let body = comment.body {
-                    edits[note.comment] = goesOn(edit, from: comment, body)
-                } else if !isThere(following(note.comment)) { orphans.append(note) }
-            } else if let left = left(of: note), left == note || !isThere(left.comment) { replies.append(left) }
+                    edits[note.comment] = reconcile(edit, from: comment, body)
+                } else if !pending.contains(following(note.comment)) { orphans.append(note) }
+            } else if let left = unsentPart(of: note, byID: byID), left == note || !pending.contains(left.comment) { replies.append(left) }
         }
         let isAlone = isBlank(reply) && replies.count == 1
         write(on: replies)
@@ -290,9 +297,9 @@ extension IssueDocument {
 
     /// What of a reply isn't there yet. It can have got there before Formola stopped, all of it
     /// or up to a point.
-    private func left(of note: DraftNote) -> DraftNote? {
+    private func unsentPart(of note: DraftNote, byID: [String: Comment]) -> DraftNote? {
         var (id, text) = (note.comment, note.text)
-        while let there = comments.first(where: { $0.comment == id }) {
+        while let there = byID[id] {
             (id, text) = (following(id), rest(of: text, after: there.body ?? ""))
         }
         return isBlank(text) ? nil : DraftNote(comment: id, text: text)
@@ -316,7 +323,7 @@ extension IssueDocument {
             await refresh()
             workspace.offer("Comment deleted", undo: .restoreComment(issue: id, comment: comment.comment,
                                                                      revision: receipt.commentRevision ?? receipt.revision))
-        case .failed(let message): workspace.show(message)
+        case .failed(let error): workspace.show(Words.failure(error))
         case .uncertain: break
         }
     }
@@ -330,7 +337,7 @@ extension IssueDocument {
         case .saved:
             workspace.show("Comment restored")
             await refresh()
-        case .failed(let message): workspace.show(message)
+        case .failed(let error): workspace.show(Words.failure(error))
         case .uncertain: break
         }
     }
@@ -341,7 +348,7 @@ extension IssueDocument {
         let on = !comment.plusOne.contains(me.person)
         switch await ask("comment.react", comment, ["plusOne": .bool(on)], detail, summary: on ? "+1 on a comment" : "Remove +1") {
         case .saved: await refresh()
-        case .failed(let message): workspace.show(message)
+        case .failed(let error): workspace.show(Words.failure(error))
         case .uncertain: break
         }
     }

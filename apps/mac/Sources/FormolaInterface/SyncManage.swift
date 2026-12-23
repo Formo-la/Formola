@@ -4,7 +4,7 @@ import SwiftUI
 
 // MARK: Letting someone in
 
-/// Who the invitation is for. Nothing is shared until both screens showed the same words.
+/// A device request is the usual route. Pairing live is still available.
 struct InvitePage: View {
     let app: AppModel
     let workspace: WorkspaceModel
@@ -13,6 +13,8 @@ struct InvitePage: View {
     @State private var mine = ""
     @State private var name = ""
     @State private var account = ""
+    @State private var request = ""
+    @State private var live = false
     @State private var problem: String?
     @State private var saving = false
     @Environment(\.look) private var look
@@ -21,29 +23,40 @@ struct InvitePage: View {
         if case .device(let person) = ui.page { return workspace.people.first { $0.person == person } }
         return nil
     }
-    private var needsMyName: Bool { workspace.me?.unnamed == true }
+    private var needsMyName: Bool { known?.me != true && workspace.me?.unnamed == true }
+    private var needsCode: Bool { status.hosted && known?.me != true }
 
     var body: some View {
         FlowPage(title: known.map { "Add a device for \($0.name)" } ?? "Add a person to \(workspace.name)",
-                 detail: "They get their own copy of \(workspace.name) and can see and change everything in it. Every device they use is added from this Mac.",
+                 detail: "The device gets a full copy, including Trash, and can change issues. Only this Mac can add devices.",
                  news: problem) {
             if needsMyName {
                 field("Your name", $mine, "How others see you in \(workspace.name)", first: true)
             }
             if known == nil { field("Their name", $name, "Ada", first: !needsMyName) }
-            if status.hosted {
+            if !live {
+                Note(text: "On the other Mac, open Join a Workspace and copy a device request. Ask for it in a private conversation where you know who’s replying.")
+                field("Device request", $request, "Paste the request", mono: true, first: !needsMyName && known != nil)
+                if let known, !known.active {
+                    Note(text: "This person has no active device. Confirm their identity directly before restoring access.", color: Palette.progress)
+                }
+                Button("Pair live instead") { live = true }.buttonStyle(Aside())
+            } else if needsCode {
                 field("Their account code", $account, "", mono: true, first: !needsMyName && known != nil)
                 Note(text: "They sign in with GitHub in Formola and read it to you from Settings, under Account.", color: Palette.ink3)
             }
+            if live { Note(text: "Keep both devices nearby to compare six words.") }
             if let problem { Note(text: problem, color: Palette.signal) }
         } actions: {
             Button("Back") { ui.page = .overview }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            Button("Make invitation") { invite() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            Button(live ? "Make invitation" : "Review access") { invite() }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
                 .disabled(!ready || saving)
         }
         // An earlier try is still here, so only what was wrong with it needs typing.
         .onAppear {
             guard let earlier = ui.invitee, earlier.page == ui.page else { return }
+            live = earlier.request == nil
+            request = earlier.request ?? ""
             (name, account) = (earlier.name, SyncWords.grouped(earlier.account ?? ""))
         }
     }
@@ -57,7 +70,7 @@ struct InvitePage: View {
 
     private func filled(_ text: String) -> Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var ready: Bool {
-        (known != nil || filled(name)) && (!needsMyName || filled(mine)) && (!status.hosted || filled(account))
+        (known != nil || filled(name)) && (!needsMyName || filled(mine)) && (live ? (!needsCode || filled(account)) : filled(request))
     }
 
     private func invite() {
@@ -69,7 +82,8 @@ struct InvitePage: View {
                 problem = "Your name couldn't be saved. Try again."
                 return
             }
-            ui.invitee = SyncUI.Invitee(person: known?.person, name: known?.name ?? name, account: status.hosted ? account : nil)
+            ui.invitee = SyncUI.Invitee(person: known?.person, name: known?.name ?? name, account: live && needsCode ? account : nil,
+                                           request: live ? nil : request.trimmingCharacters(in: .whitespacesAndNewlines))
             ui.invite(workspace.sync)
         }
     }
@@ -104,8 +118,20 @@ struct ManagePage: View {
                 // The line above offered it, so the question stands right below.
                 if ui.page == .end { ending { ui.page = .overview } }
                 if !isOut { devices }
-                if status.owner { recoveryKey }
+                if let link = status.privateInvitation,
+                   let recipient = status.members.first(where: { $0.device == status.invitedDevice }) {
+                    DisclosureGroup("Invitation for " + (recipient.label ?? "the new device")) {
+                        ShareInvitation(link: link)
+                    }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                }
                 thisMac
+                if status.owner {
+                    if status.rotationPending || status.keyLost { recoveryKey }
+                    else {
+                        DisclosureGroup("Recovery key") { recoveryKey }
+                            .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+                    }
+                }
             }
             .padding(.horizontal, 22).padding(.vertical, 18)
         }
@@ -163,7 +189,7 @@ struct ManagePage: View {
             .slab(Palette.panel, radius: 11)
             if status.owner {
                 HStack(spacing: Gap.control) {
-                    Button("Add a device") { if let me = workspace.me { ui.addDevice(for: me, to: sync) } }.buttonStyle(Secondary())
+                    Button("Add a device") { if let me = workspace.me { ui.addDevice(for: me) } }.buttonStyle(Secondary())
                     Button("Add a person") { ui.addPerson() }.buttonStyle(Secondary())
                 }
                 .disabled(busy || full || !sync.isConnected)
@@ -250,9 +276,11 @@ struct ManagePage: View {
                 if status.paused, !status.unlinked {
                     Button("Sync once") { sync.syncNow() }.buttonStyle(Secondary()).disabled(busy || !sync.isConnected)
                 }
-                fact("Server", status.hosted ? server : status.origin)
-                fact("Last checked", sync.checked.map { SyncWords.when($0) } ?? "Never")
-                WaitingList(sync: sync)
+                DisclosureGroup("Sync details") {
+                    fact("Server", status.hosted ? server : status.origin)
+                    fact("Last checked", sync.checked.map { SyncWords.when($0) } ?? "Never")
+                    WaitingList(sync: sync)
+                }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
             }
             .padding(13).slab(Palette.panel, radius: 11)
             if !isOut { leaving }
@@ -371,5 +399,22 @@ struct WaitingList: View {
             }
             .task(id: "\(shown) \(sync.waiting)") { if shown { changes = await sync.waitingChanges() } }
         }
+    }
+}
+
+
+struct ShareInvitation: View {
+    let link: String
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Gap.inset) {
+            Button(copied ? "Copied" : "Copy invitation link") {
+                Pasteboard.copy(link, secret: true)
+                copied = true
+                announce("Invitation copied")
+            }.buttonStyle(Secondary())
+            Note(text: "Reply in the same private conversation. On the requesting Mac, paste the link in Join a Workspace. Another membership change can replace it.")
+        }.onChange(of: link) { copied = false }
     }
 }

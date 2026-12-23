@@ -20,6 +20,7 @@ package final class SyncRun: Identifiable {
         /// A single-use code from whoever runs the server.
         case ticket
         case words(SyncReview.Words)
+        case admission(SyncReview.Admission)
         /// Who gets unsent edits after someone was added.
         case recipients([SyncStatus.Member], unsent: Int)
         case recovery(SyncReview.Recovery)
@@ -50,6 +51,7 @@ package final class SyncRun: Identifiable {
     package private(set) var step: SyncStep = .working
     /// An invitation was on screen, so what went wrong afterwards is about that one.
     package internal(set) var invited = false
+    package internal(set) var delayed = false
     /// A recovery key is in a file of its own, wherever this run went from there and
     /// whether or not anyone said that it is somewhere safe.
     package internal(set) var savedKey = false
@@ -191,6 +193,10 @@ package final class SyncRun: Identifiable {
         problem = nil
         if case .account(let account)? = question, case .yes = answer { self.account = account }
         if case .words? = question, case .yes = answer { agreed = true }
+        if case .admission(let grant)? = question, case .yes = answer {
+            agreed = true
+            invited = grant.label != nil
+        }
         line.reply(answer)
     }
 
@@ -378,6 +384,7 @@ final class Line: SyncDialogue, @unchecked Sendable {
 
     func review(_ review: SyncReview) -> Bool {
         switch review {
+        case .admission(let grant): agreed(.admission(grant))
         case .words(let words): agreed(.words(words), seconds: words.seconds)
         case .recipients(let recipients): agreed(.recipients(recipients.members, unsent: recipients.unsent))
         case .recovery(let recovery): agreed(.recovery(recovery))

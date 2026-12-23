@@ -51,6 +51,22 @@ struct RunView: View {
         case .saveKey(let saved): SaveKeyPage(run: run, saved: saved, name: name)
         case .findKey: FindKeyPage(run: run)
         case .ticket: TicketPage(run: run, handle: handle)
+        case .admission(let grant):
+            let own = run.purpose == .device(for: nil)
+            let title = grant.label.map { own ? "Add \($0) to \(grant.title)?" : "Give \(grant.name) access to \(grant.title)?" }
+            let detail = grant.label.map { device in
+                let check = own ? "Continue only if you made this request on \(device)."
+                    : "Continue only if \(grant.name) sent you the request for \(device) directly."
+                return "\(check) That device will get a copy and can change issues as \(grant.name)."
+            }
+            FlowPage(title: title ?? "Join \(grant.title)?",
+                     detail: detail ?? "You’ll join as \(grant.name). Continue only if this link came directly from the owner.") {
+                Note(text: run.hosted ? "Formola Sync" : grant.origin)
+                PreviewNote()
+            } actions: {
+                DeclineButton(run: run)
+                AgreeButton(run: run, title: grant.label == nil ? "Join" : "Grant access", byReturn: false)
+            }
         case .words(let words): WordsPage(run: run, words: words, name: name, person: person)
         case .recipients(let members, let unsent):
             RecipientsPage(run: run, members: members, unsent: unsent, name: name, person: person, me: me, isNew: isNew)
@@ -65,7 +81,7 @@ struct RunView: View {
         case .invited(let invitation, let code, _): InvitedPage(run: run, invitation: invitation, code: code, origin: origin)
         case .code(let url, let code, _): GitHubCodePage(run: run, url: url, code: code)
         default:
-            FlowPage(title: title, detail: SyncWords.nature(run.purpose, name)) {
+            FlowPage(title: title, detail: run.delayed ? "Access requires the owner’s approval. A device request alone grants nothing." : SyncWords.nature(run.purpose, name)) {
                 Working(text: run.stopping ? "Stopping at the next safe point" : SyncWords.step(of: run))
                 if let deadline = run.deadline { Countdown(end: deadline) }
             } actions: {
@@ -155,14 +171,14 @@ private struct SaveKeyPage: View {
     }
 
     var body: some View {
-        FlowPage(title: title, detail: SyncWords.key(name, hosted: run.hosted) + " Nobody can make this key again for you.", news: run.news) {
+        FlowPage(title: title, detail: SyncWords.key(name, hosted: run.hosted), news: run.news) {
             HStack(spacing: Gap.section) {
                 Image(systemName: saved == nil ? "key" : "checkmark").font(.system(size: 14, weight: .medium))
                     .foregroundStyle(saved == nil ? Palette.ink2 : Palette.done).frame(width: 20).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(saved?.name ?? "Not saved yet").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
                         .lineLimit(1).truncationMode(.middle)
-                    Text(saved == nil ? "Formola never shows the key or puts it on the clipboard." : "Saved, read back and compared.")
+                    Text(saved == nil ? "Formola never shows the key or puts it on the clipboard." : "Saved and verified.")
                         .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,7 +190,7 @@ private struct SaveKeyPage: View {
                 Note(text: "This drive keeps no file permissions. Whoever holds the drive can use the key.", color: Palette.progress)
             }
             RunProblem(run: run)
-            Note(text: "Keep it where you'd still find it without this Mac, such as a drive you put away or your password manager. Anyone with this file and the encrypted copy can read \(name). Formola renews that copy about once a month, so later edits can be missing even if they had synced. If you lose the key and every device, \(name) is gone.",
+            Note(text: "Keep this file off this Mac, somewhere private. Anyone with the file and the encrypted copy can read \(name). The copy refreshes about monthly and can miss recent changes. Without the key or a device, you can’t recover this workspace.",
                  color: Palette.ink3)
             Toggle("I saved my recovery key somewhere safe", isOn: $safe).toggleStyle(.checkbox)
                 .font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink).disabled(saved == nil)

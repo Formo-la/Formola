@@ -593,11 +593,11 @@ public final class ViewsModel {
         case .saved:
             await load()
             return .saved
-        case .failed(let message) where message == Words.stale:
+        case .failed(let error as Failure) where error.kind == .stale:
             await load()
             return .stale
-        case .failed(let message):
-            return .failed(message)
+        case .failed(let error):
+            return .failed(Words.failure(error))
         case .uncertain:
             return .uncertain
         }

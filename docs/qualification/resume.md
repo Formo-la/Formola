@@ -1,4 +1,18 @@
-# Tracker — accounts, people and sync
+# Tracker — architectural simplification after PR 29
+
+One integration editor on `interface/typed-recovery` from `971f936` and Bible `engineering/ownership` from `1ae939b` (5.1.0). Preserve public behavior and existing data while removing wording-dependent recovery, repeated draft and sync decisions, then revise the existing engineering rules and adopt the reviewed release. Own Rust engine and host integration, native model, tests, qualification and pin. Keep creative work and PR 30 separate. ARC-01/04/06, DATA-09, SY-01/08, decisions 53–69, CORE-01/03/05, SE-01/03/05/08/10, RS-01/03, QA-06/07, AG-03/05 and PIN-01/02 apply.
+
+Resume with `git status -sb`, `git fetch origin main` and `git diff 971f936`. [PR 31](https://github.com/Formo-la/Formola/pull/31) includes main through PR 30 (`39cc903`). Bible 5.2.0 (`160c210`) and 6.0.0 (`c2b306c`) published. Verify with `python3 tools/check.py --graph --upstream ../Bible`. No open Bible issues. Keep Formola #3 open for creative work and preserve #1, #4 and #5. No deployment, account creation outside fixtures or visibility change.
+
+### Extension after dev.85
+
+Use [decisions 68 and 69](../genesis/decisions.md), [the pre-implementation walkthrough and replay](account-journeys.md), [engine boundaries](handoff.md#accounts-and-encrypted-sync), [native handoff](interface.md#accounts-and-devices-after-dev85) and [measurements](runs/consolidation.md#after-accounts-and-sync). Rust owns durable draft reconciliation, device admission, expiry and protected state. The model preserves typed refusals, unresolved journals, Undo on the confirmed prefix and native input. The new path starts in Join and takes one request and one private reply. Keep live verification, self-hosting and local work independent of accounts.
+
+`4523f8a` passed Linux native (55 isolated sync tests, then 209 with 11 skipped for separate hosted execution, 343 s). All 11 passed with the isolated services. Earlier slow relay delivery exposed premature draft choices. Wait for alternatives at the incoming revision. An outdated protected revision left a request reusable in the first Swift restart trial. Advance after each successful write. Independent review also caught withdrawal, stale account and cancelled replacement errors. Repeat both new window journeys with a requester restart and owner quit. Check the Mac jobs, captures, both main parents and downloaded development package at the actual final revision. Earlier Mac attempts expired for hosted ARM capacity. Leave SY-08 and physical Mac acceptance open.
+
+At `033d996` the [Mac window replay](https://github.com/Formo-la/Formola/actions/runs/51289613160) passed both invitation paths and kept all 183 baseline captures. The small-window test failed because the collapsed details let Disconnect fit at rest. Open Sync details to recreate overflow before testing that the confirmation scrolls into view. Keep both assertions. The captures also exposed third-person approval for a personal device. Check both approval texts, automatic sync wording and all gates again at PR head. Use the linked PR's final checks and merge record for the accepted SHA.
+
+## Previous checkpoint — accounts, people and sync
 
 Owner assignment of 22 December 2026: complete the account, identity, synchronization and collaboration experience in every layer that needs it, verify whole journeys with made-up accounts on isolated services, review it independently, merge it and publish a development build. Branch `interface/accounts-and-sync` from `3ffd67b`, [PR 29](https://github.com/Formo-la/Formola/pull/29). One writer. IDs: DATA-06, DATA-08, SY-01 to SY-08, HOST-02, HOST-07, UX-07, W5, W8, W12 and Bible 5.1.0.
 

@@ -39,41 +39,44 @@ public enum Value: Codable, Sendable, Equatable {
 }
 
 public struct Failure: Error, Decodable, Sendable {
-    static let codes: Set<String> = [
-        "invalid", "limit", "unsupported", "absent", "stale", "conflict", "cursor_reset",
-        "op_reused", "denied", "read_only", "busy", "timeout", "cancelled", "unavailable",
-        "storage", "incompatible", "internal", "key_exhausted"
-    ]
-    public let code: String
+    public enum Kind: String, Decodable, Sendable, CaseIterable {
+        case invalid, limit, unsupported, absent, stale, conflict, denied, busy, timeout, cancelled
+        case unavailable, storage, incompatible, `internal`
+        case cursorReset = "cursor_reset", opReused = "op_reused", readOnly = "read_only"
+        case keyExhausted = "key_exhausted"
+    }
+    static let codes = Set(Kind.allCases.map(\.rawValue))
+    private enum CodingKeys: String, CodingKey { case kind = "code", outcome, recovery, retryable }
+    public let kind: Kind
+    public var code: String { kind.rawValue }
     public let outcome: String
     public let recovery: String
     public let retryable: Bool
 
     var exitStatus: Int32 {
-        switch code {
-        case "invalid", "limit", "unsupported": 2
-        case "absent": 3
-        case "stale", "conflict", "cursor_reset", "op_reused": 4
-        case "denied", "read_only": 5
-        case "busy", "timeout", "cancelled", "unavailable": 6
+        switch kind {
+        case .invalid, .limit, .unsupported: 2
+        case .absent: 3
+        case .stale, .conflict, .cursorReset, .opReused: 4
+        case .denied, .readOnly: 5
+        case .busy, .timeout, .cancelled, .unavailable: 6
         default: 7
         }
     }
 
     var valid: Bool {
-        guard Self.codes.contains(code) else { return false }
         if outcome == "unknown" { return !retryable && recovery == "check_receipt" }
-        guard outcome == "unchanged", retryable == (code == "busy") else { return false }
-        let expected = switch code {
-        case "busy": "backoff"
-        case "op_reused": "inspect_intent"
-        case "stale", "cursor_reset", "absent": "reread"
-        case "conflict": "compare"
-        case "denied", "read_only": "review_access"
-        case "incompatible", "unsupported": "negotiate"
-        case "storage", "key_exhausted", "internal": "recover"
-        case "unavailable", "timeout", "cancelled": "check_status"
-        default: "correct_request"
+        guard outcome == "unchanged", retryable == (kind == .busy) else { return false }
+        let expected = switch kind {
+        case .busy: "backoff"
+        case .opReused: "inspect_intent"
+        case .stale, .cursorReset, .absent: "reread"
+        case .conflict: "compare"
+        case .denied, .readOnly: "review_access"
+        case .incompatible, .unsupported: "negotiate"
+        case .storage, .keyExhausted, .internal: "recover"
+        case .unavailable, .timeout, .cancelled: "check_status"
+        case .invalid, .limit: "correct_request"
         }
         return recovery == expected
     }

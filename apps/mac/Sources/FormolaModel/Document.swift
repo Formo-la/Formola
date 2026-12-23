@@ -98,12 +98,12 @@ public final class IssueDocument: Identifiable {
     public var subIssue = ""
     public var isAddingSubIssue = false
 
-    /// The engine's last word about everything typed here, and when it gave it.
+    /// Last adopted checkpoint and reply time on the serial helper queue.
     var kept: DraftCheckpoint?
-    var heard: UInt64 = 0
+    var lastDraftReplyAt: UInt64 = 0
     /// Fields that changed elsewhere, until this window has read what stands there.
     var unread: Set<DraftField> = []
-    /// Nobody knows what became of the last command. The engine's next word says it.
+    /// The last save needs reconciliation on reopen.
     var lost = false
     /// Text of this window is on its way to the engine.
     var isTelling = false
@@ -158,17 +158,16 @@ public final class IssueDocument: Identifiable {
     private func read() async {
         do {
             let issue = id
-            let word = try await word { try $0.settledDraft(issue: issue) }
+            let response = try await requestDraft { try $0.settledDraft(issue: issue) }
             let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             self.detail = detail
             isGone = false
             failure = nil
-            adopt(word)
-            unread = []
+            adopt(response)
             takeOver()
             showStored()
             await loadRelated()
-            goOn()
+            resumeAutosave()
         } catch {
             isGone = (error as? Failure)?.code == "absent"
             failure = Words.unread(error)
@@ -185,14 +184,13 @@ public final class IssueDocument: Identifiable {
             return
         }
         let returns = isInTrash && fresh.life == "live"
-        let found = await found()
+        let found = await readSharedDraft(at: fresh.revision)
         (detail, failure) = (fresh, nil)
         if let found { adopt(found) }
-        unread = []
         workspace.noticed(fresh)
         showStored()
         // It is back, so whatever waited for that is saved now.
-        if returns { goOn(promised: true) }
+        if returns { resumeAutosave(promised: true) }
         await loadRelated()
     }
 
@@ -204,6 +202,17 @@ public final class IssueDocument: Identifiable {
     }
 
     private func loadRelated() async {
+        // A choice is actionable only after its alternatives arrived for
+        // this revision. An older refresh cannot release a newer decision.
+        let revision = detail?.revision
+        defer {
+            if let detail, detail.revision == revision {
+                unread = unread.filter { field in
+                    detail.conflicts.contains(.string(field.rawValue))
+                        && !conflicts.contains { $0.field == field.rawValue }
+                }
+            }
+        }
         let scope: [String: Value] = ["issue": .string(id)]
         // Walk up a bounded number of levels; a missing or unreadable parent ends the path.
         var ancestors: [IssueRow] = []
@@ -316,13 +325,16 @@ public final class IssueDocument: Identifiable {
         let title = subIssue
         guard !isBlank(title) else { return }
         subIssue = ""
-        if await !addSubIssue(title: title), subIssue.isEmpty { subIssue = title }
+        _ = await addSubIssue(title: title)
     }
 
     /// A sub-issue is an issue whose parent is this one, placed after the last sibling.
     func addSubIssue(title: String) async -> Bool {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let detail else { return false }
+        guard !trimmed.isEmpty, let detail else {
+            if subIssue.isEmpty { subIssue = title }
+            return false
+        }
         let last = plan.compactMap { $0.rank.flatMap(Int64.init) }.max()
         let op = newID()
         let params = engine.write(["issue": .string(newID()), "fields": .object([
@@ -332,8 +344,9 @@ public final class IssueDocument: Identifiable {
             await refresh()
             workspace.signal()
             return true
-        case .failed(let message):
-            workspace.show(message)
+        case .failed(let error):
+            if subIssue.isEmpty { subIssue = title }
+            workspace.show(Words.failure(error))
             return false
         case .uncertain:
             return false
@@ -374,7 +387,7 @@ public final class IssueDocument: Identifiable {
         case .saved:
             await refresh()
             workspace.signal()
-        case .failed(let message): workspace.show(message)
+        case .failed(let error): workspace.show(Words.failure(error))
         case .uncertain: break
         }
     }

@@ -458,7 +458,7 @@ final class TypingTests: TypingDesk {
             let tabs = workspace.documents.map(\.id)
             for document in workspace.documents { await document.turns.take {} }
             // The first look at an issue asks for its text.
-            try keeper.next("read", fate)
+            try keeper.next("resume", fate)
             let next = try await relaunch(app)
             let there = try XCTUnwrap(next.workspace)
             XCTAssertEqual(there.documents.map(\.id), tabs)
@@ -780,7 +780,7 @@ final class TypingTests: TypingDesk {
     func testOnlyTheLastWordOfTheEngineCounts() async throws {
         let (_, _, _, document) = try await desk()
         let issue = document.id
-        let early = try await document.word { try $0.draft(issue: issue) }
+        let early = try await document.requestDraft { try $0.draft(issue: issue) }
         document.reply = "Who brings"
         await document.store()
         document.adopt(early)
@@ -789,7 +789,7 @@ final class TypingTests: TypingDesk {
         await document.store()
         let kept = try await notes(document)
         XCTAssertEqual(kept, ["Who brings the tickets?"], "It is still the same reply")
-        let late = try await document.word { try $0.draft(issue: issue) }
+        let late = try await document.requestDraft { try $0.draft(issue: issue) }
         document.adopt(late)
         XCTAssertEqual(document.kept?.generation, late.checkpoint.generation)
     }

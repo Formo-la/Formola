@@ -98,6 +98,7 @@ extension IssueDocument {
             if let conflict = await workspace.conflict("issue.alternatives", ["issue": .string(id)], revision: detail.revision,
                                                        field: field, authors: authors) { found.append(conflict) }
         }
+        guard self.detail?.revision == detail.revision else { return }
         conflicts = found
         var replies: [String: Conflict] = [:]
         for comment in comments {
@@ -107,7 +108,7 @@ extension IssueDocument {
                     field: field, authors: authors)
             }
         }
-        commentConflicts = replies
+        if self.detail?.revision == detail.revision { commentConflicts = replies }
     }
 
     /// Keeps one version on every device. Text still being typed there gives way to it.
@@ -175,9 +176,9 @@ extension IssueDocument {
             await workspace.reload()
             await workspace.sync.recount()
             return true
-        case .failed(let message):
+        case .failed(let error):
             await refresh()
-            workspace.show(message == Words.stale ? "Another version arrived. Look at them again." : message)
+            workspace.show((error as? Failure)?.kind == .stale ? "Another version arrived. Look at them again." : Words.failure(error))
             return false
         case .uncertain: return false
         }

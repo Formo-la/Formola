@@ -240,7 +240,7 @@ fn different_durable_intent_cannot_acknowledge_or_rebase_a_stale_draft() {
 /// it never did here, and it never will.
 #[test]
 fn a_lost_save_is_settled_for_good() {
-    for happened in [true, false] {
+    for (happened, opening) in [(true, false), (false, false), (true, true), (false, true)] {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Workspace::create(&dir.path().join("local.db"), "First").unwrap();
         let (read, mut input) = setup(&mut db);
@@ -266,7 +266,19 @@ fn a_lost_save_is_settled_for_good() {
             db.edit_draft(&settle(&json!(id()))).unwrap_err().code(),
             "stale"
         );
-        let view = db.edit_draft(&settle(&pending["op"])).unwrap();
+        let mut resume = read.clone();
+        resume["action"] = json!("resume");
+        let mut injected = resume.clone();
+        injected["op"] = pending["op"].clone();
+        assert_eq!(db.edit_draft(&injected).unwrap_err().code(), "invalid");
+        assert_eq!(db.edit_draft(&read).unwrap(), sent);
+        let view = if opening {
+            db.edit_draft(&resume).unwrap()
+        } else {
+            db.edit_draft(&settle(&pending["op"])).unwrap()
+        };
+        assert_eq!(db.edit_draft(&resume).unwrap(), view);
+        assert_ne!(view["generation"], sent["generation"]);
         assert_eq!(view["draft"]["title"], input["text"]);
         assert_eq!(view["draft"]["pending"], Value::Null);
         assert_eq!(view["draft"]["settled"], happened);

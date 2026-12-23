@@ -92,6 +92,21 @@ final class SyncInterfaceTests: WindowJourneys {
         return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
     }
 
+    func testJoinFromADeviceRequestAndPrivateReply() async throws {
+        let owner = try await desk("Desk")
+        _ = try await turnOn(owner, at: relay.server)
+        await owner.app.setMyName("Ada")
+        _ = try await issue(owner.app, "On the second device")
+        let guest = try await desk("Laptop")
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Copy device request")
+        let window = try await manage(owner, "181-invite-owner")
+        let original = try XCTUnwrap(owner.app.workspace?.me?.person)
+        try await finishInvitation(from: join, guest: guest, through: window, owner: owner, teammate: nil)
+        XCTAssertEqual(guest.app.workspace?.me?.person, original)
+        XCTAssertEqual(guest.app.workspace?.rows.first?.title, "On the second device")
+    }
+
     func testSettingUpInvitingAndJoining() async throws {
         let owner = try await desk("Desk")
         await owner.app.create(name: "Core")
@@ -102,6 +117,9 @@ final class SyncInterfaceTests: WindowJourneys {
 
         // Another device of the same person.
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let invited = try await invitation(adding)
         // A typed code needs the address too, and this is where someone finds it.
@@ -200,6 +218,7 @@ final class SyncInterfaceTests: WindowJourneys {
         try await fill(window, "Your name", "Ada")
         try await fill(window, "Their name", "Grace")
         try await take(window, "111-add-person-named")
+        try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         let started = await wait(10) { sync.run != nil }
         XCTAssertTrue(started)
@@ -300,6 +319,9 @@ final class SyncInterfaceTests: WindowJourneys {
         let sync = try await turnOn(owner, at: relay.server)
         let window = try await manage(owner, "130-sync-manage")
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let first = try await invitation(adding)
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "89-join")
@@ -343,6 +365,10 @@ final class SyncInterfaceTests: WindowJourneys {
 
         // The window is as low as it gets, so a question at its foot has to come into view.
         let window = try await manage(owner, "134-sync-low", size: CGSize(width: WindowSize.sync.width, height: 460))
+        // With details collapsed the action now fits. Open them to exercise scrolling
+        // from the same short window, including the server and last check.
+        try await activate(window, "Sync details")
+        try await says(window, "Last checked, ")
         let before = await isInSight(window, "Disconnect this Mac…")
         XCTAssertFalse(before)
         try await activate(window, "Disconnect this Mac…")
@@ -399,6 +425,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let window = try await manage(owner, "166-sync-one-device")
         let next = owner.mac.drawer.appendingPathComponent("Next.key")
         way.set { $0 == "transition" ? .refuse(429, #"{"v":1,"error":"throttled"}"#) : .pass }
+        try await activate(window, "Recovery key")
         try await activate(window, "Replace the recovery key")
         let replacing = try XCTUnwrap(sync.run)
         await isAsked(replacing, isKey)

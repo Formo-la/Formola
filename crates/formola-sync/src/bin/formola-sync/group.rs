@@ -62,7 +62,7 @@ fn members(all: &[Binding]) -> Vec<Value> {
 }
 fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
     json!({"handle":s.handle,"origin":s.origin,"account":s.account,"owner":s.owner,
-        "members":members(&s.members),"deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
+        "invitedDevice":s.invited_device,"privateInvitation":s.private_invitation,"members":members(&s.members),"deviceLimit":s.device_limit,"tailFrames":s.tail_frames,
         "paused":s.paused,"unlinked":s.unlinked,"retired":s.retired,"pending":s.pending,
         "recipientReviewHead":s.recipient_review_head,
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,

@@ -8,6 +8,76 @@ import XCTest
 /// What they type afterwards is theirs, whatever fails on the way.
 @MainActor
 final class SendingTests: TypingDesk {
+    func testUnansweredSecondWriteKeepsItsCheckActionAndStopsTheBatch() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let second = try await issue(app, "Book tickets")
+        let third = try await issue(app, "Pack")
+        var sent: [String] = []
+        let saved = await workspace.update([document.id, second, third], ["priority": .string("high")]) { row in
+            if row.issue == second {
+                do { try keeper.next("issue.update", .unanswered) } catch { XCTFail("Cannot set up peer") }
+            }
+            sent.append(row.issue)
+            return row.key
+        }
+        XCTAssertEqual(saved, 1)
+        XCTAssertEqual(sent, [document.id, second])
+        let write = try XCTUnwrap(workspace.pending.first)
+        XCTAssertEqual(write.params["issue"], .string(second))
+        await workspace.catchUp()
+        XCTAssertEqual(workspace.toast?.action, .check(write.op))
+        await app.reopen()
+        await workspace.check(write.op)
+        XCTAssertTrue(workspace.pending.isEmpty)
+        guard case .undo(let intents) = workspace.toast?.action else { return XCTFail("Missing Undo") }
+        XCTAssertEqual(intents.map(\.issue), [document.id, second])
+        await workspace.undo(intents)
+        for id in [document.id, second, third] {
+            let row: IssueDetail = try await workspace.engine.call("issue.get", ["issue": .string(id)])
+            XCTAssertNotEqual(row.priority, "high")
+        }
+    }
+
+    func testUnansweredCreationStaysInTheJournal() async throws {
+        let (_, app, workspace, document) = try await desk()
+        try keeper.next("issue.create", .unanswered)
+        let result = await workspace.create(title: "Check the map")
+        guard case .uncertain(let op) = result else { return XCTFail("Expected an operation to check") }
+        XCTAssertEqual(workspace.pending.first?.op, op)
+        await app.reopen()
+        await workspace.check(op)
+        XCTAssertTrue(workspace.pending.isEmpty)
+        XCTAssertEqual(workspace.rows.filter { $0.title == "Check the map" }.count, 1)
+
+        try keeper.next("issue.create", .unanswered)
+        document.subIssue = "Plan a stop"
+        await document.addSubIssue()
+        XCTAssertEqual(document.subIssue, "")
+        let child = try XCTUnwrap(workspace.pending.first)
+        await app.reopen()
+        await workspace.check(child.op)
+        XCTAssertTrue(workspace.pending.isEmpty)
+        await document.refresh()
+        XCTAssertEqual(document.plan.filter { $0.title == "Plan a stop" }.count, 1)
+    }
+
+    func testStaleReplyRetriesExactlyOnce() async throws {
+        let (_, _, workspace, document) = try await desk()
+        try keeper.next("comment.create", .refused("stale"))
+        document.reply = "One ticket"
+        await document.send()
+        let sent = try await said(document)
+        XCTAssertEqual(sent, ["One ticket"])
+        XCTAssertEqual(document.reply, "")
+        try keeper.next("comment.create", .refused("stale"), times: 2)
+        document.reply = "Another ticket"
+        await document.send()
+        let after = try await said(document)
+        XCTAssertEqual(after, sent)
+        XCTAssertEqual(document.reply, "Another ticket")
+        XCTAssertTrue(workspace.pending.isEmpty)
+    }
+
     private func said(_ document: IssueDocument) async throws -> [String] {
         let page: Page<Comment> = try await document.engine.call("comment.list", ["issue": .string(document.id)])
         return page.items.compactMap(\.body)

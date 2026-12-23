@@ -598,3 +598,30 @@ fn an_admission_that_comes_too_late_is_taken_back() {
     let copy = laptop.adopt(&done.slot, joined);
     laptop.synced(&copy);
 }
+
+#[test]
+#[ignore = "Run by services/relay/journeys.mjs"]
+fn private_invitation_uses_a_signed_in_request() {
+    let cloud = Cloud::here();
+    let mut owner = App::new();
+    let mut other = App::new();
+    let workspace = owner.create("Synthetic");
+    owner.sign_in(
+        &cloud,
+        &Someone {
+            id: 7921,
+            login: "owner",
+            name: "Owner",
+        },
+    );
+    owner.publish(&workspace, &cloud);
+    other.sign_in(
+        &cloud,
+        &Someone {
+            id: 7922,
+            login: "guest",
+            name: "Guest",
+        },
+    );
+    delayed(owner, other, &workspace, cloud.server());
+}

@@ -2,7 +2,9 @@
 
 Issues that stay small until you select one.
 
-Genesis 3.0.0 · 18 December 2026, governance adoption updated 21 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 5.1.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
+Genesis 3.0.0 · 18 December 2026, governance adoption updated 23 December. The [design canvas as recorded in the audit](genesis.md) governs the experience. Formola owns this profile and adopts [Bible 6.0.0](../../governance/snapshot/BIBLE.md) at the [exact pinned commit](../../governance/README.md). These are specifications. Domain ownership, distribution rights and availability remain unverified.
+
+Apply [Journey Before Implementation](../../governance/snapshot/chapters/interaction.md#journey-before-implementation) under CORE-01, UI-04 and QA-02. Walk the real entry, decisions, failure, recovery and return before building. Challenge each step against conventions, the canvas and a simpler alternative. Replay the journey in the integrated product. Scale evidence to risk. Routine work needs no approval ceremony. See the [account walkthrough](../../docs/qualification/account-journeys.md).
 
 See the [foundation amendment and release boundary](foundation.md) for decisions 28 to 33, evidence and remaining gates.
 

@@ -36,6 +36,15 @@ pub enum Server {
 pub enum Action {
     // Nothing exists yet.
     Check,
+    RequestDevice {
+        label: String,
+        replace: bool,
+    },
+    Approve {
+        request: String,
+        person: Option<String>,
+        name: String,
+    },
     Read {
         invitation: String,
     },

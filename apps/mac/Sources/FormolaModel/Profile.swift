@@ -17,7 +17,7 @@ extension WorkspaceModel {
         case .saved:
             saved = true
             if let describe { show(describe) }
-        case .failed(let message): show(message == Words.stale ? "Your profile changed on another device. Try again." : message)
+        case .failed(let error): show((error as? Failure)?.kind == .stale ? "Your profile changed on another device. Try again." : Words.failure(error))
         case .uncertain: break
         }
         await loadShared()

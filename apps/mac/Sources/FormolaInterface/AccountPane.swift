@@ -66,6 +66,7 @@ struct AccountPane: View {
             .onAppear { device = app.deviceName }
             .onDisappear { app.setDeviceName(device) }
             if app.canSync {
+                DisclosureGroup("Self-hosting") {
                 SettingRow(icon: "server.rack", title: "Your own server",
                            detail: app.introduction.values.server ?? "None yet. Sync can use a computer you run yourself.") {
                     Button(addingServer ? "Done" : app.introduction.values.server == nil ? "Set up" : "Change") {
@@ -89,6 +90,7 @@ struct AccountPane: View {
                     Text("It's offered for workspaces you turn sync on for from now on. Ones that already sync stay where they are.")
                         .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
                 }
+                }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
             }
         }
         PaneSection("Formola account") { account }
@@ -334,7 +336,7 @@ private struct PeoplePage: View {
             .accessibilityElement(children: .combine)
             if owner {
                 Button("Add a device") {
-                    ui?.addDevice(for: person, to: sync)
+                    ui?.addDevice(for: person)
                     openWindow(id: WindowID.sync)
                 }
                 .buttonStyle(Secondary()).disabled(busy)
@@ -377,6 +379,7 @@ private struct ServicePage: View {
     let back: () -> Void
     @State private var note: String?
     @State private var closing = false
+    @Environment(\.openWindow) private var openWindow
     /// Closing wants proof that it's really them, from minutes ago.
     @State private var stale = false
     @State private var working = false
@@ -388,11 +391,12 @@ private struct ServicePage: View {
         VStack(alignment: .leading, spacing: 18) {
             BackLink(title: "Account", isBlocked: closing, back: back)
             if let identity = account.signedIn {
-                PaneSection("Your account code",
-                            footer: "Read it to someone who wants to add you to their workspace. It says which account may join, and opens nothing by itself.") {
-                    CopyBox(label: "Account code", text: identity.id, isCode: true)
-                }
                 workspaces
+                Button("Join a workspace…") { openWindow(id: WindowID.join) }.buttonStyle(Secondary())
+                DisclosureGroup("Account code for live pairing") {
+                    CopyBox(label: "Account code", text: identity.id, isCode: true)
+                    Note(text: "Only share this with the owner when you’re comparing words on both devices.")
+                }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
                 sessions(identity)
                 leaving(identity)
             } else {
@@ -414,8 +418,8 @@ private struct ServicePage: View {
                                detail: (workspace.owner ? "Yours" : "You're a member")
                                    + " · \(workspace.devices) \(workspace.devices == 1 ? "device" : "devices")"
                                    + (here[workspace.handle] != nil ? "" : workspace.owner
-                                       ? ". To bring it here, choose Add a device on the Mac that turned sync on. If every device is lost, recover it with its key."
-                                       : ". Ask its owner to add this Mac."))
+                                       ? ". From Join a workspace, copy a device request. Use Add a device on your other Mac. If every device is lost, use your recovery key."
+                                       : ". Send the owner a device request from Join a workspace."))
                 }
                 ForEach(account.facts?.invitations ?? []) { invitation in
                     SettingRow(icon: "envelope", title: "An invitation is waiting",

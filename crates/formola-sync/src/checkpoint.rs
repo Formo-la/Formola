@@ -115,6 +115,8 @@ impl Owed {
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Stage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply: Option<crate::request::Reply>,
     eligible: Vec<String>,
     before: Option<Before>,
     prior: Head,
@@ -136,6 +138,7 @@ pub(crate) struct Stage {
 impl Stage {
     fn new(prior: Head, seconds: u64) -> Result<Self> {
         Ok(Self {
+            reply: None,
             eligible: vec![],
             before: None,
             prior,
@@ -425,6 +428,7 @@ impl Enrollment {
         observe(&mut trash, &base);
         relay.clock(seconds).settle(&mut trash);
         let mut record = Record {
+            reply: None,
             profile,
             trash,
             scope,
@@ -592,6 +596,7 @@ pub(crate) fn propose(
                 return Err(Error::Limit);
             }
             let (offer, hello) = (&pair.offer, &pair.hello);
+            stage.reply = pair.reply.clone();
             check(
                 offer.profile == r.profile
                     && offer.scope == r.scope
@@ -1222,6 +1227,7 @@ impl Device {
         r.lost &= !rotated;
         r.seconds = stage.seconds;
         let expanded = stage.welcome.is_some();
+        r.reply = stage.reply.clone();
         r.stage = None;
         if expanded {
             // An ordinary writer may have appended since the Add preview.

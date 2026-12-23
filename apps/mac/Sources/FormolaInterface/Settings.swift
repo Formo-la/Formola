@@ -8,14 +8,18 @@ import UniformTypeIdentifiers
 /// off, with the reason, so they remain discoverable.
 struct SettingsView: View {
     let app: AppModel
+    @Environment(SyncUI.self) private var ui: SyncUI?
+    @State private var local = "general"
 
     var body: some View {
-        TabView {
-            AppearancePane(app: app).tabItem { Label("General", systemImage: "gearshape") }
-            WorkspacePane(app: app).tabItem { Label("Workspace", systemImage: "square.stack") }
-            PowersPane(app: app).tabItem { Label("Powers", systemImage: "bolt") }
-            PrivacyPane(app: app).tabItem { Label("Privacy", systemImage: "hand.raised") }
-            AccountPane(app: app).tabItem { Label("Account", systemImage: "person.crop.circle") }
+        TabView(selection: Binding(get: { ui?.settingsTab ?? local }, set: { tab in
+            if let ui { ui.settingsTab = tab } else { local = tab }
+        })) {
+            AppearancePane(app: app).tabItem { Label("General", systemImage: "gearshape") }.tag("general")
+            WorkspacePane(app: app).tabItem { Label("Workspace", systemImage: "square.stack") }.tag("workspace")
+            PowersPane(app: app).tabItem { Label("Powers", systemImage: "bolt") }.tag("powers")
+            PrivacyPane(app: app).tabItem { Label("Privacy", systemImage: "hand.raised") }.tag("privacy")
+            AccountPane(app: app).tabItem { Label("Account", systemImage: "person.crop.circle") }.tag("account")
         }
         .frame(width: 520)
         .padding(.vertical, 8)

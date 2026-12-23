@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS login(transaction_id TEXT PRIMARY KEY,proof TEXT UNIQ
 CREATE TABLE IF NOT EXISTS spaces(handle TEXT PRIMARY KEY,owner TEXT,op TEXT,slot TEXT,digest TEXT,expires INTEGER,ticket TEXT,deadline INTEGER,active INTEGER DEFAULT 0,UNIQUE(owner,op));
 CREATE TABLE IF NOT EXISTS closing(handle TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS links(account TEXT,handle TEXT,alias TEXT,PRIMARY KEY(account,handle));
+CREATE TABLE IF NOT EXISTS requests(session TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,ref TEXT UNIQUE,slot TEXT,digest TEXT,expires INTEGER,handle TEXT,gen INTEGER);
 CREATE TABLE IF NOT EXISTS invites(handle TEXT PRIMARY KEY,ref TEXT UNIQUE,recipient TEXT,expires INTEGER,applied INTEGER,slot TEXT,digest TEXT);
 CREATE TABLE IF NOT EXISTS invite_epoch(ref TEXT PRIMARY KEY REFERENCES invites(ref) ON DELETE CASCADE, gen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS login_rate(github TEXT, at INTEGER);
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS usage(day INTEGER PRIMARY KEY,n INTEGER);
 CREATE TABLE IF NOT EXISTS recovery_reads(handle TEXT PRIMARY KEY,day INTEGER,n INTEGER);
 `;
 const hw = S.Struct({ handle: id });
-const invite = S.Struct({ handle: id, ref: id, recipient: slot, owner: slot });
+const invite = S.Struct({ handle: id, ref: id, recipient: S.optional(slot), owner: slot });
+const deviceRequest = S.Struct({ ref: id, slot, digest: id, expires: S.Finite });
 const pair = S.Struct({ ref: id, slot, digest: id });
 const packet = S.Struct({ ref: id, seq: S.Finite, payload: S.String });
 const ref = S.Struct({ ref: id });
@@ -75,6 +77,7 @@ function trim(sql: SqlStorage, t: number) {
 	sql.exec("DELETE FROM login WHERE expires<=?", t);
 	sql.exec("DELETE FROM login_rate WHERE at<=?", t - 3600);
 	sql.exec("DELETE FROM sessions WHERE expires<=?", t);
+	sql.exec("DELETE FROM requests WHERE expires<=?", t);
 	sql.exec("DELETE FROM invites WHERE expires+applied*?<=?", grace, t);
 	sql.exec("DELETE FROM mailbox WHERE ref NOT IN (SELECT ref FROM invites WHERE expires>?)", t);
 	sql.exec("DELETE FROM usage WHERE day<?", day(t));
@@ -373,6 +376,37 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		if (op === "reserve") return yield* reserve(storage, env, caller, payload);
 		if (op === "initialize") return yield* initialize(storage, caller, payload);
 		if (op === "release") return yield* release(storage, env, caller, payload);
+		if (op === "request") {
+			const input = yield* decode(deviceRequest, payload);
+			const reference = yield* digest(input.ref);
+			const now = yield* seconds;
+			return yield* atomic(storage, (sql) => {
+				login(sql, session, now);
+				// One opaque request per signed-in session. No device key, name or workspace.
+				if (!Number.isSafeInteger(input.expires) || input.expires <= now || input.expires > now + 604800)
+					throw denied();
+				const held = one(sql, "SELECT * FROM requests WHERE ref=?", reference);
+				if (held) {
+					if (
+						held.session !== session ||
+						held.digest !== input.digest ||
+						held.slot !== input.slot ||
+						held.expires !== input.expires
+					)
+						throw denied();
+				} else {
+					sql.exec(
+						"INSERT OR REPLACE INTO requests(session,ref,slot,digest,expires) VALUES(?,?,?,?,?)",
+						session,
+						reference,
+						input.slot,
+						input.digest,
+						input.expires,
+					);
+				}
+				return json({ saved: true });
+			});
+		}
 		if (op === "invite") {
 			const request = yield* decode(invite, payload);
 			const input = { ...request, ref: yield* digest(request.ref) };
@@ -395,9 +429,31 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			return yield* atomic(storage, (sql) => {
 				login(sql, session, now);
 				trim(sql, now);
+				// Without a live recipient code, require prior authorization from
+				// that device's still-active account session.
+				const pending =
+					input.recipient === undefined
+						? one(
+								sql,
+								"SELECT account,slot,requests.digest,handle,gen FROM requests JOIN sessions ON requests.session=sessions.digest WHERE ref=? AND requests.expires>? AND sessions.expires>?",
+								input.ref,
+								now,
+								now,
+							)
+						: undefined;
+				if (
+					input.recipient === undefined &&
+					(!pending ||
+						(pending.handle !== null &&
+							(pending.handle !== input.handle || pending.gen !== state.gen)) ||
+						state.roster.some((d) => d.slot === pending.slot || d.digest === pending.digest))
+				)
+					throw denied();
+				const recipient = input.recipient ?? String(pending?.account);
+
 				if (
 					!one(sql, "SELECT 1 FROM spaces WHERE handle=? AND owner=?", input.handle, account) ||
-					!one(sql, "SELECT 1 FROM users WHERE account=? AND closed=0", input.recipient)
+					!one(sql, "SELECT 1 FROM users WHERE account=? AND closed=0", recipient)
 				)
 					throw denied();
 				// The owner's new invitation ends the one before. A workspace has one at most.
@@ -406,20 +462,30 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				const known = one(
 					sql,
 					"SELECT alias FROM links WHERE account=? AND handle=?",
-					input.recipient,
+					recipient,
 					input.handle,
 				);
 				if (!known) {
-					canLink(sql, input.recipient);
-					sql.exec("INSERT INTO links VALUES(?,?,?)", input.recipient, input.handle, alias);
+					canLink(sql, recipient);
+					sql.exec("INSERT INTO links VALUES(?,?,?)", recipient, input.handle, alias);
 				}
 				sql.exec(
 					"INSERT INTO invites VALUES(?,?,?,?,0,NULL,NULL)",
 					input.handle,
 					input.ref,
-					input.recipient,
+					recipient,
 					t + open,
 				);
+				if (pending) {
+					sql.exec(
+						"UPDATE invites SET slot=?,digest=?,applied=1 WHERE ref=?",
+						pending.slot,
+						pending.digest,
+						input.ref,
+					);
+					// A lost reply or cancelled review can retry only this workspace and generation.
+					sql.exec("UPDATE requests SET handle=?,gen=? WHERE ref=?", input.handle, state.gen, input.ref);
+				}
 				sql.exec("INSERT INTO invite_epoch VALUES(?,?)", input.ref, state.gen);
 				return json({ alias: known?.alias ?? alias, expires: t + open });
 			});

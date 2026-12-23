@@ -6,6 +6,8 @@ mod custody;
 #[cfg(unix)]
 pub use custody::ChannelProtector;
 mod invitation;
+mod request;
+pub use request::{DeviceRequest, PendingRequest, PrivateInvite};
 mod mls;
 mod origin;
 mod pairing;

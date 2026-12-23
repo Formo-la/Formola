@@ -97,6 +97,14 @@ impl Keys {
         hash(&self.public)
     }
     fn client(&self, repo: Repo, packages: InMemoryKeyPackageStorage) -> Client<Profile> {
+        self.client_with_lifetime(repo, packages, 300)
+    }
+    fn client_with_lifetime(
+        &self,
+        repo: Repo,
+        packages: InMemoryKeyPackageStorage,
+        lifetime: u64,
+    ) -> Client<Profile> {
         let id = SigningIdentity::new(
             BasicCredential::new(self.fingerprint().to_vec()).into_credential(),
             self.public.clone().into(),
@@ -117,7 +125,7 @@ impl Keys {
             .group_state_storage(repo)
             .key_package_repo(packages)
             .mls_rules(rules)
-            .key_package_lifetime(std::time::Duration::from_secs(300))
+            .key_package_lifetime(std::time::Duration::from_secs(lifetime))
             .signing_identity(id, self.secret.clone().into(), SUITE)
             .build()
     }
@@ -154,14 +162,53 @@ impl Keys {
 }
 impl Candidate {
     pub fn new() -> Result<Self> {
+        Self::generate(300)
+    }
+    pub fn generate(lifetime: u64) -> Result<Self> {
         let keys = Keys::generate()?;
         let packages = InMemoryKeyPackageStorage::new();
         let package = keys
-            .client(Default::default(), packages.clone())
+            .client_with_lifetime(Default::default(), packages.clone(), lifetime)
             .generate_key_package_message(Default::default(), Default::default(), None)
             .map_err(|_| Error::Crypto)?
             .to_bytes()
             .map_err(|_| Error::Crypto)?;
+        Ok(Self {
+            keys,
+            packages,
+            package,
+        })
+    }
+    /// Keep the library's one-use private package once, plus its message envelope.
+    pub(super) fn save(&self) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        use mls_rs::mls_rs_codec::MlsEncode;
+        let (_, data) = self.packages.key_packages().pop().ok_or(Error::Storage)?;
+        let header = self
+            .package
+            .strip_suffix(data.key_package_bytes.as_slice())
+            .ok_or(Error::Storage)?;
+        let private =
+            zeroize::Zeroizing::new(data.mls_encode_to_vec().map_err(|_| Error::Storage)?);
+        Ok(encode(&(
+            &self.keys,
+            serde_bytes::Bytes::new(header),
+            serde_bytes::Bytes::new(&private),
+        ))?
+        .into())
+    }
+    pub(super) fn restore(bytes: &[u8]) -> Result<Self> {
+        use mls_rs::mls_rs_codec::MlsDecode;
+        use mls_rs_core::key_package::KeyPackageData;
+        let (keys, header, private): (Keys, serde_bytes::ByteBuf, serde_bytes::ByteBuf) =
+            decode(bytes)?;
+        let private = zeroize::Zeroizing::new(private.into_vec());
+        let mut rest = private.as_slice();
+        let data = KeyPackageData::mls_decode(&mut rest).map_err(|_| Error::Storage)?;
+        check(rest.is_empty())?;
+        let package = [header.as_slice(), &data.key_package_bytes].concat();
+        check(package_pin(&package)? == keys.fingerprint())?;
+        let packages = InMemoryKeyPackageStorage::new();
+        packages.insert(package_ref(&package)?, data);
         Ok(Self {
             keys,
             packages,

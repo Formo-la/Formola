@@ -6,7 +6,7 @@ Read this page at the project's pinned revision, then its local adoption profile
 
 | ID · binding invariant | What to protect and why | Acceptance |
 | --- | --- | --- |
-| CORE-01 | Define a user outcome and one owner for each fact. Preserve valid work and make failure recoverable. Two implementations can silently disagree. | H traces a success and an interruption to the same contract. M compares consumers against fixtures. |
+| CORE-01 | Start with the human outcome and apply [Journey Before Implementation](chapters/interaction.md#journey-before-implementation) to user-facing features and consequential workflows. Name one owner for each fact. Preserve valid work and make failure recoverable. Two implementations can silently disagree. | H traces a success and an interruption to the same contract. M compares consumers against fixtures. |
 | CORE-02 | Use the least authority and information needed. Explain consequential effects, destinations and limits at the choice. A grant cannot be inferred from access. | H inspects the decision surface. M exercises denial and redaction. |
 | CORE-03 | Treat language, accessible interaction and delegation as part of correctness. A false success or unreachable action breaks the feature. | H reviews real states and completes the task. M exercises state and focus transitions. |
 | CORE-04 | Find an existing solution before adding a capability. Measure the cost of the whole change. Keep unrelated consumers independent. | H records reuse and rejected costs. M checks dependency closure and affected budgets. |

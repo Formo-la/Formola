@@ -20,7 +20,7 @@ struct CustodyBinding: Equatable {
 
     /// A run that belongs to this installation rather than to one workspace. None
     /// of them can name an existing slot.
-    enum Scope: String { case setup, join, recovery, account }
+    enum Scope: String { case setup, join, recovery, account, request }
 
     init(_ scope: Scope, home: URL) throws {
         material = try Self.material(home: home, suffix: [scope.rawValue])

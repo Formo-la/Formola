@@ -58,6 +58,7 @@ struct App {
     home: PathBuf,
     slots: BTreeMap<String, Vec<u8>>,
     account: Option<Vec<u8>>,
+    pending: Option<Vec<u8>>,
     stores: BTreeMap<String, String>,
     /// End the worker once its next anchor is kept, before the database is.
     dies_after_anchor: bool,
@@ -74,6 +75,7 @@ impl App {
             home,
             slots: BTreeMap::new(),
             account: None,
+            pending: None,
             stores: BTreeMap::new(),
             dies_after_anchor: false,
             writes_after_anchor: Arc::default(),
@@ -156,6 +158,19 @@ impl App {
                         issue(&mut self.open(workspace), "At that very moment");
                     }
                     send(&mut mine, 1, 0, &[]);
+                    continue;
+                }
+                (4, 1) => {
+                    match &self.pending {
+                        Some(bytes) => send(&mut mine, 4, 0, bytes),
+                        None => send(&mut mine, 4, 1, &[]),
+                    }
+                    continue;
+                }
+                (4, 2 | 3) => {
+                    assert!(body.len() <= 1024);
+                    self.pending = (kind == 2).then_some(body);
+                    send(&mut mine, 4, 0, &[]);
                     continue;
                 }
                 (3, 1) => {
@@ -1005,4 +1020,99 @@ fn a_run_touches_only_what_its_app_named() {
         app.run(&scope, None, status, never),
         json!({"error":"continuity"})
     );
+}
+
+#[test]
+fn private_invitation_survives_separate_runs() {
+    let relay = Operator::start();
+    let mut owner = App::new();
+    let workspace = owner.create("Synthetic");
+    owner.started(&workspace, &relay);
+    delayed(owner, App::new(), &workspace, relay.own());
+}
+
+fn delayed(mut owner: App, mut other: App, workspace: &str, server: Value) {
+    let never = |ask: Ask| -> Vec<u8> { panic!("{ask:?}") };
+    let first = issue(&mut owner.open(workspace), "Across a restart");
+    let setup = server.get("hosted").map(|_| server.clone());
+    let ask = json!({"requestDevice":{"label":"Travel","replace":false}});
+    let made = other.run("setup", setup.clone(), ask.clone(), never);
+    assert!(made["result"]["link"].is_string(), "{made}");
+    let again = other.run("setup", setup, ask, never);
+    assert_eq!(made, again);
+    let action = json!({"approve":{"name":"Guest","request":made["result"]["link"]}});
+    let scope = owner.scope(workspace);
+    let declined = owner.run(&scope, None, action.clone(), |q| match q {
+        Ask::Confirm(_) => STOP.to_vec(),
+        unexpected => panic!("{unexpected:?}"),
+    });
+    assert_eq!(declined["error"], "cancelled");
+    let cancelled = owner.run(&scope, None, action.clone(), |q| match q {
+        Ask::Step(v) if v["step"] == "adding" => STOP.to_vec(),
+        Ask::Confirm(_) | Ask::Step(_) => YES.to_vec(),
+        unexpected => panic!("{unexpected:?}"),
+    });
+    assert_eq!(cancelled["error"], "cancelled");
+    let approved = owner.run(&scope, None, action, |q| match q {
+        Ask::Confirm(v) => {
+            assert_eq!(v["label"], "Travel");
+            YES.to_vec()
+        }
+        Ask::Step(_) => YES.to_vec(),
+        unexpected => panic!("{unexpected:?}"),
+    });
+    let reply = &approved["result"]["privateInvitation"];
+    assert!(reply.is_string(), "{}", approved["error"]);
+    assert_eq!(
+        owner.quiet(workspace, json!("status"))["result"]["privateInvitation"],
+        *reply
+    );
+    drop(owner);
+    let inspect = json!({"read":{"invitation":reply}});
+    let mut stranger = App::new();
+    stranger.run(
+        "setup",
+        None,
+        json!({"requestDevice":{"label":"Other","replace":false}}),
+        never,
+    );
+    assert_eq!(
+        stranger.run("setup", None, inspect.clone(), never)["error"],
+        "unverified"
+    );
+    assert_eq!(
+        other.run("setup", None, inspect.clone(), never)["result"]["title"],
+        "Synthetic"
+    );
+    let vacant = id();
+    let join = json!({"join":{"invitation":reply,"slot":vacant,"label":"Travel"}});
+    let denied = other.run("join", Some(server.clone()), join.clone(), |_| {
+        STOP.to_vec()
+    });
+    assert_eq!(denied["error"], "cancelled");
+    let paused = other.run("join", Some(server.clone()), join.clone(), |q| match q {
+        Ask::Step(v) if v["step"] == "opening" => STOP.to_vec(),
+        Ask::Confirm(_) | Ask::Step(_) => YES.to_vec(),
+        unexpected => panic!("{unexpected:?}"),
+    });
+    assert_eq!(paused["error"], "cancelled");
+    let result = other.run("join", Some(server), join, |q| match q {
+        Ask::Confirm(v) => {
+            assert_eq!(v["workspace"], workspace);
+            YES.to_vec()
+        }
+        Ask::Step(_) | Ask::Named(_) => YES.to_vec(),
+        unexpected => panic!("{unexpected:?}"),
+    });
+    assert_eq!(
+        result["result"]["joined"]["workspace"], workspace,
+        "{}",
+        result["error"]
+    );
+    other.adopt(&vacant, &result["result"]["joined"]);
+    assert_eq!(
+        get(&mut other.open(workspace), &first)["title"],
+        "Across a restart"
+    );
+    assert_eq!(other.run("setup", None, inspect, never)["error"], "expired");
 }

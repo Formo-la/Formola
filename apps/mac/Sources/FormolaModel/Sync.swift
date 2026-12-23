@@ -55,8 +55,6 @@ package final class SyncModel {
     /// When this Mac's own side last stood in the way.
     @ObservationIgnored private var refused: UInt64?
     @ObservationIgnored private var second: Task<Void, Never>?
-    @ObservationIgnored private var held = (paused: false, out: false)
-    @ObservationIgnored private var approved = false
     @ObservationIgnored private var newFaces = false
     /// Who was in the group when nothing here was last held back from someone new.
     @ObservationIgnored private var known: [String]?
@@ -97,6 +95,11 @@ package final class SyncModel {
     /// Who is signed in instead of the account this workspace belongs to.
     package var otherAccount: AccountFacts.Identity? { needsSignIn ? account?.signedIn : nil }
     /// This Mac may talk to the server. Otherwise only what stays here is on offer.
+    package var canInvite: Bool {
+        guard let status, status.owner, isConnected, !isBusy else { return false }
+        return status.deviceLimit.map { status.members.count < $0 } ?? true
+    }
+
     package var isConnected: Bool { isShared && status?.unlinked == false && !needsSignIn }
     /// Only the owner's Mac can end sync for everyone, and also while it is disconnected.
     package var canTurnOff: Bool { isShared && status?.owner == true && !needsSignIn }
@@ -178,10 +181,7 @@ package final class SyncModel {
         state = .on(status)
         waiting = status.pending
         if let conflicts = status.conflicts { self.conflicts = conflicts }
-        if status.paused != held.paused { schedule.signal(status.paused ? .pause : .resume, at: now) }
-        let out = status.unlinked || status.retired
-        if out != held.out { schedule.signal(out ? .signOut : .relink, at: now) }
-        held = (status.paused, out)
+        schedule.observe(paused: status.paused, unlinked: status.unlinked || status.retired, at: now)
         remember(status)
     }
 
@@ -254,7 +254,8 @@ package final class SyncModel {
         timer = nil
         guard !closing, background == nil, !isBusy, errand == nil, let wanted = schedule.due else { return }
         let due = max(wanted, rest)
-        let delay = due > now ? due - now : 0
+        let instant = now
+        let delay = due > instant ? due - instant : 0
         timer = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
             guard !Task.isCancelled else { return }
@@ -264,9 +265,7 @@ package final class SyncModel {
 
     private func begin() {
         timer = nil
-        guard !closing, background == nil, schedule.begin(at: now) else { return arm() }
-        let once = approved
-        approved = false
+        guard !closing, background == nil, let mode = schedule.begin(at: now) else { return arm() }
         let current = SyncRun()
         current.hosted = status?.hosted ?? false
         background = current
@@ -274,7 +273,7 @@ package final class SyncModel {
             var result: Result<SyncStatus, SyncFailure>
             // Everything known, in stages someone can stop.
             repeat {
-                result = await ask(.sync(once: once), current)
+                result = await ask(.sync(once: mode == .once), current)
                 if result.failure == nil { cameBack = false }
             } while !current.stopping && (try? result.get())?.progress?.state == .more
             settle(result)
@@ -404,7 +403,6 @@ package final class SyncModel {
         (rest, cameBack) = (0, false)
         if status.paused {
             guard schedule.once(at: now) else { return }
-            approved = true
             arm()
         } else { withAccount(.syncNow) { await $0.load() } }
         if let welcome, welcome.timeIntervalSinceNow > 1 { workspace?.show(SyncWords.welcome(welcome, server ?? "The server")) }
@@ -494,14 +492,17 @@ package final class SyncModel {
 
     /// Lets one more device in. `person` is nil for someone new. An account code is what
     /// they read out when Formola's service admits people.
-    package func add(person: String?, name: String, account: String? = nil) -> SyncRun? {
+    package func add(person: String?, name: String, account: String? = nil, request: String? = nil) -> SyncRun? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // People read it out in groups.
         let account = account.map { $0.filter { !$0.isWhitespace }.lowercased() }
         // Only the owner's own Mac invites.
         let owner = status?.members.first { $0.owner }?.person
-        return attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
-                      .invite(person: person, name: name, recipient: account))
+        let result = attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
+                      request.map { .approve(person: person, name: name, request: $0) }
+                          ?? .invite(person: person, name: name, recipient: account))
+        result?.delayed = request != nil
+        return result
     }
 
     /// Everyone named leaves in one change. A new key goes with it, so nobody who left can

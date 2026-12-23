@@ -44,8 +44,9 @@ final class SyncWithAccountTests: WindowJourneys {
         await desk.app.create(name: "Core")
         _ = try await issue(desk.app, title)
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
-        let (window, ui) = try await openSync(desk)
-        try await says(window, "Free. You sign in with GitHub")
+        let ui = SyncUI()
+        let window = try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), WindowSize.sync, "80-sync-before")
+        try await says(window, "Formola Sync uses your GitHub sign-in")
         try await take(window, "81-sync-server")
         await proceed(window)
         try await signIn(desk.app, in: window, as: person)
@@ -59,6 +60,22 @@ final class SyncWithAccountTests: WindowJourneys {
         return (desk, window, ui, key)
     }
 
+    func testJoinAfterTheOwnerHasLeft() async throws {
+        let ada = Cloud.Someone(id: 7281, login: "ada-invites", name: "Ada")
+        let bo = Cloud.Someone(id: 7282, login: "bo-joins", name: "Bo")
+        let (owner, window, _, _) = try await share("Before Bo joined", as: ada)
+        await owner.app.setMyName("Ada")
+        let guest = try await desk("Laptop", service: cloud.server)
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Copy device request")
+        try await signIn(guest.app, in: join, as: bo)
+        let original = try XCTUnwrap(owner.app.workspace?.me?.person)
+        try await finishInvitation(from: join, guest: guest, through: window, owner: owner, teammate: "Bo")
+        XCTAssertEqual(guest.app.workspace?.me?.name, "Bo")
+        XCTAssertNotEqual(guest.app.workspace?.me?.person, original)
+        XCTAssertEqual(guest.app.workspace?.rows.first?.title, "Before Bo joined")
+    }
+
     func testOneAccountOnTwoMacs() async throws {
         let ada = Cloud.Someone(id: 7201, login: "ada-tester", name: "Ada Tester")
         let (owner, window, ui, _) = try await share("Written before any account", as: ada)
@@ -67,6 +84,9 @@ final class SyncWithAccountTests: WindowJourneys {
         try await take(window, "86-sync-on")
 
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let invited = try await invitation(adding)
         let guest = try await desk("Laptop", service: cloud.server)

@@ -109,6 +109,7 @@ pub struct Admission {
     pub(crate) offer: Offer,
     pub(crate) hello: Hello,
     pub(crate) deadline: Instant,
+    pub(crate) reply: Option<crate::request::Reply>,
 }
 pub struct Joiner {
     pub(crate) offer: Offer,
@@ -550,6 +551,7 @@ impl Pairing {
         self.ready()?;
         check(self.join.is_none())?;
         Ok(Admission {
+            reply: None,
             offer: self.offer.clone().ok_or(Error::Invalid)?,
             hello: self.hello.clone().ok_or(Error::Invalid)?,
             deadline: self.deadline,

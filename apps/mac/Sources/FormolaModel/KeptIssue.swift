@@ -73,7 +73,7 @@ extension WorkspaceModel {
                 let params = engine.write(["issue": .string(issue), "fields": .object(fields)], op: op)
                 switch await send("issue.create", params, op: op, summary: "Write \(lost.key) down again", issue: nil) {
                 case .saved: there = try await find(issue)
-                case .failed(let message): return show(message == Words.refusedValue ? Words.refusedKept : message)
+                case .failed(let error): return show((error as? Failure)?.kind == .invalid ? Words.refusedKept : Words.failure(error))
                 case .uncertain: return
                 }
             }
@@ -84,10 +84,11 @@ extension WorkspaceModel {
                 let comment = following(note.comment, by: apart)
                 guard !said.items.contains(where: { $0.comment == comment }) else { continue }
                 switch await add(note.text, as: comment, to: detail) {
-                case .failed(Words.refusedValue): refused = true
+                case .failed(let error as Failure) where error.kind == .invalid: refused = true
                 // An earlier try got it there, further back than this list reaches.
-                case .saved, .failed(Words.needsReview): break
-                case .failed(let message): return show(message)
+                case .saved: break
+                case .failed(let error as Failure) where error.kind == .conflict: break
+                case .failed(let error): return show(Words.failure(error))
                 case .uncertain: return
                 }
                 detail = try await find(issue) ?? detail
@@ -105,7 +106,7 @@ extension WorkspaceModel {
         catch let failure as Failure where failure.code == "absent" { return nil }
     }
 
-    private func add(_ text: String, as comment: String, to detail: IssueDetail) async -> Outcome {
+    private func add(_ text: String, as comment: String, to detail: IssueDetail) async -> WriteOutcome {
         let op = newID()
         let params = engine.write(["issue": .string(detail.issue), "expected": .string(detail.revision),
                                    "comment": .string(comment), "body": .string(text)], op: op)

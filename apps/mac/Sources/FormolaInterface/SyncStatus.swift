@@ -21,21 +21,25 @@ final class SyncUI {
         let person: String?
         let name: String
         let account: String?
+        var request: String? = nil
         /// Where all that was filled in.
         var page: Page { person.map(Page.device) ?? .person }
     }
     var page = Page.overview
+    /// Transient selection, shared only by Settings and its entry points.
+    var settingsTab = "general"
     /// Kept while its invitation is open, so a new one can be made after it ran out.
     var invitee: Invitee?
 
     func invite(_ sync: SyncModel) {
         guard let invitee else { return }
-        _ = sync.add(person: invitee.person, name: invitee.name, account: invitee.account)
+        _ = sync.add(person: invitee.person, name: invitee.name, account: invitee.account, request: invitee.request)
     }
 
     /// Another try for the same person. When the service refused their account code before
     /// there was an invitation, the code is what has to change.
     func inviteAgain(after run: SyncRun, to sync: SyncModel) {
+        if let invitee, invitee.request != nil { page = invitee.page; return }
         guard !run.invited, let invitee, invitee.account != nil else { return invite(sync) }
         page = invitee.page
     }
@@ -45,13 +49,9 @@ final class SyncUI {
         page = .person
     }
 
-    /// Formola's service admits by account, so someone else's device needs their code too.
-    func addDevice(for person: Person, to sync: SyncModel) {
-        page = .overview
+    func addDevice(for person: Person) {
         invitee = nil
-        guard person.me || sync.status?.hosted != true else { return page = .device(person.person) }
-        invitee = Invitee(person: person.person, name: person.name, account: nil)
-        invite(sync)
+        page = .device(person.person)
     }
 }
 

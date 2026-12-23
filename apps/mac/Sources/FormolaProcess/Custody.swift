@@ -33,6 +33,7 @@ final class WorkerControl {
     let exchange: (UInt8, Data) throws -> Data
     /// This installation's account record, for a run that may use it.
     let account: (any AnchorStore)?
+    var pending: (any AnchorStore)?
     var dispatched = false
     var response: Data?
 
@@ -58,6 +59,7 @@ struct CustodyChannel {
 
     private let store: any AnchorStore
     private var selection = Selection.fresh
+    private var request = Selection.fresh
 
     init(store: any AnchorStore) { self.store = store }
 
@@ -126,7 +128,7 @@ struct CustodyChannel {
 
     // Only the worker reads inside this record. A refusal is an answer here, so
     // the worker still finishes what it can without an account.
-    private func serveAccount(_ account: any AnchorStore, _ fd: Int32, _ kind: UInt8,
+    private mutating func serveRecord(_ version: UInt8, _ account: any AnchorStore, _ fd: Int32, _ kind: UInt8,
                               _ size: Int, _ deadline: UInt64) throws {
         guard (1...3).contains(kind), (kind == 2) == (size > 0), size <= Anchor.limit
         else { throw CustodyFailure.unavailable }
@@ -140,16 +142,23 @@ struct CustodyChannel {
         var status: UInt8 = 0
         do {
             let current = try account.read()
+            if version == 4 {
+                // Require the same one-use material we read before a confirmation or fetch.
+                let observed = Selection.observed(current?.revision)
+                if kind == 1 { request = observed }
+                else if request != observed { throw CustodyFailure.continuity }
+            }
             if kind == 1 {
                 if let current, current.bytes != Self.signedOut { kept = current.bytes } else { status = 1 }
             } else if kind == 2 || current != nil {
-                try account.replace(expected: current?.revision,
-                                    next: Anchor(revision: UUID(), bytes: kind == 2 ? next : Self.signedOut))
+                let saved = Anchor(revision: UUID(), bytes: kind == 2 ? next : Self.signedOut)
+                try account.replace(expected: current?.revision, next: saved)
+                if version == 4 { request = .observed(saved.revision) }
             }
         } catch {
             status = (error as? CustodyFailure ?? .unavailable).rawValue
         }
-        try reply(fd, status, kept.count, deadline, version: 3)
+        try reply(fd, status, kept.count, deadline, version: version)
         if !kept.isEmpty { try transfer(fd, &kept, receiving: false, deadline: deadline) }
     }
 
@@ -178,7 +187,7 @@ struct CustodyChannel {
             guard n == 1, control?.response == nil else { throw CustodyFailure.unavailable }
             let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
             do {
-                guard version == 1 || (2...3).contains(version) && control != nil
+                guard version == 1 || (2...4).contains(version) && control != nil
                 else { throw CustodyFailure.unavailable }
                 var header = Data(count: 3)
                 try transfer(fd, &header, receiving: true, deadline: deadline)
@@ -187,9 +196,9 @@ struct CustodyChannel {
                     try handle(control, fd, header[0], size, deadline)
                     continue
                 }
-                if version == 3 {
-                    guard let account = control?.account else { throw CustodyFailure.unavailable }
-                    try serveAccount(account, fd, header[0], size, deadline)
+                if version == 3 || version == 4 {
+                    guard let record = version == 3 ? control?.account : control?.pending else { throw CustodyFailure.unavailable }
+                    try serveRecord(version, record, fd, header[0], size, deadline)
                     continue
                 }
                 switch (header[0], size) {
