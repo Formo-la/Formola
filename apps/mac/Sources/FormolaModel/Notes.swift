@@ -302,7 +302,6 @@ extension IssueDocument {
     /// it is.
     private func write(on notes: [DraftNote]) {
         guard let first = notes.first else { return }
-        for note in notes { own[.comment(note.comment), default: []].insert(note.text) }
         let texts = notes.map(\.text)
         if isBlank(reply) { replyID = first.comment }
         reply = (isBlank(reply) ? texts : [reply] + texts).joined(separator: "\n\n")

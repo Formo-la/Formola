@@ -394,20 +394,20 @@ final class SendingTests: TypingDesk {
         XCTAssertEqual(kept, [])
     }
 
-    /// The save works, and then the helper stops. The list on screen is older than that save.
+    /// The save works, and then nothing can be read. The list on screen is older than that save.
     func testAnOlderListAsksNobody() async throws {
-        let (_, app, workspace, document) = try await desk()
+        let (_, _, _, document) = try await desk()
         let comment = try await say("First thoughts", on: document)
         document.change(comment)
         document.type("Second thoughts", in: comment)
-        try keeper.next("comment.list", .stopped)
+        try keeper.next("comment.list", .refused("busy"), times: 99)
         try await press({ await document.save(comment) }, on: document) {
             document.type("Second thoughts, and a third", in: comment)
         }
-        XCTAssertTrue(workspace.disconnected)
         XCTAssertEqual(document.comments.first?.body, "First thoughts")
         XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
-        await app.reopen()
+        try keeper.next("", .stopped)
+        await document.refresh()
         XCTAssertEqual(document.comments.first?.body, "Second thoughts")
         XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
         await document.save(comment)

@@ -495,6 +495,28 @@ final class TypingTests: TypingDesk {
         }
     }
 
+    /// Something still runs for a closed tab when the same issue is open again. It stores nothing.
+    func testAClosedTabStoresNothing() async throws {
+        let (_, _, workspace, closed) = try await desk()
+        closed.reply = "Who brings the tickets? Not me."
+        await closed.store()
+        let comment = try XCTUnwrap(closed.replyID)
+        await workspace.close(closed.id)
+        let open = workspace.open(closed.id)
+        await open.ready()
+        open.reply += " Ada does."
+        await open.store()
+        try await put("Who brings the tickets?", as: comment, on: open)
+        await open.refresh()
+        await open.store()
+        let found: Paged<Comment> = try await workspace.pages("comment.list", ["issue": .string(open.id)])
+        closed.compare(found)
+        XCTAssertEqual(closed.reply, "Not me.")
+        await closed.store()
+        let kept = try await notes(open)
+        XCTAssertEqual(kept, ["Not me. Ada does."])
+    }
+
     // MARK: The helper
 
     /// It stops while nobody types. Whatever reads next finds that out, and says how to go on.

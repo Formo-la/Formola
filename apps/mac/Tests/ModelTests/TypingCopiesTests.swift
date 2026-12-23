@@ -263,6 +263,14 @@ final class TypingCopiesTests: TypingDesk {
         await two.workspace.catchUp()
         XCTAssertEqual(two.reply, "Who brings the tickets? Not me.")
         XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts, and a third")
+        // Again and again, as long as nobody types there.
+        one.reply += " Or maybe me."
+        one.type("Second thoughts, a third and a fourth", in: comment)
+        await one.store()
+        try await change(one, ["priority": .string("medium")])
+        await two.workspace.catchUp()
+        XCTAssertEqual(two.reply, "Who brings the tickets? Not me. Or maybe me.")
+        XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts, a third and a fourth")
 
         let witness = Witness { two.comments.first.flatMap { two.latest($0) } ?? "-" }
         await one.save(comment)
@@ -271,7 +279,7 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(two.reply, "")
         XCTAssertTrue(two.edits.isEmpty)
         XCTAssertEqual(witness.seen, ["-"], "Nobody is asked about a text of their own")
-        XCTAssertEqual(two.comments.map(\.body), ["Second thoughts, and a third", "Who brings the tickets? Not me."])
+        XCTAssertEqual(two.comments.map(\.body), ["Second thoughts, a third and a fourth", "Who brings the tickets? Not me. Or maybe me."])
         for document in [two, one] { await document.workspace.close(document.id) }
         let left = try await notes(one)
         XCTAssertEqual(left, [])
