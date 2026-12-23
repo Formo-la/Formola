@@ -76,6 +76,9 @@ public final class IssueDocument: Identifiable {
     }
     /// Own comments being changed, by comment.
     public internal(set) var edits: [String: CommentEdit] = [:]
+    /// What this window last asked to save in a comment. The list on screen can be older, and a
+    /// Cancel can have come too late.
+    var saved: [String: String] = [:]
     /// Where someone types in the title or the description.
     var typing: [DraftField: Typing] = [:]
     /// The comment the reply will be.

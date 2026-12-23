@@ -178,7 +178,6 @@ struct DocumentView: View {
     @Binding var properties: Bool
     @Environment(\.look) private var look
     @Environment(\.openWindow) private var openWindow
-    @FocusState private var namingSubIssue: Bool
     /// Shows every recorded change on its own, without comments: the history-only view.
     @State private var historyOnly = false
     /// Plan items opened in place to show their own sub-issues.
@@ -349,15 +348,12 @@ struct DocumentView: View {
                 if document.isAddingSubIssue {
                     HStack(spacing: Gap.row) {
                         StatusMark(status: .todo)
-                        TextField("", text: $document.subIssue, prompt: Text("Sub-issue title").foregroundStyle(Palette.ink3))
-                            .textFieldStyle(.plain).font(look.ui(TypeSize.input))
-                            .onSubmit { Task { await document.addSubIssue() } }
-                            .onExitCommand { (document.isAddingSubIssue, document.subIssue) = (false, "") }
-                            .focused($namingSubIssue)
-                            .task { namingSubIssue = true }
-                            .accessibilityLabel("New sub-issue title")
+                        NativeText(text: $document.subIssue, font: look.nsFont(TypeSize.input), placeholder: "Sub-issue title",
+                                   singleLine: true, label: "New sub-issue title", editable: workspace.canWrite, takesKeyboard: true,
+                                   onCommit: { if $0 == .enter { Task { await document.addSubIssue() } } },
+                                   onEscape: { (document.isAddingSubIssue, document.subIssue) = (false, "") })
                     }
-                    .frame(height: 30)
+                    .frame(minHeight: 30)
                 } else if workspace.canWrite {
                     Button { document.isAddingSubIssue = true } label: {
                         Label("Add sub-issue", systemImage: "plus").font(look.ui(TypeSize.item)).foregroundStyle(Palette.ink3)

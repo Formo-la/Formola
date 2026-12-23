@@ -28,7 +28,7 @@ class TypingDesk: Journeys {
         _ = try await create(app)
         let workspace = try XCTUnwrap(app.workspace)
         let document = workspace.open(try await issue(app, "Plan the trip"))
-        await document.load()
+        await document.ready()
         return (mac, app, workspace, document)
     }
 
@@ -36,7 +36,7 @@ class TypingDesk: Journeys {
     func reopened(_ app: AppModel, _ id: String) async throws -> (AppModel, IssueDocument) {
         let next = try await relaunch(app)
         let document = try XCTUnwrap(next.workspace).open(id)
-        await document.load()
+        await document.ready()
         return (next, document)
     }
 
@@ -119,6 +119,15 @@ class TypingDesk: Journeys {
     }
 
     func release() { gate.signal() }
+}
+
+extension IssueDocument {
+    /// Reads it, and waits for the look that opening an issue takes by itself. A test that
+    /// doesn't would meet that one later, at any moment.
+    func ready() async {
+        await load()
+        await turns.take {}
+    }
 }
 
 /// Keeps a document busy, so that whatever is asked of it waits for its turn.

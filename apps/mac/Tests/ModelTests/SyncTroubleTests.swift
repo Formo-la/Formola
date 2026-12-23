@@ -937,7 +937,7 @@ final class SyncTroubleTests: SpoiledWay {
         }
 
         let workspace = try XCTUnwrap(laptop.workspace), document = workspace.open(id)
-        await document.load()
+        await document.ready()
         XCTAssertEqual(document.conflicts.map(\.field), ["title"])
         document.title = "Plan the trip north"
         document.edit(.title)
@@ -960,7 +960,7 @@ final class SyncTroubleTests: SpoiledWay {
         await document.store()
         let next = try await relaunch(laptop)
         let again = try XCTUnwrap(next.workspace).open(id)
-        await again.load()
+        await again.ready()
         let shown = try XCTUnwrap(again.comments.first)
         XCTAssertEqual(again.edits[said]?.text, "Both thoughts together")
         XCTAssertNil(again.latest(shown))
@@ -1035,7 +1035,7 @@ final class SyncTroubleTests: SpoiledWay {
         _ = try await create(desk)
         let workspace = try XCTUnwrap(desk.workspace)
         let (first, second, third) = (try await issue(desk, "Read only"), try await issue(desk, "Half written"), try await issue(desk, "Stays"))
-        for one in [third, first, second] { await workspace.open(one).load() }
+        for one in [third, first, second] { await workspace.open(one).ready() }
         // The new copy that lacks them is itself a change. A Mac hears of it by itself as well,
         // and whichever look comes first tells of it.
         func arrives(_ message: String) async throws {

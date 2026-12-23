@@ -30,7 +30,7 @@ final class TypingCopiesTests: TypingDesk {
         let copy = try copy(on: mac)
         await copy.start()
         let other = try XCTUnwrap(copy.workspace?.open(document.id))
-        await other.load()
+        await other.ready()
         return other
     }
 
@@ -240,7 +240,7 @@ final class TypingCopiesTests: TypingDesk {
 
         // What the first one drops is dropped in both.
         let again = one.workspace.open(one.id)
-        await again.load()
+        await again.ready()
         again.reply = "Never mind"
         await again.store()
         let other = try await copy(of: again, on: mac)
@@ -275,7 +275,7 @@ final class TypingCopiesTests: TypingDesk {
         let model = try XCTUnwrap(copy.workspace)
         let mine = model.open(document.id)
         await starting.value
-        await mine.load()
+        await mine.ready()
         XCTAssertEqual(model.documents.count, 1)
         XCTAssertTrue(model.documents.first === mine)
     }
@@ -303,7 +303,7 @@ final class TypingCopiesTests: TypingDesk {
         await one.workspace.close(one.id)
         XCTAssertEqual(one.workspace.documents.count, 0)
         let back = one.workspace.open(one.id)
-        await back.load()
+        await back.ready()
         XCTAssertEqual(back.latest(try XCTUnwrap(back.comments.first)), "First thoughts, by the second")
         XCTAssertEqual(back.edits[comment.comment]?.text, "First thoughts, by the first")
         // What the second one types over that is in this window alone. It can't close.

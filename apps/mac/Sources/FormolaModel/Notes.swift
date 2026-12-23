@@ -134,7 +134,12 @@ extension IssueDocument {
         let place = Place.comment(comment.comment), body = comment.body ?? ""
         if isElsewhere(place) { return waiting(place) }
         guard comment.versions == nil else { return edit.observed == comment.versions ? nil : body }
-        return edit.over == body || edit.asked.contains(body) || edit.past.contains(body) ? nil : body
+        return edit.over == body || edit.past.contains(body) || isOwn(body, in: comment.comment, edit) ? nil : body
+    }
+
+    /// Their own save got that there, even if its answer never arrived.
+    private func isOwn(_ body: String, in comment: String, _ edit: CommentEdit) -> Bool {
+        edit.asked.contains(body) || saved[comment] == body
     }
 
     /// Why a comment under change needs its author, if one does.
@@ -179,6 +184,7 @@ extension IssueDocument {
         guard !text.isEmpty else { return workspace.show("A comment can't be empty. Delete it instead.") }
         // If its answer gets lost, the engine has the text, and what was to be saved.
         if edits[id]?.asked.last != text { edits[id]?.asked.append(text) }
+        let earlier = saved.updateValue(text, forKey: id)
         try? await write(.comment(id))
         guard let edit = edits[id], edit.id == stretch, latest(comment) == nil else { return }
         guard comment.versions != nil || text != comment.body else {
@@ -197,6 +203,7 @@ extension IssueDocument {
             await put(typed, in: id, of: stretch, last: true)
         case .failed(let message):
             edits[id]?.asked.removeAll { $0 == text }
+            saved[id] = earlier
             workspace.show(message == Words.refusedValue ? refusal(of: text, at: .comment(id)) : message)
         case .uncertain: break
         }
@@ -254,8 +261,7 @@ extension IssueDocument {
             (next.text, next.over, next.observed) = (body, body, comment.versions)
         } else if comment.versions == nil {
             if body == plain(sendable(edit.text)) { return nil }
-            // It was their own save that got there, even if its answer never arrived.
-            if edit.asked.contains(body) { next.goOn(from: body) }
+            if isOwn(body, in: comment.comment, edit) { next.goOn(from: body) }
         }
         return next
     }

@@ -14,6 +14,8 @@ struct NativeText: NSViewRepresentable {
     var singleLine = false
     var label: String
     var editable = true
+    /// Gets the keyboard once it shows.
+    var takesKeyboard = false
     var onEdit: (_ composing: Bool) -> Void = { _ in }
     var onCommit: (DraftTrigger) -> Void = { _ in }
     var onEscape: () -> Void = {}
@@ -36,6 +38,7 @@ struct NativeText: NSViewRepresentable {
         view.isVerticallyResizable = true
         view.isHorizontallyResizable = false
         view.string = text
+        view.takesKeyboard = takesKeyboard
         apply(view)
         return view
     }
@@ -158,6 +161,7 @@ final class PlaceholderTextView: NSTextView {
     var coordinator: NativeText.Coordinator?
     var placeholder = "" { didSet { if placeholder != oldValue { needsDisplay = true } } }
     var commandReturn: (() -> Void)?
+    var takesKeyboard = false
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if let commandReturn, window?.firstResponder === self, event.keyCode == 36,
@@ -189,6 +193,16 @@ final class PlaceholderTextView: NSTextView {
             guard let field = window.firstResponder as? PlaceholderTextView, field.hasMarkedText() else { continue }
             if leaving { window.makeFirstResponder(nil) } else { field.endComposing() }
         }
+    }
+
+    /// What they type goes on behind the text that stands there. A field of AppKit's own would
+    /// select all of it, and the next letter would take its place.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard takesKeyboard, let window else { return }
+        setSelectedRange(NSRange(location: string.utf16.count, length: 0))
+        // The views around it aren't all there yet.
+        Task { if self.window === window { window.makeFirstResponder(self) } }
     }
 
     /// Its tab or its window goes away. That ends the typing like leaving the field does.

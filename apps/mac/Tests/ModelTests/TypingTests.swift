@@ -218,7 +218,7 @@ final class TypingTests: TypingDesk {
         let opened = await app.open(registration)
         XCTAssertTrue(opened)
         let again = try XCTUnwrap(app.workspace?.open(document.id))
-        await again.load()
+        await again.ready()
         XCTAssertEqual(again.body, "A thought")
     }
 
@@ -410,7 +410,7 @@ final class TypingTests: TypingDesk {
         let again = try XCTUnwrap(next.workspace).open(document.id)
         XCTAssertNil(again.detail)
         again.reply = "Written at once"
-        await again.load()
+        await again.ready()
         XCTAssertEqual(again.reply, "Written at once\n\nWritten before")
         await again.store()
         let kept = try await notes(again)
@@ -450,7 +450,7 @@ final class TypingTests: TypingDesk {
     func testTabsThatCannotBeReadComeBack() async throws {
         for fate in [Keeper.Fate.refused("busy"), .stopped] {
             let (_, app, workspace, first) = try await desk()
-            for number in 2...3 { await workspace.open(try await issue(app, "Issue \(number)")).load() }
+            for number in 2...3 { await workspace.open(try await issue(app, "Issue \(number)")).ready() }
             first.reply = "Who brings the food?"
             await first.store()
             let tabs = workspace.documents.map(\.id)
@@ -475,7 +475,7 @@ final class TypingTests: TypingDesk {
         let (_, app, workspace, _) = try await desk()
         for wait in [0, 40, 60, 80, 100] {
             var document = workspace.open(try await issue(app, "After \(wait) ms"))
-            await document.load()
+            await document.ready()
             try keeper.next("comment.create", .unanswered)
             document.reply = "Who brings the tickets?"
             await document.send()

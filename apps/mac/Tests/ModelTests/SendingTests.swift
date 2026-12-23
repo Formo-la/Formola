@@ -187,7 +187,7 @@ final class SendingTests: TypingDesk {
     func testTheirOwnSaveIsNoChangeToChooseFrom() async throws {
         let (_, app, workspace, document) = try await desk()
         let comment = try await say("First thoughts", on: document)
-        for number in 1...3 { await workspace.open(try await issue(app, "Another \(number)")).load() }
+        for number in 1...3 { await workspace.open(try await issue(app, "Another \(number)")).ready() }
         document.change(comment)
         document.type("First thoughts, and a second", in: comment)
         let witness = Witness { document.comments.first.flatMap { document.latest($0) } ?? "-" }
@@ -274,6 +274,32 @@ final class SendingTests: TypingDesk {
         XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
         await document.save(comment)
         XCTAssertEqual(document.comments.first?.body, "Second thoughts, and a third")
+    }
+
+    /// They save, and begin again from what the window still shows. So does a Cancel that came
+    /// too late.
+    func testBeginningAgainBeforeTheListIsBack() async throws {
+        let (_, _, _, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type("Second thoughts", in: comment)
+        try keeper.next("comment.list", .refused("busy"), times: 99)
+        await document.save(comment)
+        XCTAssertTrue(document.edits.isEmpty)
+        let old = try XCTUnwrap(document.comments.first)
+        XCTAssertEqual(old.body, "First thoughts")
+        document.change(old)
+        document.type("First thoughts, and more", in: old)
+        try keeper.next("", .stopped)
+        await document.refresh()
+        let now = try XCTUnwrap(document.comments.first)
+        XCTAssertEqual(now.body, "Second thoughts")
+        XCTAssertNil(document.latest(now))
+        await document.store()
+        let kept = try await document.engine.run { [id = document.id] in try $0.draft(issue: id) }
+        XCTAssertEqual(kept.draft?.notes.map(\.over), ["Second thoughts"])
+        await document.save(now)
+        XCTAssertEqual(document.comments.first?.body, "First thoughts, and more")
     }
 
     /// What Formola refused was never there, so nothing about it is remembered.
