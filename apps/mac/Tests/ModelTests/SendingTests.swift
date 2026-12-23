@@ -508,8 +508,10 @@ final class SendingTests: TypingDesk {
         }
         let all = try await titles(workspace)
         XCTAssertEqual(all, ["Book the hotel"])
-        // They threw the new one away meanwhile, and want it after all.
         let row = try XCTUnwrap(workspace.rows.first { $0.title == "Book the hotel" })
+        let comments: Page<Comment> = try await workspace.engine.call("comment.list", ["issue": .string(row.issue)])
+        XCTAssertEqual(comments.items.map(\.body), ["Near the station"])
+        // They threw the new one away meanwhile, and want it after all.
         await workspace.delete(row, preview: try await workspace.previewDelete(row))
         await workspace.reuse(try XCTUnwrap(workspace.kept.first))
         XCTAssertEqual(workspace.rows.first { $0.title == "Book the hotel" }?.key, "COR-3")

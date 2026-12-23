@@ -552,6 +552,8 @@ final class TypingTests: TypingDesk {
         let (_, _, workspace, document) = try await desk()
         await leave("Ada brings", in: document)
         let requests: @Sendable (Session) -> Int = { $0.frames }
+        let notices: @Sendable (Session) -> ObjectIdentifier = { ObjectIdentifier($0.invalidations) }
+        let first = try await workspace.engine.run(notices)
         try await workspace.engine.run { $0.frames = 59_999 }
         type("Ada brings the tickets", in: document)
         await document.commit(.body, .blur)
@@ -561,6 +563,8 @@ final class TypingTests: TypingDesk {
         XCTAssertFalse(workspace.disconnected)
         XCTAssertNil(workspace.toast)
         // Changes are still noticed, by the same list and the same window.
+        let last = try await workspace.engine.run(notices)
+        XCTAssertEqual(first, last)
         try await change(document, ["title": .string("Plan the trip north")])
         try await until("the list hears of it") { workspace.rows.map(\.title) == ["Plan the trip north"] }
         try await until("the window hears of it") { document.title == "Plan the trip north" }
