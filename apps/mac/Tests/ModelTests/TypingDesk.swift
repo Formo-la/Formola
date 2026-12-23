@@ -61,6 +61,16 @@ class TypingDesk: Journeys {
         return try XCTUnwrap(document.comments.first)
     }
 
+    /// Puts a comment there, and no window knows of it yet.
+    func put(_ text: String, as comment: String, on document: IssueDocument, expecting revision: String? = nil) async throws {
+        var expected = revision
+        if expected == nil { expected = try await stored(document).revision }
+        let params = document.engine.write([
+            "issue": .string(document.id), "expected": .string(expected ?? ""),
+            "comment": .string(comment), "body": .string(text)], op: newID())
+        let _: Receipt = try await document.engine.call("comment.create", params)
+    }
+
     func stored(_ document: IssueDocument) async throws -> IssueDetail {
         try await document.engine.call("issue.get", ["issue": .string(document.id)])
     }

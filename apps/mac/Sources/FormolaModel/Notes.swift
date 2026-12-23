@@ -64,7 +64,7 @@ extension IssueDocument {
 
     /// Posts what they pressed Send for, as far as it isn't there already.
     private func post(last: Bool = false) async {
-        guard let waiting = replyID, !isBlank(reply), pressed?.isEmpty == false else { return }
+        guard let waiting = replyID, !isBlank(reply) else { return }
         // If its answer gets lost, this says which comment it is. That is a new one from here on
         // if another running copy goes on with this very reply.
         try? await write(.comment(waiting))
@@ -134,12 +134,7 @@ extension IssueDocument {
         let place = Place.comment(comment.comment), body = comment.body ?? ""
         if isElsewhere(place) { return waiting(place) }
         guard comment.versions == nil else { return edit.observed == comment.versions ? nil : body }
-        return edit.over == body || edit.past.contains(body) || isOwn(body, in: comment.comment, edit) ? nil : body
-    }
-
-    /// Their own save got that there, even if its answer never arrived.
-    private func isOwn(_ body: String, in comment: String, _ edit: CommentEdit) -> Bool {
-        edit.asked.contains(body) || saved[comment] == body
+        return edit.over == body || edit.past.contains(body) ? nil : body
     }
 
     /// Why a comment under change needs its author, if one does.
@@ -261,7 +256,8 @@ extension IssueDocument {
             (next.text, next.over, next.observed) = (body, body, comment.versions)
         } else if comment.versions == nil {
             if body == plain(sendable(edit.text)) { return nil }
-            if isOwn(body, in: comment.comment, edit) { next.goOn(from: body) }
+            // It was their own save that got there, even if its answer never arrived.
+            if edit.asked.contains(body) || saved[comment.comment] == body { next.goOn(from: body) }
         }
         return next
     }
@@ -271,6 +267,9 @@ extension IssueDocument {
     /// comments that are gone.
     private func takeOver(_ notes: [DraftNote], partial: Bool) -> [DraftNote] {
         var (replies, orphans): ([DraftNote], [DraftNote]) = ([], [])
+        // What was left of a text has a name of its own by then. The engine can have both, when
+        // Formola stopped before it let go of the first one.
+        func isThere(_ comment: String) -> Bool { notes.contains { $0.comment == comment } }
         for note in notes where self.note(note.comment) == nil && !isDropped(.comment(note.comment)) {
             let comment = comments.first { $0.comment == note.comment }
             // Nobody can say yet what became of a comment this list doesn't reach.
@@ -281,8 +280,8 @@ extension IssueDocument {
                                        asked: note.asked.map { [$0] } ?? [], isFound: true)
                 if let comment, comment.life == "live", let body = comment.body {
                     edits[note.comment] = goesOn(edit, from: comment, body)
-                } else { orphans.append(note) }
-            } else if let left = left(of: note) { replies.append(left) }
+                } else if !isThere(following(note.comment)) { orphans.append(note) }
+            } else if let left = left(of: note), left == note || !isThere(left.comment) { replies.append(left) }
         }
         let isAlone = isBlank(reply) && replies.count == 1
         write(on: replies)

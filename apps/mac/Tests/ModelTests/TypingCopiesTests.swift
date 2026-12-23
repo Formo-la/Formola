@@ -206,6 +206,44 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(two.reply, "And who dri")
     }
 
+    /// A part of a reply is there. Whoever writes it goes on with the rest, and nobody else.
+    func testTheRestStaysWithItsWriter() async throws {
+        let (mac, _, _, one) = try await desk()
+        one.reply = "Who brings the tickets? Not me."
+        await one.store()
+        let two = try await copy(of: one, on: mac)
+        XCTAssertEqual(two.reply, "Who brings the tickets? Not me.")
+        let deaf = await Hold(one.engine)
+        try await put("Who brings the tickets?", as: try XCTUnwrap(one.replyID), on: two)
+        await two.refresh()
+        XCTAssertEqual(two.reply, "")
+        deaf.release()
+        await one.refresh()
+        XCTAssertEqual(one.reply, "Not me.")
+        await one.store()
+        await two.refresh()
+        XCTAssertEqual(two.reply, "")
+    }
+
+    /// Nobody replaces what someone types in a comment that this window had only found.
+    func testAFoundCommentIsTheirsOnceTheyType() async throws {
+        let (mac, _, _, one) = try await desk()
+        let comment = try await say("First thoughts", on: one)
+        one.change(comment)
+        one.type("Second thoughts", in: comment)
+        await one.store()
+        let two = try await copy(of: one, on: mac)
+        XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts")
+        two.type("Second thoughts, by the second", in: comment)
+        two.storing?.cancel()
+        one.type("Second thoughts, by the first", in: comment)
+        await one.store()
+        await two.refresh()
+        XCTAssertEqual(two.edits[comment.comment]?.text, "Second thoughts, by the second")
+        await two.store()
+        XCTAssertEqual(two.latest(comment), "Second thoughts, by the first")
+    }
+
     /// Nobody types in the second copy. So it shows what became of the text in the first one,
     /// and offers no earlier version of it.
     func testFoundRepliesAndCommentsFollowTheirWriter() async throws {
