@@ -91,12 +91,13 @@ final class SyncWithAccountTests: WindowJourneys {
         try await signIn(second.app, in: root, as: ada)
         try await says(root, "Your workspaces and invitations")
         XCTAssertNil(second.app.workspace)
-        // The harness hosts individual scenes in AppKit windows.
+        // Sign-in survived, but no cached directory or window state did.
+        await shut(root)
+        await second.relaunch()
         let join = try await open(JoinWindow(app: second.app), WindowSize.join, "200-discover")
         try await activate(join, "Add this Mac to Your workspace")
         try await says(join, "Accept this invitation?")
         try await activate(join, "Accept invitation")
-        await shut(root)
         try await finishAccess(owner: owner, guest: second, join: join)
         XCTAssertEqual(second.app.workspace?.me?.person, identity)
         XCTAssertEqual(second.app.workspace?.rows.first?.title, "On both Macs")
