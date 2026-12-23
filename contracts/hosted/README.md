@@ -35,6 +35,8 @@ A person who types only the pairing code does not know the workspace. Their devi
 
 ## Hosted controls
 
+The [private trial](../../services/STAGING.md) keeps these payloads. Device authorization is restricted to an operator list of numeric GitHub IDs. Reject a missing or invalid list, a browser start, a callback and any unlisted profile before session creation. Recheck the verified identity on confirmation, subsequent account and relay authorization and new grants. An excluded session returns 401. Exclusion neither deletes a local copy nor removes workspace membership. The per-hour start allowance returns 429 with a bounded retry delay. This policy has no effect on the independent server. The synthetic browser fixture requires separate configuration, reserved invalid origins and a synthetic provider ID.
+
 Use POST JSON requests with exact `Content-Type: application/json`. These are different service origins. Account flow, relay and publisher never share cookies.
 
 Accounts and the relay answer 401 with `error:"session"` when the presented account session ended or was never issued. Its owner signs in again and has lost nothing else. A 403 while signed in is about this workspace, device or invitation. An account that no longer has a place in the workspace gets it too. A client compares the account it signed in with to the one the workspace was set up with before it reads a 403 as a removed device. The publisher sees no session, so a permit whose session ended is an ordinary 403 there.

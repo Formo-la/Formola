@@ -6,7 +6,11 @@ From [PR 32](https://github.com/Formo-la/Formola/pull/32) at `5e5b845`, Bible 6.
 
 Start with the [actual journeys](account-journeys.md#required-outcomes-after-dev91). Install an isolated development build. Write a test issue locally before connecting a permitted GitHub profile. Confirm identity, save the recovery key, stop and resume. Discover on another Mac and grant it access. Invite a second tester by one private link. Return separately, edit offline, reconnect, compare, remove and recover an independent copy. Deny an unlisted account and verify removal. Local simulations and ad-hoc signing cannot prove provider consent, live storage, device handoff or recovery on the deployed service.
 
-Baseline `python3 tools/check.py --graph --upstream ../Bible` passed. No GitHub deployment environment found, cf is signed out. Keep all secrets outside this repository. Recover with `git status -sb`, `git fetch origin main` and the workflows on the reviewed commit.
+Packaging `cd1e167`, admission `fbfd381`, service modes `de0a7af`, protected rollout `6d1c927`. [Operator steps and acceptance](../../services/STAGING.md). Keep all secrets outside this repository. Recover with `git status -sb`, `git fetch origin main`, `gh pr list` and the workflows on the reviewed commit.
+
+Local `python3 tools/check.py --graph --upstream ../Bible`, `python3 tools/ci_test.py`, account tests and authenticated Rust fixture passed. After the [standard build](../../services/README.md#reproduce-the-local-checks), run `node services/relay/journeys.mjs --trial python3 services/staging_test.py` and `python3 services/staging.py prepare .local/checked-workers` in a fresh output directory. All five prebuilt configurations passed dry runs. Review caught the tool PATH boundary, a revision race and an ambiguous admission upload. The latter now attempts to close reservations even when the upload itself times out.
+
+External checkpoint at preparation: cf signed out, no environment found, GitHub integration denied environment creation. No live credentials, deployment or hosted acceptance assumed. Check the protected environment first. Verify service and artifact revisions in the Actions runs, then complete the real journeys with consenting testers. Keep the production holds.
 
 ## Ordinary account access after dev.91
 
