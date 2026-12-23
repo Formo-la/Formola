@@ -155,7 +155,7 @@ final class AccountJourneyTests: Journeys {
 
         let nobody = sync.add(person: nil, name: "Grace", account: String(repeating: "0", count: 32))
         let unknown = try await follow(nobody) { _, _ in nil }
-        XCTAssertEqual(unknown?.reason, .revoked)
+        XCTAssertEqual(unknown?.reason, .recipient)
         XCTAssertEqual(ending(nobody), "Formola's server doesn't know that account code. Have them sign in, then read you the code again.")
 
         // Someone else gets hold of the invitation that was made for Grace.

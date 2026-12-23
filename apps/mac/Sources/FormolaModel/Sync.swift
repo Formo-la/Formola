@@ -98,6 +98,8 @@ package final class SyncModel {
     package var otherAccount: AccountFacts.Identity? { needsSignIn ? account?.signedIn : nil }
     /// This Mac may talk to the server. Otherwise only what stays here is on offer.
     package var isConnected: Bool { isShared && status?.unlinked == false && !needsSignIn }
+    /// Only the owner's Mac can end sync for everyone, and also while it is disconnected.
+    package var canTurnOff: Bool { isShared && status?.owner == true && !needsSignIn }
     /// Someone new would get this Mac's unsent edits. A person decides that.
     package var needsRecipientReview: Bool {
         guard let status, !status.retired, !status.unlinked else { return false }
@@ -167,8 +169,11 @@ package final class SyncModel {
         if case .on(let earlier) = state {
             if earlier.members != status.members { newFaces = true }
             // Whoever follows a run about that very change reads there how it went.
-            let told = run.map { !$0.isOver && $0.isAbout(earlier) } ?? false
-            if !told, let news = SyncWords.settled(earlier, status) { workspace?.show(news) }
+            let open = run?.isOver == false ? run : nil
+            if open?.isAbout(earlier) != true, let news = SyncWords.settled(earlier, status) {
+                workspace?.show(news)
+                open?.asides.append(news)
+            }
         }
         state = .on(status)
         waiting = status.pending
@@ -425,12 +430,12 @@ package final class SyncModel {
             current.before = status
             let answer = await body(current)
             current.end(current.isMet ? nil : answer)
-            if current.outcome == .done { worked(current) }
+            if current.outcome == .done { worked(current) } else if let failure = current.impasse { settle(.failure(failure)) }
             errand = nil
             if current.isLeft { tell(current) } else if current.isDismissed, run === current { run = nil }
-            // While a change to the group is half made, nobody else can send anything. One
-            // that someone stopped needs no file, only the server's answer.
-            if let status, status.checkpointPending, !status.rotationPending || status.stopped { signal(.commit) }
+            // While a change to the group is half made, nobody else can send anything. One that
+            // waits for a file at least hears whether its server is still the same.
+            if status?.checkpointPending == true { signal(.commit) }
             await show()
             arm()
         }
@@ -458,9 +463,9 @@ package final class SyncModel {
     /// Nobody has its window open any more.
     private func tell(_ run: SyncRun) {
         if self.run === run { self.run = nil }
-        guard let workspace, let ending = SyncWords.ending(of: run, in: workspace.name) else { return }
-        // What worked needs no more than its name. What didn't needs the reason too.
-        workspace.show(run.outcome == .done ? "\(ending.title)." : "\(ending.title). \(ending.detail)")
+        guard let workspace, let message = SyncWords.message(of: run, in: workspace.name) else { return }
+        // It takes the place of anything said before.
+        workspace.show((run.asides + [message]).joined(separator: " "))
     }
 
     /// Its window closed. Nobody is shown how it ended when that opens again.
@@ -499,18 +504,12 @@ package final class SyncModel {
                       .invite(person: person, name: name, recipient: account))
     }
 
-    /// Each device leaves in a step of its own. A new key goes with the last one, so
-    /// nobody who left can open what is written afterwards.
+    /// Everyone named leaves in one change. A new key goes with it, so nobody who left can
+    /// open what is written afterwards.
     package func remove(_ devices: [String], newKey: Bool) -> SyncRun? {
         attend(.remove) { run in
             (run.targets, run.newKey) = (devices, newKey)
-            let labels = (self.status?.members ?? []).reduce(into: [:]) { $0[$1.device] = $1.label }
-            for device in devices {
-                let last = device == devices.last
-                if let failure = await self.ask(.remove(device: device, rotate: newKey && last), run).failure { return failure }
-                run.removed.append(labels[device])
-            }
-            return nil
+            return await self.ask(.remove(devices: devices, rotate: newKey), run).failure
         }
     }
 

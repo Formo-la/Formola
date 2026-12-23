@@ -284,7 +284,7 @@ struct ManagePage: View {
                 Button("Disconnect this Mac…") { asking = .disconnect }.buttonStyle(Secondary())
             }
             if status.owner {
-                Button("Turn off sync…") { (asking, ui.page) = (.end, .overview) }.buttonStyle(Secondary()).disabled(!sync.isConnected)
+                Button("Turn off sync…") { (asking, ui.page) = (.end, .overview) }.buttonStyle(Secondary()).disabled(!sync.canTurnOff)
             } else {
                 Button("Leave with my own copy…") { ui.page = .leave }.buttonStyle(Secondary())
             }
@@ -306,7 +306,8 @@ struct ManagePage: View {
 
     private func ending(_ close: @escaping () -> Void) -> some View {
         ConfirmCard(title: "Turn off sync for every device?",
-                    detail: "Each device keeps its own full copy of \(workspace.name) and gets nothing more from the others. The encrypted copy on \(server) is no longer handed out, so your recovery key opens nothing there any more. Edits other devices haven't sent stay on them.",
+                    detail: "Each device keeps its own full copy of \(workspace.name) and gets nothing more from the others. The encrypted copy on \(server) is no longer handed out, so your recovery key opens nothing there any more. Edits other devices haven't sent stay on them."
+                        + (status.unlinked ? " What was written on this Mac since you disconnected it stays here." : ""),
                     keep: "Keep syncing", act: "Turn off sync", cancel: close) {
             close()
             _ = sync.end()

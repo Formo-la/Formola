@@ -55,8 +55,6 @@ package final class SyncRun: Identifiable {
     package internal(set) var savedKey = false
     /// Someone here said that the six words match.
     package private(set) var agreed = false
-    /// Devices that are out of the group already, by the name each gave itself.
-    package internal(set) var removed: [String?] = []
     /// It got done after all, but nobody waited for it. What arrived isn't open.
     package internal(set) var late = false
     /// When the invitation, code or comparison on screen ends.
@@ -74,9 +72,13 @@ package final class SyncRun: Identifiable {
     package private(set) var outcome: Outcome?
     /// What this Mac held when it began.
     @ObservationIgnored var before: SyncStatus?
-    /// The devices it is there to remove, and whether a new key goes with the last one.
+    /// The devices it is there to remove, and whether a new key goes with that.
     @ObservationIgnored var targets: [String] = []
     @ObservationIgnored var newKey = false
+    /// The file of a key that waited here is gone, so nobody has to be told to delete it.
+    @ObservationIgnored private(set) var lostKey = false
+    /// What was said meanwhile about something else. By the end of this run it may be gone.
+    @ObservationIgnored var asides: [String] = []
     /// What this Mac holds since the last thing this run did. Nil while there is no group.
     package internal(set) var status: SyncStatus?
     /// It failed, and this Mac can't read either what it holds now.
@@ -106,7 +108,6 @@ package final class SyncRun: Identifiable {
         guard !isUnclear, let status, !status.checkpointPending else { return false }
         if purpose == .turnOn { return !status.retired && status.publishedGeneration > 0 }
         guard let before else { return false }
-        let hasNewKey = !status.keyLost && (status.keyVersion ?? 0) > (before.keyVersion ?? 0)
         // Someone already on the way in then is none of this run's.
         let known = before.everyone.map(\.device)
         return switch purpose {
@@ -120,13 +121,28 @@ package final class SyncRun: Identifiable {
         }
     }
 
+    /// Another recovery key than before is in use now, and its file is there.
+    var hasNewKey: Bool {
+        guard let before, let status, !status.keyLost else { return false }
+        return (status.keyVersion ?? 0) > (before.keyVersion ?? 0)
+    }
+
+    /// Who of those it was there to remove is out of the group now, even if an earlier run
+    /// had got that done without hearing of it.
+    var out: [SyncStatus.Member] {
+        guard purpose == .remove, let before, let status else { return [] }
+        return before.everyone.filter { member in
+            targets.contains(member.device) && !status.everyone.contains { $0.device == member.device }
+        }
+    }
+
     /// The change to the group that waits here now is the one this run was for. One that
     /// someone took back before it began is not.
     var isHalfDone: Bool {
         guard let status, status.checkpointPending, stopping || !status.stopped else { return false }
         return switch (purpose, status.change) {
         case (.device, .adds?), (.person, .adds?): invited
-        case (.remove, .removes(let member)?): targets.contains(member.device)
+        case (.remove, .removes(let members)?): members.contains { targets.contains($0.device) }
         case (.remove, nil), (.newKey, _): savedKey && status.rotationPending
         case (.finish, _): true
         default: false
@@ -137,10 +153,31 @@ package final class SyncRun: Identifiable {
     /// how that one ended.
     func isAbout(_ earlier: SyncStatus) -> Bool {
         switch (purpose, earlier.change) {
-        case (.finish, _), (.newKey, nil), (.end, _): true
-        case (.remove, .removes(let member)?): targets.contains(member.device)
+        case (.finish, _), (.newKey, nil): true
+        case (.remove, .removes(let members)?): members.allSatisfy { targets.contains($0.device) }
         default: false
         }
+    }
+
+    /// Why nothing else with the workspace's own server can go on either. Nil when only what
+    /// was asked for here didn't work.
+    package var impasse: SyncFailure? {
+        guard case .failed(let failure)? = outcome, !signedOut, !isUnclear else { return nil }
+        let isItsServer = switch purpose {
+        case .remove, .recipients, .finish, .newKey, .end: true
+        // Between the invitation and the change, a refusal can come from the other device.
+        case .device, .person: !invited || status?.checkpointPending == true || failure.reason == .continuity
+        default: false
+        }
+        let reasons: [SyncFailure.Reason] = [.offline, .throttled, .untrusted, .incompatible, .unverified, .crypto, .revoked, .continuity]
+        return isItsServer && reasons.contains(failure.reason) ? failure : nil
+    }
+
+    /// Turning sync off takes an answer this server doesn't give. Without one, only a copy
+    /// of one's own gets this Mac off it.
+    package var isCutOff: Bool {
+        guard purpose == .end, let impasse else { return false }
+        return impasse.reason != .throttled
     }
     /// Where the copy a recovery key opens is, once the key said so.
     package var origin: String? {
@@ -167,7 +204,7 @@ package final class SyncRun: Identifiable {
     /// The file of the new key it asks for is gone. It goes on by making another one.
     package func loseKey() {
         guard purpose == .finish, question == .findKey, isAsking else { return }
-        purpose = .newKey
+        (purpose, lostKey) = (.newKey, true)
         decline()
     }
 
@@ -283,8 +320,10 @@ final class Line: SyncDialogue, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         while true {
-            if over || alone { return nil }
+            if over { return nil }
+            // An answer counts, also when the window closed right after it.
             if let reply { return reply }
+            if alone { return nil }
             if !lock.wait(until: end) { return nil }
         }
     }

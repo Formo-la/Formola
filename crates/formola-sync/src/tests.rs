@@ -126,7 +126,7 @@ fn owner_and_peer_restart_then_revoke() -> Result<()> {
     assert!(b.open(&unseen, &[5]).is_err());
     let msg = b.seal(b"member", vec![3])?;
     assert_eq!(a.open(&msg, &[3])?.0, member);
-    let (remove, _) = a.propose(Rotation::Remove(member), vec![4])?;
+    let (remove, _) = a.propose(Rotation::Remove(vec![member]), vec![4])?;
     a.accept()?;
     assert!(b.advance(&remove, &[4], pin).is_err());
     assert!(b.open(&a.seal(b"owner only", vec![])?, &[]).is_err());

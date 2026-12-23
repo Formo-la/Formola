@@ -234,7 +234,7 @@ fn an_account_brings_a_second_device_and_a_second_person() {
     }
 
     // Removing them ends it at the service too. Their copy stays theirs.
-    let remove = json!({"remove":{"device":joined["device"],"rotate":false}});
+    let remove = json!({"remove":{"devices":[joined["device"]],"rotate":false}});
     let gone = desk.quiet(&workspace, remove);
     assert_eq!(gone["result"]["members"].as_array().unwrap().len(), 2);
     assert_eq!(other.sync(&copy), json!({"error":"revoked"}));
@@ -246,7 +246,8 @@ fn an_account_brings_a_second_device_and_a_second_person() {
 #[test]
 #[ignore = "Run by services/relay/journeys.mjs"]
 fn an_invitation_opens_for_the_account_it_names() {
-    let cloud = Cloud::here();
+    let way = Way::new();
+    let cloud = Cloud::behind(&way);
     let [ada, grace, eve] = [
         (7021, "octo-ada", ADA),
         (7022, "octo-grace", "Grace Example"),
@@ -282,6 +283,20 @@ fn an_invitation_opens_for_the_account_it_names() {
     assert_eq!(stopped, json!({"error":"cancelled"}));
     assert_eq!(other.found(&cloud)["invitations"], json!([]));
     assert_eq!(fs::read_dir(&stranger.home).unwrap().count(), 0);
+
+    // A code that nobody has is one thing, a group that is gone is another.
+    let mut refused = |code: &str| {
+        let action = json!({"invite":{"name":"Grace","recipient":code}});
+        desk.quiet(&workspace, action)["error"].clone()
+    };
+    let last = if code.ends_with('0') { "1" } else { "0" };
+    let nobody = format!("{}{last}", &code[..code.len() - 1]);
+    assert_eq!(refused(&nobody), "recipient");
+    way.set(|op| match op {
+        "head" | "read" => Act::Refuse(403, r#"{"v":1,"error":"denied"}"#),
+        _ => Act::Pass,
+    });
+    assert_eq!(refused(&code), "revoked");
 }
 
 #[test]
@@ -424,7 +439,7 @@ fn recovery_needs_the_key_and_the_owners_account() {
         let action = json!({"recover":{"slot":slot}});
         let server = Some(cloud.server());
         let reply = app.run("recovery", server, action, |ask| match ask {
-            Ask::Kit => kit.to_vec(),
+            Ask::Kit(false) => kit.to_vec(),
             Ask::Step(_) => YES.to_vec(),
             Ask::Confirm(view) => {
                 assert_eq!(view["review"], "recovery");

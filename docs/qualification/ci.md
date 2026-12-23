@@ -130,4 +130,6 @@ The repeat and private-edit observations fit their provisional limits. The clean
 - Three runs of the windows beside a complete compile on a `macos-15` machine all passed, in 98 to 101 s against 87 s alone. A write with its refresh took 18 ms at most under that load, and the tests allow it 400. The compile took 99 to 107 s.
 - Building the Swift tests without their index, or with a third job, made no difference beyond the usual spread between machines: 62 to 70 s.
 
+[The next run](https://github.com/Formo-la/Formola/actions/runs/51221471965) at `a059681` had exact cache hits. From the first machine to the final result it took 341 s: Mac 294, services 305, Rust 285, web 190 and contracts 23, or 1,105 s of machine time in all. Its Mac was also a fast one, so expect more on others. The same 249 Mac tests ran as before.
+
 GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. A failed step is a real failure.

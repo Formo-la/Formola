@@ -40,7 +40,8 @@ fn id() -> String {
 enum Ask {
     Save(Vec<u8>),
     Confirm(Value),
-    Kit,
+    /// The file of a key, again if the last one held another key.
+    Kit(bool),
     Ticket,
     Step(Value),
     Named(Value),
@@ -172,7 +173,7 @@ impl App {
                 (2, 1) => break value(),
                 (2, 2) => Ask::Save(body),
                 (2, 3) => Ask::Confirm(value()),
-                (2, 4) => Ask::Kit,
+                (2, 4) => Ask::Kit(!body.is_empty()),
                 (2, 5) => Ask::Ticket,
                 (2, 6) => Ask::Step(value()),
                 (2, 7) => {
@@ -280,7 +281,7 @@ impl App {
         let (slot, mut handle, mut named) = (id(), String::new(), Value::Null);
         let action = json!({"recover":{"slot":slot}});
         let back = self.run("recovery", None, action, |ask| match ask {
-            Ask::Kit => kit.to_vec(),
+            Ask::Kit(false) => kit.to_vec(),
             Ask::Step(step) => {
                 if step["step"] == "kit" {
                     handle = step["handle"].as_str().unwrap().into();
@@ -479,18 +480,22 @@ fn pair(
     whom: (Option<&str>, &str),
     how: (bool, People),
 ) -> Outcome {
-    pair_with(left, right, relay, whom, how, |_| YES)
+    pair_with(left, right, relay, whom, how, (|_| YES, |_| ()))
 }
 /// Both devices at once, each driven by its own person. Only the invitation
 /// travels between them, and each checks the words the other one reads out.
-/// `step` answers what the owner's device says it is doing.
+/// `step` answers what the owner's device says it is doing, and `next` is what
+/// its person does afterwards, whether or not the other device is in by then.
 fn pair_with(
     (left, workspace): (&mut App, &str),
     right: &mut App,
     relay: &dyn Meeting,
     (person, name): (Option<&str>, &str),
     (typed, people): (bool, People),
-    step: impl Fn(&Value) -> &'static [u8] + Send,
+    (step, next): (
+        impl Fn(&Value) -> &'static [u8] + Send,
+        impl FnOnce(&mut App) + Send,
+    ),
 ) -> Outcome {
     let (invite, invited) = mpsc::channel::<Value>();
     let (say, heard) = mpsc::channel::<Value>();
@@ -510,7 +515,7 @@ fn pair_with(
             if let Some(recipient) = recipient {
                 whom["recipient"] = recipient.into();
             }
-            left.run(&scope, None, json!({"invite":whom}), |ask| match ask {
+            let done = left.run(&scope, None, json!({"invite":whom}), |ask| match ask {
                 Ask::Step(now) => {
                     let answer = step(&now).to_vec();
                     if now["step"] == "invited" && !sent.replace(true) {
@@ -531,7 +536,9 @@ fn pair_with(
                     }
                 }
                 other => panic!("{other:?}"),
-            })
+            });
+            next(left);
+            done
         });
         let Ok(step) = invited.recv_timeout(Duration::from_secs(20)) else {
             panic!("no invitation: {}", owner.join().unwrap());
@@ -796,7 +803,7 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
 
     // Removing with a new recovery key, saved before anything depends on it.
     let scope = desk.scope(&workspace);
-    let action = json!({"remove":{"device":device,"rotate":true}});
+    let action = json!({"remove":{"devices":[device],"rotate":true}});
     let (gone, kit) = desk.rekey(&workspace, action);
     assert_eq!(gone["result"]["members"].as_array().unwrap().len(), 1);
     assert!(!kit.is_empty() && kit != old);
@@ -816,7 +823,7 @@ fn a_removed_device_keeps_its_copy_and_hears_nothing_new() {
     let check = json!("checkKit");
     let with = |app: &mut App, kit: &[u8]| {
         app.run(&scope, None, check.clone(), |ask| match ask {
-            Ask::Kit => kit.to_vec(),
+            Ask::Kit(false) => kit.to_vec(),
             other => panic!("{other:?}"),
         })
     };

@@ -125,21 +125,22 @@ struct SyncFacts {
                 : SyncGlance(.working, "Sending \(SyncWords.changes(waiting))", "Sending this Mac's changes and checking for new ones.", .stop)
         }
         // With a server that no longer knows the group, or only an older one, nothing here
-        // can go on. Saying that matters more.
-        if ![.revoked, .continuity].contains(problem?.reason) {
-            if status.stopped { return stopping(status, server) }
-            if case .removes(let member)? = status.change { return removing(member, status, server) }
+        // can go on, whatever else waits.
+        if let problem, [.revoked, .continuity].contains(problem.reason) {
+            return needsSignIn ? signedOut : stopped(by: problem, status, server)
         }
+        if status.stopped { return stopping(status, server) }
+        if case .removes(let members)? = status.change { return removing(members, status, server) }
         if status.unlinked {
             return needsSignIn ? signedOut
                 : SyncGlance(.still, "Disconnected. Edits stay here.",
-                             "This Mac no longer talks to \(server).\(edits) Other devices go on syncing.", .reconnect)
+                             "This Mac no longer talks to \(server).\(edits) Other devices go on syncing.\(why(status, server))", .reconnect)
         }
         if status.paused {
             return SyncGlance(.still, waiting == 0 ? "Sync paused" : "Sync paused · \(waiting) waiting",
-                              status.owner && progress?.state == .held
+                              (status.owner && progress?.state == .held
                                 ? "\(server) has no more room until this Mac sends a new encrypted copy. Resume sync so it can."
-                                : "Nothing sends or arrives while paused. Edits stay on this Mac.", .resume)
+                                : "Nothing sends or arrives while paused. Edits stay on this Mac.") + why(status, server), .resume)
         }
         if needsSignIn { return signedOut }
         if let problem { return stopped(by: problem, status, server) }
@@ -178,23 +179,37 @@ struct SyncFacts {
     }
 
     /// Until the server has it, whoever leaves can go on reading. Nothing else matters more.
-    private func removing(_ member: SyncStatus.Member, _ status: SyncStatus, _ server: String) -> SyncGlance {
-        change(status, "Removal pending",
-               "\(SyncWords.device(member)) may still read new changes until Formola finishes this with \(server).",
+    private func removing(_ members: [SyncStatus.Member], _ status: SyncStatus, _ server: String) -> SyncGlance {
+        change(status, server, "Removal pending",
+               "\(SyncWords.devices(members)) may still read new changes until Formola finishes this with \(server).",
                status.rotationPending ? .finishChange : nil)
     }
 
     /// Someone took a change back, and only the server can say whether that came in time.
     private func stopping(_ status: SyncStatus, _ server: String) -> SyncGlance {
-        change(status, "Taking a change back", SyncWords.takingBack(status, server))
+        change(status, server, "Taking a change back", SyncWords.takingBack(status, server))
     }
 
     /// What a change that waits here needs before it can go on, and what a person can do.
-    private func change(_ status: SyncStatus, _ text: String, _ detail: String, _ own: SyncGlance.Action? = nil) -> SyncGlance {
-        let away: SyncGlance.Action? = needsSignIn ? .signIn : status.unlinked ? .reconnect : nil
+    private func change(_ status: SyncStatus, _ server: String, _ text: String, _ detail: String,
+                        _ own: SyncGlance.Action? = nil) -> SyncGlance {
+        let away: SyncGlance.Action? = needsSignIn || isRefused(status) ? .signIn : status.unlinked ? .reconnect : nil
         let pause = status.paused && away == nil ? " Sync is paused, so that waits until you say so." : ""
-        return SyncGlance(.attention, text, detail + pause + (problem.map { " " + SyncWords.failure($0) } ?? ""),
-                          away ?? own ?? (problem == nil ? .syncNow : .tryAgain))
+        return SyncGlance(.attention, text, detail + pause + why(status, server), away ?? own ?? (problem == nil ? .syncNow : .tryAgain))
+    }
+
+    /// Why the last try didn't work, after something that matters more.
+    private func why(_ status: SyncStatus, _ server: String) -> String {
+        guard let problem else { return "" }
+        if isRefused(status) { return " \(server) didn't accept this Mac's sign-in." }
+        // Nobody typed a code here, and nobody was invited.
+        let unfit: [SyncFailure.Reason] = [.authentication, .expired, .invalid, .domain]
+        return " " + SyncWords.failure(unfit.contains(problem.reason) ? SyncFailure(.unverified) : problem)
+    }
+
+    /// Formola's service doesn't take the sign-in this Mac still has.
+    private func isRefused(_ status: SyncStatus) -> Bool {
+        status.hosted && [.authentication, .expired].contains(problem?.reason)
     }
 
     /// Only the owner's device can let more changes in.
@@ -226,7 +241,7 @@ struct SyncFacts {
         case .revoked:
             return SyncGlance(.attention, "This Mac can't sync \(name) any more",
                               "Its owner removed this Mac or turned sync off for every device, or \(server) lost its data. \(Self.onOnesOwn)", .separate)
-        case .authentication where status.hosted, .expired where status.hosted:
+        case _ where isRefused(status):
             return SyncGlance(.still, "Signed out. Edits stay here.",
                               "\(server) didn't accept this Mac's sign-in.\(edits) Sign in with GitHub to go on.", .signIn)
         case .throttled:

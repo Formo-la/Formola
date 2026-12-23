@@ -351,7 +351,7 @@ final class SyncJourneyTests: OwnServer {
         let devices = try XCTUnwrap(sync.status?.members.filter { $0.person == bo }.map(\.device))
         XCTAssertEqual(devices.count, 2)
 
-        // Each leaves in a step of its own. Only the last one asks for a new key.
+        // Both leave in one change, which asks for one new key.
         let key = owner.drawer.appendingPathComponent("Without Bo.key")
         var asked = 0
         let careful = careful(key, sync)

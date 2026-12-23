@@ -123,8 +123,10 @@ impl Host {
         }
         Ok(saved)
     }
-    pub fn kit(&self) -> Result<Zeroizing<Vec<u8>>> {
-        self.exchange(KIT, &[], PERSON)
+    /// The file a person kept a key in. `again` says that the last one they
+    /// chose holds another key.
+    pub fn kit(&self, again: bool) -> Result<Zeroizing<Vec<u8>>> {
+        self.exchange(KIT, if again { &YES } else { &[] }, PERSON)
     }
     pub fn ticket(&self) -> Result<Zeroizing<String>> {
         let bytes = self.exchange(TICKET, &[], PERSON)?;

@@ -82,7 +82,7 @@ fn a_failed_or_stopped_end_changes_nothing() {
             "transition" => enough(),
             _ => Act::Pass,
         });
-        let action = json!({"remove":{"device":p.device,"rotate":true}});
+        let action = json!({"remove":{"devices":[p.device],"rotate":true}});
         let (_, key) = p.desk.rekey(&p.workspace, action);
         p.relay
             .way
@@ -110,6 +110,71 @@ fn a_failed_or_stopped_end_changes_nothing() {
         assert_eq!(members(&done["result"]), 1, "{done}");
         assert_eq!(p.with_key("checkKit", &key)["result"]["keyVersion"], 2);
     }
+}
+
+/// A disconnected device ends the group as well. It reads what the others wrote
+/// and sends nothing. If the end doesn't work out, it is still disconnected.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_disconnected_owner_ends_sync_and_sends_nothing() {
+    let mut p = Pair::new();
+    p.desk.quiet(&p.workspace, json!("signOut"));
+    let mine = issue(&mut p.desk.open(&p.workspace), "Stays on the desk");
+    let theirs = p.write_on_laptop("Written while the desk was apart");
+    p.laptop.synced(&p.workspace);
+    p.relay
+        .way
+        .set(|op| if op == "retire" { enough() } else { Act::Pass });
+    let off = p.desk.quiet(&p.workspace, json!("retire"));
+    assert_eq!(off["error"], "throttled", "{off}");
+    p.relay.way.clear();
+    let status = p.status();
+    for (fact, is) in [("retired", false), ("unlinked", true)] {
+        assert_eq!(status[fact], is, "{fact}");
+    }
+    assert_eq!(status["pending"], 1);
+    assert!(p.on_desk(&theirs));
+    let there = json!({"error":"authentication"});
+    assert_eq!(p.desk.sync(&p.workspace), there);
+    p.laptop.synced(&p.workspace);
+    let query = json!({"issue":mine});
+    let heard = (p.laptop.open(&p.workspace)).query("issue.get", &query, &|| false);
+    assert!(heard.is_err());
+
+    let off = p.desk.quiet(&p.workspace, json!("retire"));
+    assert_eq!(off["result"]["retired"], true, "{off}");
+    assert_eq!(p.laptop.sync(&p.workspace), json!({"error":"revoked"}));
+    // Being apart ended with the group. The next one starts connected.
+    p.desk.enroll(&p.workspace, p.relay.own(), true);
+    let live = p.desk.activate(&p.workspace, &p.relay);
+    assert_eq!(live["result"]["unlinked"], false, "{live}");
+    p.desk.synced(&p.workspace);
+    assert!(p.on_desk(&mine) && p.on_desk(&theirs));
+}
+
+/// A copy that the server has and that nobody heard about is read on from, also
+/// by a device that is disconnected.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_disconnected_owner_reads_on_behind_a_copy_that_got_there() {
+    let mut p = Pair::new();
+    let mut lost = false;
+    p.relay.way.set(move |op| match op {
+        _ if lost => enough(),
+        "publish" => {
+            lost = true;
+            Act::Lose
+        }
+        _ => Act::Pass,
+    });
+    p.remove(|_| YES);
+    p.relay.way.clear();
+    assert_eq!(p.status()["checkpointPending"], true);
+    p.desk.quiet(&p.workspace, json!("signOut"));
+    let off = p.desk.quiet(&p.workspace, json!("retire"));
+    assert_eq!(off["result"]["retired"], true, "{off}");
+    // The removal had happened, so that is what stays true.
+    assert_eq!(members(&off["result"]), 1);
 }
 
 /// A removal that someone stopped doesn't come back when sync stays on after

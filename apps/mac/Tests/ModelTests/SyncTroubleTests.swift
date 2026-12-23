@@ -7,24 +7,7 @@ import XCTest
 /// What becomes of someone's work when a connection, a keychain or a person gives up in
 /// the middle of something. What Formola says about it has to be true.
 @MainActor
-final class SyncTroubleTests: OwnServer {
-    private var way: Way!
-
-    override var server: SyncServer { way.server }
-
-    override func setUp() async throws {
-        try await super.setUp()
-        way = try Way(to: relay.port)
-    }
-
-    private func ending(_ run: SyncRun?) -> SyncWords.Ending? { run.flatMap { SyncWords.ending(of: $0, in: "Core") } }
-
-    /// Says yes to the six words, and to nothing else.
-    private func agree(_ run: SyncRun, _ question: SyncRun.Question) -> SyncRun.Answer? {
-        if case .words = question { return .yes }
-        return nil
-    }
-
+final class SyncTroubleTests: SpoiledWay {
     func testAddingSomeoneGoesOnAfterTheConnectionBroke() async throws {
         let (owner, desk) = try await mac("Desk")
         let (_, guest) = try await mac("Bo's Mac")
@@ -43,7 +26,7 @@ final class SyncTroubleTests: OwnServer {
         guard case .adds(let bo)? = sync.status?.change else { return XCTFail("\(String(describing: sync.status))") }
         XCTAssertEqual(bo.label, "Bo's Mac")
         XCTAssertEqual(ending(adding)?.title, "Not finished yet")
-        XCTAssertEqual(ending(adding)?.detail, "Bo's Mac is still being added. Formola goes on with that the next time it syncs, and tells you if it doesn't work out. If you changed your mind, remove it afterwards.")
+        XCTAssertEqual(ending(adding)?.detail, "Bo's Mac is still being added. Formola couldn't reach the server. Check the address and your connection. Formola goes on with that the next time it syncs, and tells you if it doesn't work out. If you changed your mind, remove it afterwards.")
 
         // It goes on by itself, and both hear how it went.
         way.clear()
@@ -169,7 +152,7 @@ final class SyncTroubleTests: OwnServer {
         let (removing, silence) = try await remove(key) { _ in .cut }
         XCTAssertEqual(silence?.reason, .offline)
         XCTAssertEqual(ending(removing)?.title, "Removal pending")
-        XCTAssertEqual(ending(removing)?.detail, "Until you choose Finish, Bo's Mac may still read new changes. The new key is saved, so keep its file.")
+        XCTAssertEqual(ending(removing)?.detail, "Until you choose Finish, Bo's Mac may still read new changes. Formola couldn't reach the server. Check the address and your connection. The new key is saved, so keep its file.")
         // A look that starts by itself says so while it lasts.
         try await until("the line says what is owed") {
             let glance = sync.glance
@@ -230,7 +213,7 @@ final class SyncTroubleTests: OwnServer {
         way.clear()
         XCTAssertTrue(sync.perform(.tryAgain))
         try await until("the desk says how it ended") {
-            desk.workspace?.toast?.message == "Bo's Mac stays in the group. The new recovery key you saved opens nothing. Delete its file."
+            desk.workspace?.toast?.message == "Bo's Mac wasn't removed. The new recovery key you saved opens nothing. Delete its file."
         }
         XCTAssertNil(sync.status?.change)
         XCTAssertEqual(sync.status?.members.count, 2)
@@ -284,7 +267,7 @@ final class SyncTroubleTests: OwnServer {
         let done = try await follow(finishing) { _, question in question == .findKey ? .file(next) : nil }
         XCTAssertNil(done)
         XCTAssertEqual(ending(finishing)?.title, "Bo's Mac was removed")
-        XCTAssertEqual(ending(finishing)?.detail, "The new recovery key is in use. The old one opens only copies made before now. Delete it.")
+        XCTAssertEqual(ending(finishing)?.detail, "The new recovery key is in use. Any earlier one opens only copies made before now. Delete its file.")
         XCTAssertEqual(sync.status?.members.map(\.label), ["Desk"])
         let now = try await check(key, sync.checkKey())
         XCTAssertEqual(now, "That file isn't the recovery key of this workspace.")
@@ -314,57 +297,6 @@ final class SyncTroubleTests: OwnServer {
         XCTAssertNil(sync.problem)
         let right = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(fresh) : nil }
         XCTAssertNil(right)
-    }
-
-    /// One step for each device. What went well stays true whatever happens to the rest.
-    func testRemovingSeveralDevicesSaysHowFarItGot() async throws {
-        let (owner, desk) = try await mac("Desk")
-        let (_, bo) = try await mac("Bo's Mac")
-        let (_, cy) = try await mac("Cy's Mac")
-        let (sync, _) = try await share(desk, owner)
-        try await pair(desk, bo, person: nil, name: "Bo")
-        try await pair(desk, cy, person: nil, name: "Cy")
-        try await settled(desk)
-        let out = try XCTUnwrap(sync.status?.members.filter { !$0.owner }.map(\.device))
-
-        // The new key comes with the last device, and its owner thinks better of it.
-        let early = owner.drawer.appendingPathComponent("Too early.key")
-        let first = sync.remove(out, newKey: true)
-        let no = try await follow(first) { _, question in question == .saveKey(nil) ? .file(early) : nil }
-        XCTAssertEqual(no?.reason, .cancelled)
-        XCTAssertEqual(ending(first)?.title, "Removing didn't finish")
-        XCTAssertEqual(ending(first)?.detail, "Bo's Mac is out already. No other device was removed. The key you just saved isn't in use. Delete its file and keep the earlier one.")
-        XCTAssertEqual(sync.status?.members.map(\.label), ["Desk", "Cy's Mac"])
-
-        // The server never hears of the last step, and the keychain closes on the way.
-        let key = owner.drawer.appendingPathComponent("Without them.key")
-        let saves = careful(key, sync)
-        let second = sync.remove(Array(out.suffix(1)), newKey: true)
-        let vault = owner.vault
-        let failure = try await follow(second) { [way] run, question in
-            if case .saveKey(.some) = question {
-                way!.set { name in
-                    guard name == "transition" else { return .pass }
-                    vault.refuse(.locked)
-                    return .cut
-                }
-            }
-            return try saves(run, question)
-        }
-        XCTAssertNotNil(failure)
-        XCTAssertEqual(sync.state, .blocked(SyncFailure(.locked)))
-        XCTAssertEqual(ending(second)?.title, "Formola couldn't confirm this")
-        let said = try XCTUnwrap(ending(second)?.detail)
-        XCTAssertTrue(said.hasSuffix(" Formola can't tell yet how far this got. Keep the file of the key you just saved until it can."), said)
-
-        // That file is what finishes it.
-        way.clear()
-        vault.refuse(nil)
-        await sync.retry()
-        XCTAssertEqual(sync.glance.text, "Removal pending")
-        let done = try await follow(sync.finish()) { _, question in question == .findKey ? .file(key) : nil }
-        XCTAssertNil(done)
-        XCTAssertEqual(sync.status?.members.map(\.label), ["Desk"])
     }
 
     /// Someone picks a place for the file, and then goes no further.
@@ -425,7 +357,7 @@ final class SyncTroubleTests: OwnServer {
 
     func testANewKeyCanGetLostBeforeItIsInUse() async throws {
         let (owner, desk) = try await mac("Desk")
-        let (sync, _) = try await share(desk, owner)
+        let (sync, key) = try await share(desk, owner)
         try await settled(desk)
         let lost = owner.drawer.appendingPathComponent("Lost.key")
         way.set { $0 == "transition" ? .cut : .pass }
@@ -433,11 +365,31 @@ final class SyncTroubleTests: OwnServer {
         let failure = try await follow(changing, careful(lost, sync))
         XCTAssertNotNil(failure)
         XCTAssertEqual(ending(changing)?.title, "The new key isn't in use yet")
+        XCTAssertEqual(sync.glance.text, "Connection lost. Edits stay here.")
+        way.clear()
+        sync.focused()
+        try await until("the line says what is left to do") { sync.glance.action == .finishChange && sync.background == nil }
         XCTAssertEqual(sync.glance.text, "Finish changing the recovery key")
+
+        // The change waits for a file nobody has any more, and they make no other one yet.
+        try FileManager.default.removeItem(at: lost)
+        let dropping = sync.finish()
+        let no = try await follow(dropping) { run, question in
+            if question == .findKey { run.loseKey() }
+            return nil
+        }
+        XCTAssertEqual(no?.reason, .cancelled)
+        XCTAssertEqual(ending(dropping), SyncWords.Ending(title: "The new key isn't in use", detail: "Your key opens the encrypted copy as before."))
+        XCTAssertEqual(sync.status?.rotationPending, false)
+        let still = try await follow(sync.checkKey()) { _, question in question == .findKey ? .file(key) : nil }
+        XCTAssertNil(still)
+
+        // This time the server has the change already. Another new key goes on with it.
+        way.refuse(from: "stage")
+        let refused = try await follow(sync.newKey(), careful(lost, sync))
+        XCTAssertEqual(refused?.reason, .throttled)
         way.clear()
         try FileManager.default.removeItem(at: lost)
-
-        // The change waits for a file nobody has any more. Another new key goes on with it.
         let next = owner.drawer.appendingPathComponent("Next.key")
         let saves = careful(next, sync)
         let finishing = try XCTUnwrap(sync.finish())

@@ -161,8 +161,9 @@ fn verify(
 }
 impl Joiner {
     /// Download the approved Welcome and its matching archive. `Revoked` while
-    /// the server does not know this device and `Waiting` until the owner has
-    /// published them. Safe to repeat.
+    /// the server does not know this device, `Waiting` until the owner has
+    /// published them and `Missed` once another copy took their place. Safe to
+    /// repeat.
     pub fn fetch(&mut self, relay: &Relay, cancel: &dyn Fn() -> bool) -> Result<()> {
         if !self.frames.is_empty() {
             return Ok(());
@@ -180,7 +181,10 @@ impl Joiner {
                 self.frames = frames;
                 Ok(())
             }
-            Err(Error::Continuity | Error::Conflict) => Err(Error::Waiting),
+            // The server says `paused` while this copy is on its way there, so
+            // it holds a later one.
+            Err(Error::Conflict) => Err(Error::Missed),
+            Err(Error::Continuity) => Err(Error::Waiting),
             Err(other) => Err(other),
         }
     }

@@ -70,9 +70,7 @@ impl<B: Boundary> Post for Directory<'_, B> {
         if reply.messages.len() > 24 {
             return Err(Error::Limit);
         }
-        if reply.messages.len() < index {
-            return Err(Error::Continuity);
-        }
+        check(reply.messages.len() >= index)?;
         let mut next = None;
         for (i, packet) in reply.messages.into_iter().enumerate() {
             let raw = packet.payload.as_bytes();

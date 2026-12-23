@@ -194,3 +194,24 @@ class OwnServer: Journeys {
         if let folder { try? FileManager.default.removeItem(at: folder) }
     }
 }
+
+/// The same behind a connection that a test can spoil.
+@MainActor
+class SpoiledWay: OwnServer {
+    private(set) var way: Way!
+
+    override var server: SyncServer { way.server }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        way = try Way(to: relay.port)
+    }
+
+    func ending(_ run: SyncRun?) -> SyncWords.Ending? { run.flatMap { SyncWords.ending(of: $0, in: "Core") } }
+
+    /// Says yes to the six words, and to nothing else.
+    func agree(_ run: SyncRun, _ question: SyncRun.Question) -> SyncRun.Answer? {
+        if case .words = question { return .yes }
+        return nil
+    }
+}

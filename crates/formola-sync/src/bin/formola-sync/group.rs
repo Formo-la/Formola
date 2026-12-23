@@ -1,6 +1,6 @@
 //! One enrolled workspace: ordinary runs, and the owner's changes to who is in
 //! it. Each action leaves something a later run can finish.
-use crate::{channel::Host, home::Request, link::Link, now};
+use crate::{channel::Host, home::Request, link::Link, now, pair::ARRIVAL};
 use formola_core::valid_id;
 use formola_store::Workspace;
 use formola_sync::{
@@ -8,12 +8,18 @@ use formola_sync::{
     Outcome, RecoveryKit, Relay, Result, RosterChange, Setup,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
 
 pub struct Group<'a> {
     pub host: &'a Host,
     pub w: Workspace,
     pub d: Device,
+    /// When this run got a new device in that an earlier one couldn't.
+    arrived: Option<Instant>,
 }
 
 /// What a run leaves for the app to do next.
@@ -62,7 +68,7 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
         "preparedAppend":s.prepared_append,"checkpointPending":s.checkpoint_pending,
         "change":s.change.as_ref().map(|c| match c {
             RosterChange::Adds(m) => json!({"adds":member(m)}),
-            RosterChange::Removes(m) => json!({"removes":member(m)}),
+            RosterChange::Removes(out) => json!({"removes":members(out)}),
         }),
         "stopped":s.stopped,"rotationPending":s.rotation_pending,
         "keyLost":s.key_lost,"keyVersion":s.key_version,
@@ -71,13 +77,21 @@ fn view(s: &LocalStatus, progress: Option<&Progress>) -> Value {
 }
 
 impl<'a> Group<'a> {
+    pub fn new(host: &'a Host, w: Workspace, d: Device) -> Self {
+        Self {
+            host,
+            w,
+            d,
+            arrived: None,
+        }
+    }
     /// `Waiting` for a workspace whose first enrollment never got this far.
     pub fn open(host: &'a Host, w: Workspace, slot: ChannelProtector) -> Result<Self> {
         if w.sync_record()?.0 == 0 {
             return Err(Error::Waiting);
         }
         let d = Device::resume(&w, Box::new(slot))?;
-        Ok(Self { host, w, d })
+        Ok(Self::new(host, w, d))
     }
     /// Prepare, have the kit saved, and only then keep the group. Nothing has
     /// been sent to an own server yet. Its operator admits the shown handle.
@@ -126,7 +140,7 @@ impl<'a> Group<'a> {
             (None, Some(slot)) => enrollment.confirm(&mut w, &saved, slot)?,
             (None, None) => return Err(Error::Invalid),
         };
-        Ok(Self { host, w, d })
+        Ok(Self::new(host, w, d))
     }
     pub fn link(&mut self, req: &Request) -> Result<Link> {
         Link::of(self.host, req, &self.w, &mut self.d)
@@ -183,8 +197,13 @@ impl<'a> Group<'a> {
         }
         let before = self.heeded(relay)?;
         if before.checkpoint_pending {
-            // A run nobody watches never asks for a file.
-            if before.published_generation == 0 || before.rotation_pending {
+            if before.published_generation == 0 {
+                return Ok(Progress::Unfinished);
+            }
+            // A run nobody watches never asks for a file. It still tells when
+            // the server lost what that file is for.
+            if before.rotation_pending {
+                self.d.compare(&self.w, relay)?;
                 return Ok(Progress::Unfinished);
             }
             match self.finish(relay) {
@@ -341,6 +360,9 @@ impl<'a> Group<'a> {
     /// before that is asked for again, so nobody saves two.
     pub fn cut(&mut self, relay: &Relay, change: Change, rotate: bool) -> Result<()> {
         let host = self.host;
+        if let Some(left) = self.arrived.and_then(|t| ARRIVAL.checked_sub(t.elapsed())) {
+            host.rest(left)?;
+        }
         let mut saved = None;
         self.patiently(|g| {
             let mut save = |kit: RecoveryKit| {
@@ -392,7 +414,9 @@ impl<'a> Group<'a> {
         }
         self.host.step(&json!({"step":"finishing"}))?;
         let saved = if status.rotation_pending {
-            Some(self.host.kit()?)
+            // With a server that lost something no file helps, so ask it first.
+            self.patiently(|g| g.d.compare(&g.w, relay))?;
+            Some(self.awaited_kit()?)
         } else {
             None
         };
@@ -401,33 +425,51 @@ impl<'a> Group<'a> {
             // Nobody waits for a plain new copy. The next run makes one if it
             // is still due.
             Err(Error::Conflict) if !named && !self.status()?.checkpoint_pending => Ok(()),
+            Ok(()) if matches!(status.change, Some(RosterChange::Adds(_))) => {
+                self.arrived = Some(Instant::now());
+                Ok(())
+            }
             other => other,
         }
     }
-    pub fn remove(&mut self, relay: &Relay, device: &str, rotate: bool) -> Result<()> {
-        if !valid_id(device) {
+    /// The file of the new key that a change waits for. Someone who picks the
+    /// file of an earlier one gets to choose again, and hears why.
+    fn awaited_kit(&mut self) -> Result<Zeroizing<Vec<u8>>> {
+        let mut again = false;
+        loop {
+            let saved = self.host.kit(again)?;
+            if self.d.awaits(&self.w, &saved)? {
+                return Ok(saved);
+            }
+            again = true;
+        }
+    }
+    /// Everyone named goes at once, so that no device of a removed person ever
+    /// gets a copy made after that person was meant to be out.
+    pub fn remove(&mut self, relay: &Relay, devices: &[String], rotate: bool) -> Result<()> {
+        if devices.is_empty() || !devices.iter().all(|device| valid_id(device)) {
             return Err(Error::Invalid);
         }
         // Held work stays held. It must not keep a recipient in the group.
         if matches!(self.catch_up(relay)?, Progress::Unfinished) {
             return Err(Error::Conflict);
         }
-        // An earlier run may have removed it without being able to say so.
-        let gone = self.status()?.members.iter().all(|m| m.device != device);
-        let change = if gone {
-            Change::Refresh
-        } else {
-            Change::Remove(device.into())
+        // An earlier run may have removed some without being able to say so.
+        let mut out = self.status()?.members;
+        out.retain(|m| devices.contains(&m.device));
+        let change = match out.is_empty() {
+            true if !rotate => return Ok(()),
+            true => Change::Refresh,
+            false => Change::Remove(out.into_iter().map(|m| m.device).collect()),
         };
-        if gone && !rotate {
-            return Ok(());
-        }
         let done = self.cut(relay, change, rotate);
         self.unless_stopped(relay, done)
     }
     /// Turn sync off for everyone. What others wrote is on the server alone
     /// until it was read, so read it first, also while sync is paused. A change
-    /// to the group is over only once that has worked.
+    /// to the group is over only once that has worked. A disconnected device
+    /// only reads and stays disconnected if this fails, since its person said
+    /// that what they write stays here.
     pub fn retire(&mut self, relay: &Relay) -> Result<()> {
         // Sync that cannot go on, such as with a server that lost the group,
         // must not be impossible to turn off. Only wait for what may pass.
@@ -436,11 +478,17 @@ impl<'a> Group<'a> {
             matches!(e, Cancelled | Offline | Unknown | Throttled(_))
         };
         let host = self.host;
+        let apart = self.status()?.unlinked;
         for _ in 0..64 {
             host.step(&json!({"step":"syncing"}))?;
             let stop = || host.stopped();
-            let more = match self.d.sync(&mut self.w, relay, now()?, true, &stop) {
-                Err(Error::Conflict) if self.status()?.checkpoint_pending => {
+            let sent = if apart {
+                Err(Error::Conflict)
+            } else {
+                self.d.sync(&mut self.w, relay, now()?, true, &stop)
+            };
+            let more = match sent {
+                Err(Error::Conflict) if apart || self.status()?.checkpoint_pending => {
                     self.d.gather(&mut self.w, relay, now()?, &stop)
                 }
                 other => other.map(|outcome| outcome == Outcome::More),
@@ -472,7 +520,7 @@ impl<'a> Group<'a> {
 
     /// Compare a saved key with this owner without contacting anyone.
     pub fn check_kit(&mut self) -> Result<Value> {
-        let mut kit = RecoveryKit::import(&self.host.kit()?)?;
+        let mut kit = RecoveryKit::import(&self.host.kit(false)?)?;
         let floor = kit.floor();
         self.d.check_kit(&self.w, &mut kit)?;
         let facts = self.status()?;
@@ -484,7 +532,7 @@ impl<'a> Group<'a> {
         Ok(result)
     }
     pub fn update_kit(&mut self) -> Result<()> {
-        let mut kit = RecoveryKit::import(&self.host.kit()?)?;
+        let mut kit = RecoveryKit::import(&self.host.kit(false)?)?;
         self.d.check_kit(&self.w, &mut kit)?;
         self.host.save(&kit).map(drop)
     }

@@ -117,11 +117,15 @@ impl Record {
         match (&self.stage, &self.owed) {
             (Some(stage), _) => stage.moved.as_ref().map(|m| match m {
                 Moved::In(m) => RosterChange::Adds(self.binding(m)),
-                Moved::Out(m) => RosterChange::Removes(self.binding(m)),
+                Moved::Out(out) => RosterChange::Removes(self.bindings(out)),
             }),
-            (None, Some(owed)) => (self.roster.iter())
-                .find(|m| owed.removes(&m.device))
-                .map(|m| RosterChange::Removes(self.binding(m))),
+            (None, Some(owed)) => {
+                let out = (self.roster.iter())
+                    .filter(|m| owed.removes(&m.device))
+                    .map(|m| self.binding(m))
+                    .collect::<Vec<_>>();
+                (!out.is_empty()).then_some(RosterChange::Removes(out))
+            }
             (None, None) => None,
         }
     }
@@ -173,6 +177,11 @@ impl Record {
         if self.unlinked {
             return Err(Error::Authentication);
         }
+        self.server(relay)
+    }
+    /// As [Self::destination], also while the person keeps this device apart.
+    /// Only for what they ask of the server itself, such as to end the group.
+    pub fn server(&self, relay: &Relay) -> Result<()> {
         if self.retired {
             return Err(Error::Revoked);
         }
@@ -598,7 +607,7 @@ pub struct LocalStatus {
 }
 pub enum RosterChange {
     Adds(Binding),
-    Removes(Binding),
+    Removes(Vec<Binding>),
 }
 pub struct Binding {
     pub device: String,
@@ -701,22 +710,7 @@ impl Device {
         check(r.unlinked)?;
         r.unlinked = false;
         r.destination(relay)?;
-        let reply = relay.send(
-            &r.access,
-            "head",
-            serde_json::json!({"gen":r.at.r#gen}),
-            &[],
-            None,
-        )?;
-        // A change that waits here looks at the exact place when it goes on.
-        let lost = if r.changing() {
-            reply.at.r#gen < r.floor.r#gen
-        } else {
-            reply.at.lacks(&r.at)
-        };
-        if lost {
-            return Err(Error::Continuity);
-        }
+        r.compare(relay)?;
         self.flush(w, &mut r)
     }
 }

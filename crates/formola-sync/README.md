@@ -69,6 +69,8 @@ cargo run --locked -p formola-sync --example age_vectors -- \
 | `Waiting`, `Paused`, `Cancelled` | Continue the current consent flow when its next flight is available, or leave work pending. Never infer rollback. |
 | `Throttled(seconds)`, `Limit` | Honor a positive delay through `Triggers::defer_until`. Zero denotes a missing delay. Require a fresh host trigger. Stop at capacity. Preserve the outbox. |
 | `Large` | One encrypted copy can't hold this workspace. Room on a server doesn't help. Say so and keep working locally. |
+| `Missed` | The owner changed the group again before this new device had its copy, and the server keeps only the newest one. Stop asking. A fresh invitation is needed. |
+| `Recipient` | The account service knows nobody with the code an invitation was for. The group itself is fine. |
 | `Offline`, `Unknown`, `Conflict` | Reconcile the durable record with the current head. Read `status` before saying what happened: `change` names what is still pending. Do not issue a different Commit for an unknown transition. |
 | `Unverified` | Something that arrived failed a check. Nothing was taken from it. Say so and try again later. In a pairing, end the invitation. |
 | `Review`, `Expired`, `Revoked` | Inspect local work and identity. `Revoked` from a relay means this device or invitation has no place there. It is insufficient evidence that another copy was erased. |

@@ -45,6 +45,11 @@ pub enum Error {
     Expired,
     /// Another device has to do its part first.
     Waiting,
+    /// The copy that let this device in is gone, since its owner made the next
+    /// one first. Only a new invitation helps.
+    Missed,
+    /// The account service knows nobody with that code.
+    Recipient,
     /// Retry delay in seconds. Zero means no delay was supplied. Wait for a fresh trigger.
     Throttled(u64),
     Unknown,

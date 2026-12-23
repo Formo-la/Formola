@@ -440,7 +440,13 @@ fn loopback_replication() -> Result<()> {
     current(&mut owner, &mut a, &relay)?;
     assert_eq!(get(&mut a, &offline)?["title"], "Local only");
     let mut replacement = owner
-        .prepare(&mut a, &relay, Change::Remove(b.device().into()), 45, true)?
+        .prepare(
+            &mut a,
+            &relay,
+            Change::Remove(vec![b.device().into()]),
+            45,
+            true,
+        )?
         .unwrap();
     assert!(
         owner
@@ -1286,7 +1292,15 @@ fn team16_pair_restart_catch_up_restore_and_revoke() -> Result<()> {
     assert_eq!(get(&mut fork, &issue)?["title"], "First issue");
     assert!(get(&mut fork, &offline).is_err());
     let (last, c) = guests.last_mut().unwrap();
-    retry_minute(|| owner.prepare(&mut a, &relay, Change::Remove(c.device().into()), 17, false))?;
+    retry_minute(|| {
+        owner.prepare(
+            &mut a,
+            &relay,
+            Change::Remove(vec![c.device().into()]),
+            17,
+            false,
+        )
+    })?;
     kit.advance(&retry_minute(|| {
         owner.publish(&mut a, &relay, 30, None, None, &|| false)
     })?)?;

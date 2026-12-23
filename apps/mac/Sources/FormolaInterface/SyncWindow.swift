@@ -94,7 +94,8 @@ private struct SyncPages: View {
                 if run.purpose == .turnOn { steps(run.isSending ? 4 : 3) }
                 RunView(run: run, name: workspace.name, handle: sync.status?.handle, origin: sync.status?.origin,
                         person: name(of:), me: workspace.me?.person, isNew: sync.isNew, close: { close(run) },
-                        again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil)
+                        again: run.isInvitation ? { close(run); ui.inviteAgain(after: run, to: sync) } : nil,
+                        leave: { close(run); ui.page = .leave })
             }
         } else if ui.page == .leave, sync.isSetUp {
             LeavePage(name: workspace.name, status: sync.status, problem: problem, stay: { ui.page = .overview }, leave: leave)

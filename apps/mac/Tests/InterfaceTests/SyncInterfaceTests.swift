@@ -359,7 +359,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let failed = await wait(30) { removing.isOver }
         XCTAssertTrue(failed)
         try await says(window, "Laptop may still read new changes until Formola finishes this")
-        await hears("Removal pending. Laptop may still read new changes until Formola finishes this with 127.0.0.1.")
+        await hears("Removal pending. Laptop may still read new changes until Formola finishes this with 127.0.0.1. Formola couldn't reach the server. Check the address and your connection.")
         try await take(window, "136-removal-pending")
         await proceed(window)
         try await says(window, "Laptop, You · Removal pending")
@@ -369,6 +369,24 @@ final class SyncInterfaceTests: WindowJourneys {
         let out = await wait(20) { sync.status?.members.count == 1 && sync.background == nil }
         XCTAssertTrue(out)
         try await says(window, "Synced")
+
+        // They disconnect this Mac, and later that server is gone for good. Only its answer
+        // could end sync for everyone, so the page offers what works without one.
+        try await activate(window, "Disconnect this Mac…")
+        try await activate(window, "Disconnect")
+        try await says(window, "Disconnected. Edits stay here.")
+        relay.stop()
+        try await activate(window, "Turn off sync…")
+        try await says(window, "What was written on this Mac since you disconnected it stays here.")
+        try await take(window, "171-turn-off-disconnected")
+        try await activate(window, "Turn off sync")
+        try await says(window, "Sync is still on")
+        try await take(window, "172-server-gone")
+        try await activate(window, "Leave with my own copy…")
+        try await says(window, "Keep your own copy of Core?")
+        try await activate(window, "Keep my own copy")
+        let own = await wait(20) { owner.app.workspace?.sync.state == .off }
+        XCTAssertTrue(own)
     }
 
     /// A new key waits for the server, which later loses everything it had. The window says

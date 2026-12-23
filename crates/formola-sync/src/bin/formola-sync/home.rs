@@ -80,7 +80,7 @@ pub enum Action {
         recipient: Option<String>,
     },
     Remove {
-        device: String,
+        devices: Vec<String>,
         rotate: bool,
     },
     Finish,

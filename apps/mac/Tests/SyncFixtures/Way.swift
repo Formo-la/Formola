@@ -148,12 +148,15 @@ final class Way: @unchecked Sendable {
     func lose(from name: String) { set(.lose, from: name) }
     /// None of them gets there.
     @discardableResult func cut(from name: String) -> Mark { set(.cut, from: name) }
+    /// None of them is taken. The server wants a break, and doesn't say for how long. Nobody
+    /// tries that again by itself, as they would after silence.
+    func refuse(from name: String, nth: Int = 1) { set(.refuse(429, #"{"v":1,"error":"throttled"}"#), from: name, nth: nth) }
 
-    @discardableResult private func set(_ act: Act, from name: String) -> Mark {
+    @discardableResult private func set(_ act: Act, from name: String, nth: Int = 1) -> Mark {
         let begun = Mark()
         set { now in
             if now == name { begun.set() }
-            return begun.isSet ? act : .pass
+            return begun.count >= nth ? act : .pass
         }
         return begun
     }

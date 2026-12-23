@@ -60,7 +60,7 @@ fn overtaken(
 }
 fn removes(d: &mut Device, w: &Workspace, device: &str) -> Result<bool> {
     let change = d.status(w)?.change;
-    Ok(matches!(change, Some(RosterChange::Removes(m)) if m.device == device))
+    Ok(matches!(change, Some(RosterChange::Removes(out)) if out.iter().any(|m| m.device == device)))
 }
 
 /// What the owner decided is still done, behind everything that was written in
@@ -79,7 +79,7 @@ fn a_removal_with_a_new_key_outlives_the_edits_that_overtake_it() -> Result<()> 
         dir: _dir,
     } = two()?;
     let device = b.device().to_owned();
-    let change = Change::Remove(device.clone());
+    let change = Change::Remove(vec![device.clone()]);
     let new_key = overtaken((&mut owner, &mut a), &relay, change, 20, true)?.unwrap();
     let saved = new_key.export()?;
     let mut owner = Device::resume(&a, owner.into_protector())?;
@@ -138,6 +138,58 @@ fn a_removal_with_a_new_key_outlives_the_edits_that_overtake_it() -> Result<()> 
     Ok(())
 }
 
+/// Whoever goes, goes with every device in one step. None of them is left to
+/// read a copy that was made to shut the others out.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn two_devices_leave_in_one_change() -> Result<()> {
+    let mut t = two()?;
+    let (admit, join) = confirm(&mut t.owner, &t.a, &t.kit.handle(), &t.relay)?;
+    (t.owner).prepare(&mut t.a, &t.relay, admit.into(), 15, false)?;
+    (t.owner).publish(&mut t.a, &t.relay, 15, None, None, &|| false)?;
+    let path = t.dir.path().join("c.db");
+    let (mut third, mut c) = join.install(&path, &t.relay, |_| Ok(guard()), &|| false)?;
+    t.guest.adopt(&mut t.b, &t.relay, 3, false, &|| false)?;
+    let both = vec![t.b.device().to_owned(), c.device().to_owned()];
+
+    // Nobody goes twice, or without being here, and never the owner.
+    let own = t.a.device().to_owned();
+    for wrong in [
+        vec![],
+        vec![id()],
+        vec![both[0].clone(); 2],
+        vec![own, both[0].clone()],
+    ] {
+        let change = Change::Remove(wrong);
+        let done = t.owner.prepare(&mut t.a, &t.relay, change, 20, false);
+        assert!(done.is_err());
+        assert!(!t.owner.status(&t.a)?.checkpoint_pending);
+    }
+    let change = Change::Remove(both.clone());
+    let key = overtaken((&mut t.owner, &mut t.a), &t.relay, change, 20, true)?.unwrap();
+    let last = new(&mut c, "From one of them, in between")?;
+    current(&mut third, &mut c, &t.relay)?;
+    for device in &both {
+        assert!(removes(&mut t.owner, &t.a, device)?);
+    }
+    (t.owner).publish(&mut t.a, &t.relay, 30, None, Some(&key.export()?), &|| {
+        false
+    })?;
+    let status = t.owner.status(&t.a)?;
+    assert_eq!((status.members.len(), status.published_generation), (1, 4));
+    assert_eq!(status.key_version, Some(2));
+    assert!(get(&mut t.a, &last).is_ok());
+    for (device, w) in [(&mut t.guest, &mut t.b), (&mut third, &mut c)] {
+        new(w, "After the removal")?;
+        let refused = device.sync(w, &t.relay, 30, false, &|| false);
+        assert_eq!(refused, Err(Error::Revoked));
+    }
+    current(&mut t.owner, &mut t.a, &t.relay)?;
+    t.owner.verify_accepted(&t.a)?;
+    t.a.verify()?;
+    Ok(())
+}
+
 /// A removal is still owed when the owner's device goes offline between
 /// reading the others' edits and making the cut again.
 #[test]
@@ -145,7 +197,7 @@ fn a_removal_with_a_new_key_outlives_the_edits_that_overtake_it() -> Result<()> 
 fn an_owed_removal_survives_a_stop_at_every_turn() -> Result<()> {
     let mut t = two()?;
     let device = t.b.device().to_owned();
-    let change = Change::Remove(device.clone());
+    let change = Change::Remove(vec![device.clone()]);
     let key = overtaken((&mut t.owner, &mut t.a), &t.relay, change, 20, true)?.unwrap();
     let saved = key.export()?;
     for title in ["One", "Two", "Three"] {
@@ -233,7 +285,7 @@ fn an_overtaken_addition_or_plain_copy_is_taken_back() -> Result<()> {
 fn a_person_can_take_a_change_back_until_the_server_has_it() -> Result<()> {
     let mut t = two()?;
     let device = t.b.device().to_owned();
-    let remove = || Change::Remove(device.clone());
+    let remove = || Change::Remove(vec![device.clone()]);
     // Nothing is owed yet when the person stops before it is even stored.
     assert!(matches!(
         t.owner

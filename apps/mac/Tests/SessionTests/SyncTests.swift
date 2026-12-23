@@ -232,7 +232,7 @@ final class SyncTests: XCTestCase {
         let shared = try laptop.issue(ws, "Sent before the removal")
         XCTAssertEqual(try laptop.act(.sync(once: false), ws).pending, 0)
 
-        XCTAssertEqual(try desk.act(.remove(device: guest.device, rotate: false), ws).members.count, 1)
+        XCTAssertEqual(try desk.act(.remove(devices: [guest.device], rotate: false), ws).members.count, 1)
         let mine = try laptop.issue(ws, "Written after it")
         refused(.revoked) { try laptop.act(.sync(once: false), ws) }
 

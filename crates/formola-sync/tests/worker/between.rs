@@ -14,6 +14,8 @@ pub enum Act {
     Spoil,
     /// It takes this long.
     Take(Duration),
+    /// The answer doesn't say what its frames follow.
+    Older,
 }
 type Rule = Box<dyn FnMut(&str) -> Act + Send>;
 #[derive(Clone)]
@@ -81,6 +83,14 @@ impl Way {
             Act::Take(time) => {
                 std::thread::sleep(time);
                 ask()?
+            }
+            Act::Older => {
+                let (mut reply, field) = (ask()?, b"\"after\":");
+                let at = reply.windows(field.len()).position(|w| w == field)? + field.len();
+                // A digest in quotes, and none in its place.
+                reply[at..at + 66].fill(b' ');
+                reply[at..at + 4].copy_from_slice(b"null");
+                reply
             }
             Act::Refuse(status, body) => format!(
                 "HTTP/1.1 {status} No\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -152,7 +162,7 @@ impl Pair {
     /// Remove the laptop. `stop` says at which step the person gives up.
     pub fn remove(&mut self, stop: impl Fn(&Value) -> &'static [u8]) -> Value {
         let scope = self.desk.scope(&self.workspace);
-        let action = json!({"remove":{"device":self.device,"rotate":false}});
+        let action = json!({"remove":{"devices":[self.device],"rotate":false}});
         self.desk.run(&scope, None, action, |ask| match ask {
             Ask::Step(step) => stop(&step).to_vec(),
             other => panic!("{other:?}"),
@@ -179,14 +189,14 @@ impl Pair {
     }
     pub fn removal_waits(&mut self, stopped: bool) {
         let status = self.status();
-        assert_eq!(status["change"]["removes"]["device"], self.device);
+        assert_eq!(status["change"]["removes"][0]["device"], self.device);
         assert_eq!(status["stopped"], stopped);
     }
     /// A person starts something on the desk that needs the file of a key.
     pub fn with_key(&mut self, action: &str, key: &[u8]) -> Value {
         let scope = self.desk.scope(&self.workspace);
         (self.desk).run(&scope, None, json!(action), |ask| match ask {
-            Ask::Kit => key.to_vec(),
+            Ask::Kit(again) => if again { STOP } else { key }.to_vec(),
             Ask::Step(_) => YES.to_vec(),
             other => panic!("{other:?}"),
         })
@@ -282,7 +292,7 @@ fn stop_takes_a_removal_back_until_the_server_has_it() {
     let done = p.remove(|step| if step["step"] == "working" { STOP } else { YES });
     assert_eq!(done, json!({"error":"cancelled"}));
     let status = p.status();
-    assert_eq!(status["change"]["removes"]["device"], p.device);
+    assert_eq!(status["change"]["removes"][0]["device"], p.device);
     assert_eq!(status["checkpointPending"], true);
     // The next ordinary run does what is left.
     p.desk.synced(&p.workspace);
@@ -317,7 +327,7 @@ fn a_stop_is_heeded_once_the_server_answers() {
         assert_eq!(done, json!({"error":"cancelled"}), "{last}");
         let status = p.status();
         assert_eq!(status["stopped"], true, "{last} {status}");
-        assert_eq!(status["change"]["removes"]["device"], p.device);
+        assert_eq!(status["change"]["removes"][0]["device"], p.device);
         p.relay.way.clear();
         p.desk.synced(&p.workspace);
         let status = p.status();
@@ -399,7 +409,7 @@ fn only_the_key_in_use_fits() {
             Act::Pass
         }
     });
-    let action = json!({"remove":{"device":p.device,"rotate":true}});
+    let action = json!({"remove":{"devices":[p.device],"rotate":true}});
     let (_, next) = p.desk.rekey(&p.workspace, action);
     // The server has the change, and then the change without its copy.
     for last in ["transition", "stage"] {
@@ -417,10 +427,68 @@ fn only_the_key_in_use_fits() {
         assert_eq!(p.with_key("checkKit", &next), json!({"error":"waiting"}));
     }
     p.relay.way.clear();
-    let done = p.with_key("finish", &next)["result"].clone();
-    assert_eq!((members(&done), &done["keyVersion"]), (1, &json!(2)));
+    // Whoever picks another file by mistake gets to choose again.
+    assert_eq!(p.with_key("finish", &first), json!({"error":"cancelled"}));
+    let mut files = vec![next.clone(), first.clone(), b"no key".to_vec(), foreign];
+    let scope = p.desk.scope(&p.workspace);
+    let done = p.desk.run(&scope, None, json!("finish"), |ask| match ask {
+        Ask::Kit(again) => {
+            assert_eq!(again, files.len() < 4);
+            files.pop().unwrap()
+        }
+        Ask::Step(_) => YES.to_vec(),
+        other => panic!("{other:?}"),
+    });
+    let done = &done["result"];
+    assert_eq!((members(done), &done["keyVersion"]), (1, &json!(2)));
     assert_eq!(p.with_key("checkKit", &first), wrong);
     assert_eq!(p.with_key("checkKit", &next)["result"]["keyVersion"], 2);
+}
+
+/// Somebody's devices all go in one change, together with the key that none of
+/// them has seen a copy for. It gets through as a whole or not at all.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_person_leaves_with_every_device_at_once() {
+    let mut p = Pair::new();
+    let person = p.laptop.open(&p.workspace).person().to_owned();
+    let mut tablet = App::new();
+    let done = pair(
+        (&mut p.desk, &p.workspace),
+        &mut tablet,
+        &p.relay,
+        (Some(&person), "Someone else"),
+        (false, People::Agree),
+    );
+    let joined = &done.guest["result"]["joined"];
+    tablet.adopt(&done.slot, joined);
+    let both = [json!(p.device), joined["device"].clone()];
+    // The server never hears of it at first, so that they can still write.
+    p.relay.way.set(|op| match op {
+        "pause" => refused(),
+        _ => Act::Pass,
+    });
+    let action = json!({"remove":{"devices":both,"rotate":true}});
+    let (_, key) = p.desk.rekey(&p.workspace, action.clone());
+    p.relay.way.clear();
+    let status = p.status();
+    assert_eq!((members(&status), &status["keyVersion"]), (3, &json!(1)));
+    let going = status["change"]["removes"].as_array().unwrap();
+    let going = going.iter().map(|m| m["device"].clone());
+    assert_eq!(going.collect::<Vec<_>>(), both);
+
+    // Work of theirs that got there first is kept, and holds nothing up.
+    let last = issue(&mut tablet.open(&p.workspace), "Their last words");
+    tablet.synced(&p.workspace);
+    let done = p.with_key("finish", &key)["result"].clone();
+    assert_eq!((members(&done), &done["keyVersion"]), (1, &json!(2)));
+    assert!(p.on_desk(&last));
+    for app in [&mut p.laptop, &mut tablet] {
+        assert_eq!(app.sync(&p.workspace), json!({"error":"revoked"}));
+    }
+    // Asked once more, only the key is left to do.
+    let (again, _) = p.desk.rekey(&p.workspace, action);
+    assert_eq!(again["result"]["keyVersion"], 3, "{again}");
 }
 
 /// Someone types on while the owner's new copy arrives. A run that nobody
@@ -497,7 +565,7 @@ fn a_new_key_can_get_lost_before_it_is_in_use() {
             _ if op == last => enough(),
             _ => Act::Pass,
         });
-        let action = json!({"remove":{"device":p.device,"rotate":true}});
+        let action = json!({"remove":{"devices":[p.device],"rotate":true}});
         let (left, first) = p.desk.rekey(&p.workspace, action);
         assert_eq!(left, json!({"error":"throttled","seconds":0}));
         let status = p.status();
@@ -570,7 +638,7 @@ fn a_lost_app_or_answer_leaves_the_decision_standing() {
     assert_eq!(done, Value::Null);
     assert_eq!(pauses.load(Relaxed), 1);
     let status = p.status();
-    assert_eq!(status["change"]["removes"]["device"], p.device);
+    assert_eq!(status["change"]["removes"][0]["device"], p.device);
     // The answer that the server has it gets lost, and the next three as well.
     let mut lost = 3;
     p.relay.way.set(move |op| {
@@ -705,9 +773,59 @@ fn meet(mood: impl FnOnce(&Way), owner: impl Fn(&Value) -> &'static [u8] + Send)
         &relay,
         (None, "Someone else"),
         (true, People::Agree),
-        owner,
+        (owner, |_| ()),
     );
     (done.owner, done.guest)
+}
+/// The server keeps the newest copy only. An owner who changes the group again
+/// first leaves a new device time to get the one it came in with. A device that
+/// was away for longer hears that it needs another invitation.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_new_device_gets_its_copy_or_hears_that_it_is_gone() {
+    std::thread::scope(|both| {
+        both.spawn(|| copy_goes_with_the_next_change(false));
+        both.spawn(|| copy_goes_with_the_next_change(true));
+    });
+}
+fn copy_goes_with_the_next_change(away: bool) {
+    let relay = Operator::start();
+    let (mut desk, mut laptop) = (App::new(), App::new());
+    let workspace = desk.create("Synthetic");
+    desk.started(&workspace, &relay);
+    // The words match. Then the owner's device can't reach the server, or the
+    // new one can't.
+    let lost = if away { "checkpoint" } else { "pause" };
+    relay
+        .way
+        .set(move |op| if op == lost { refused() } else { Act::Pass });
+    let way = relay.way.clone();
+    let next = |desk: &mut App| {
+        if !away {
+            // Until the new device asks only every five seconds.
+            std::thread::sleep(Duration::from_secs(25));
+            way.clear();
+        }
+        let (changed, _) = desk.rekey(&workspace, json!("rotateKit"));
+        let status = &changed["result"];
+        assert_eq!((members(status), &status["keyVersion"]), (2, &json!(2)));
+        way.clear();
+    };
+    let done = pair_with(
+        (&mut desk, &workspace),
+        &mut laptop,
+        &relay,
+        (None, "Someone else"),
+        (true, People::Agree),
+        (|_| YES, next),
+    );
+    if away {
+        assert_eq!(done.guest, json!({"error":"missed"}));
+    } else {
+        assert_eq!(done.owner, json!({"error":"unknown"}));
+        laptop.adopt(&done.slot, &done.guest["result"]["joined"]);
+        laptop.synced(&workspace);
+    }
 }
 #[test]
 #[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]

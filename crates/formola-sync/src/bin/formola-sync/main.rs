@@ -32,7 +32,7 @@ fn now() -> Result<u64> {
 /// who holds its key. The original group is neither joined nor changed.
 fn recover(host: &Host, req: &Request, vacant: &str) -> Result<Value> {
     let path = req.vacant("recovery", vacant)?;
-    let kit = RecoveryKit::import(&host.kit()?)?;
+    let kit = RecoveryKit::import(&host.kit(false)?)?;
     let relay = kit.relay()?;
     host.step(
         &json!({"step":"kit","handle":kit.handle(),"origin":relay.origin(),
@@ -146,8 +146,8 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
                 Action::Sync { once } => progress = Some(group.sync(link.relay()?, *once)?),
                 Action::Adopt { generation } => group.adopt_reviewed(link.relay()?, *generation)?,
                 Action::Finish => group.finish(link.relay()?)?,
-                Action::Remove { device, rotate } => {
-                    group.remove(link.relay()?, device, *rotate)?;
+                Action::Remove { devices, rotate } => {
+                    group.remove(link.relay()?, devices, *rotate)?;
                 }
                 Action::RotateKit => group.rotate(link.relay()?)?,
                 Action::Retire => group.retire(link.relay()?)?,

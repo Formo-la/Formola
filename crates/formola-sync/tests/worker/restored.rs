@@ -14,7 +14,13 @@ fn a_server_without_its_data_keeps_nobody_on_it() {
         OldEdits,
         OldDevices,
     }
-    for has in [Has::Nothing, Has::OldEdits, Has::OldDevices] {
+    for (has, apart) in [
+        (Has::Nothing, false),
+        (Has::OldEdits, false),
+        (Has::OldDevices, false),
+        (Has::Nothing, true),
+        (Has::OldDevices, true),
+    ] {
         let mut p = Pair::new();
         let copy = (has != Has::Nothing).then(|| p.relay.backup());
         issue(&mut p.desk.open(&p.workspace), "After the backup");
@@ -31,7 +37,20 @@ fn a_server_without_its_data_keeps_nobody_on_it() {
         p.remove(|_| YES);
         p.relay.way.clear();
         assert_eq!(p.status()["checkpointPending"], true);
+        if apart {
+            p.desk.quiet(&p.workspace, json!("signOut"));
+        }
         p.relay.lose_data(copy);
+        if apart {
+            // Coming back doesn't work, and says why.
+            let back = p.desk.quiet(&p.workspace, json!("relink"));
+            let nothing = has == Has::Nothing;
+            assert_eq!(
+                back["error"],
+                if nothing { "revoked" } else { "continuity" }
+            );
+            assert_eq!(p.status()["unlinked"], true);
+        }
 
         let asked = Arc::new(AtomicUsize::new(0));
         let count = asked.clone();
@@ -90,6 +109,65 @@ fn a_backup_from_the_middle_of_a_change_is_recognised() {
         let off = p.desk.quiet(&p.workspace, json!("retire"));
         assert_eq!(off["result"]["retired"], true, "{off}");
     }
+}
+
+/// A server can lose a change it had, or one that waits here for the file of a
+/// new key. Nothing that the owner sends or brings can finish it there, so every
+/// run says what is wrong, also one that nobody watches.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn a_change_goes_with_the_data_of_its_server() {
+    for (last, rotate, older) in [
+        ("stage", false, true),
+        ("stage", true, true),
+        ("transition", true, true),
+        ("transition", true, false),
+    ] {
+        let mut p = Pair::new();
+        let copy = p.relay.backup();
+        issue(&mut p.desk.open(&p.workspace), "After the backup");
+        p.desk.synced(&p.workspace);
+        p.relay
+            .way
+            .set(move |op| if op == last { enough() } else { Act::Pass });
+        let key = if rotate {
+            p.desk.rekey(&p.workspace, json!("rotateKit")).1
+        } else {
+            p.remove(|_| YES);
+            vec![]
+        };
+        p.relay.way.clear();
+        let before = p.status();
+        assert_eq!(before["checkpointPending"], true);
+        assert_eq!(before["rotationPending"], rotate);
+        if rotate {
+            // All is well there, so only the file is missing.
+            let run = p.desk.sync(&p.workspace);
+            assert_eq!(run["result"]["progress"]["state"], "unfinished", "{run}");
+        }
+        p.relay.lose_data(older.then_some(copy));
+
+        let lost = json!({"error":if older { "continuity" } else { "revoked" }});
+        assert_eq!(p.desk.sync(&p.workspace), lost, "{last} {rotate}");
+        assert_eq!(p.with_key("finish", &key), lost, "{last} {rotate}");
+        assert_eq!(p.status()["change"], before["change"]);
+        let off = p.desk.quiet(&p.workspace, json!("retire"));
+        assert_eq!(off["result"]["retired"], true, "{off}");
+    }
+}
+
+/// A server from before it said what its frames follow has lost nothing.
+#[test]
+#[ignore = "Requires the local W9 executable in FORMOLA_SELF_HOST"]
+fn an_earlier_version_of_the_server_is_no_backup() {
+    let mut p = Pair::new();
+    let theirs = p.write_on_laptop("Written on the laptop");
+    p.laptop.synced(&p.workspace);
+    p.relay.way.once("read", Act::Older);
+    let refused = p.desk.sync(&p.workspace);
+    assert_eq!(refused, json!({"error":"incompatible"}));
+    p.desk.synced(&p.workspace);
+    assert!(p.on_desk(&theirs));
 }
 
 /// A server takes no change while it still holds the copy before the present
@@ -169,7 +247,7 @@ fn a_kit_refuses_an_older_copy_than_it_knows() {
     let mut newer = vec![];
     p.desk
         .run(&scope, None, json!("updateKit"), |ask| match ask {
-            Ask::Kit => p.kit.clone(),
+            Ask::Kit(false) => p.kit.clone(),
             Ask::Save(bytes) => {
                 newer.clone_from(&bytes);
                 bytes

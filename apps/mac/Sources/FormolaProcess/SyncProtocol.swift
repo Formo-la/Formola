@@ -29,7 +29,7 @@ package enum SyncAction: Equatable, Sendable {
     case adopt(generation: Int)
     case confirmRecipients(generation: Int, head: Int)
     case invite(person: String?, name: String, recipient: String? = nil)
-    case remove(device: String, rotate: Bool)
+    case remove(devices: [String], rotate: Bool)
     case rotateKit, checkKit, updateKit
 
     /// `again` says this workspace already has a protected slot, from a group that
@@ -56,8 +56,8 @@ package enum SyncAction: Equatable, Sendable {
         case .invite(let person, let name, let recipient):
             .object(["invite": .object(["person": person.map(Value.string) ?? .null, "name": .string(name),
                                         "recipient": recipient.map(Value.string) ?? .null])])
-        case .remove(let device, let rotate):
-            .object(["remove": .object(["device": .string(device), "rotate": .bool(rotate)])])
+        case .remove(let devices, let rotate):
+            .object(["remove": .object(["devices": .array(devices.map(Value.string)), "rotate": .bool(rotate)])])
         }
     }
 }
@@ -171,28 +171,32 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
         package let state: State
         package let generation, position: Int?
     }
-    /// Whom an unfinished change to the group brings in or takes out. Until the server
-    /// has it, a device on its way out can still read what is written.
+    /// Whom an unfinished change to the group brings in, or takes out all at once. Until the
+    /// server has it, a device on its way out can still read what is written.
     package enum Change: Decodable, Equatable, Sendable {
-        case adds(Member), removes(Member)
+        case adds(Member), removes([Member])
 
         private enum Key: CodingKey { case adds, removes }
         package init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
             if let member = try fields.decodeIfPresent(Member.self, forKey: .adds) { self = .adds(member) }
-            else { self = .removes(try fields.decode(Member.self, forKey: .removes)) }
+            else { self = .removes(try fields.decode([Member].self, forKey: .removes)) }
         }
     }
-    /// The group, with whoever is still on the way in.
+    /// The group, with whoever is still on the way in or out.
     package var everyone: [Member] {
-        guard case .adds(let member)? = change, !members.contains(where: { $0.device == member.device }) else { return members }
-        return members + [member]
+        let moving = switch change {
+        case .adds(let member)?: [member]
+        case .removes(let members)?: members
+        case nil: [Member]()
+        }
+        return members + moving.filter { member in !members.contains { $0.device == member.device } }
     }
     package func isComing(_ device: String) -> Bool {
         if case .adds(let member)? = change { member.device == device } else { false }
     }
     package func isLeaving(_ device: String) -> Bool {
-        if case .removes(let member)? = change { member.device == device } else { false }
+        if case .removes(let members)? = change { members.contains { $0.device == device } } else { false }
     }
     /// The owner's own device never goes. Another one can, unless it is just coming in or
     /// on its way out already.
@@ -296,14 +300,20 @@ package struct SyncFailure: Error, Equatable, Sendable, Decodable {
         case busy
         /// A first set-up stopped before anything was stored or sent.
         case waiting
+        /// Formola's service knows nobody with the account code someone typed.
+        case recipient
+        /// The owner's next change came before this Mac had the copy it was let in with, and
+        /// the server keeps only the newest one.
+        case missed
         /// One encrypted copy can't hold the workspace, whatever server it is for.
         case large
         /// This Mac's own side: the protected storage is locked, or the worker can't be verified or started.
         case locked, unavailable
         /// This Mac already has the workspace the invitation is for.
         case present
-        /// The chosen file isn't a recovery key, is already there, or is where others could change it.
-        case kit, kitExists, kitPlace
+        /// The chosen file isn't a recovery key, holds another one than the change needs, is
+        /// already there, or is where others could change it.
+        case kit, kitOther, kitExists, kitPlace
     }
     package let reason: Reason
     /// How long the server wants to be left alone, if it said.

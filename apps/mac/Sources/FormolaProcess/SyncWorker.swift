@@ -169,8 +169,9 @@ package final class SyncWorker: @unchecked Sendable {
             let kit = NewKit(data, installation: installation)
             return dialogue.save(kit) ? kit.readBack() : Data()
         case (3, false): return dialogue.review(try decoder.decode(SyncReview.self, from: data)) ? yes : Data()
-        case (4, true):
-            var problem: SyncFailure?
+        case (4, _):
+            // It asks again when the last file held another key than the one it needs.
+            var problem = data.isEmpty ? nil : SyncFailure(.kitOther)
             while let file = dialogue.savedKit(after: problem) {
                 do { return try KitCopy(installation: installation, selectedFile: file).read() }
                 catch let failure as SyncFailure { problem = failure }

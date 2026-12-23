@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// channel, the server needs only a moment to say what that meant.
 const ADMISSION: Duration = Duration::from_secs(11 * 60);
 const NOTICE: Duration = Duration::from_secs(8);
+/// How long the next change to the group leaves a new device to get its copy,
+/// which goes with that change. It asks every five seconds at least.
+pub const ARRIVAL: Duration = Duration::from_secs(8);
 type Cancel<'a> = &'a dyn Fn() -> bool;
 
 /// One open invitation, wherever its messages are left.
@@ -125,13 +128,15 @@ pub fn invite(
         Link::Hosted(hosted) => {
             let host = group.host;
             let mine = hosted.grant().account().to_owned();
-            let p = hosted.invite(
-                &group.w,
-                &mut group.d,
-                recipient.unwrap_or(&mine),
-                p,
-                &|| host.stopped(),
-            )?;
+            let who = recipient.unwrap_or(&mine);
+            let p = hosted
+                .invite(&group.w, &mut group.d, who, p, &|| host.stopped())
+                .map_err(|e| match e {
+                    // The relay has just let this owner in, so the service can
+                    // only mean the code of whoever is invited.
+                    Error::Revoked if recipient.is_some() => Error::Recipient,
+                    other => other,
+                })?;
             admit(group, &mut **hosted, p)
         }
     }
@@ -285,11 +290,7 @@ fn enter(
         },
         &|| host.stopped(),
     )?;
-    let mut group = Group {
-        host,
-        w: workspace,
-        d: device,
-    };
+    let mut group = Group::new(host, workspace, device);
     let status = group.done(None)?;
     Ok(json!({"joined":identity,"status":status}))
 }

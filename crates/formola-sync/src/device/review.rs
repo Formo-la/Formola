@@ -133,7 +133,7 @@ fn an_owner_reads_and_removes_while_its_own_work_is_held() -> Result<()> {
 
     let device = h.copy.device().to_owned();
     h.owner
-        .prepare(&mut h.w, &h.relay, Change::Remove(device), 23, false)?;
+        .prepare(&mut h.w, &h.relay, Change::Remove(vec![device]), 23, false)?;
     h.owner
         .publish(&mut h.w, &h.relay, 23, None, None, &|| false)?;
     let status = h.owner.status(&h.w)?;

@@ -207,7 +207,7 @@ pub(crate) fn package_pin(bytes: &[u8]) -> Result<Hash> {
 }
 pub(crate) enum Rotation<'a> {
     Add(&'a [u8]),
-    Remove(Hash),
+    Remove(Vec<Hash>),
     Refresh,
 }
 impl Session {
@@ -274,21 +274,21 @@ impl Session {
         aad: Vec<u8>,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
         check(self.group.current_member_index() == 0 && !self.group.has_pending_commit())?;
-        let remove = if let Rotation::Remove(pin) = rotation {
-            Some(
-                self.group
+        let mut out = vec![];
+        if let Rotation::Remove(pins) = &rotation {
+            for pin in pins {
+                let leaf = self
+                    .group
                     .roster()
                     .members_iter()
-                    .find(|m| m.index() != 0 && key(m.signing_identity()) == Ok(pin))
-                    .ok_or(Error::Invalid)?
-                    .index(),
-            )
-        } else {
-            None
-        };
+                    .find(|m| m.index() != 0 && key(m.signing_identity()) == Ok(*pin))
+                    .ok_or(Error::Invalid)?;
+                out.push(leaf.index());
+            }
+        }
         let mut commit = self.group.commit_builder().authenticated_data(aad);
-        if let Some(i) = remove {
-            commit = commit.remove_member(i).map_err(|_| Error::Invalid)?
+        for leaf in out {
+            commit = commit.remove_member(leaf).map_err(|_| Error::Invalid)?
         }
         if let Rotation::Add(package) = rotation {
             commit = commit

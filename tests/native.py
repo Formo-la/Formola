@@ -202,7 +202,7 @@ with tempfile.TemporaryDirectory() as tmp:
     sync = [*CARGO, "-p", "formola-sync", "-p", "formola-self-host", "--bins"]
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
-    apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
+    apart = "SyncTests|SyncJourneyTests|SyncTroubleTests|SyncChangeTests"
     devices = [*swift, "--parallel", "--filter", apart]
     if sys.platform == "darwin":
         def ask(*command):

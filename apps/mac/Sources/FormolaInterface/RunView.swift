@@ -20,6 +20,8 @@ struct RunView: View {
     var isNew: (String) -> Bool = { _ in false }
     let close: () -> Void
     var again: (() -> Void)?
+    /// Going on alone, for an owner whose server can't be asked to end the group.
+    var leave: (() -> Void)?
 
     /// Nobody has to agree that signing in worked. What it was for goes on by itself, or the
     /// page behind this one says who is signed in.
@@ -30,7 +32,7 @@ struct RunView: View {
             if goesOn {
                 working
             } else if let ending = SyncWords.ending(of: run, in: name) {
-                EndingPage(run: run, ending: ending, close: close, again: again)
+                EndingPage(run: run, ending: ending, close: close, again: again, leave: run.isCutOff ? leave : nil)
             } else if let question = run.question {
                 asked(question)
             } else {
@@ -555,6 +557,7 @@ private struct EndingPage: View {
     let ending: SyncWords.Ending
     let close: () -> Void
     let again: (() -> Void)?
+    let leave: (() -> Void)?
     @Environment(\.look) private var look
 
     private var worked: Bool { run.outcome == .done }
@@ -564,6 +567,7 @@ private struct EndingPage: View {
             if worked { StatusMark(status: .done, size: 22) }
         } actions: {
             if !worked, let again { Button("Start again", action: again).buttonStyle(Secondary()) }
+            if let leave { Button("Leave with my own copy…", action: leave).buttonStyle(Secondary()) }
             Button(worked ? "Done" : "Close", action: close).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
         }
     }
