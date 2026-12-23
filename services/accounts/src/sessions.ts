@@ -16,6 +16,17 @@ import {
 	signedOut,
 } from "../../boundary";
 
+export function bearerDigest(req: Request) {
+	return digest(req.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? "");
+}
+export function matchesDigest(expected: SqlStorageValue | undefined, input: string) {
+	return (
+		typeof expected === "string" &&
+		input.length === 64 &&
+		crypto.subtle.timingSafeEqual(new TextEncoder().encode(input), new TextEncoder().encode(expected))
+	);
+}
+
 /** A session verified at `t`. Check it again in any transaction after a remote call. */
 export interface Caller {
 	session: string;

@@ -45,6 +45,8 @@ impl Quota {
             "checkpoint" | "recovery" => (1, 131, 1),
             "cleanup" => (0, 130, 129),
             "append" => (0, n + 3, n + 3),
+            #[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
+            "enroll" => (0, 2, n + 1),
             _ => (0, 4, 1),
         };
         if matches!(

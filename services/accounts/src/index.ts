@@ -31,8 +31,18 @@ import {
 import { acl } from "../../host-schema";
 import { type Settings, signIn } from "./auth";
 import { close, review } from "./closure";
-import { type Caller, login, revoke, sessions } from "./sessions";
-import { type Admission, discard, hasSpace, initialize, readAcl, release, reserve } from "./spaces";
+import { enroll } from "./enroll";
+import { bearerDigest, type Caller, login, matchesDigest, revoke, sessions } from "./sessions";
+import {
+	type Admission,
+	discard,
+	hasSpace,
+	initialize,
+	ownerDevice,
+	readAcl,
+	release,
+	reserve,
+} from "./spaces";
 
 interface Env extends Settings, Admission {
 	DB: DurableObjectNamespace;
@@ -46,6 +56,7 @@ CREATE TABLE IF NOT EXISTS spaces(handle TEXT PRIMARY KEY,owner TEXT,op TEXT,slo
 CREATE TABLE IF NOT EXISTS closing(handle TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS links(account TEXT,handle TEXT,alias TEXT,PRIMARY KEY(account,handle));
 CREATE TABLE IF NOT EXISTS requests(session TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,ref TEXT UNIQUE,slot TEXT,digest TEXT,expires INTEGER,handle TEXT,gen INTEGER);
+CREATE TABLE IF NOT EXISTS enrollments(handle TEXT PRIMARY KEY REFERENCES spaces(handle) ON DELETE CASCADE,ticket TEXT NOT NULL,expires INTEGER NOT NULL,gen INTEGER NOT NULL,account TEXT,ref TEXT UNIQUE,slot TEXT,digest TEXT,requested INTEGER,request TEXT,reply TEXT);
 CREATE TABLE IF NOT EXISTS invites(handle TEXT PRIMARY KEY,ref TEXT UNIQUE,recipient TEXT,expires INTEGER,applied INTEGER,slot TEXT,digest TEXT);
 CREATE TABLE IF NOT EXISTS invite_epoch(ref TEXT PRIMARY KEY REFERENCES invites(ref) ON DELETE CASCADE, gen INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS login_rate(github TEXT, at INTEGER);
@@ -78,6 +89,7 @@ function trim(sql: SqlStorage, t: number) {
 	sql.exec("DELETE FROM login_rate WHERE at<=?", t - 3600);
 	sql.exec("DELETE FROM sessions WHERE expires<=?", t);
 	sql.exec("DELETE FROM requests WHERE expires<=?", t);
+	sql.exec("DELETE FROM enrollments WHERE expires<=?", t);
 	sql.exec("DELETE FROM invites WHERE expires+applied*?<=?", grace, t);
 	sql.exec("DELETE FROM mailbox WHERE ref NOT IN (SELECT ref FROM invites WHERE expires>?)", t);
 	sql.exec("DELETE FROM usage WHERE day<?", day(t));
@@ -95,13 +107,6 @@ function recoveryOwner(sql: SqlStorage, session: string, t: number, handle: stri
 	);
 	if (!row) throw denied();
 	return row;
-}
-function matchesDigest(expected: SqlStorageValue | undefined, input: string) {
-	return (
-		typeof expected === "string" &&
-		input.length === 64 &&
-		crypto.subtle.timingSafeEqual(new TextEncoder().encode(input), new TextEncoder().encode(expected))
-	);
 }
 function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 	const { account, fresh, freshUntil, expires } = login(sql, input.session, t);
@@ -159,6 +164,22 @@ function gate(sql: SqlStorage, input: typeof check.Type, t: number) {
 		admitted,
 	});
 }
+// Before acceptance only the registering session holds the reservation.
+// A sealed claim moves that consent to one workspace until its deadline.
+function reservedDevice(sql: SqlStorage, ref: string) {
+	return (
+		one(
+			sql,
+			"SELECT account,slot,digest,requested AS expires,handle,gen FROM enrollments WHERE ref=?",
+			ref,
+		) ??
+		one(
+			sql,
+			"SELECT account,slot,requests.digest,requests.expires,handle,gen FROM requests JOIN sessions ON requests.session=sessions.digest WHERE ref=?",
+			ref,
+		)
+	);
+}
 function canLink(sql: SqlStorage, account: string) {
 	if (Number(one(sql, "SELECT COUNT(*) n FROM links WHERE account=?", account)?.n) >= 8) throw full();
 }
@@ -182,6 +203,7 @@ function settle(
 			}
 			if (state.retired) {
 				sql.exec("INSERT OR IGNORE INTO closing VALUES(?)", handle);
+				sql.exec("DELETE FROM enrollments WHERE handle=?", handle);
 				return;
 			}
 			if (!state.gen) return;
@@ -376,6 +398,7 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		if (op === "reserve") return yield* reserve(storage, env, caller, payload);
 		if (op === "initialize") return yield* initialize(storage, caller, payload);
 		if (op === "release") return yield* release(storage, env, caller, payload);
+		if (op === "enroll") return yield* enroll(req, storage, env, caller, payload);
 		if (op === "request") {
 			const input = yield* decode(deviceRequest, payload);
 			const reference = yield* digest(input.ref);
@@ -385,11 +408,11 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 				// One opaque request per signed-in session. No device key, name or workspace.
 				if (!Number.isSafeInteger(input.expires) || input.expires <= now || input.expires > now + 604800)
 					throw denied();
-				const held = one(sql, "SELECT * FROM requests WHERE ref=?", reference);
+				const held = reservedDevice(sql, reference);
 				if (held) {
 					if (
-						held.session !== session ||
-						held.digest !== input.digest ||
+						held.account !== account ||
+						!matchesDigest(held.digest, input.digest) ||
 						held.slot !== input.slot ||
 						held.expires !== input.expires
 					)
@@ -410,17 +433,14 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 		if (op === "invite") {
 			const request = yield* decode(invite, payload);
 			const input = { ...request, ref: yield* digest(request.ref) };
-			const proof = yield* digest(
-				req.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? "",
-			);
+			const proof = yield* bearerDigest(req);
 			const state = yield* readAcl(env, input.handle);
 			if (
 				!state ||
 				state.pending ||
 				state.retired ||
 				!state.gen ||
-				state.owner !== input.owner ||
-				!state.roster.some((d) => d.slot === state.owner && matchesDigest(d.digest, proof))
+				!ownerDevice(state, input.owner, proof)
 			)
 				return yield* denied();
 			if (state.roster.length >= 8) return yield* full();
@@ -429,21 +449,12 @@ function directory(req: Request, storage: DurableObjectStorage, env: Env) {
 			return yield* atomic(storage, (sql) => {
 				login(sql, session, now);
 				trim(sql, now);
-				// Without a live recipient code, require prior authorization from
-				// that device's still-active account session.
-				const pending =
-					input.recipient === undefined
-						? one(
-								sql,
-								"SELECT account,slot,requests.digest,handle,gen FROM requests JOIN sessions ON requests.session=sessions.digest WHERE ref=? AND requests.expires>? AND sessions.expires>?",
-								input.ref,
-								now,
-								now,
-							)
-						: undefined;
+				// trim() removed expired sessions, invitations and requests.
+				const pending = input.recipient === undefined ? reservedDevice(sql, input.ref) : undefined;
 				if (
 					input.recipient === undefined &&
 					(!pending ||
+						Number(pending.expires) <= now ||
 						(pending.handle !== null &&
 							(pending.handle !== input.handle || pending.gen !== state.gen)) ||
 						state.roster.some((d) => d.slot === pending.slot || d.digest === pending.digest))

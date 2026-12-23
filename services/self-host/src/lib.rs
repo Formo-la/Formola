@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use subtle::ConstantTimeEq;
 #[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
+mod enroll;
+#[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
 mod mailbox;
 #[cfg(all(not(target_arch = "wasm32"), feature = "server"))]
 pub mod native;

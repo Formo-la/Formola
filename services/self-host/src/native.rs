@@ -93,6 +93,15 @@ pub fn request(
     if op == "capabilities" && body.is_empty() {
         return capabilities(false);
     }
+    if op == "enroll" {
+        let input = enroll::parse(body)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|_| Storage)?;
+        let result = enroll::run(&Sql(&tx, &input.handle), &input, bearer, now)?;
+        tx.commit().map_err(|_| Storage)?;
+        return result.ok_or(Denied);
+    }
     if matches!(op, "invite" | "pair" | "send" | "receive" | "abort") {
         let (mut h, bytes) = mailbox::parse_mail(body)?;
         let call = mailbox::Call {
@@ -152,6 +161,9 @@ pub fn request(
         },
         team,
     )?;
+    if op == "retire" {
+        records.delete(enroll::KEY)?;
+    }
     if matches!(op, "transition" | "retire") {
         mailbox::clear(&records, &Sql(&tx, OPEN))?;
     }
