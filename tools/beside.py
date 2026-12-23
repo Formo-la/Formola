@@ -1,7 +1,7 @@
 """Run commands at once that leave each other room: `python3 tools/beside.py A B + C D`.
 
-What one of them says appears when it ends, so nothing mixes. A failure stops nothing else and
-fails the whole.
+What each one says appears when it ends, so nothing mixes. A failure stops nothing else and fails
+the whole.
 """
 from concurrent.futures import ThreadPoolExecutor
 import subprocess as sp
@@ -12,23 +12,26 @@ import time
 TALK = threading.Lock()
 
 
-def together(*jobs, **options):
-    """Each job is a list of commands that build on each other, so it ends with the first failure."""
-    def work(commands):
-        for command in commands:
-            started = time.monotonic()
+def together(*commands, **options):
+    """Returns what each of them said."""
+    def run(command):
+        started = time.monotonic()
+        try:
             done = sp.run(command, stdout=sp.PIPE, stderr=sp.STDOUT, **options)
-            with TALK:
-                print("+", *command, flush=True)
-                sys.stdout.buffer.write(done.stdout)
-                print(f"Exit {done.returncode} after {time.monotonic() - started:.1f} s", flush=True)
-            if done.returncode:
-                return " ".join(map(str, command))
+        except sp.TimeoutExpired as late:
+            done = sp.CompletedProcess(command, "too late", late.output or b"")
+        with TALK:
+            print("+", *command, flush=True)
+            sys.stdout.buffer.write(done.stdout)
+            print(f"Exit {done.returncode} after {time.monotonic() - started:.1f} s", flush=True)
+        return done
 
-    with ThreadPoolExecutor(len(jobs)) as pool:
-        failed = [name for name in pool.map(work, jobs) if name]
+    with ThreadPoolExecutor(len(commands)) as pool:
+        ended = list(pool.map(run, commands))
+    failed = [" ".join(map(str, done.args)) for done in ended if done.returncode]
     if failed:
         raise ValueError("failed: " + ", ".join(failed))
+    return [done.stdout.decode(errors="replace") for done in ended]
 
 
 if __name__ == "__main__":
@@ -38,4 +41,4 @@ if __name__ == "__main__":
             commands.append([])
         else:
             commands[-1].append(word)
-    together(*([command] for command in commands))
+    together(*commands)

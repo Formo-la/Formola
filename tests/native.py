@@ -114,10 +114,8 @@ print(json.dumps({"v": 2, "id": request["id"], **body}), flush=True)
 '''
 
 
-# The tests build beside the programs they drive. The helper is built on its own, before the
-# dependencies that only the sync worker and its server have.
-together([SWIFT], [[*CARGO, "-p", "formola-cli"],
-                   [*CARGO, "-p", "formola-sync", "-p", "formola-self-host", "--bins"]], cwd=ROOT)
+# Build the helper on its own, before the dependencies that only the sync worker and its server have.
+subprocess.run([*CARGO, "-p", "formola-cli"], check=True, cwd=ROOT)
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp).resolve()
     stub = home / "wrong-major"
@@ -199,36 +197,35 @@ with tempfile.TemporaryDirectory() as tmp:
     env = {**os.environ, "TEST_HELPER": str(CLI), "TEST_HOME": str(home),
            "TEST_WORKSPACE": workspace, "TEST_STUB": str(stub),
            "TEST_SYNC_WORKER": str(BUILT / "formola-sync"), "TEST_SYNC_RELAY": str(BUILT / "formola-self-host")}
+    options = {"env": env, "cwd": ROOT}
+    subprocess.run(SWIFT, check=True, **options)
+    sync = [*CARGO, "-p", "formola-sync", "-p", "formola-self-host", "--bins"]
     # Devices that sync mostly wait for each other. Each of those tests has its own home and
     # server, so several run at once. The others share the home above and the screen.
     apart = "SyncTests|SyncJourneyTests|SyncTroubleTests"
-    beside = {}
+    devices = [*swift, "--parallel", "--filter", apart]
     if sys.platform == "darwin":
-        # Windows of such devices have the screen to themselves meanwhile, and the journeys on
-        # one device need no screen. SwiftPM lets only one command into its build folder, so
-        # this starts the bundle as SwiftPM would.
         def ask(*command):
             return subprocess.check_output(command, cwd=ROOT, text=True).strip()
         platform = ask("xcrun", "--sdk", "macosx", "--show-sdk-platform-path")
-        paths = {"DYLD_FRAMEWORK_PATH": f"{platform}/Developer/Library/Frameworks",
-                 "DYLD_LIBRARY_PATH": f"{platform}/Developer/usr/lib"}
-        bundle = Path(ask(*SWIFT, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
-        for tests in ["InterfaceTests.SyncInterfaceTests",
-                      "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests"]:
-            log = open(home/f"{tests}.log", "w+")
-            beside[tests] = log, subprocess.Popen([ask("xcrun", "--find", "xctest"), "-XCTest", tests, bundle],
-                                                  env={**env, **paths}, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
-    failed = []
-    try:
-        subprocess.run([*swift, "--parallel", "--filter", apart], env=env, check=True, cwd=ROOT)
-    finally:
-        for tests, (log, child) in beside.items():
-            code = child.wait(timeout=600)
-            log.seek(0)
-            said = log.read()
-            print(said, flush=True)
-            if code or not re.search(r"Executed [1-9]\d* tests?, with 0 failures", said):
-                failed.append(tests)
-            apart += "|" + tests.replace(",", "|")
-    assert not failed, failed
-    subprocess.run([*swift, "--skip", apart], env=env, check=True, cwd=ROOT)
+        # SwiftPM lets only one command into its build folder, so this starts the bundle as it would.
+        bundle = ["env", f"DYLD_FRAMEWORK_PATH={platform}/Developer/Library/Frameworks",
+                  f"DYLD_LIBRARY_PATH={platform}/Developer/usr/lib", ask("xcrun", "--find", "xctest"), "-XCTest"]
+        built = Path(ask(*SWIFT, "--show-bin-path"))/"FormolaProcessPackageTests.xctest"
+
+        def beside(command, *classes):
+            said = together(command, *([*bundle, tests, built] for tests in classes), timeout=900, **options)
+            for tests, result in zip(classes, said[1:]):
+                assert re.search(r"Executed [1-9]\d* tests?, with 0 failures", result), f"nothing ran: {tests}"
+            return "|" + "|".join(classes).replace(",", "|")
+
+        # Windows mostly wait and need only the helper, so what the other tests need is built
+        # meanwhile. Then the windows of devices that sync have the screen to themselves, and the
+        # journeys on one device need none.
+        apart += beside(["nice", "-n", "15", *sync], "InterfaceTests.InterfaceTests")
+        apart += beside(devices, "InterfaceTests.SyncInterfaceTests",
+                        "ModelTests.JourneyTests,ModelTests.TypingTests,ModelTests.TypingCopiesTests")
+    else:
+        subprocess.run(sync, check=True, **options)
+        subprocess.run(devices, check=True, **options)
+    subprocess.run([*swift, "--skip", apart], check=True, **options)
