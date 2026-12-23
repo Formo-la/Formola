@@ -130,12 +130,11 @@ fn a_change_goes_with_the_data_of_its_server() {
         p.relay
             .way
             .set(move |op| if op == last { enough() } else { Act::Pass });
-        let key = if rotate {
-            p.desk.rekey(&p.workspace, json!("rotateKit")).1
+        if rotate {
+            p.desk.rekey(&p.workspace, json!("rotateKit"));
         } else {
             p.remove(|_| YES);
-            vec![]
-        };
+        }
         p.relay.way.clear();
         let before = p.status();
         assert_eq!(before["checkpointPending"], true);
@@ -149,7 +148,9 @@ fn a_change_goes_with_the_data_of_its_server() {
 
         let lost = json!({"error":if older { "continuity" } else { "revoked" }});
         assert_eq!(p.desk.sync(&p.workspace), lost, "{last} {rotate}");
-        assert_eq!(p.with_key("finish", &key), lost, "{last} {rotate}");
+        // Nobody has to look for a file that can't help.
+        let finish = p.desk.quiet(&p.workspace, json!("finish"));
+        assert_eq!(finish, lost, "{last} {rotate}");
         assert_eq!(p.status()["change"], before["change"]);
         let off = p.desk.quiet(&p.workspace, json!("retire"));
         assert_eq!(off["result"]["retired"], true, "{off}");

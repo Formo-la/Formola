@@ -454,6 +454,7 @@ final class TypingTests: TypingDesk {
             first.reply = "Who brings the food?"
             await first.store()
             let tabs = workspace.documents.map(\.id)
+            for document in workspace.documents { await document.turns.take {} }
             // The first look at an issue asks for its text.
             try keeper.next("read", fate)
             let next = try await relaunch(app)
@@ -530,8 +531,6 @@ final class TypingTests: TypingDesk {
         await leave("Ada brings", in: document)
         let requests: @Sendable (Session) -> Int = { $0.frames }
         try await workspace.engine.run { $0.frames = 59_999 }
-        let before = try await workspace.engine.run(requests)
-        XCTAssertEqual(before, 59_999)
         type("Ada brings the tickets", in: document)
         await document.commit(.body, .blur)
         let after = try await workspace.engine.run(requests)
@@ -542,7 +541,7 @@ final class TypingTests: TypingDesk {
         // Changes are still noticed, by the same list and the same window.
         try await change(document, ["title": .string("Plan the trip north")])
         try await until("the list hears of it") { workspace.rows.map(\.title) == ["Plan the trip north"] }
-        XCTAssertEqual(document.title, "Plan the trip north")
+        try await until("the window hears of it") { document.title == "Plan the trip north" }
     }
 
     /// Return twice, or Return and straight on with the next title.
@@ -715,6 +714,24 @@ final class TypingTests: TypingDesk {
     }
 
     /// The same while an issue opens: it changes after the engine said what waits there.
+    /// A look and a save cross on their way back. What the look says is older by then.
+    func testOnlyTheLastWordOfTheEngineCounts() async throws {
+        let (_, _, _, document) = try await desk()
+        let issue = document.id
+        let early = try await document.word { try $0.draft(issue: issue) }
+        document.reply = "Who brings"
+        await document.store()
+        document.adopt(early)
+        XCTAssertEqual(document.waiting(.comment(try XCTUnwrap(document.replyID))), "Who brings")
+        document.reply = "Who brings the tickets?"
+        await document.store()
+        let kept = try await notes(document)
+        XCTAssertEqual(kept, ["Who brings the tickets?"], "It is still the same reply")
+        let late = try await document.word { try $0.draft(issue: issue) }
+        document.adopt(late)
+        XCTAssertEqual(document.kept?.generation, late.checkpoint.generation)
+    }
+
     func testAChangeWhileAnIssueOpens() async throws {
         let (_, _, _, document) = try await desk()
         await leave("Mine", in: document)

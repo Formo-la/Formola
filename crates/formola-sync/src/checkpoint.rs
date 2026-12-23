@@ -575,10 +575,10 @@ pub(crate) fn propose(
                 .into_iter()
                 .partition::<Vec<_>, _>(|m| devices.contains(&m.device));
             r.roster = stay;
-            if out.is_empty() || out.len() != devices.len() {
+            let here = !out.is_empty() && out.len() == devices.len();
+            if !here || out.iter().any(|m| m.pin == r.scope.owner) {
                 return Err(Error::Invalid);
             }
-            check(out.iter().all(|m| m.pin != r.scope.owner))?;
             stage.edit = Edit::Remove(devices.clone());
             let pins = out.iter().map(|m| m.pin).collect();
             stage.moved = Some(Moved::Out(out));

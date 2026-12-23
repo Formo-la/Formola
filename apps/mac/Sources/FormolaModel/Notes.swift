@@ -10,6 +10,8 @@ public struct CommentEdit: Equatable, Sendable {
     /// What they asked to save since then, the latest last. The comment can say any of it by
     /// now, although no answer came.
     var asked: [String] = []
+    /// What it said before that. A list of comments can be older than their last save.
+    var past: Set<String> = []
     /// It was only found in the engine, so it goes on with whoever changes it in another
     /// running copy.
     var isFound = false
@@ -17,6 +19,12 @@ public struct CommentEdit: Equatable, Sendable {
     let id = newID()
 
     var isChanged: Bool { text != over || !asked.isEmpty }
+
+    /// Their own text stands there now.
+    mutating func goOn(from saved: String) {
+        past.insert(over)
+        (over, observed, asked) = (saved, nil, [])
+    }
 }
 
 /// The discussion and what someone writes for it. A reply waits in the engine like any other
@@ -125,8 +133,8 @@ extension IssueDocument {
         guard let edit = edits[comment.comment] else { return nil }
         let place = Place.comment(comment.comment), body = comment.body ?? ""
         if isElsewhere(place) { return waiting(place) }
-        let isKnown = comment.versions == nil ? edit.over == body || edit.asked.contains(body) : edit.observed == comment.versions
-        return isKnown ? nil : body
+        guard comment.versions == nil else { return edit.observed == comment.versions ? nil : body }
+        return edit.over == body || edit.asked.contains(body) || edit.past.contains(body) ? nil : body
     }
 
     /// Why a comment under change needs its author, if one does.
@@ -197,7 +205,7 @@ extension IssueDocument {
     /// The comment says that by now. What was typed meanwhile goes on from there.
     private func changed(to typed: String, in id: String, of stretch: String) {
         guard var edit = edits[id], edit.id == stretch else { return }
-        (edit.over, edit.observed, edit.asked) = (plain(sendable(typed)), nil, [])
+        edit.goOn(from: plain(sendable(typed)))
         edits[id] = edit.text == typed ? nil : edit
     }
 
@@ -247,7 +255,7 @@ extension IssueDocument {
         } else if comment.versions == nil {
             if body == plain(sendable(edit.text)) { return nil }
             // It was their own save that got there, even if its answer never arrived.
-            if edit.asked.contains(body) { (next.over, next.observed, next.asked) = (body, nil, []) }
+            if edit.asked.contains(body) { next.goOn(from: body) }
         }
         return next
     }

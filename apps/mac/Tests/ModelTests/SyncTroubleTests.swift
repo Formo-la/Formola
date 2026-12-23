@@ -905,6 +905,71 @@ final class SyncTroubleTests: SpoiledWay {
         XCTAssertEqual(desk.workspace?.rows.map(\.title), ["Here to stay"])
     }
 
+    /// Both Macs of one person change a title and a comment apart from each other. On the laptop
+    /// they write over both versions. The answer to one choice gets lost, and Formola starts
+    /// again before the other. Nobody is asked about a text of their own.
+    func testWritingOverTwoVersions() async throws {
+        let keeper = try Keeper(try XCTUnwrap(Mac.tools).helper, in: folder)
+        let (owner, desk) = try await mac("Desk")
+        let (_, laptop) = try await mac("Laptop", helper: keeper.helper)
+        let (_, _) = try await share(desk, owner)
+        let me = try XCTUnwrap(desk.workspace?.me), id = try await issue(desk, "Plan the trip"), said = newID()
+        func present(_ app: AppModel) async throws -> IssueDetail {
+            try await XCTUnwrap(app.workspace).engine.call("issue.get", ["issue": .string(id)])
+        }
+        try await edit(desk, "comment.create", ["issue": .string(id), "expected": .string(try await present(desk).revision),
+                                                "comment": .string(said), "body": .string("First thoughts")])
+        try await pair(desk, laptop, person: me.person, name: "Me")
+        for app in [desk, laptop] {
+            let sync = try XCTUnwrap(app.workspace?.sync)
+            try await until("it is quiet") { sync.isShared && sync.background == nil }
+            await sync.setPaused(true)
+            try await edit(app, "issue.update", ["issue": .string(id), "expected": .string(try await present(app).revision),
+                                                 "patch": .object(["title": .string("From \(app.deviceName)")])])
+            let comments: Page<Comment> = try await XCTUnwrap(app.workspace).engine.call("comment.list", ["issue": .string(id)])
+            try await edit(app, "comment.update", [
+                "issue": .string(id), "issueRevision": .string(try await present(app).revision), "comment": .string(said),
+                "expected": .string(try XCTUnwrap(comments.items.first).revision), "body": .string("Rewritten on \(app.deviceName)")])
+        }
+        for app in [desk, laptop] {
+            await app.workspace?.sync.setPaused(false)
+            try await settled(app)
+        }
+
+        let workspace = try XCTUnwrap(laptop.workspace), document = workspace.open(id)
+        await document.load()
+        XCTAssertEqual(document.conflicts.map(\.field), ["title"])
+        document.title = "Plan the trip north"
+        document.edit(.title)
+        try keeper.next("issue.resolve", .unanswered)
+        await document.commit(.title, .blur)
+        XCTAssertTrue(workspace.disconnected)
+        document.title = "Plan the trip north, by train"
+        document.edit(.title)
+        await laptop.reopen()
+        await document.commit(.title, .blur)
+        XCTAssertEqual(document.saveState, .saved)
+        XCTAssertEqual(document.detail?.title, "Plan the trip north, by train")
+        XCTAssertTrue(document.conflicts.isEmpty)
+
+        // They have seen both versions of the comment, and only then does Formola start again.
+        let comment = try XCTUnwrap(document.comments.first)
+        XCTAssertNotNil(comment.versions)
+        document.change(comment)
+        document.type("Both thoughts together", in: comment)
+        await document.store()
+        let next = try await relaunch(laptop)
+        let again = try XCTUnwrap(next.workspace).open(id)
+        await again.load()
+        let shown = try XCTUnwrap(again.comments.first)
+        XCTAssertEqual(again.edits[said]?.text, "Both thoughts together")
+        XCTAssertNil(again.latest(shown))
+        await again.save(shown)
+        XCTAssertEqual(again.comments.first?.body, "Both thoughts together")
+        XCTAssertNil(again.comments.first?.versions)
+        XCTAssertTrue(again.edits.isEmpty)
+    }
+
     func testTextOfAnIssueDeletedForGoodCanBeUsedAgain() async throws {
         let keeper = try Keeper(try XCTUnwrap(Mac.tools).helper, in: folder)
         let (_, desk) = try await mac("Desk", helper: keeper.helper)

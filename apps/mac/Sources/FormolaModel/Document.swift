@@ -95,8 +95,9 @@ public final class IssueDocument: Identifiable {
     public var subIssue = ""
     public var isAddingSubIssue = false
 
-    /// The engine's last word about everything typed here.
+    /// The engine's last word about everything typed here, and when it gave it.
     var kept: DraftCheckpoint?
+    var heard: UInt64 = 0
     /// Fields that changed elsewhere, until this window has read what stands there.
     var unread: Set<DraftField> = []
     /// Nobody knows what became of the last command. The engine's next word says it.
@@ -152,12 +153,12 @@ public final class IssueDocument: Identifiable {
     private func read() async {
         do {
             let issue = id
-            let checkpoint = try await engine.run { try $0.settledDraft(issue: issue) }
+            let word = try await word { try $0.settledDraft(issue: issue) }
             let detail: IssueDetail = try await engine.call("issue.get", ["issue": .string(id)])
             self.detail = detail
             isGone = false
             failure = nil
-            adopt(checkpoint)
+            adopt(word)
             unread = []
             takeOver()
             showStored()

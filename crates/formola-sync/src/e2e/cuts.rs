@@ -162,7 +162,7 @@ fn two_devices_leave_in_one_change() -> Result<()> {
     ] {
         let change = Change::Remove(wrong);
         let done = t.owner.prepare(&mut t.a, &t.relay, change, 20, false);
-        assert!(done.is_err());
+        assert_eq!(done.err(), Some(Error::Invalid));
         assert!(!t.owner.status(&t.a)?.checkpoint_pending);
     }
     let change = Change::Remove(both.clone());

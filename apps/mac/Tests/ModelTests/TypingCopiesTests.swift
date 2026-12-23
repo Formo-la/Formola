@@ -20,7 +20,7 @@ final class TypingCopiesTests: TypingDesk {
     private func copy(on mac: Mac) throws -> AppModel {
         let profile = folder.appendingPathComponent(newID())
         try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        let copy = AppModel(installation: mac.installation, profile: profile, computer: "Desk", sync: mac.worker)
+        let copy = formola(on: mac, profile: profile, computer: "Desk")
         copies.append(copy)
         return copy
     }
@@ -174,9 +174,11 @@ final class TypingCopiesTests: TypingDesk {
         one.reply = "Who brings the tickets?"
         await one.store()
         let two = try await copy(of: one, on: mac)
+        let deaf = await Hold(two.engine)
         await one.send()
         XCTAssertEqual(two.reply, "Who brings the tickets?", "It hasn't heard of it")
         two.reply += " Not me."
+        deaf.release()
         let busy = await Busy(two)
         let sending = Task { await two.send() }
         try await until("it is on its way") { two.sending }
@@ -292,14 +294,25 @@ final class TypingCopiesTests: TypingDesk {
         XCTAssertEqual(before.items.map(\.body), ["First thoughts"], "They choose first")
         await two.keepMine(comment)
         XCTAssertEqual(two.comments.first?.body, "First thoughts, by the second")
-        // Now the first one has to choose.
+        try await until("nothing is kept of it") { two.own.isEmpty }
+        // Now the first one has to choose. The engine has their text, so nothing gets lost
+        // when the tab closes, and they are asked again when it is back.
         await one.save(comment)
         XCTAssertEqual(one.latest(try XCTUnwrap(one.comments.first)), "First thoughts, by the second")
         XCTAssertEqual(one.edits[comment.comment]?.text, "First thoughts, by the first")
         await one.workspace.close(one.id)
-        XCTAssertEqual(one.workspace.toast?.message, "COR-1 can't close yet. A comment you are changing says something else by now. Choose which text to keep.")
-        XCTAssertEqual(one.workspace.documents.count, 1)
-        one.useLatest(try XCTUnwrap(one.comments.first))
-        XCTAssertEqual(one.edits[comment.comment]?.text, "First thoughts, by the second")
+        XCTAssertEqual(one.workspace.documents.count, 0)
+        let back = one.workspace.open(one.id)
+        await back.load()
+        XCTAssertEqual(back.latest(try XCTUnwrap(back.comments.first)), "First thoughts, by the second")
+        XCTAssertEqual(back.edits[comment.comment]?.text, "First thoughts, by the first")
+        // What the second one types over that is in this window alone. It can't close.
+        two.change(try XCTUnwrap(two.comments.first))
+        two.type("First thoughts, by both", in: comment)
+        await two.workspace.close(two.id)
+        XCTAssertEqual(two.workspace.toast?.message, "COR-1 can't close yet. A comment you are changing says something else by now. Choose which text to keep.")
+        XCTAssertEqual(two.workspace.documents.count, 1)
+        two.useLatest(try XCTUnwrap(two.comments.first))
+        XCTAssertEqual(two.edits[comment.comment]?.text, "First thoughts, by the first")
     }
 }

@@ -127,4 +127,4 @@ Every range overlaps, so this shows no regression and no gain.
 
 For the encrypted side `catch_up` in [the joined tests](../../crates/formola-sync/src/e2e.rs) lets two devices exchange 100 small edits of the S fixture through a real relay, three runs each. It took 0.296, 0.316 and 0.323 s on main and 0.288, 0.314 and 0.353 s here, against a budget of 3 s. At most 46,848 bytes went in one direction before and 46,847 after, against 98,304. The device's own pages took 151 to 162 reads and 246 to 256 writes on main, and 92 to 94 reads and 126 to 128 writes here. These are debug builds on a shared machine, fit for a comparison and not for a promise.
 
-The browser package is 279,838 gzip bytes at `8f0aaee`, 6,882 under its budget of 286,720.
+The browser package is 282,998 gzip bytes at `ab1968c`, 3,722 under its budget of 286,720.

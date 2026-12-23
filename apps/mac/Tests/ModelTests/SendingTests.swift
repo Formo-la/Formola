@@ -52,10 +52,11 @@ final class SendingTests: TypingDesk {
             }
             let all = try await said(document)
             XCTAssertEqual(all, there)
-            XCTAssertEqual(document.reply, "And who dri")
+            // The field can have been empty already when they typed that.
+            XCTAssertEqual(trimmed(document.reply), "And who dri")
             await document.store()
             let kept = try await notes(document)
-            XCTAssertEqual(kept, ["And who dri"])
+            XCTAssertEqual(kept.map(trimmed), ["And who dri"])
         }
     }
 
@@ -253,6 +254,26 @@ final class SendingTests: TypingDesk {
         await document.store()
         let kept = try await notes(document)
         XCTAssertTrue(kept.isEmpty)
+    }
+
+    /// The save works, and then the helper stops. The list on screen is older than that save.
+    func testAnOlderListAsksNobody() async throws {
+        let (_, app, workspace, document) = try await desk()
+        let comment = try await say("First thoughts", on: document)
+        document.change(comment)
+        document.type("Second thoughts", in: comment)
+        try keeper.next("comment.list", .stopped)
+        try await press({ await document.save(comment) }, on: document) {
+            document.type("Second thoughts, and a third", in: comment)
+        }
+        XCTAssertTrue(workspace.disconnected)
+        XCTAssertEqual(document.comments.first?.body, "First thoughts")
+        XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
+        await app.reopen()
+        XCTAssertEqual(document.comments.first?.body, "Second thoughts")
+        XCTAssertNil(document.latest(try XCTUnwrap(document.comments.first)))
+        await document.save(comment)
+        XCTAssertEqual(document.comments.first?.body, "Second thoughts, and a third")
     }
 
     /// What Formola refused was never there, so nothing about it is remembered.

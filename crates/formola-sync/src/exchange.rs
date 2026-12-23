@@ -184,7 +184,6 @@ impl Joiner {
             // The server says `paused` while this copy is on its way there, so
             // it holds a later one.
             Err(Error::Conflict) => Err(Error::Missed),
-            Err(Error::Continuity) => Err(Error::Waiting),
             Err(other) => Err(other),
         }
     }

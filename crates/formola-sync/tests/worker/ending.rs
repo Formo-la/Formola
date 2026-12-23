@@ -143,8 +143,9 @@ fn a_disconnected_owner_ends_sync_and_sends_nothing() {
 
     let off = p.desk.quiet(&p.workspace, json!("retire"));
     assert_eq!(off["result"]["retired"], true, "{off}");
+    // Being apart ended with the group.
+    assert_eq!(off["result"]["unlinked"], false, "{off}");
     assert_eq!(p.laptop.sync(&p.workspace), json!({"error":"revoked"}));
-    // Being apart ended with the group. The next one starts connected.
     p.desk.enroll(&p.workspace, p.relay.own(), true);
     let live = p.desk.activate(&p.workspace, &p.relay);
     assert_eq!(live["result"]["unlinked"], false, "{live}");

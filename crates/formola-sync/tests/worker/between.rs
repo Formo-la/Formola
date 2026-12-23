@@ -463,6 +463,9 @@ fn a_person_leaves_with_every_device_at_once() {
     let joined = &done.guest["result"]["joined"];
     tablet.adopt(&done.slot, joined);
     let both = [json!(p.device), joined["device"].clone()];
+    let nobody = json!({"remove":{"devices":[],"rotate":true}});
+    let refused_at_once = json!({"error":"invalid"});
+    assert_eq!(p.desk.quiet(&p.workspace, nobody), refused_at_once);
     // The server never hears of it at first, so that they can still write.
     p.relay.way.set(|op| match op {
         "pause" => refused(),
