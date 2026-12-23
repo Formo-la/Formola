@@ -1,5 +1,25 @@
 # Account and workspace journeys
 
+## Required outcomes after dev.91
+
+**Before implementation, 23 December 2026.** The PR 31 tests passed by carrying a request out and a reply back. The controls and clipboard were real. The intended product journey was still missing. Do not count an automated exchange by a harness, an API call in place of the missing control or completion via advanced pairing as evidence for the ordinary experience.
+
+| Intention and starting point | Required actions and visible result | Interruption and limits |
+| --- | --- | --- |
+| Write offline from a fresh launch | Create a workspace and write an issue without any network or account. Quit and resume as the same person. | Keep local work available if any service fails. |
+| Keep existing work on several devices | Open Account, sign in and choose Sync. Preserve the workspace, person and issue. See who receives a copy and keep one independently recoverable key. No server, ticket or terminal. | Cancelling leaves work local. Sign-out pauses transfer. Reauthentication restores the same access. |
+| Find my work on another Mac | Start at sign-in. Discover the workspace in Account. Choose it. On the first device authorize another personal device. Use a one-time offer on trusted devices through the system keychain when available. Check the requester, grant explicitly and open from the new Mac. | No copied request, technical comparison or conversation. Without a shared keychain, use the same ordinary invitation by direct system share or camera. Exercise the automatic path separately. A fixture sharing a vault cannot prove actual cloud keychain delivery. |
+| Invite a teammate | From Sync, choose Invite, name the person and share one ordinary invitation link. The recipient opens it, reviews destination and requests access. Quit both apps. The owner reviews the requesting device, approves, then quits. The recipient returns to Join and opens the workspace. | No manual return message or code. Verify expiry, refusal, wrong account, replacement, interrupted publication, loss of a response, revocation and retry without duplicate admission. A link is private. Possession alone never publishes membership. |
+| Manage or recover | Look at sync status and devices first. Keep verification and diagnostics secondary. From Join, select the key once and sign in if needed. Review what can be recovered before opening a separate workspace. | A key cannot recover unsent edits or confer owner authority. Do not carry the file selection beyond this visible retry. |
+| Use an independent host | Choose that service intentionally, verify it and complete operator setup. Thereafter share the same ordinary link and review the device without any hosted login. | Do not redirect a private server to a hosted one. The address must be reachable from the joining device. |
+
+### Review against the original intent
+
+Rechecked the [primary comparisons below](#comparison-evidence). GitHub's link starts with the owner. It relies on directory trust for membership. Matrix separates a key exchange from establishing identity. Syncthing requires mutual device identification. Keep Formola's MLS Owner publication and verified installation. Put encrypted flights into a bounded, expiring service slot. One privately delivered random invitation can authenticate both flights without requiring the service to vouch for keys. An owner can still be deceived by a forwarded invitation. Check who received the link and explicitly review the requesting device. A sender-selected name does not verify identity.
+
+Independent challenge rejected treating a signed-in directory prompt alone as device proof, using a phone meeting for every personal device, or having the test move the encrypted reply. System keychain handoff trades an additional trusted provider for avoiding a second transport step. It may carry only a short-lived, explicitly offered personal invitation. No session, MLS state or recovery key follows it. Preserve a direct alternative for incompatible devices. No idle polling or standing server authority. Gate shipment on independent review.
+
+
 ## Before implementation, 23 December 2026
 
 The owner found dev.85 unacceptable. This is a scenario walkthrough against PR 29 and the actual native routes, without a claim of observed user testing. Apply Journey Before Implementation to the extension. Replay these paths in the integrated app. Check screen reader output, keyboard access and a physical second device separately.

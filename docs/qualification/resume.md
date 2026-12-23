@@ -1,5 +1,12 @@
 # Tracker — architectural simplification after PR 29
 
+## Ordinary account access after dev.91
+
+Owner assignment. Finish the [actual journeys](account-journeys.md#required-outcomes-after-dev91), including real Mac integration, before merging. Preserve the local profile, MLS checks, installed recovery, self-hosting and the SY-08 release hold. No deployment or real identities. Base `d96f4b9`, Bible 6.0.0 `c2b306c`. Apply CORE-01/02/05, UI-04, SE-08/10, RS-01/02, TS-01, QA-02/06, AG-03/05, ARC-04, SY-01/04/06/07/08, HOST-05/07 and decisions 53–69. Keep the deferred issues separate.
+
+One integration owner on `interface/account-access` for Rust, contracts, governance adoption, tests and publication. Independent worktrees `systems/enroll-service` (hosted and independent services), `interface/enroll-native` (native interaction and tests), `systems/personal-handoff` (optional OS transfer) and Bible `engineering/test-real-outcome`. Initial `python3 tools/check.py` passed. Resume via `git worktree list`, `git status -sb` and `git diff d96f4b9`. Recheck branches before integration. Verify actual controlled journeys, independent review, all PR and main checks and the downloaded development package. The records below are historical.
+
+
 One integration editor on `interface/typed-recovery` from `971f936` and Bible `engineering/ownership` from `1ae939b` (5.1.0). Preserve public behavior and existing data while removing wording-dependent recovery, repeated draft and sync decisions, then revise the existing engineering rules and adopt the reviewed release. Own Rust engine and host integration, native model, tests, qualification and pin. Keep creative work and PR 30 separate. ARC-01/04/06, DATA-09, SY-01/08, decisions 53–69, CORE-01/03/05, SE-01/03/05/08/10, RS-01/03, QA-06/07, AG-03/05 and PIN-01/02 apply.
 
 Resume with `git status -sb`, `git fetch origin main` and `git diff 971f936`. [PR 31](https://github.com/Formo-la/Formola/pull/31) includes main through PR 30 (`39cc903`). Bible 5.2.0 (`160c210`) and 6.0.0 (`c2b306c`) published. Verify with `python3 tools/check.py --graph --upstream ../Bible`. No open Bible issues. Keep Formola #3 open for creative work and preserve #1, #4 and #5. No deployment, account creation outside fixtures or visibility change.
