@@ -26,7 +26,7 @@ To try sync on one Mac, follow the three steps in `DEVELOPMENT.txt`. They start 
 
 ### Restricted staging builds
 
-Only the manual **Mac development build** on `main` with `staging=true` uses the protected `formola-staging` environment. The workflow checks the configured service before building. A download grants no access. Public service addresses go into the bundle. Credentials and tester IDs stay server-side. The artifact `Formola-Staging-<version>-macos-arm64` expires after seven days. Verify `SHA256SUMS`, open **Formola Staging.app** and follow `DEVELOPMENT.txt` with invited GitHub accounts and test workspaces only.
+Only the manual **Mac development build** on `main` with `staging=true` and `staging_revision` matching the deployed commit uses the protected `formola-staging` environment. The workflow checks the configured service before building. A download grants no access. Public service addresses go into the bundle. Credentials and tester IDs stay server-side. The artifact `Formola-Staging-<version>-macos-arm64` expires after seven days. Verify `SHA256SUMS`, open **Formola Staging.app** and follow `DEVELOPMENT.txt` with invited GitHub accounts and test workspaces only.
 
 The staging app has its own bundle ID, login keychain item and folder under `~/Library/Application Support/Formola Staging`. It ignores `FORMOLA_DEVELOPMENT_HOME`. Use another Mac for device enrollment. If macOS directs an invitation to another installed Formola build, paste that private link in **Join a Workspace** in the staging app. Never send a reply or enter a GitHub code requested by another person. The preview has the same ad-hoc signing and independent review limits as the local development build.
 

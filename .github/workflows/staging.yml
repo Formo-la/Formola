@@ -1,0 +1,144 @@
+name: Restricted hosted trial
+# This is never a PR, push or release trigger. The only publishing target is
+# the administrator-protected formola-staging environment on main.
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Check health, pause reservations or deploy the trial and build the Mac client
+        type: choice
+        options: [probe, pause, deploy]
+        default: probe
+      isolated_free:
+        description: The configured account is dedicated to this trial and uses Workers Free
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: formola-staging
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'Formo-la/Formola' && github.ref == 'refs/heads/main' && inputs.isolated_free && inputs.operation != 'probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CF_SEND_TELEMETRY: 'false'
+    outputs:
+      checksum: ${{ steps.verify.outputs.checksum }}
+      bundle: ${{ steps.verify.outputs.bundle }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Require a verified main build and the restricted environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          root="repos/$GITHUB_REPOSITORY"
+          gh api "$root/actions/workflows/check.yml/runs?event=push&branch=main&head_sha=$GITHUB_SHA" |
+            jq -e '.workflow_runs[0].conclusion == "success"'
+          gh api "$root/environments/formola-staging" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true'
+          gh api "$root/environments/formola-staging/deployment-branch-policies" |
+            jq -e '.total_count == 1 and .branch_policies[0].name == "main" and .branch_policies[0].type == "branch"'
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - name: Install locked Rust and Wasm tools
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/formola-rustup
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown --no-self-update
+          bash tools/install-bindgen.sh
+      - name: Build and exercise all three Workers without credentials
+        env:
+          RUSTUP_HOME: ${{ runner.temp }}/formola-rustup
+        run: |
+          set -euo pipefail
+          bash services/build-policy.sh
+          for name in accounts publication relay; do
+            (cd "services/$name" && npm ci --ignore-scripts && npm run types && npm run check && npm test && npm run build)
+          done
+          python3 services/verify.py
+          node services/relay/integration.mjs
+          node services/relay/journeys.mjs --trial python3 services/staging_test.py
+      - id: verify
+        run: |
+          python3 services/staging.py prepare "$RUNNER_TEMP/workers"
+          echo "bundle=verified-workers-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: ${{ steps.verify.outputs.bundle }}
+          path: ${{ runner.temp }}/workers
+          retention-days: 1
+          if-no-files-found: error
+  apply:
+    needs: prepare
+    environment: formola-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.3
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+        working-directory: services/accounts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ needs.prepare.outputs.bundle }}
+          path: ${{ runner.temp }}/workers
+      - name: Refuse a superseded checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Deploy the verified build to the dedicated Workers Free account
+        env:
+          OPERATION: ${{ inputs.operation }}
+          ISOLATED_WORKERS_FREE: ${{ inputs.isolated_free }}
+          EXPECTED_BUILD: ${{ needs.prepare.outputs.checksum }}
+          STAGING_SUBDOMAIN: ${{ vars.STAGING_SUBDOMAIN }}
+          STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}
+          STAGING_CLIENT_SECRET: ${{ secrets.STAGING_CLIENT_SECRET }}
+          STAGING_TESTER_IDS: ${{ secrets.STAGING_TESTER_IDS }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: python3 services/staging.py "$OPERATION" "$RUNNER_TEMP/workers"
+  package:
+    needs: apply
+    if: inputs.operation == 'deploy'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Start the existing Mac development pipeline on the same main revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh workflow run development.yml --repo "$GITHUB_REPOSITORY" --ref main -f staging=true -f staging_revision="$GITHUB_SHA"
+  probe:
+    if: github.repository == 'Formo-la/Formola' && github.ref == 'refs/heads/main' && inputs.operation == 'probe'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: formola-staging
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - env:
+          SUBDOMAIN: ${{ vars.STAGING_SUBDOMAIN }}
+        run: python3 services/staging.py probe "$SUBDOMAIN"

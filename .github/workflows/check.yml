@@ -35,6 +35,7 @@ jobs:
       - run: |
           python3 tools/check.py
           python3 tools/ci_test.py
+          python3 services/staging_test.py
       - run: python3 tools/audit.py
       - id: choose
         run: python3 tools/selection.py

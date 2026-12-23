@@ -18,6 +18,10 @@ on:
         type: boolean
         description: Build for the restricted hosted trial on main
         default: false
+      staging_revision:
+        type: string
+        description: Exact deployed commit for a staging build only
+        required: false
 permissions:
   contents: read
 concurrency:
@@ -39,7 +43,9 @@ jobs:
         id: verify
         env:
           SUBDOMAIN: ${{ vars.STAGING_SUBDOMAIN }}
+          DEPLOYED: ${{ inputs.staging_revision }}
         run: |
+          test "$DEPLOYED" = "$GITHUB_SHA"
           python3 services/staging.py probe "$SUBDOMAIN"
           echo "subdomain=$SUBDOMAIN" >> "$GITHUB_OUTPUT"
   build:
