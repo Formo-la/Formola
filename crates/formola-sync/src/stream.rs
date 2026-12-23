@@ -720,6 +720,7 @@ mod tests {
             },
         ];
         let mut r = Record {
+            outstanding: None,
             reply: None,
             profile,
             scope,

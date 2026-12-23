@@ -428,6 +428,7 @@ impl Enrollment {
         observe(&mut trash, &base);
         relay.clock(seconds).settle(&mut trash);
         let mut record = Record {
+            outstanding: None,
             reply: None,
             profile,
             trash,
@@ -596,6 +597,12 @@ pub(crate) fn propose(
                 return Err(Error::Limit);
             }
             let (offer, hello) = (&pair.offer, &pair.hello);
+            if let Some((ticket, reference)) = pair.reply.as_ref().and_then(|reply| reply.route) {
+                r.outstanding
+                    .as_ref()
+                    .ok_or(Error::Conflict)?
+                    .authorizes(ticket, reference)?;
+            }
             stage.reply = pair.reply.clone();
             check(
                 offer.profile == r.profile
@@ -1227,6 +1234,9 @@ impl Device {
         r.lost &= !rotated;
         r.seconds = stage.seconds;
         let expanded = stage.welcome.is_some();
+        if stage.reply.as_ref().and_then(|v| v.route).is_none() {
+            r.outstanding = None;
+        }
         r.reply = stage.reply.clone();
         r.stage = None;
         if expanded {

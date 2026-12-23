@@ -79,12 +79,27 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             let team = relay.require_team().is_ok();
             return Ok(json!({"origin":relay.origin(),"team":team}));
         }
+        Action::Apply {
+            invitation,
+            label,
+            replace,
+        } => {
+            req.only("setup")?;
+            return pair::apply(host, req, invitation, label, *replace);
+        }
+        Action::PendingInvite | Action::CancelInvite => {
+            req.only("setup")?;
+            return pair::pending(host, matches!(req.action, Action::CancelInvite));
+        }
         Action::RequestDevice { label, replace } => {
             req.only("setup")?;
             return pair::request(host, req, label, *replace);
         }
         Action::Read { invitation } => {
             req.only("setup")?;
+            if formola_sync::AccessLink::matches(invitation) {
+                return Ok(formola_sync::AccessLink::read(invitation)?.destination());
+            }
             if formola_sync::PrivateInvite::matches(invitation) {
                 let read = pair::read(host, invitation)?;
                 return Ok(
@@ -143,6 +158,20 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
             let mut link = group.link(req)?;
             match action {
                 Action::Activate => group.activate(&mut link)?,
+                Action::Offer { person, name } => {
+                    group
+                        .d
+                        .start_offer(&mut group.w, &link.mail(), person.as_deref(), name)?;
+                    pair::refresh(&mut group, &mut link, false)?;
+                }
+                Action::RefreshOffer | Action::ReviewOffer => {
+                    pair::refresh(&mut group, &mut link, matches!(action, Action::ReviewOffer))?
+                }
+                Action::CloseOffer => {
+                    group
+                        .d
+                        .close_offer(&mut group.w, &mut link.mail(), &|| host.stopped())?
+                }
                 Action::Approve {
                     request,
                     person,
@@ -160,7 +189,17 @@ fn run(req: &Request, host: &Host, slot: ChannelProtector) -> Result<Value> {
                 Action::Relink => group.d.relink(&mut group.w, link.relay()?)?,
                 Action::Sync { once } => progress = Some(group.sync(link.relay()?, *once)?),
                 Action::Adopt { generation } => group.adopt_reviewed(link.relay()?, *generation)?,
-                Action::Finish => group.finish(link.relay()?)?,
+                Action::Finish => {
+                    group.finish(link.relay()?)?;
+                    if group
+                        .status()?
+                        .offer
+                        .as_ref()
+                        .is_some_and(|o| o.awaiting_delivery())
+                    {
+                        pair::refresh(&mut group, &mut link, false)?;
+                    }
+                }
                 Action::Remove { devices, rotate } => {
                     group.remove(link.relay()?, devices, *rotate)?;
                 }

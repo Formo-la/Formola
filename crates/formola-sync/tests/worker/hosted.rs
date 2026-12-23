@@ -625,3 +625,32 @@ fn private_invitation_uses_a_signed_in_request() {
     );
     delayed(owner, other, &workspace, cloud.server());
 }
+
+#[test]
+#[ignore = "Run by services/relay/journeys.mjs"]
+fn ordinary_link_across_accounts() {
+    let cloud = Cloud::here();
+    let mut owner = App::new();
+    let mut guest = App::new();
+    let workspace = owner.create("Synthetic");
+    owner.sign_in(
+        &cloud,
+        &Someone {
+            id: 7931,
+            login: "desk",
+            name: "Desk",
+        },
+    );
+    owner.publish(&workspace, &cloud);
+    let person = Someone {
+        id: 7932,
+        login: "visitor",
+        name: "Visitor",
+    };
+    guest.sign_in(&cloud, &person);
+    ordinary(owner, guest, &workspace, cloud.server(), None, |app| {
+        app.ask(&cloud, json!("endSession"));
+        assert!(app.account.is_none());
+        app.sign_in(&cloud, &person);
+    });
+}
