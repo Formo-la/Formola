@@ -7,6 +7,48 @@ import XCTest
 @testable import FormolaProcess
 @testable import SyncFixtures
 
+/// Starts neither a relay nor an account service for this installation.
+@MainActor
+final class LocalWindowJourneyTests: WindowJourneys {
+    func testCreateAndReturnWithoutAnAccountOrServer() async throws {
+        let local = try await desk("Offline Mac", service: nil)
+        XCTAssertNil(local.app.account.server)
+        XCTAssertEqual(local.app.phase, .firstRun)
+        let profile = local.app.profile
+        let window = try await open(RootView(app: local.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "202-local-start")
+        try await says(window, "No account needed")
+        try await fill(window, "Workspace name", "Field notes")
+        try await activate(window, "New workspace")
+        try await says(window, "New issue")
+        try await activate(window, "New issue")
+        try await fill(window, "New issue title", "Measure the quiet room")
+        await proceed(window)
+        let saved = await wait(10) { local.app.workspace?.rows.first?.title == "Measure the quiet room" }
+        XCTAssertTrue(saved)
+        let workspace = try XCTUnwrap(local.app.workspace)
+        let person = workspace.engine.person
+        let identifier = workspace.engine.workspace
+        let issue = try XCTUnwrap(workspace.rows.first?.issue)
+        XCTAssertEqual(workspace.sync.state, .off)
+        XCTAssertNil(local.app.account.signedIn)
+        await escape(window)
+        try await take(window, "203-local-issue")
+        await shut(window)
+        await local.relaunch()
+
+        let back = try await open(RootView(app: local.app, ui: ListUI()).environment(SyncUI()), WindowSize.list, "204-local-return")
+        try await says(back, "Measure the quiet room")
+        let reopened = try XCTUnwrap(local.app.workspace)
+        XCTAssertEqual(local.app.profile, profile)
+        XCTAssertEqual(reopened.engine.person, person)
+        XCTAssertEqual(reopened.engine.workspace, identifier)
+        XCTAssertEqual(reopened.name, "Field notes")
+        XCTAssertEqual(reopened.rows.map(\.issue), [issue])
+        XCTAssertEqual(reopened.sync.state, .off)
+        XCTAssertNil(local.app.account.signedIn)
+    }
+}
+
 /// The windows people see while a workspace reaches more Macs through their own server.
 @MainActor
 final class SyncInterfaceTests: WindowJourneys {
