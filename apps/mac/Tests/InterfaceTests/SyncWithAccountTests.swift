@@ -44,8 +44,9 @@ final class SyncWithAccountTests: WindowJourneys {
         await desk.app.create(name: "Core")
         _ = try await issue(desk.app, title)
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
-        let (window, ui) = try await openSync(desk)
-        try await says(window, "Free. You sign in with GitHub")
+        let ui = SyncUI()
+        let window = try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), WindowSize.sync, "80-sync-before")
+        try await says(window, "Formola Sync uses your GitHub sign-in")
         try await take(window, "81-sync-server")
         await proceed(window)
         try await signIn(desk.app, in: window, as: person)
@@ -67,6 +68,9 @@ final class SyncWithAccountTests: WindowJourneys {
         try await take(window, "86-sync-on")
 
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let invited = try await invitation(adding)
         let guest = try await desk("Laptop", service: cloud.server)

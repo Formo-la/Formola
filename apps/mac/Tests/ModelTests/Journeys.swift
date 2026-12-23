@@ -151,6 +151,42 @@ class Journeys: XCTestCase {
         XCTAssertEqual(table.owner.count, 6, file: file, line: line)
     }
 
+    /// No processes overlap between sharing the request, granting access and collection.
+    func delayedJoin(_ owner: AppModel, _ other: AppModel, asMe: Bool) async throws {
+        let me = try XCTUnwrap(owner.workspace?.me)
+        let name = asMe ? me.name : "Guest"
+        let sync = try XCTUnwrap(owner.workspace?.sync)
+        let request = try await other.requestDevice(hosted: service != nil).get()
+        let receiving = try await relaunch(other)
+        let resumed = try await receiving.requestDevice(hosted: service != nil).get()
+        XCTAssertEqual(request, resumed)
+        let adding = sync.add(person: asMe ? me.person : nil, name: name, request: resumed.link)
+        let failure = try await follow(adding) { _, question in
+            guard case .admission(let grant) = question, grant.name == name,
+                  grant.label == request.label else { return nil }
+            return .yes
+        }
+        XCTAssertNil(failure)
+        let link = try XCTUnwrap(sync.status?.privateInvitation)
+        let reopened = try await relaunch(owner)
+        try await until("invitation after reopening") { reopened.workspace?.sync.status?.privateInvitation == link }
+        let details = try await receiving.read(invitation: link).get()
+        XCTAssertEqual(details.title, "Core")
+        XCTAssertEqual(details.name, name)
+        let result = try await follow(receiving.join(link, at: server)) { _, question in
+            guard case .admission(let grant) = question, grant.title == "Core", grant.label == nil else { return nil }
+            return .yes
+        }
+        XCTAssertNil(result)
+        let copy = try XCTUnwrap(receiving.workspace)
+        XCTAssertEqual(copy.me?.name, name)
+        XCTAssertEqual(copy.me?.person == me.person, asMe)
+        XCTAssertEqual(copy.rows.map(\.title), ["Local first"])
+        let used = await receiving.read(invitation: link)
+        if case .failure(let failure) = used { XCTAssertEqual(failure.reason, .expired) }
+        else { XCTFail("A collected invitation reopened") }
+    }
+
     /// The text on the owner's screen, once there is one.
     func invitation(_ run: SyncRun?, file: StaticString = #filePath, line: UInt = #line) async throws -> String {
         var found: String?

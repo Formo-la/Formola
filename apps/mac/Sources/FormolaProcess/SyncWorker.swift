@@ -128,7 +128,7 @@ package final class SyncWorker: @unchecked Sendable {
     private static let limit: UInt64 = 3600
 
     private func run<Result: Decodable>(_ action: Value, _ binding: CustodyBinding, server: SyncServer?,
-                                        slot: any AnchorStore, account: Bool,
+                                        slot: any AnchorStore, account: Bool, pending: Bool = false,
                                         _ answer: @escaping (UInt8, Data) throws -> Data) throws -> Result {
         var request: [String: Value] = ["home": .string(home.path), "action": action,
                                         "binding": .string(String(decoding: binding.material, as: UTF8.self))]
@@ -144,6 +144,7 @@ package final class SyncWorker: @unchecked Sendable {
                     return Data()
                 }
             }
+            if pending { control.pending = try vault.account(CustodyBinding(.request, home: home)) }
             do {
                 try CustodyWorker.invoke(identity: identity, store: slot, control: control)
             } catch CustodyFailure.unavailable where control.dispatched {
@@ -232,11 +233,12 @@ package final class SyncWorker: @unchecked Sendable {
     // MARK: Before a workspace exists
 
     private func ask<Result: Decodable>(_ action: Value, _ scope: CustodyBinding.Scope, server: SyncServer? = nil,
+                                        pending: Bool = false,
                                         with dialogue: any SyncDialogue) throws -> Result {
         let binding: CustodyBinding
         do { binding = try CustodyBinding(scope, home: home) }
         catch let failure as CustodyFailure { throw SyncFailure(failure) }
-        return try run(action, binding, server: server, slot: NoSlot(), account: scope != .setup) {
+        return try run(action, binding, server: server, slot: NoSlot(), account: scope != .setup || pending, pending: pending) {
             try self.answer($0, $1, dialogue)
         }
     }
@@ -246,9 +248,15 @@ package final class SyncWorker: @unchecked Sendable {
         try ask(.string("check"), .setup, server: .own(origin), with: dialogue)
     }
 
+    package func requestDevice(label: String, server: SyncServer?, replace: Bool,
+                               with dialogue: any SyncDialogue) throws -> DeviceRequest {
+        try ask(.object(["requestDevice": .object(["label": .string(label), "replace": .bool(replace)])]),
+                .setup, server: server, pending: true, with: dialogue)
+    }
+
     /// What a pasted invitation names, without contacting the server it names.
     package func read(invitation: String, with dialogue: any SyncDialogue) throws -> InvitationFacts {
-        try ask(.object(["read": .object(["invitation": .string(invitation)])]), .setup, with: dialogue)
+        try ask(.object(["read": .object(["invitation": .string(invitation)])]), .setup, pending: true, with: dialogue)
     }
 
     package func account(_ action: AccountAction, server: SyncServer? = nil,
@@ -299,12 +307,14 @@ package final class SyncWorker: @unchecked Sendable {
         catch let failure as CustodyFailure { throw SyncFailure(failure) }
         do {
             let _: Arrived = try run(action(vacant), binding, server: server, slot: slot ?? NoSlot(),
-                                     account: true) { kind, data in
+                                     account: true, pending: scope == .join) { kind, data in
                 switch kind {
                 case 3:
-                    // Nobody is admitted yet, so an older copy here is no harm to anyone.
-                    if case .words(let words) = try JSONDecoder().decode(SyncReview.self, from: data) {
-                        try self.refuseSecond(words.workspace)
+                    // Refuse a second local copy even if access has already been granted.
+                    switch try JSONDecoder().decode(SyncReview.self, from: data) {
+                    case .words(let words): try self.refuseSecond(words.workspace)
+                    case .admission(let grant): try self.refuseSecond(grant.workspace)
+                    default: break
                     }
                     return try self.answer(kind, data, dialogue)
                 case 7:

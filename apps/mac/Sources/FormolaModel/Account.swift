@@ -29,6 +29,7 @@ package final class AccountModel {
     @ObservationIgnored private let queue = DispatchQueue(label: "la.formo.account")
     @ObservationIgnored private var errand: Task<Void, Never>?
     @ObservationIgnored private var reading: Task<Void, Never>?
+    @ObservationIgnored private var sessionVersion = 0
     @ObservationIgnored private var refused: ContinuousClock.Instant?
     /// Workspaces that waited for an account can go on.
     @ObservationIgnored var arrived: @MainActor () -> Void = {}
@@ -42,10 +43,13 @@ package final class AccountModel {
     private func ask<T: Sendable>(_ run: SyncRun? = nil,
                                   _ body: @escaping @Sendable (SyncWorker, SyncServer, Line) throws -> T) async -> T? {
         guard let worker, let server else { return nil }
+        let started = sessionVersion
         let result = await (run ?? SyncRun()).perform(on: queue) { try body(worker, server, $0) }
+        guard started == sessionVersion || run != nil else { return nil }
         problem = result.failure
         // Refusing a new sign-in says nothing about the one this Mac has.
         if run == nil, identity != nil, [.authentication, .expired].contains(problem?.reason) {
+            clearDetails()
             hasEnded = true
             problem = nil
         }
@@ -55,9 +59,11 @@ package final class AccountModel {
     private func take(_ found: AccountFacts?) {
         guard let found else { return }
         isRead = true
+        if identity != found.account { clearDetails() }
         identity = found.account
         hasEnded = identity.map { Date(timeIntervalSince1970: Double($0.expires)) <= Date() } ?? false
-        if found.available != nil || found.workspaces != nil { facts = found }
+        if hasEnded { clearDetails() }
+        else if found.available != nil || found.workspaces != nil { facts = found }
     }
 
     /// From this Mac alone. Sends nothing. Once is enough, unless the keychain was locked then.
@@ -148,6 +154,11 @@ package final class AccountModel {
     private func forget() {
         identity = nil
         hasEnded = false
+        clearDetails()
+    }
+
+    private func clearDetails() {
+        sessionVersion &+= 1
         facts = nil
         proposedName = nil
     }

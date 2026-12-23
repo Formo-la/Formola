@@ -7,6 +7,16 @@ import XCTest
 /// Journeys through the app's own model with an independent server.
 @MainActor
 final class SyncJourneyTests: OwnServer {
+    func testJoinFromAPrivateReplyAfterQuitting() async throws {
+        let (mac, desk) = try await self.mac("Desk")
+        let (_, other) = try await self.mac("Laptop")
+        _ = try await create(desk)
+        await desk.setMyName("Ada")
+        _ = try await issue(desk, "Local first")
+        _ = try await turnOn(desk, mac)
+        try await delayedJoin(desk, other, asMe: service != nil)
+    }
+
     func testSyncRunsBesideTheOpenWorkspace() async throws {
         let (desk, app) = try await mac("Desk")
         let sync = try await create(app)

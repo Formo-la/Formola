@@ -95,6 +95,11 @@ package final class SyncModel {
     /// Who is signed in instead of the account this workspace belongs to.
     package var otherAccount: AccountFacts.Identity? { needsSignIn ? account?.signedIn : nil }
     /// This Mac may talk to the server. Otherwise only what stays here is on offer.
+    package var canInvite: Bool {
+        guard let status, status.owner, isConnected, !isBusy else { return false }
+        return status.deviceLimit.map { status.members.count < $0 } ?? true
+    }
+
     package var isConnected: Bool { isShared && status?.unlinked == false && !needsSignIn }
     /// Only the owner's Mac can end sync for everyone, and also while it is disconnected.
     package var canTurnOff: Bool { isShared && status?.owner == true && !needsSignIn }
@@ -487,14 +492,17 @@ package final class SyncModel {
 
     /// Lets one more device in. `person` is nil for someone new. An account code is what
     /// they read out when Formola's service admits people.
-    package func add(person: String?, name: String, account: String? = nil) -> SyncRun? {
+    package func add(person: String?, name: String, account: String? = nil, request: String? = nil) -> SyncRun? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         // People read it out in groups.
         let account = account.map { $0.filter { !$0.isWhitespace }.lowercased() }
         // Only the owner's own Mac invites.
         let owner = status?.members.first { $0.owner }?.person
-        return attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
-                      .invite(person: person, name: name, recipient: account))
+        let result = attend(person == nil ? .person(name) : .device(for: person == owner ? nil : name),
+                      request.map { .approve(person: person, name: name, request: $0) }
+                          ?? .invite(person: person, name: name, recipient: account))
+        result?.delayed = request != nil
+        return result
     }
 
     /// Everyone named leaves in one change. A new key goes with it, so nobody who left can

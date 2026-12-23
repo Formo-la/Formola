@@ -28,6 +28,7 @@ package enum SyncAction: Equatable, Sendable {
     case pause(Bool)
     case adopt(generation: Int)
     case confirmRecipients(generation: Int, head: Int)
+    case approve(person: String?, name: String, request: String)
     case invite(person: String?, name: String, recipient: String? = nil)
     case remove(devices: [String], rotate: Bool)
     case rotateKit, checkKit, updateKit
@@ -53,6 +54,9 @@ package enum SyncAction: Equatable, Sendable {
         case .confirmRecipients(let generation, let head):
             .object(["confirmRecipients": .object(["generation": .integer(Int64(generation)),
                                                    "head": .integer(Int64(head))])])
+        case .approve(let person, let name, let request):
+            .object(["approve": .object(["person": person.map(Value.string) ?? .null,
+                                         "name": .string(name), "request": .string(request)])])
         case .invite(let person, let name, let recipient):
             .object(["invite": .object(["person": person.map(Value.string) ?? .null, "name": .string(name),
                                         "recipient": recipient.map(Value.string) ?? .null])])
@@ -143,11 +147,18 @@ package enum SyncReview: Equatable, Sendable, Decodable {
         package let login, name: String?
         package let revoked: Bool
     }
+    package struct Admission: Decodable, Equatable, Sendable {
+        package let workspace, title, name, origin: String
+        /// Present when the owner is about to grant a device access.
+        package let label: String?
+    }
+    case admission(Admission)
     case words(Words), recipients(Recipients), recovery(Recovery), account(Account)
 
     private enum Key: CodingKey { case review }
     package init(from decoder: Decoder) throws {
         switch try decoder.container(keyedBy: Key.self).decode(String.self, forKey: .review) {
+        case "admission": self = try .admission(Admission(from: decoder))
         case "words": self = try .words(Words(from: decoder))
         case "recipients": self = try .recipients(Recipients(from: decoder))
         case "recovery": self = try .recovery(Recovery(from: decoder))
@@ -204,6 +215,7 @@ package struct SyncStatus: Decodable, Equatable, Sendable {
         !member.owner && !isComing(member.device) && (stopped || !isLeaving(member.device))
     }
     package let handle, origin: String
+    package let privateInvitation, invitedDevice: String?
     /// The account on Formola's service it was set up with. Nil on a server of one's own.
     package let account: String?
     package let owner, paused, unlinked, retired: Bool
@@ -244,8 +256,14 @@ package struct ServerCheck: Decodable, Equatable, Sendable {
     package let team: Bool
 }
 
+package struct DeviceRequest: Decodable, Equatable, Sendable {
+    package let link, label: String
+    package let expires: Int
+}
+
 package struct InvitationFacts: Decodable, Equatable, Sendable {
     package let origin, handle: String?
+    package let title, name: String?
 }
 
 package struct AccountSession: Decodable, Equatable, Sendable, Identifiable {

@@ -92,6 +92,42 @@ final class SyncInterfaceTests: WindowJourneys {
         return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
     }
 
+    func testJoinFromADeviceRequestAndPrivateReply() async throws {
+        let owner = try await desk("Desk")
+        let sync = try await turnOn(owner, at: relay.server)
+        await owner.app.setMyName("Ada")
+        _ = try await issue(owner.app, "On the second device")
+        let guest = try await desk("Laptop")
+        let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "180-join-request")
+        try await activate(join, "Copy device request")
+        try await says(join, "Copied for Laptop")
+        let request = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        let window = try await manage(owner, "181-invite-owner")
+        try await activate(window, "Add a device")
+        try await fill(window, "Device request", request)
+        try await activate(window, "Review access")
+        try await says(window, "Grant access")
+        try await take(window, "182-review-device")
+        await proceed(window)
+        XCTAssertTrue(sync.run?.isAsking == true, "Return cannot grant access")
+        try await activate(window, "Grant access")
+        _ = await wait(30) { sync.status?.privateInvitation != nil && sync.run?.isOver == true }
+        try await activate(window, "Copy invitation link")
+        let invitation = try XCTUnwrap(NSPasteboard.general.string(forType: .string))
+        XCTAssertNotEqual(request, invitation)
+        try await activate(window, "Done")
+        try await fill(join, "Invitation or code", invitation)
+        try await activate(join, "Continue")
+        try await says(join, "You’ll join as Ada")
+        try await take(join, "183-review-join")
+        try await activate(join, "Join")
+        let arrived = await wait(30) { guest.app.arrival?.outcome == .done }
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(guest.app.workspace?.me?.person, owner.app.workspace?.me?.person)
+        XCTAssertEqual(guest.app.workspace?.rows.first?.title, "On the second device")
+        try await take(join, "184-open-reply")
+    }
+
     func testSettingUpInvitingAndJoining() async throws {
         let owner = try await desk("Desk")
         await owner.app.create(name: "Core")
@@ -102,6 +138,9 @@ final class SyncInterfaceTests: WindowJourneys {
 
         // Another device of the same person.
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let invited = try await invitation(adding)
         // A typed code needs the address too, and this is where someone finds it.
@@ -200,6 +239,7 @@ final class SyncInterfaceTests: WindowJourneys {
         try await fill(window, "Your name", "Ada")
         try await fill(window, "Their name", "Grace")
         try await take(window, "111-add-person-named")
+        try await activate(window, "Pair live instead")
         try await activate(window, "Make invitation")
         let started = await wait(10) { sync.run != nil }
         XCTAssertTrue(started)
@@ -300,6 +340,9 @@ final class SyncInterfaceTests: WindowJourneys {
         let sync = try await turnOn(owner, at: relay.server)
         let window = try await manage(owner, "130-sync-manage")
         try await activate(window, "Add a device")
+        try await activate(window, "Pair live instead")
+        try await activate(window, "Make invitation")
+        _ = await wait(10) { sync.run != nil }
         let adding = try XCTUnwrap(sync.run)
         let first = try await invitation(adding)
         let join = try await open(JoinWindow(app: guest.app), WindowSize.join, "89-join")
@@ -399,6 +442,7 @@ final class SyncInterfaceTests: WindowJourneys {
         let window = try await manage(owner, "166-sync-one-device")
         let next = owner.mac.drawer.appendingPathComponent("Next.key")
         way.set { $0 == "transition" ? .refuse(429, #"{"v":1,"error":"throttled"}"#) : .pass }
+        try await activate(window, "Recovery key")
         try await activate(window, "Replace the recovery key")
         let replacing = try XCTUnwrap(sync.run)
         await isAsked(replacing, isKey)

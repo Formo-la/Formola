@@ -71,6 +71,19 @@ final class AccountJourneyTests: Journeys {
 
     private func ending(_ run: SyncRun?) -> String? { run.flatMap { SyncWords.ending(of: $0, in: "Core") }?.detail }
 
+    func testJoinFromAPrivateReplyAfterQuitting() async throws {
+        let (mac, desk) = try await self.mac("Desk")
+        let (_, other) = try await self.mac("Laptop")
+        _ = try await create(desk)
+        await desk.setMyName("Ada")
+        _ = try await issue(desk, "Local first")
+        let ada = someone(7981, "Adele")
+        try await signIn(desk, as: ada)
+        try await signIn(other, as: ada)
+        _ = try await turnOn(desk, mac)
+        try await delayedJoin(desk, other, asMe: service != nil)
+    }
+
     func testConnectingAnAccountKeepsEveryoneWhoTheyWere() async throws {
         let ada = someone(7101, "Ada")
         let (owner, desk) = try await mac("Desk")

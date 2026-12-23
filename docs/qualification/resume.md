@@ -10,6 +10,10 @@ Keep [PR 31](https://github.com/Formo-la/Formola/pull/31) and its evidence. Exte
 
 Pre-extension checkpoint. A slow exchange reproduced premature conflict choices during editing. Read recovery for the incoming revision and wait for its alternatives. The full native command passed 54 independent sync cases and 208 remaining tests with 10 explicit skips in 390 seconds locally. The credential and delayed admission changes still need their own integrated replay.
 
+PR 31 at `b65c197` published the pin and editor recovery. Delayed admission now reuses the MLS Welcome and age recipient. The first self-hosted worker trial passed and all ten isolated hosted worker cases passed. Independent review then found interrupted collection, withdrawal and account switch defects. Recheck exact current builds with the [journey commands](account-journeys.md), including private-store exchange, retry, refusal, sign-in, reopening and Mac accessibility controls. Keep PR 30 separate. Do not release sync publicly.
+
+Both worker paths and Swift model journeys now pass across quits. A failed restart exposed a stale custody revision during collection. Updating that revision fixed reuse and the next two runs passed. Coverage includes decline, cancellation, wrong recipient and expiry. Local SwiftUI parsing cannot verify Mac controls. PR 30 landed independently at 39cc903. Check the merged CI controls, PR 31 Mac checks and development package before acceptance. Earlier Mac jobs expired waiting for hosted ARM runner capacity.
+
 ## Previous checkpoint — accounts, people and sync
 
 Owner assignment of 22 December 2026: complete the account, identity, synchronization and collaboration experience in every layer that needs it, verify whole journeys with made-up accounts on isolated services, review it independently, merge it and publish a development build. Branch `interface/accounts-and-sync` from `3ffd67b`, [PR 29](https://github.com/Formo-la/Formola/pull/29). One writer. IDs: DATA-06, DATA-08, SY-01 to SY-08, HOST-02, HOST-07, UX-07, W5, W8, W12 and Bible 5.1.0.

@@ -317,6 +317,18 @@ extension SyncWords {
             if run.isUnclear || failure.reason == .unknown && earlier == nil {
                 return Ending(title: "Formola couldn't confirm this", detail: out(run) + unclear(failure, run))
             }
+            if run.delayed {
+                if run.purpose == .join {
+                    return Ending(title: "This Mac didn’t join",
+                                  detail: "Try the same invitation on the requesting Mac. If it expired or was replaced, ask the owner to remove this device before inviting it again.")
+                }
+                if failure.reason == .recipient {
+                    return Ending(title: "This account already has access", detail: "Use Add a device for the existing person to keep their issues and identity together.")
+                }
+                if [.revoked, .expired, .unverified, .invalid].contains(failure.reason) {
+                    return Ending(title: "Check the device request", detail: "Confirm who sent it and which account or server they used. If it expired, ask for a new request.")
+                }
+            }
             let why = (run.hosted ? declined(failure.reason, run) : nil)
                 ?? earlier ?? refusal(failure.reason, run, name) ?? Self.failure(failure)
             // The server refuses this device only as long as nobody added it.

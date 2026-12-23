@@ -89,6 +89,13 @@ private struct SyncPages: View {
     @ViewBuilder private var content: some View {
         if let signIn {
             RunView(run: signIn, name: workspace.name) { signedIn(signIn) }
+        } else if let run = followed, run.outcome == .done, run.isInvitation, run.delayed,
+                  let link = sync.status?.privateInvitation {
+            FlowPage(title: "Send the invitation", detail: "The device now has access. It can open this workspace even when you’re offline.") {
+                ShareInvitation(link: link)
+            } actions: {
+                Button("Done") { close(run) }.buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            }
         } else if let run = followed {
             VStack(spacing: 0) {
                 if run.purpose == .turnOn { steps(run.isSending ? 4 : 3) }
@@ -161,7 +168,10 @@ private struct SyncPages: View {
                     if case .hosted = server, app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
                 }
             } else {
-                BeforeSyncPage(app: app, name: workspace.name) { ui.page = .server }
+                BeforeSyncPage(app: app, name: workspace.name, next: { ui.page = .server }) {
+                    guard let server = app.account.server else { return }
+                    if app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
+                }
             }
         }
     }

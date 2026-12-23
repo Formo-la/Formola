@@ -14,6 +14,10 @@ struct JoinWindow: View {
     @State private var problem: String?
     @State private var draft = JoinDraft()
     @State private var scanning = false
+    @State private var request: DeviceRequest?
+    @State private var useHosted = false
+    @State private var preparing = false
+    @State private var replace = false
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
 
@@ -29,12 +33,20 @@ struct JoinWindow: View {
             .workspaceFrame(WindowSize.join, minimumHeight: 420)
             .background(Palette.floor)
             .navigationTitle("Join a workspace")
+            .onChange(of: app.account.signedIn) {
+                request = nil
+                let text = draft.text
+                draft = JoinDraft()
+                draft.text = text
+            }
             .onDisappear {
                 if let run = app.arrival { app.dismissArrival(run) }
                 if let signIn { app.account.dismiss(signIn) }
                 signIn = nil
                 scanning = false
                 draft = JoinDraft()
+                request = nil
+                next = nil
                 (leaving, problem) = (.no, nil)
             }
     }
@@ -62,7 +74,62 @@ struct JoinWindow: View {
         } else if scanning {
             ScanPage(found: scanned) { scanning = false }
         } else {
-            JoinPage(app: app, draft: draft, service: service, join: join, scan: { scanning = true }) { _ = app.recover() }
+            JoinPage(app: app, draft: draft, service: service, request: request, preparing: preparing, problem: problem, useHosted: useHosted,
+                     prepare: prepare, authenticate: authenticate, join: join, scan: { scanning = true }) { _ = app.recover() }
+                .confirmationDialog("Replace the request on this Mac?", isPresented: $replace) {
+                    Button("Replace request", role: .destructive) { makeRequest(replacing: true) }
+                } message: { Text("Invitations for the previous request won’t open. Ask the owner to remove that device if they already granted access.") }
+        }
+    }
+
+    private func authenticate() {
+        let text = draft.trimmed
+        next = { scanned(text) }
+        signIn = app.account.signIn()
+    }
+
+    private func prepare(_ hosted: Bool, _ replacing: Bool) {
+        useHosted = hosted
+        if replacing { replace = true }
+        else { makeRequest(replacing: false) }
+    }
+
+    private func makeRequest(replacing: Bool) {
+        let hosted = useHosted
+        if hosted && !app.account.isRead {
+            Task {
+                await app.account.load()
+                if app.account.isRead { makeRequest(replacing: replacing) }
+                else { problem = "Unlock the keychain, then try again." }
+            }
+            return
+        }
+        if hosted && app.account.signedIn == nil {
+            next = { makeRequest(replacing: replacing) }
+            signIn = app.account.signIn()
+            return
+        }
+        guard !preparing else { return }
+        preparing = true
+        let identity = app.account.signedIn
+        let current = draft
+        Task {
+            defer { preparing = false }
+            let reply = await app.requestDevice(hosted: hosted, replace: replacing)
+            guard current === draft, !hosted || identity == app.account.signedIn else { return }
+            switch reply {
+            case .success(let found):
+                request = found
+                problem = nil
+                Pasteboard.copy(found.link, secret: true)
+                announce("Device request copied")
+            case .failure(let failure):
+                request = nil
+                problem = failure.reason == .authentication
+                    ? "Use the account or service that made the request, or replace it."
+                    : SyncWords.failure(failure)
+                announce(problem ?? "")
+            }
         }
     }
 
@@ -83,11 +150,12 @@ struct JoinWindow: View {
     /// The person saw the server's address before this Mac talks to it.
     private func join(_ invitation: String, _ origin: String) {
         let server = app.account.server(at: origin)
+        let delayed = draft.facts?.title != nil
         guard server.isHosted, app.account.signedIn == nil else {
-            _ = app.join(invitation, at: server)
+            _ = app.join(invitation, at: server, delayed: delayed)
             return
         }
-        next = { _ = app.join(invitation, at: server) }
+        next = { _ = app.join(invitation, at: server, delayed: delayed) }
         signIn = app.account.signIn()
     }
 
@@ -142,7 +210,7 @@ struct JoinWindow: View {
             }
         case .no:
             FlowPage(title: "\(name) is already on this Mac",
-                     detail: "Nobody was added. If this Mac still syncs \(name), you have everything. If it was removed, keep the copy here as a workspace of your own, then use a new invitation.") {
+                     detail: "If this Mac still syncs \(name), you have everything. If it was removed, keep the copy here as a workspace of your own, then use a new invitation.") {
                 EmptyView()
             } actions: {
                 Button("Keep the copy as my own…") { leaving = .asking }.buttonStyle(Secondary())
@@ -171,7 +239,14 @@ final class JoinDraft {
     private(set) var problem: SyncFailure?
     private(set) var reading = false
 
-    var news: String? { problem.map(SyncWords.failure) }
+    var news: String? {
+        switch problem?.reason {
+        case .expired: "This Mac no longer has a matching request. Ask the owner to remove an uncollected device before trying again."
+        case .unverified: "This invitation doesn’t match this Mac’s request. Check the sender and use the Mac that made the request."
+        case .authentication: "Sign in with the account you used to make the request."
+        default: problem.map(SyncWords.failure)
+        }
+    }
     var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     /// The invitation's own server, or the one typed beside a typed code.
     var origin: String? { facts.flatMap { $0.origin ?? server.origin } }
@@ -194,6 +269,12 @@ private struct JoinPage: View {
     let app: AppModel
     @Bindable var draft: JoinDraft
     let service: String?
+    let request: DeviceRequest?
+    let preparing: Bool
+    let problem: String?
+    let useHosted: Bool
+    let prepare: (Bool, Bool) -> Void
+    let authenticate: () -> Void
     let join: (String, String) -> Void
     let scan: () -> Void
     let recover: () -> Void
@@ -202,8 +283,25 @@ private struct JoinPage: View {
 
     var body: some View {
         FlowPage(title: "Join a workspace",
-                 detail: "On the Mac that turned sync on, choose Add a device or Add a person. Then paste the invitation here, or type its code.",
+                 detail: "Send a device request privately to the workspace owner. On your own other Mac, use Sync → Add a device. Paste the invitation you get back here.",
                  news: draft.news) {
+            if draft.trimmed.isEmpty {
+                HStack {
+                    Button(request == nil ? "Copy device request" : "Copy request again") {
+                        prepare(request == nil ? service != nil : useHosted, false)
+                    }.buttonStyle(Secondary())
+                    Menu("More") {
+                        if service != nil { Button("Request for a self-hosted workspace") { prepare(false, false) } }
+                        Button("Replace device request…") { prepare(service != nil, true) }
+                        if service != nil { Button("Replace for self-hosting…") { prepare(false, true) } }
+                    }.fixedSize()
+                }.disabled(preparing)
+                if let request {
+                    let date = Date(timeIntervalSince1970: Double(request.expires))
+                    Note(text: "Copied for \(request.label). Return here with the link before \(date.formatted()). You can close Formola now.")
+                } else if let problem { Note(text: problem, color: Palette.signal) }
+                else if service == nil { Note(text: "This build supports requests for self-hosted workspaces.") }
+            }
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Invitation or code").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                 TextField("", text: $draft.text, prompt: Text("Paste it here").foregroundStyle(Palette.ink3), axis: .vertical)
@@ -218,6 +316,9 @@ private struct JoinPage: View {
                 if ScanPage.isOffered, draft.trimmed.isEmpty {
                     Button("Read it with the camera…", action: scan).buttonStyle(Secondary())
                 }
+                if draft.problem?.reason == .authentication, service != nil {
+                    Button("Sign in with the requesting account", action: authenticate).buttonStyle(Secondary())
+                }
                 if let news = draft.news { Note(text: news, color: Palette.signal) }
             }
             if draft.facts != nil, draft.facts?.origin == nil {
@@ -230,10 +331,12 @@ private struct JoinPage: View {
                         .textSelection(.enabled)
                     Note(text: "This Mac talks to it when you continue. If you didn't expect this address, ask whoever invited you.", color: Palette.ink3)
                 }
+                if draft.facts?.title == nil {
                 VStack(alignment: .leading, spacing: Gap.inset) {
                     Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                     Field(label: "Name of this Mac", text: $draft.device, prompt: app.deviceName, submit: go)
                     Note(text: "Everyone in the workspace sees it.", color: Palette.ink3)
+                }
                 }
                 PreviewNote()
             }
@@ -262,6 +365,12 @@ private struct JoinPage: View {
             app.setDeviceName(draft.device)
             return join(draft.trimmed, origin)
         }
-        Task { if needsAddress { await draft.server.check(app) } else { await draft.read(app) } }
+        Task {
+            if needsAddress { await draft.server.check(app) }
+            else {
+                await draft.read(app)
+                if let origin = draft.origin, draft.facts?.title != nil { join(draft.trimmed, origin) }
+            }
+        }
     }
 }

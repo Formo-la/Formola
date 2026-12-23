@@ -7,6 +7,15 @@ extension AppModel {
     /// Whether this build can sync at all.
     package var canSync: Bool { sync != nil }
 
+    /// Reopen the pending request. Only explicit replacement retires an unexpired request.
+    package func requestDevice(hosted: Bool, replace: Bool = false) async -> Result<DeviceRequest, SyncFailure> {
+        if hosted { await account.load() }
+        let label = deviceName
+        let server = hosted ? account.server : nil
+        if hosted && (server == nil || account.signedIn == nil) { return .failure(SyncFailure(.authentication)) }
+        return await setup { try $0.requestDevice(label: label, server: server, replace: replace, with: $1) }
+    }
+
     /// What an invitation names, read on this Mac alone.
     package func read(invitation: String) async -> Result<InvitationFacts, SyncFailure> {
         await setup { try $0.read(invitation: invitation, with: $1) }
@@ -26,9 +35,11 @@ extension AppModel {
     private static let arrivals = DispatchQueue(label: "la.formo.arrivals")
 
     /// Brings a workspace from another device onto this Mac and opens it.
-    package func join(_ invitation: String, at server: SyncServer) -> SyncRun? {
+    package func join(_ invitation: String, at server: SyncServer, delayed: Bool = false) -> SyncRun? {
         let label = deviceName
-        return arrive(.join, server) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
+        let run = arrive(.join, server) { try $0.join(invitation: invitation, label: label, server: server, with: $1) }
+        run?.delayed = delayed
+        return run
     }
 
     /// Opens the encrypted copy a saved key fits as a new workspace. The one it came from

@@ -2,6 +2,14 @@
 
 This is the continuation record for the native macOS interface. The [project tracker](resume.md) links here. Keep it current at verified milestones and before any pause.
 
+## Accounts and devices after dev.85
+
+Follow [the walked journeys and replay](account-journeys.md) and [decision 68](../genesis/decisions.md) ahead of the historical handoffs below. A local profile remains independent of sign-in. Use `AccountModel` for the current account. Keep GitHub suggestions optional. Expose Sync through the workspace, menu, command search and Account. Offer hosted setup when the signed build names its service and capacity permits. Keep self-hosting explicit. Confirm storage and recovery before activation. Preserve an independent key file, exact readback, safe-keeping confirmation and the separate-copy recovery warning. Never silently send local data on sign-in.
+
+Use `AppModel.requestDevice` from Join and `SyncModel.add` with the pasted request from Invite or Add a device. A trusted direct exchange is essential. Reuse the person for an additional device. A grant gives access at publication even if nobody has opened the link. Copy the current owner reply from Sync. Return through Join and paste it on the originating Mac. Use `AppModel.read` and `join`, render the worker's `admission` decision and check the sender independently. After a missed reply remove the uncollected device before re-inviting. Keep live comparison for people who need it. The [private worker contract](../../contracts/sync/README.md#private-reply) owns secrets, authorization, deadline, rollback and replay. No client-side decoding, membership decisions, mirror roster or fabricated delivery state.
+
+The native owner retains focus, keyboard behavior, presentation, accessibility and platform-specific disclosure. Review future interactions against these journeys before changing them. Current links require paste in the app. There is no public link resolver, email sender, sign-in-only entry or always-on invitation service. Hosted setup requires the independently configured service and SY-08 approval before production use. A development build is a preview for test workspaces.
+
 ## Recovery after PR 29
 
 Use the [installed and browser entry points](handoff.md). The model keeps native editing, composition, selection, local in-flight text and timers. The store decides whether a durable save happened. Only a confirmed refusal returns a submitted title to its field. An uncertain operation stays in the journal for Check again. Interrupted batch Undo covers only confirmed changes. Render the existing toast actions, including after reconnect. Changing a sentence cannot change retry behavior.

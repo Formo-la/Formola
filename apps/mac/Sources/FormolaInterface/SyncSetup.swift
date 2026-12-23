@@ -7,11 +7,23 @@ struct BeforeSyncPage: View {
     let app: AppModel
     let name: String
     let next: () -> Void
+    let hosted: () -> Void
     @Environment(\.dismissWindow) private var dismissWindow
+
+    private var available: Bool {
+        app.account.server != nil && !app.account.ownsItsShare && app.account.facts?.available != false
+    }
 
     var body: some View {
         FlowPage(title: "Use \(name) on more than one device",
                  detail: "Sync is optional. Formola works fully on this Mac without it. When it's on, issues are encrypted on this Mac before they leave.") {
+            if available {
+                Note(text: "Formola Sync uses your GitHub sign-in. Other members will see this Mac as \(app.deviceName). Signing in alone won’t share your work.")
+            } else {
+                Note(text: app.account.server == nil ? "Hosted sync isn’t available in this build. You can connect your own server." : "There’s no room for another hosted workspace right now.")
+            }
+            Note(text: "The server can see your network address, device connections, transfer sizes and times. It receives sign-in credentials and can tell which device manages access.")
+            DisclosureGroup("What the service can see") {
             HStack(alignment: .top, spacing: Gap.panel) {
                 Facts(title: "THE SERVER SEES", icon: "eye", facts:
                     ["That a workspace exists"] + (app.account.server == nil ? [] : ["Your GitHub account"])
@@ -20,12 +32,23 @@ struct BeforeSyncPage: View {
                 Facts(title: "ENCRYPTED ON THIS MAC", icon: "lock", facts:
                     ["Titles and descriptions", "Comments and labels", "Names, people, branches"])
             }
-            Note(text: "Each device keeps a full copy and keeps working offline. Edits made offline wait on the device and send when it reconnects. Devices you add can read everything, with Trash and versions nobody has chosen between.")
+            if available {
+                Note(text: "The service links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
+            }
+            }.foregroundStyle(Palette.ink)
+            Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect.")
             PreviewNote()
         } actions: {
             Button("Not now") { dismissWindow(id: WindowID.sync) }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            Button("Continue", action: next).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            if available {
+                Button("Other options…", action: next).buttonStyle(Secondary())
+                Button(app.account.signedIn == nil ? "Sign in and sync…" : "Turn on sync…", action: hosted)
+                    .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            } else {
+                Button("Use your own server…", action: next).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            }
         }
+        .task { if app.account.server != nil { await app.account.refresh() } }
     }
 }
 
@@ -55,7 +78,7 @@ private struct Facts: View {
 /// Said wherever encryption is, until someone independent has looked at it.
 struct PreviewNote: View {
     var body: some View {
-        Note(text: "Sync is a preview. Nobody independent has reviewed its encryption yet, so use it with test workspaces only.",
+        Note(text: "Sync preview · Use test workspaces only until the independent security review is complete.",
              color: Palette.progress)
     }
 }
@@ -66,12 +89,11 @@ struct ServerPage: View {
     let name: String
     let back: () -> Void
     let choose: (SyncServer) -> Void
-    @State private var own: Bool?
+    @State private var usesOwn = true
     @State private var device = ""
     @State private var server = ServerDraft()
     @Environment(\.look) private var look
 
-    private var usesOwn: Bool { own ?? (app.account.server == nil || full != nil || app.introduction.values.server != nil) }
     /// Why Formola's service takes no new workspace now, when it said so.
     private var full: String? {
         if app.account.ownsItsShare {
@@ -86,11 +108,11 @@ struct ServerPage: View {
                  detail: "Moving \(name) to another server later means turning sync on again there.") {
             VStack(spacing: Gap.inset) {
                 ChoiceRow(title: "Formola's server",
-                          detail: app.account.server == nil ? "It isn't running yet. Sync works with a server of your own meanwhile."
-                            : full ?? "Free. You sign in with GitHub, so your devices can find each other.",
-                          on: !usesOwn, enabled: app.account.server != nil && full == nil) { own = false }
+                          detail: app.account.server == nil ? "Unavailable in this build."
+                            : full ?? "Sign in with GitHub to connect your devices.",
+                          on: !usesOwn, enabled: app.account.server != nil && full == nil) { usesOwn = false }
                 ChoiceRow(title: "Your own server", detail: "A computer that runs formola-self-host. No account needed.",
-                          on: usesOwn) { own = true }
+                          on: usesOwn) { usesOwn = true }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Server")
