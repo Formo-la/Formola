@@ -158,6 +158,6 @@ A lane that counts from a later attempt shows as a notice on the run. If it fail
 
 The evidence kept from run 51132904423 passes at attempt 3 as well. It is refused at attempt 2, without its Mac lane and with a later failure.
 
-**The controls** decide on complete evidence of all ten lanes, of single lanes and of a scheduled run, and check what the workflow hands over. A reviewer found no wrong result in 210 cases and 19,747 random histories, but 18 of 38 deliberate mistakes that no control noticed, several of them in older rules. Now each of these 38 and 12 more is noticed.
+**The controls** decide on complete evidence of all ten lanes, of single lanes and of a scheduled run. They start the script as the workflow does and check every value it is handed. A reviewer found no wrong result in 210 cases and 19,747 random histories, but 18 of 38 deliberate mistakes that no control noticed, several of them in older rules. Now each of these 38 and 18 more is noticed.
 
 **How GitHub keeps the files.** Evidence stays for 30 days, as long as a run can be repeated. Repeating single jobs keeps the files of earlier attempts, and running everything again removes them. Each artifact is unpacked into a folder with its name, so two attempts can't overwrite each other. A single artifact is unpacked without that folder, so only its receipt names the attempt.

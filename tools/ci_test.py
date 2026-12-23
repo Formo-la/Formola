@@ -5,6 +5,7 @@ import hashlib
 import io
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import subprocess as sp
@@ -276,17 +277,33 @@ def attempts():
 def wiring():
     """The workflow hands the final check what it decides on. Review a change of either with both."""
     text = (ROOT/".github/workflows/check.yml").read_text()
-    jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", text[text.index("\njobs:\n"):]))
+    top, rest = text.split("\njobs:\n")
+    jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", rest))
+    require("ADVISORY_ONLY:" not in rest and "BASE:" not in rest, "a job plans with another base")
     for job, wanted in {
+        # Only the daily refresh of advisories may run without a lane.
+        "every job":["- cron: '11 3 * * 0,2-6'", "ADVISORY_ONLY: ${{ github.event.schedule == '11 3 * * 0,2-6' }}",
+                     "BASE: ${{ github.event.pull_request.base.sha || github.event.before || '' }}"],
         "checks":["fail-fast: false", "- if: always()", "path: .local/evidence/*.json",
                   "name: evidence-${{ matrix.group }}-${{ github.run_attempt }}"],
         "required":["if: always()", "needs: [contracts, checks]", "pattern: evidence-*", "path: reports",
                     "CONTRACTS: ${{ needs.contracts.result }}", "LANES: ${{ needs.contracts.outputs.selected }}",
                     "RESULT: ${{ needs.checks.result }}", "run: python3 tools/required.py"],
     }.items():
-        lines = [line.strip() for line in jobs[job].splitlines()]
+        lines = [line.strip() for line in jobs.get(job, top).splitlines()]
         require(set(wanted) <= set(lines), "the final check gets something else from "+job)
     require("merge-multiple" not in jobs["required"], "two attempts could overwrite each other")
+
+    # The script itself, as the workflow starts it. Without a base every lane is planned.
+    env = {**os.environ, "ADVISORY_ONLY":"false", "BASE":"", "CONTRACTS":"success", "LANES":json.dumps(sorted(LANES)),
+           "GITHUB_SHA":"a"*40, "GITHUB_RUN_ID":"42", "GITHUB_RUN_ATTEMPT":"1", "GITHUB_EVENT_NAME":"pull_request"}
+    with tempfile.TemporaryDirectory() as tmp:
+        for change, error in [({"RESULT":"failure"},"failed validation"), ({"RESULT":"success"},"missing group"),
+                              ({"RESULT":"skipped", "ADVISORY_ONLY":"true", "LANES":"[]"},None)]:
+            done = sp.run([sys.executable, ROOT/"tools/required.py"], cwd=tmp, env={**env, **change},
+                          capture_output=True, text=True)
+            require(bool(done.returncode) == bool(error) and (error or "Verified []") in done.stdout+done.stderr,
+                    "the script doesn't decide")
 
 
 def bindings():
