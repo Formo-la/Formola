@@ -62,7 +62,8 @@ struct NativeText: NSViewRepresentable {
     /// Measures the text for the offered width without touching the live layout, so the
     /// view wraps to its frame and grows with its lines.
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: PlaceholderTextView, context: Context) -> CGSize? {
-        let width = max(proposal.width ?? 480, 40)
+        // A row asks how wide its fields could be, without an end. Text can't be measured in that.
+        let width = min(max(proposal.width ?? 480, 40), 10_000)
         let sample = nsView.string.isEmpty ? " " : nsView.string + (nsView.string.hasSuffix("\n") ? " " : "")
         let bounds = NSAttributedString(string: sample, attributes: [.font: font])
             .boundingRect(with: NSSize(width: width, height: .greatestFiniteMagnitude),

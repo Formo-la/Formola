@@ -146,7 +146,9 @@ final class TypingWindowTests: WindowJourneys {
         try await hides(window, "Formola couldn't read the discussion.")
 
         try await activate(window, "Add sub-issue")
+        try await take(window, "175-sub-issue")
         await type(window, "Buy the tick")
+        try await take(window, "176-sub-issue-typed")
         try await activate(window, "COR-2, Another one")
         try await activate(window, "COR-1, Plan the trip")
         await type(window, "ets")
