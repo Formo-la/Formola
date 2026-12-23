@@ -99,11 +99,10 @@ def newest(folder, groups, attempt):
     """Find each group's latest attempt and the folder with its evidence.
 
     A run keeps its commit, base and plan. Repeating one lane therefore keeps what the others
-    proved before. Once a group ran again, its earlier evidence is stale and isn't even read.
-    A repeated job that leaves no evidence fails the conclusions checked before this."""
+    proved before. Once a group ran again, its earlier evidence is stale and isn't even read."""
     found = {p.name: p for p in folder.glob("*")}
     if found and all(p.is_file() for p in found.values()):
-        # GitHub unpacks a single artifact without the folder of its name.
+        # GitHub unpacks a single artifact without the folder of its name. Only its receipt tells.
         receipts = [d for d in (json.loads(p.read_bytes()) for p in found.values()) if "lanes" in d]
         require(len(receipts) == 1, "missing or duplicate receipt")
         found = {"evidence-{group}-{attempt}".format_map(receipts[0]): folder}
@@ -123,7 +122,7 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
     digests = inputs()
     seen = set()
     reports = []
-    artifacts = {}
+    artifacts = {group:{} for group in groups}
     # Archived v1 receipts predate command plans. Accept only the reviewed originals.
     archive = folder.resolve() == ROOT/"docs/systems/runs" and run is None
     if archive:
@@ -142,8 +141,8 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
         if "lanes" not in data:
             if not archive:
                 kind = artifact(data, commit, digests["Cargo.lock"])
-                require(kind not in artifacts, "duplicate artifact")
-                artifacts[kind] = path.stem
+                require(kind not in artifacts[owner], "duplicate artifact")
+                artifacts[owner][kind] = path.stem
             continue
         group = data["group"]
         require(group in groups and group not in seen and data["lanes"] == sorted(groups[group]),
@@ -164,6 +163,7 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
     require(seen == set(groups), "missing group")
     for report in reports:
         lanes = report["lanes"]
+        beside = artifacts[report["group"]]
         programs = {"cli":"formola", "self-host":"formola-self-host"}
         required = {programs[p] for p in products[report["group"]]}
         if "native" in lanes:
@@ -172,10 +172,9 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
                 required.update(("runtime", "stress-M"))
         if "web" in lanes:
             required.update(("web", "web-document"))
-        require(required <= artifacts.keys(), "incomplete artifact set")
-        require(report["artifacts"] == sorted(artifacts.pop(k) for k in required),
-                "unbound artifact")
-    require(not artifacts, "unexpected artifact")
+        require(required <= beside.keys(), "incomplete artifact set")
+        require(report["artifacts"] == sorted(beside.pop(k) for k in required), "unbound artifact")
+        require(not beside, "unexpected artifact")
     if reports and run == os.getenv("GITHUB_RUN_ID") and run is not None:
         stats = partial(reports)
         print("Command-only lower bounds in seconds and sampled tree RSS in bytes", stats)
@@ -184,20 +183,27 @@ def verify(folder, expected, commit, *, run=None, attempt=None, base="", schedul
     return {group: tried for group, (tried, _) in latest.items()}
 
 
-if __name__ == "__main__":
-    from selection import choose
-    env = os.environ
-    expected = set() if env["ADVISORY_ONLY"] == "true" else choose(env["BASE"])
+def decide(env, expected, folder):
+    """The one result that allows a merge."""
     require(json.loads(env["LANES"]) == sorted(expected), "affected jobs differ from plan")
+    # A repeated lane can end without evidence. Only its conclusion tells then, and GitHub
+    # carries that into every later attempt.
     aggregate({"contracts", "checks"}, {
         "contracts": env["CONTRACTS"],
         "checks": "success" if not expected and env["RESULT"] == "skipped" else env["RESULT"],
     })
-    attempts = verify(Path("reports"), expected, env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"],
+    attempts = verify(folder, expected, env["GITHUB_SHA"], run=env["GITHUB_RUN_ID"],
                       attempt=env["GITHUB_RUN_ATTEMPT"], base=env["BASE"],
                       scheduled=env["GITHUB_EVENT_NAME"] == "schedule")
     print("Verified", sorted(expected), "by attempt", attempts)
-    # A lane that needed another attempt stays visible. Its first failure may still need an owner.
+    # If one of these failed before, that failure still needs an owner.
     for group, tried in sorted(attempts.items()):
         if tried > 1:
             print(f"::notice::{group} counts from attempt {tried}")
+    return attempts
+
+
+if __name__ == "__main__":
+    from selection import choose
+    env = os.environ
+    decide(env, set() if env["ADVISORY_ONLY"] == "true" else choose(env["BASE"]), Path("reports"))

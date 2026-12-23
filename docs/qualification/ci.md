@@ -132,7 +132,7 @@ The repeat and private-edit observations fit their provisional limits. The clean
 
 [The next run](https://github.com/Formo-la/Formola/actions/runs/51221471965) at `a059681` had exact cache hits. From the first machine to the final result it took 341 s: Mac 294, services 305, Rust 285, web 190 and contracts 23, or 1,105 s of machine time in all. Its Mac was also a fast one, so expect more on others. The same 249 Mac tests ran as before.
 
-GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job, in any of the workflows. A failed step is a real failure.
+GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. In the Mac interface and development builds that works for a day, as long as the files another job hands it are kept. A failed step is a real failure.
 
 ## Repeat one lane
 
@@ -140,8 +140,24 @@ GitHub has few macOS machines, so little depends on one. [The Mac interface work
 
 **What went wrong.** GitHub often has no Mac to spare. "Re-run failed jobs" then repeats only that lane, but the final check took evidence from its own attempt alone and failed with `missing group`. [Run 51132904423](https://github.com/Formo-la/Formola/actions/runs/51132904423) passed its last lane in attempt 3 and stayed red through attempt 13. Only running everything again helped, and that needs another Mac.
 
-**The rule.** Each group counts as it ran last. A group that didn't run again keeps its evidence from an earlier attempt of the same run, which has the same commit, base and plan. All of them are still compared, with the input hashes. Once a group runs again, its earlier evidence is stale, so a later failure always wins over an earlier success. Evidence of another run, a later attempt, an unknown group or a second receipt in one folder is refused. The command plan, exits, artifact hashes and budgets are checked as before.
+**The rule.** Each group counts as it ran last. A group that didn't run again keeps its evidence from an earlier attempt of the same run, which has the same commit, base and plan. Once a group runs again, its earlier evidence is stale and isn't read, so a later failure always wins over an earlier success. A lane can also run again and end without evidence. GitHub then reports its conclusion, also in every later attempt, and the final check refuses anything but success.
 
-A lane that needed more than one attempt shows as a notice on the run, because a flaky failure still needs an owner.
+What counts is checked in full, as before: run, commit, base, input hashes, command plan, exits, artifact hashes and budgets. A lane's records must now lie beside its own receipt. A second receipt there, an unknown group or a later attempt than the present one is refused.
 
-**How GitHub keeps the files.** Evidence stays for 30 days, as long as a run can be repeated. Repeating single jobs keeps the files of earlier attempts, and running everything again removes them. Each artifact is unpacked into a folder with its name, so two attempts can't overwrite each other. A single artifact is unpacked without that folder, which the verification knows.
+A lane that counts from a later attempt shows as a notice on the run. If it failed before, that failure still needs an owner.
+
+**Seen on real runs.** [Run 51276134663](https://github.com/Formo-la/Formola/actions/runs/51276134663) with all ten lanes, on the first version of this change:
+
+| Attempt | What ran | Final check |
+| ---: | --- | --- |
+| 1 | Everything, cancelled while the Mac lane had no machine | Red |
+| 2 | The Mac lane, 6 min | Green, with the Mac from attempt 2 and the others from 1 |
+| 3 | The web lane, cancelled before it left evidence | Red, although its evidence of attempt 1 was complete |
+| 4 | Only the final check | Red, GitHub still reported `cancelled` |
+| 5 | The web lane | Green, with evidence of attempts 1, 2 and 5 |
+
+The evidence kept from run 51132904423 passes at attempt 3 as well. It is refused at attempt 2, without its Mac lane and with a later failure.
+
+**The controls** decide on complete evidence of all ten lanes, of single lanes and of a scheduled run, and check what the workflow hands over. A reviewer found no wrong result in 210 cases and 19,747 random histories, but 18 of 38 deliberate mistakes that no control noticed, several of them in older rules. Now each of these 38 and 12 more is noticed.
+
+**How GitHub keeps the files.** Evidence stays for 30 days, as long as a run can be repeated. Repeating single jobs keeps the files of earlier attempts, and running everything again removes them. Each artifact is unpacked into a folder with its name, so two attempts can't overwrite each other. A single artifact is unpacked without that folder, so only its receipt names the attempt.

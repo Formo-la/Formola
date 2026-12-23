@@ -1,9 +1,12 @@
 """Cheap negative controls for the plan and the independent aggregate runner."""
+from contextlib import redirect_stdout
 from copy import deepcopy
 import hashlib
+import io
 import itertools
 import json
 from pathlib import Path
+import re
 import subprocess as sp
 import sys
 import tempfile
@@ -16,7 +19,7 @@ from feedback import units
 from lane import inputs, placement, plan, releases
 from selection import matrix
 import protocol
-from required import aggregate, artifact, commands, verify
+from required import artifact, commands, decide, verify
 
 
 def snapshot():
@@ -119,7 +122,8 @@ def beside():
 
 def sample(steps):
     return [dict(step, actual=step["expected"], seconds=.25, sampled_tree_rss=10,
-                 sampled_link_rss=0, link_samples=0) for step in steps]
+                 sampled_link_rss=0, link_samples=0, installed_bytes=1, bundle_gzip=1,
+                 compiler=dict(artifacts=1, rebuilt=0, repeated_targets=[])) for step in steps]
 
 
 def receipts():
@@ -148,76 +152,141 @@ def receipts():
         bad = deepcopy(good)
         bad["commands"][-1].update(change)
         rejects(lambda: replay(bad), error)
+    # The first recorded run stays replayable, as docs/systems/results.md describes.
+    first = (ROOT/"docs/systems/runs", LANES-{"journeys"}, "d56cb028f810d19a5271f54a7172cff79f7857f6")
+    verify(*first)
+    rejects(lambda: verify(*first[:2], "c"*40), "wrong or incomplete")
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data).encode()).hexdigest()
+
+
+def records(lanes, lock, *, scheduled=False):
+    """What each group leaves beside its receipt when it passes."""
+    asset = dict(bytes=1, gzip=1, sha256="1"*64)
+    page = {name:asset for name in ("client.js","worker.js","formola_web_bg.wasm","NOTICE.txt")}
+    package = dict(lock=lock, sha256="2"*64, executable="3"*64, binary=1, download=1, installed=1)
+    programs = {"cli":"formola", "self-host":"formola-self-host"}
+
+    def stress(size, seconds, profile):
+        return dict(size=size, target_seconds=seconds, load_us=seconds*1_000_000, profile=profile, lock=lock,
+                    head="a"*40, exit=0, reopened=True, attempts=[1], clients=8, head_delta=1, checked_receipts=1,
+                    max_reserved_per_second=50, count=dict(accepted=1, stale=1, cancelled=1, reconciled=1))
+
+    left = {group:[{**package, "program":programs[name]} for name in names]
+            for group, names in releases(lanes, scheduled=scheduled).items()}
+    if "web" in lanes:
+        left["web"] += [dict(assets=page), dict(assets={**page, "open":asset})]
+    if "native" in lanes:
+        left["rust"] += [{k:[["formola-"+k,"v0.1.0"]] for k in GRAPH_LIMITS}, stress("one",5,"debug")]
+        if scheduled:
+            left["rust"] += [stress("M",900,"release"), dict(fixture=dict(issues=100), warm_launch_us=[1]*100)]
+    return left
 
 
 def attempts():
     """A repeated lane counts as it ran last, and the others as they ran before."""
-    lanes = {"mac","publication-client","web"}
-    groups, products = placement(lanes), releases(lanes)
-    digest = lambda data: hashlib.sha256(json.dumps(data).encode()).hexdigest()
-    asset = dict(bytes=1, gzip=1, sha256="1"*64)
-    page = dict(assets={n:asset for n in ("client.js","worker.js","formola_web_bg.wasm","NOTICE.txt")})
-    evidence = {"mac":[], "rust":[], "web":[page, dict(assets={**page["assets"], "open":asset})]}
+    known = inputs()
 
-    def ran(group, attempt, **change):
-        rows = sample(plan(group, groups[group], products=products[group]))
-        for row in rows:
-            if row["command"][:2] == ["npm","ci"]:
-                row["installed_bytes"] = 1
-        receipt = dict(commit="a"*40, group=group, lanes=sorted(groups[group]), completed=True, cache="hit",
-                       run="42", attempt=str(attempt), base="b"*40, inputs=inputs(),
-                       artifacts=sorted(map(digest, evidence[group])), commands=rows)
-        return {f"evidence-{group}-{attempt}":[{**receipt, **change}, *evidence[group]]}
+    def ran(group, attempt, *, lanes=LANES, scheduled=False, **change):
+        members, products = placement(lanes)[group], releases(lanes, scheduled=scheduled)[group]
+        beside = records(lanes, known["Cargo.lock"], scheduled=scheduled)[group]
+        receipt = dict(commit="a"*40, group=group, lanes=sorted(members), completed=True, run="42",
+                       attempt=str(attempt), base="b"*40, inputs=known, cache="clean" if scheduled else "hit",
+                       artifacts=sorted(map(digest, beside)),
+                       commands=sample(plan(group, members, products=products, scheduled=scheduled)))
+        return {f"evidence-{group}-{attempt}":[{**receipt, **change}, *beside]}
 
-    def replay(attempt, *lanes_run, expected=lanes, flat=False, extra=()):
-        with tempfile.TemporaryDirectory() as tmp:
-            for name, files in {k:v for lane in lanes_run for k,v in lane.items()}.items():
-                place = Path(tmp) if flat else Path(tmp)/name
-                place.mkdir(exist_ok=True)
+    def final(attempt, *artifacts, lanes=LANES, said=None, contracts="success", checks="success",
+              event="pull_request", spoil=lambda reports: None):
+        env = dict(LANES=json.dumps(sorted(lanes if said is None else said)), CONTRACTS=contracts, RESULT=checks,
+                   GITHUB_SHA="a"*40, GITHUB_RUN_ID="42", GITHUB_RUN_ATTEMPT=str(attempt), BASE="b"*40,
+                   GITHUB_EVENT_NAME=event)
+        found = {name:files for artifact in artifacts for name, files in artifact.items()}
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as output:
+            reports = Path(tmp)/"reports"
+            for name, files in found.items():
+                # GitHub unpacks a single artifact without the folder of its name.
+                place = reports/name if len(found) > 1 else reports
+                place.mkdir(parents=True)
                 for data in files:
                     (place/(digest(data)+".json")).write_bytes(json.dumps(data).encode())
-            for name in extra:
-                (Path(tmp)/name).write_text("{}")
-            return verify(Path(tmp), expected, "a"*40, run="42", attempt=str(attempt), base="b"*40)
+            spoil(reports)
+            return decide(env, set(lanes), reports), output.getvalue().count("::notice::")
 
-    mac, rust, web = ran("mac",1), ran("rust",1), ran("web",1)
+    mac, rust, services, web = first = [ran(group,1) for group in ("mac","rust","services","web")]
+    once = dict(mac=1, rust=1, services=1, web=1)
     failed = dict(completed=False, commands=[])
-    twice = {"evidence-mac-1":[*mac["evidence-mac-1"], *ran("mac",1,cache="miss")["evidence-mac-1"]]}
-    # The lane that got no machine ran alone, or only the summary was repeated.
-    require(replay(2, ran("mac",2), rust, web) == {"mac":2, "rust":1, "web":1}, "a repeated lane is lost")
-    require(replay(3, mac, rust, web) == {"mac":1, "rust":1, "web":1}, "earlier evidence is lost")
-    # What a lane left behind before it ran again doesn't matter, whole or broken.
-    broken = {"evidence-web-2":[dict(lanes="anything"), page]}
-    require(replay(3, mac, rust, ran("web",1,**failed), broken, ran("web",3))["web"] == 3, "a stale lane counts")
-    # GitHub unpacks a single artifact without the folder of its name.
-    require(replay(2, mac, expected={"mac"}, flat=True) == {"mac":1}, "a single lane is lost")
-    require(replay(2, mac, ran("mac",2), expected={"mac"}) == {"mac":2}, "a single repeated lane is lost")
+    page = web["evidence-web-1"][-1]
 
-    for lanes_run, error in [
-        # A later failure wins over an earlier success, also past nine attempts.
-        ([mac, ran("mac",2,**failed), rust, web], "wrong or incomplete"),
-        ([ran("mac",9), ran("mac",10,**failed), rust, web], "wrong or incomplete"),
-        ([rust, web], "missing group"),
-        ([ran("mac",11), rust, web], "unexpected evidence"),
-        ([{"evidence-gone-1":mac["evidence-mac-1"]}, mac, rust, web], "unexpected evidence"),
-        # A folder holds what its name says, once.
-        ([{"evidence-mac-2":mac["evidence-mac-1"]}, rust, web], "wrong run"),
-        ([{"evidence-mac-1":rust["evidence-rust-1"], "evidence-rust-1":mac["evidence-mac-1"]}, web], "wrong run"),
-        ([twice, rust, web], "duplicate lanes"),
-        ([mac, rust, {"evidence-web-1":web["evidence-web-1"][:-1]}], "incomplete artifact set"),
-        ([ran("mac",1,artifacts=[digest(page)]), rust, web], "unbound artifact"),
-    ]:
-        rejects(lambda: replay(10, *lanes_run), error)
-    # Another run, commit, base or set of inputs proves nothing here, in whichever attempt.
-    for change, error in [({"run":"41"},"wrong run"), ({"commit":"c"*40},"wrong or incomplete"),
-                          ({"base":"c"*40},"wrong run"), ({"inputs":{}},"wrong run")]:
-        for attempt in (1, 2):
-            rejects(lambda: replay(2, ran("mac",attempt,**change), rust, web), error)
-    rejects(lambda: replay(1, mac, rust, web, extra=["0.json"]), "unexpected evidence")
-    rejects(lambda: replay(1, twice, expected={"mac"}, flat=True), "duplicate receipt")
-    # A repeated job can end without evidence. Then its conclusion speaks for it.
+    # The lane that got no machine ran alone, or only this check was repeated.
+    require(final(2, ran("mac",2), rust, services, web) == ({**once,"mac":2}, 1), "a repeated lane is lost")
+    require(final(3, *first) == (once, 0), "earlier evidence is lost")
+    # What a lane left before it ran again doesn't matter, complete or not.
+    require(final(3, mac, rust, services, ran("web",1,**failed), {"evidence-web-2":[dict(lanes="?"), page]},
+                  ran("web",3)) == ({**once,"web":3}, 1), "a stale lane counts")
+    for lane, group in [("mac","mac"), ("web","web"), ("native","rust")]:
+        alone = [ran(group, attempt, lanes={lane}) for attempt in (1,2)]
+        require(final(2, alone[0], lanes={lane}) == ({group:1}, 0), "a single lane is lost")
+        require(final(2, *alone, lanes={lane}) == ({group:2}, 1), "a single repeated lane is lost")
+    require(final(1, lanes=(), checks="skipped") == ({}, 0), "documentation alone needs no lane")
+    weekly = [ran(group,1,scheduled=True) for group in once]
+    require(final(1, *weekly, event="schedule") == (once, 0), "a scheduled run is lost")
+
+    # A lane that ran again without leaving evidence is known by its conclusion alone.
     for result in ("failure","cancelled","skipped"):
-        rejects(lambda: aggregate({"contracts","checks"}, {"contracts":"success","checks":result}), "failed validation")
+        for job in ("checks","contracts"):
+            rejects(lambda: final(2, *first, **{job:result}), "failed validation")
+    rejects(lambda: final(1, *first, said=LANES-{"mac"}), "differ from plan")
+    # A failure wins over an earlier success, also past nine attempts and without a receipt.
+    rejects(lambda: final(2, *first, ran("mac",2,**failed)), "wrong or incomplete")
+    rejects(lambda: final(10, ran("mac",9), ran("mac",10,**failed), rust, services, web), "wrong or incomplete")
+    rejects(lambda: final(2, *first, {"evidence-web-2":[page]}), "missing group")
+    rejects(lambda: final(1, rust, services, web), "missing group")
+    # Another run, commit, base, plan or set of inputs proves nothing, in whichever attempt.
+    for change, error in [({"run":"41"},"wrong run"), ({"commit":"c"*40},"wrong or incomplete"),
+                          ({"base":"c"*40},"wrong run"), ({"inputs":{}},"wrong run"),
+                          ({"lanes":[]},"unexpected, missing"), ({"cache":"unclassified"},"cache")]:
+        for attempt in (1,2):
+            rejects(lambda: final(2, ran("mac",attempt,**change), rust, services, web), error)
+    rejects(lambda: final(1, *first, event="schedule"), "cache")
+    # A folder holds what its name says, once, with the records beside their own receipt.
+    receipt, *beside = web["evidence-web-1"]
+    for artifacts, error in [
+        ([{"evidence-mac-2":mac["evidence-mac-1"]}, rust, services, web], "wrong run"),
+        ([{"evidence-mac-1":rust["evidence-rust-1"], "evidence-rust-1":mac["evidence-mac-1"]}, services, web], "wrong run"),
+        ([ran("mac",3), rust, services, web], "unexpected evidence"),
+        ([*first, {"evidence-other-1":mac["evidence-mac-1"]}], "unexpected evidence"),
+        ([{"evidence-mac-1":[*mac["evidence-mac-1"], *ran("mac",1,cache="miss")["evidence-mac-1"]]}, rust, services, web],
+         "duplicate lanes"),
+        ([mac, rust, services, {"evidence-web-1":[receipt, *beside[:-1]]}], "incomplete artifact set"),
+        ([mac, rust, services, {"evidence-web-1":[receipt, *beside, {**page, "again":1}]}], "duplicate artifact"),
+        ([mac, rust, services, ran("web",1,artifacts=[digest(page)])], "unbound artifact"),
+        ([{"evidence-mac-1":[*mac["evidence-mac-1"], page]}, rust, services, web], "unexpected artifact"),
+        ([{"evidence-mac-1":[*mac["evidence-mac-1"], *beside]}, rust, services, {"evidence-web-1":[receipt]}], "artifact"),
+    ]:
+        rejects(lambda: final(2, *artifacts), error)
+    pair = {"evidence-mac-1":[ran("mac",1,lanes={"mac"},cache=c)["evidence-mac-1"][0] for c in ("hit","miss")]}
+    rejects(lambda: final(1, pair, lanes={"mac"}), "duplicate receipt")
+    rejects(lambda: final(1, *first, spoil=lambda r: (r/"0.json").write_text("{}")), "unexpected evidence")
+    rejects(lambda: final(1, *first, spoil=lambda r: (r/f"evidence-web-1/{digest(page)}.json").write_text("{}")), "hash")
+
+
+def wiring():
+    """The workflow hands the final check what it decides on. Review a change of either with both."""
+    text = (ROOT/".github/workflows/check.yml").read_text()
+    jobs = dict(re.findall(r"(?ms)^  (\w+):\n(.*?)(?=^  \w+:\n|\Z)", text[text.index("\njobs:\n"):]))
+    for job, wanted in {
+        "checks":["fail-fast: false", "- if: always()", "path: .local/evidence/*.json",
+                  "name: evidence-${{ matrix.group }}-${{ github.run_attempt }}"],
+        "required":["if: always()", "needs: [contracts, checks]", "pattern: evidence-*", "path: reports",
+                    "CONTRACTS: ${{ needs.contracts.result }}", "LANES: ${{ needs.contracts.outputs.selected }}",
+                    "RESULT: ${{ needs.checks.result }}", "run: python3 tools/required.py"],
+    }.items():
+        lines = [line.strip() for line in jobs[job].splitlines()]
+        require(set(wanted) <= set(lines), "the final check gets something else from "+job)
+    require("merge-multiple" not in jobs["required"], "two attempts could overwrite each other")
 
 
 def bindings():
@@ -320,6 +389,7 @@ if __name__ == "__main__":
     beside()
     receipts()
     attempts()
+    wiring()
     bindings()
     downloads()
     compiler_reports()

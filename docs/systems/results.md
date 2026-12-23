@@ -154,7 +154,7 @@ The last full run produced a contract result after 26 s and finished in 486 s of
 | rust | ubuntu-24.04 20261129.29.1 | 235 | 24 | 1257.6 |
 | web | ubuntu-24.04 20261129.29.1 | 135 | 8 | 1569.6 |
 
-Replaying the four downloaded evidence groups verified nine selected lanes against the tested revision. Independent negative controls removed a group, changed the expected commit, damaged a file, inserted an unexpected exit with a new valid hash and duplicated a lane. All five were rejected. The [measurement index](runs/README.md) preserves the original group manifests, observed writer outcomes and archive hashes. Check the recorded run locally with the following commands.
+Replaying the four downloaded evidence groups verified nine selected lanes against the tested revision. Independent negative controls removed a group, changed the expected commit, damaged a file, inserted an unexpected exit with a new valid hash and duplicated a lane. All five were rejected. The [measurement index](runs/README.md) preserves the original group manifests, observed writer outcomes and archive hashes. Check the recorded run locally with the following commands. It had every lane but `journeys`, which came later.
 
 ```sh
 (cd docs/systems/runs && sha256sum --check SHA256SUMS)
@@ -162,7 +162,7 @@ PYTHONPATH=tools python3 - <<'PY'
 from pathlib import Path
 from check import LANES
 from required import verify
-verify(Path("docs/systems/runs"), LANES, "d56cb028f810d19a5271f54a7172cff79f7857f6")
+verify(Path("docs/systems/runs"), LANES - {"journeys"}, "d56cb028f810d19a5271f54a7172cff79f7857f6")
 PY
 ```
 
