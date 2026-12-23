@@ -31,7 +31,7 @@ The local checks above passed. The cost replay found an overrun in a previous de
 
 The old selector skipped `docs/genesis/budgets.md` and a Rust example under `docs/`. It treated `tests/native.pyX` as a Mac test and an unknown integration as Powers. The corrected [selector](../../tools/selection.py) covers both paths on a rename, checks ancestry and runs all lanes on a missing or divergent base, changed Rust manifest, shared input or unknown owner. This conservative union covers removed and added Cargo edges without trusting a new graph alone. Only editorial paths in the root README, systems and qualification notes take the prose shortcut. Changed fenced examples trigger full validation. A disposable Git history confirmed a prose edit, a changed fenced body, a source move, a divergent base and an all-zero base. Linux-only test changes avoid a Mac rebuild. Engine, storage, protocol and CLI changes still reach their Mac reader.
 
-The old aggregate accepted a newly hashed receipt with one command, matching forged exit codes, missing inputs or a different group. [Verification](../../tools/required.py) now regenerates the ordered [command plan](../../tools/lane.py) per group. It checks the revision, base, run, attempt, input hashes, cache class, working directories, explicit environment overrides, expected and actual exits, durations and process samples. The group receipt names the exact hashes of its graph, stress, package or browser evidence. Missing, repeated or unexpected evidence fails. Historical receipts remain replayable only against the recorded [index](../systems/runs/SHA256SUMS). Hashes detect alteration. They cannot authenticate a malicious runner or approve a changed verifier. Review workflow and gate changes separately.
+The old aggregate accepted a newly hashed receipt with one command, matching forged exit codes, missing inputs or a different group. [Verification](../../tools/required.py) now regenerates the ordered [command plan](../../tools/lane.py) per group. It checks the revision, base, run, [each group's latest attempt](#repeat-one-lane), input hashes, cache class, working directories, explicit environment overrides, expected and actual exits, durations and process samples. The group receipt names the exact hashes of its graph, stress, package or browser evidence. Missing, repeated or unexpected evidence fails. Historical receipts remain replayable only against the recorded [index](../systems/runs/SHA256SUMS). Hashes detect alteration. They cannot authenticate a malicious runner or approve a changed verifier. Review workflow and gate changes separately.
 
 [Controls](../../tools/ci_test.py) reject rehashed omissions, changed commands or exits, stale attempts, incorrect inputs, malformed timing and a one-byte overrun of CLI, Worker or TypeScript install limits. Synthetic aggregate fixtures also rejected an absent stress record and an ordinary cached receipt in the scheduled plan. These are checker tests. Product success requires the actual jobs. The weekly plan still requires eight clients for 900 seconds on M and the S runtime series. A memory stop still fails. Other days refresh advisories separately. actionlint 1.7.12 accepted the workflow.
 
@@ -132,4 +132,32 @@ The repeat and private-edit observations fit their provisional limits. The clean
 
 [The next run](https://github.com/Formo-la/Formola/actions/runs/51221471965) at `a059681` had exact cache hits. From the first machine to the final result it took 341 s: Mac 294, services 305, Rust 285, web 190 and contracts 23, or 1,105 s of machine time in all. Its Mac was also a fast one, so expect more on others. The same 249 Mac tests ran as before.
 
-GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. A failed step is a real failure.
+GitHub has few macOS machines, so little depends on one. [The Mac interface workflow](../../.github/workflows/interface.yml) builds the three Workers in a Linux job, which took 45 s, and hands them to the Mac job. A job that never got a machine shows no steps and ends as cancelled. Repeat only that job. In the Mac interface and development builds that works for a day, as long as the files another job hands it are kept. A failed step is a real failure.
+
+## Repeat one lane
+
+23 December 2026, from main `971f936`, under QA-01, QA-07 and PERF-06. Owned paths are [the workflow](../../.github/workflows/check.yml), [the verification](../../tools/required.py), [its controls](../../tools/ci_test.py) and this section. Intended outcome: a run whose Mac lane got no machine turns green once that lane has passed, without running the others again.
+
+**What went wrong.** GitHub often has no Mac to spare. "Re-run failed jobs" then repeats only that lane, but the final check took evidence from its own attempt alone and failed with `missing group`. [Run 51132904423](https://github.com/Formo-la/Formola/actions/runs/51132904423) passed its last lane in attempt 3 and stayed red through attempt 13. Only running everything again helped, and that needs another Mac.
+
+**The rule.** Each group counts as it ran last. A group that didn't run again keeps its evidence from an earlier attempt of the same run, which has the same commit, base and plan. Once a group runs again, its earlier evidence is stale and isn't read, so a later failure always wins over an earlier success. A lane can also run again and end without evidence. GitHub then reports its conclusion, also in every later attempt, and the final check refuses anything but success.
+
+What counts is checked in full, as before: run, commit, base, input hashes, command plan, exits, artifact hashes and budgets. A lane's records must now lie beside its own receipt. A second receipt there, an unknown group or a later attempt than the present one is refused.
+
+A lane that counts from a later attempt shows as a notice on the run. If it failed before, that failure still needs an owner.
+
+**Seen on real runs.** [Run 51276134663](https://github.com/Formo-la/Formola/actions/runs/51276134663) with all ten lanes, on the first version of this change:
+
+| Attempt | What ran | Final check |
+| ---: | --- | --- |
+| 1 | Everything, cancelled while the Mac lane had no machine | Red |
+| 2 | The Mac lane, 6 min | Green, with the Mac from attempt 2 and the others from 1 |
+| 3 | The web lane, cancelled before it left evidence | Red, although its evidence of attempt 1 was complete |
+| 4 | Only the final check | Red, GitHub still reported `cancelled` |
+| 5 | The web lane | Green, with evidence of attempts 1, 2 and 5 |
+
+The evidence kept from run 51132904423 passes at attempt 3 as well. It is refused at attempt 2, without its Mac lane and with a later failure.
+
+**The controls** decide on complete evidence of all ten lanes, of single lanes and of a scheduled run. They start the script as the workflow does and check every value it is handed. A reviewer found no wrong result in 210 cases and 19,747 random histories, but 18 of 38 deliberate mistakes that no control noticed, several of them in older rules. Now each of these 38 and 18 more is noticed.
+
+**How GitHub keeps the files.** Evidence stays for 30 days, as long as a run can be repeated. Repeating single jobs keeps the files of earlier attempts, and running everything again removes them. Each artifact is unpacked into a folder with its name, so two attempts can't overwrite each other. A single artifact is unpacked without that folder, so only its receipt names the attempt.

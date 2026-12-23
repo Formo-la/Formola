@@ -138,10 +138,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # A lane that didn't run again has its evidence from an earlier attempt of this run.
       - if: needs.contracts.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          pattern: evidence-*-${{ github.run_attempt }}
+          pattern: evidence-*
           path: reports
       - env:
           CONTRACTS: ${{ needs.contracts.result }}
