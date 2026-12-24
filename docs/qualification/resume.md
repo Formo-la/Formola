@@ -10,6 +10,8 @@ Packaging `cd1e167`, admission `fbfd381`, service modes `de0a7af`, protected rol
 
 Local `python3 tools/check.py --graph --upstream ../Bible`, `python3 tools/ci_test.py`, account tests and authenticated Rust fixture passed. After the [standard build](../../services/README.md#reproduce-the-local-checks), run `node services/relay/journeys.mjs --trial python3 services/staging_test.py` and `python3 services/staging.py prepare .local/checked-workers` in a fresh output directory. All five prebuilt configurations passed dry runs. Review caught the tool PATH boundary, a revision race and an ambiguous admission upload. The latter now attempts to close reservations even when the upload itself times out.
 
+The owner then authorized their existing Workers Paid account in place of a dedicated Workers Free account. On `infrastructure/staging-existing-account` from `cb4fec9`, HOST-03 and SE-10, the deployment pins that account by digest, leaves unrelated Workers alone and sets the 100 ms pilot CPU ceiling from [hosting](../genesis/hosting.md#operate-within-limits). Tester, admission, isolation and production gates are unchanged. The ceiling is not enforced locally. Measure it on the deployed service, including sign-in, checkpoints and maintenance.
+
 External checkpoint at preparation: cf signed out, no environment found, GitHub integration denied environment creation. No live credentials, deployment or hosted acceptance assumed. Check the protected environment first. Verify service and artifact revisions in the Actions runs, then complete the real journeys with consenting testers. Keep the production holds.
 
 ## Ordinary account access after dev.91

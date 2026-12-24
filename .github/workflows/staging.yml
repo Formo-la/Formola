@@ -9,8 +9,8 @@ on:
         type: choice
         options: [probe, pause, deploy]
         default: probe
-      isolated_free:
-        description: The configured account is dedicated to this trial and uses Workers Free
+      approved_account:
+        description: Use the approved existing Cloudflare account without changing its plan or other Workers
         type: boolean
         default: false
 
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   prepare:
-    if: github.repository == 'Formo-la/Formola' && github.ref == 'refs/heads/main' && inputs.isolated_free && inputs.operation != 'probe'
+    if: github.repository == 'Formo-la/Formola' && github.ref == 'refs/heads/main' && inputs.approved_account && inputs.operation != 'probe'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -103,10 +103,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
-      - name: Deploy the verified build to the dedicated Workers Free account
+      - name: Deploy the verified build to the approved existing account
         env:
           OPERATION: ${{ inputs.operation }}
-          ISOLATED_WORKERS_FREE: ${{ inputs.isolated_free }}
+          APPROVED_ACCOUNT: ${{ inputs.approved_account }}
           EXPECTED_BUILD: ${{ needs.prepare.outputs.checksum }}
           STAGING_SUBDOMAIN: ${{ vars.STAGING_SUBDOMAIN }}
           STAGING_CLIENT_ID: ${{ secrets.STAGING_CLIENT_ID }}

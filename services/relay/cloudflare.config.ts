@@ -20,6 +20,7 @@ export default defineConfig(({ mode }) => {
 				redactQueryString: true,
 			},
 			logpush: false,
+			limits: { cpuMs: 100 },
 			exports: { Workspace: exports.durableObject({ storage: "sqlite" }) },
 
 			env: {

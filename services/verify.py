@@ -42,10 +42,13 @@ def validate_bindings(project, cfg, mode="staging"):
     if cfg["exports"] != {cls: {"type": "durable-object", "storage": "sqlite"}}:
         raise RuntimeError("unexpected staging object")
     keys = {"name", "env", "exports", "manifest", "compatibilityDate", "observability",
-            "logpush", "previewUrls", "workersDev", "triggers"}
+            "logpush", "previewUrls", "workersDev", "triggers", "limits"}
     quiet = {"enabled": False, "redactQueryString": True, "issues": {"enabled": False},
              "logs": {"enabled": False, "invocationLogs": False, "persist": False},
              "traces": {"enabled": False}}
+    # The account is on Workers Paid, where an unset limit means 30 seconds.
+    if cfg.get("limits") != {"cpuMs": 100}:
+        raise RuntimeError("unexpected CPU limit")
     if (set(cfg) - keys or cfg["observability"] != quiet or cfg["logpush"] is not False
             or cfg["compatibilityDate"] != "2026-12-16" or cfg["previewUrls"] is not False
             or cfg["workersDev"] is not (project != "publication" and not bootstrap)):

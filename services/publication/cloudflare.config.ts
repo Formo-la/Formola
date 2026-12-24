@@ -19,6 +19,7 @@ export default defineConfig(({ mode }) => {
 				redactQueryString: true,
 			},
 			logpush: false,
+			limits: { cpuMs: 100 },
 			exports: { Publications: exports.durableObject({ storage: "sqlite" }) },
 			triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
 			env: {

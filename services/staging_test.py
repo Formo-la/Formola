@@ -1,4 +1,5 @@
 """Exercise the deployment guardrails offline. No provider or tester credentials."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,7 @@ class Staging(unittest.TestCase):
     def setUp(self):
         clean = patch.dict(os.environ, {
             "GITHUB_REPOSITORY": "Formo-la/Formola", "GITHUB_REF": "refs/heads/main",
-            "GITHUB_EVENT_NAME": "workflow_dispatch", "ISOLATED_WORKERS_FREE": "true",
+            "GITHUB_EVENT_NAME": "workflow_dispatch", "APPROVED_ACCOUNT": "true",
             "EXPECTED_BUILD": "checked", "STAGING_SUBDOMAIN": "test-only",
             "STAGING_CLIENT_ID": "synthetic-client", "STAGING_CLIENT_SECRET": "synthetic-never-log",
             "STAGING_TESTER_IDS": "100,200", "CLOUDFLARE_ACCOUNT_ID": "0" * 32,
@@ -32,6 +33,9 @@ class Staging(unittest.TestCase):
         }, clear=True)
         clean.start()
         self.addCleanup(clean.stop)
+        account = patch.object(trial, "approved_account", hashlib.sha256(b"0" * 32).hexdigest())
+        account.start()
+        self.addCleanup(account.stop)
 
     def test_rejects_ambiguous_or_untrusted_configuration(self):
         for name in ["", "-wrong", "a.b", "a/b", "a:b", "a\n", "xn--a", "a" * 64]:
@@ -44,20 +48,29 @@ class Staging(unittest.TestCase):
 
     def test_preflight_before_any_change(self):
         with patch.object(trial, "request") as network, patch.object(trial, "fingerprint", return_value="checked"):
-            for key in ["GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "ISOLATED_WORKERS_FREE",
+            for key in ["GITHUB_REF", "GITHUB_EVENT_NAME", "GITHUB_REPOSITORY", "APPROVED_ACCOUNT",
                         "EXPECTED_BUILD", "STAGING_SUBDOMAIN", "STAGING_TESTER_IDS", "STAGING_CLIENT_SECRET",
                         "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"]:
                 with patch.dict(os.environ, {key: ""}), self.assertRaises(RuntimeError):
                     trial.deploy(Path("."), "deploy")
+            with patch.dict(os.environ, {"CLOUDFLARE_ACCOUNT_ID": "1" * 32}), \
+                    self.assertRaisesRegex(RuntimeError, "Not the Cloudflare account"):
+                trial.deploy(Path("."), "deploy")
             network.assert_not_called()
 
-    def test_never_overwrites_unrelated_scripts(self):
-        for name in ("unrelated", trial.names["accounts"]):
-            manifest = {"subdomain": {"subdomain": "test-only"}, "scripts": [{"id": name}],
-                        f"scripts/{name}/settings": {"bindings": []}}
-            for label in ("wrong", "test-only"):
-                with self.assertRaises(RuntimeError):
-                    trial.inventory(manifest.__getitem__, label)
+    def test_leaves_unrelated_scripts_alone(self):
+        relay = trial.names["relay"]
+        marked = {"bindings": [{"name": "TRIAL", "type": "plain_text", "text": "formola-private-v1"}]}
+        # Reading anything about an unrelated Worker would raise KeyError.
+        manifest = {"subdomain": {"subdomain": "test-only"}, f"scripts/{relay}/settings": marked,
+                    "scripts": [{"id": name} for name in ("unrelated", "formola", relay + "-2", relay)]}
+        self.assertEqual(trial.inventory(manifest.__getitem__, "test-only"), {relay})
+        with self.assertRaisesRegex(RuntimeError, "different subdomain"):
+            trial.inventory(manifest.__getitem__, "wrong")
+        # A Worker that has a trial name but not the trial marker is not ours to replace.
+        manifest[f"scripts/{relay}/settings"] = {"bindings": []}
+        with self.assertRaisesRegex(RuntimeError, "unrecognized Worker"):
+            trial.inventory(manifest.__getitem__, "test-only")
 
     @patch("builtins.print")
     def test_cycle_and_failure_recovery(self, _log):

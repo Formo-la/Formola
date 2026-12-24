@@ -26,6 +26,9 @@ builds = {
 }
 names = {service: f"formola-{service}-staging" for service, _ in builds.values()}
 cf = base / "accounts/node_modules/.bin/cf"
+# SHA-256 of the one Cloudflare account ID the owner approved for this trial. It also
+# runs unrelated Workers. Changing accounts needs a reviewed commit, not a new secret.
+approved_account = "47b7dbc072e09502b71570616b2f09ceb03d8cbdb3e0b9b5de2a07cc8a567239"
 
 
 def require(condition, reason):
@@ -203,7 +206,8 @@ def prepare(directory):
 def inventory(read, label):
     require(read("subdomain")["subdomain"] == label, "Workers account has a different subdomain")
     scripts = {s["id"] for s in read("scripts")}
-    require(scripts <= set(names.values()), "Use an isolated account with no unrelated Workers")
+    # The account is shared. Never read or change a Worker outside the three trial names.
+    scripts &= set(names.values())
     for script in scripts:
         config = read(f"scripts/{script}/settings")
         require(any(b.get("name") == "TRIAL" and b.get("type") == "plain_text"
@@ -218,7 +222,7 @@ def deploy(directory, action):
     require(os.environ.get("GITHUB_REPOSITORY") == "Formo-la/Formola" and
             os.environ.get("GITHUB_REF") == "refs/heads/main" and
             os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" and
-            os.environ.get("ISOLATED_WORKERS_FREE") == "true", "Deployment gate is closed")
+            os.environ.get("APPROVED_ACCOUNT") == "true", "Deployment gate is closed")
     require(action in ("deploy", "pause"), "Unknown operation")
     require(fingerprint(directory) == os.environ["EXPECTED_BUILD"], "Unverified build output")
     label = os.environ["STAGING_SUBDOMAIN"]
@@ -228,6 +232,8 @@ def deploy(directory, action):
     account, token = access.values()
     require(re.fullmatch("[a-f0-9]{32}", account) and token and token.strip() == token,
             "Missing or invalid Cloudflare configuration")
+    require(hashlib.sha256(account.encode()).hexdigest() == approved_account,
+            "Not the Cloudflare account approved for this trial")
 
     def read(path):
         data = request(f"https://api.cloudflare.com/client/v4/accounts/{account}/workers/{path}", token=token)
