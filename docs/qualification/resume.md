@@ -14,6 +14,24 @@ The owner then authorized their existing Workers Paid account in place of a dedi
 
 External checkpoint at preparation: cf signed out, no environment found, GitHub integration denied environment creation. No live credentials, deployment or hosted acceptance assumed. Check the protected environment first. Verify service and artifact revisions in the Actions runs, then complete the real journeys with consenting testers. Keep the production holds.
 
+### Live acceptance on 24 December 2026
+
+Service `3e78b67`, the merge of [PR 34](https://github.com/Formo-la/Formola/pull/34) and the head of main, deployed by [Restricted hosted trial](https://github.com/Formo-la/Formola/actions/runs/51625726219) with prepare, apply and package passing. Artifact `Formola-Staging-0.1.0-staging.97-macos-arm64` from [Mac development build](https://github.com/Formo-la/Formola/actions/runs/51626190384) attempt 2. Attempt 1 failed because its macOS 26 job received no runner. The download's checksum was verified before installation. One Mac, one listed tester, one disposable workspace. These are live observations on the deployed service, not fixtures.
+
+| Step | Result |
+| --- | --- |
+| 1. Offline issue, connect through Account, hosted sync, recovery file | Passed as far as tested. An issue created offline before sign-in remained after GitHub device sign-in. An expired device code was refused cleanly and a new sign-in succeeded. The first hosted sync completed. An edit made while paused stayed queued and was sent on resume. Quit and reopen kept the issues and synced without a new sign-in. The recovery file was saved. Not tested: cancelling once and retrying. Not recorded: profile and assignment after connecting. |
+| 2. Fresh installation, same account, authorize the new device | Not tested. Only one Mac took part. |
+| 3. Invite a second tester, separate returns, offline edits, removal | Not tested. Only one tester identity took part. |
+| 4. Recovery on another installation, refusal of an unlisted identity | Not passed. The recovery key opened the last checkpoint as a separate workspace and a later edit was absent, as the app warned. That ran on the same installation, which this step does not accept. Refusal of an unlisted GitHub account was not tested. |
+| 5. Record | This entry. |
+
+Cleanup: sync was turned off for the workspace and the app signed out. The account then listed no workspaces. Local data and the recovery file were discarded. A credential-free probe afterwards passed with new reservations available.
+
+Cloudflare Overview, last 24 hours, read before cleanup: accounts 211 invocations, 1 ms CPU, 0 errors; relay 32 invocations, 7 ms CPU, 0 errors. These are single summary figures that may lag, not per-invocation maximums. The Metrics tab showed no data. Workers Logs and Traces stay disabled.
+
+Still untested on the live service: a second Mac, inviting a second person, device removal, recovery on a separate installation, refusal of an unlisted GitHub account, large workspaces against the 100 ms CPU ceiling, the hourly maintenance run at minute 17 UTC and CPU use on the publication Worker. The deployment token expires on 31 December 2026. The Workers keep running after that, but deploy and pause need a new token.
+
 ## Ordinary account access after dev.91
 
 Resume [PR 32](https://github.com/Formo-la/Formola/pull/32) from `d96f4b9`. One integration owner on `interface/account-access`. Compare the [original starting conditions and exclusions](account-journeys.md#required-outcomes-after-dev91), [handoff](interface.md#accounts-and-devices-after-dev85) and [decisions 70–71](../genesis/decisions.md). Keep local work, encrypted admission and independent hosting intact. No deployment, real accounts, change to SY-08 or deferred work. CORE-01/02/05, UI-04, SE-08/10, RS-01/02, TS-01, QA-02/06, AG-03/05, ARC-04, SY-01/04/06/07/08 and HOST-05/07.
