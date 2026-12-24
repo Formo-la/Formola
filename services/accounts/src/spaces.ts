@@ -99,7 +99,7 @@ function earlier(sql: SqlStorage, account: string, input: typeof request.Type) {
 export function reserve(
 	storage: DurableObjectStorage,
 	env: Admission,
-	{ session, account, t }: Caller,
+	{ session, account, t, policy }: Caller,
 	payload: unknown,
 ) {
 	return Effect.gen(function* () {
@@ -116,7 +116,7 @@ export function reserve(
 		const states = yield* inspect(env, abandoned);
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			login(sql, session, now);
+			login(sql, session, now, policy);
 			const old = earlier(sql, account, input);
 			if (old) return json(old);
 			if (owned(sql, account).length >= ownedLimit) {
@@ -163,7 +163,7 @@ export function initialize(storage: DurableObjectStorage, { account, t }: Caller
 export function release(
 	storage: DurableObjectStorage,
 	env: Admission,
-	{ session, account, t }: Caller,
+	{ session, account, t, policy }: Caller,
 	payload: unknown,
 ) {
 	return Effect.gen(function* () {
@@ -172,7 +172,7 @@ export function release(
 		if (state) return yield* denied();
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			login(sql, session, now);
+			login(sql, session, now, policy);
 			if (
 				!one(
 					sql,

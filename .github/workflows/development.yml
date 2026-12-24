@@ -13,18 +13,50 @@ on:
             'tools/icon-requirements.txt', 'tools/finder-icon.swift', 'tools/mac-development.sh',
             '.github/workflows/development.yml']
   workflow_dispatch:
+    inputs:
+      staging:
+        type: boolean
+        description: Build for the restricted hosted trial on main
+        default: false
+      staging_revision:
+        type: string
+        description: Exact deployed commit for a staging build only
+        required: false
 permissions:
   contents: read
 concurrency:
   group: mac-development-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.staging && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    environment: formola-staging
+    outputs:
+      subdomain: ${{ steps.verify.outputs.subdomain }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the configured deployment before packaging
+        id: verify
+        env:
+          SUBDOMAIN: ${{ vars.STAGING_SUBDOMAIN }}
+          DEPLOYED: ${{ inputs.staging_revision }}
+        run: |
+          test "$DEPLOYED" = "$GITHUB_SHA"
+          python3 services/staging.py probe "$SUBDOMAIN"
+          echo "subdomain=$SUBDOMAIN" >> "$GITHUB_OUTPUT"
   build:
+    needs: staging
+    if: ${{ !cancelled() && (needs.staging.result == 'success' || needs.staging.result == 'skipped') }}
     runs-on: macos-15
     timeout-minutes: 40
     outputs:
       # Named by the attempt that built it, so repeating only the macOS 26 check still finds it.
       bundle: check-bundle-${{ github.run_attempt }}
+      app: ${{ steps.version.outputs.app }}
     env:
       CARGO_TERM_COLOR: never
     steps:
@@ -43,11 +75,27 @@ jobs:
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy --no-self-update
       - name: Name this build
         id: version
+        env:
+          STAGING: ${{ github.event_name == 'workflow_dispatch' && inputs.staging }}
+          SUBDOMAIN: ${{ needs.staging.outputs.subdomain }}
         run: |
           base=$(sed -n 's/^version = "\(.*\)"/\1/p' apps/cli/Cargo.toml | head -1)
-          if [ "$GITHUB_REF" = refs/heads/main ]; then suffix="dev.${{ github.run_number }}"
-          else suffix="check.${{ github.run_number }}"; fi
-          echo "version=${base}-${suffix}" >> "$GITHUB_OUTPUT"
+          if [[ "$STAGING" == true ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test -n "$SUBDOMAIN"
+            suffix=staging
+            name="Formola Staging"
+            out=.local/staging
+          else
+            if [[ "$GITHUB_REF" = refs/heads/main ]]; then suffix=dev; else suffix=check; fi
+            name="Formola Development"
+            out=.local/development
+          fi
+          echo "version=${base}-${suffix}.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "app=$name.app" >> "$GITHUB_OUTPUT"
+          echo "artifact=${name// /-}" >> "$GITHUB_OUTPUT"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+          echo "APP=$out/$name.app" >> "$GITHUB_ENV"
           sw_vers; xcodebuild -version
       - name: Prepare the icon renderer
         run: |
@@ -55,15 +103,52 @@ jobs:
           "$RUNNER_TEMP/icon/bin/python" -m pip install --quiet -r tools/icon-requirements.txt
           echo "PYTHON=$RUNNER_TEMP/icon/bin/python" >> "$GITHUB_ENV"
       - name: Build the development app bundle
-        run: bash tools/mac-development.sh "${{ steps.version.outputs.version }}" "${{ github.sha }}"
+        env:
+          SUBDOMAIN: ${{ needs.staging.outputs.subdomain }}
+        run: |
+          set -- "${{ steps.version.outputs.version }}" "$GITHUB_SHA"
+          if [[ "$OUT" = .local/staging ]]; then
+            set -- "$@" "https://formola-accounts-staging.$SUBDOMAIN.workers.dev" "https://formola-relay-staging.$SUBDOMAIN.workers.dev"
+          fi
+          bash tools/mac-development.sh "$@"
+          (cd "$OUT" && shasum -a 256 -c SHA256SUMS)
+      - name: Check the staging bundle, profile and endpoint isolation
+        if: github.event_name == 'pull_request' || inputs.staging
+        env:
+          SUBDOMAIN: ${{ needs.staging.outputs.subdomain }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" = pull_request ]]; then
+            # Reuse the just-built app and helpers with inert origins. No live service or credentials.
+            accounts=https://accounts.invalid
+            relay=https://relay.invalid
+            bash tools/mac-development.sh 0.1.0-staging.0 "$GITHUB_SHA" "$accounts" "$relay"
+          else
+            accounts="https://formola-accounts-staging.$SUBDOMAIN.workers.dev"
+            relay="https://formola-relay-staging.$SUBDOMAIN.workers.dev"
+          fi
+          app="$GITHUB_WORKSPACE/.local/staging/Formola Staging.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = la.formo.formola.staging
+          test "$(plutil -extract FormolaBuildChannel raw "$plist")" = staging
+          test "$(plutil -extract FormolaAccountsOrigin raw "$plist")" = "$accounts"
+          test "$(plutil -extract FormolaRelayOrigin raw "$plist")" = "$relay"
+          test "$(plutil -extract FormolaCommit raw "$plist")" = "$GITHUB_SHA"
+          test ! -e .local/staging/formola-self-host
+          open -n --env FORMOLA_DEVELOPMENT_HOME="$RUNNER_TEMP/wrong-home" "$app"
+          profile="$HOME/Library/Application Support/Formola Staging/Profile"
+          for _ in $(seq 30); do test -d "$profile" && break; sleep 1; done
+          pkill -x Formola || true
+          test -d "$profile"
+          test ! -e "$RUNNER_TEMP/wrong-home"
+          test ! -e "$HOME/Library/Application Support/Formola Development"
+          test ! -e "$HOME/Library/Application Support/Formola"
       - name: Open the sample and start sync through the bundled helpers
         run: |
-          app=".local/development/Formola Development.app"
-          "$app/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/smoke" | tee smoke.json
+          "$APP/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/smoke" | tee smoke.json
           grep -q '"smoke":"passed".*"sync":true' smoke.json
       - name: Open a synthetic invitation in the packaged app
         run: |
-          app="$GITHUB_WORKSPACE/.local/development/Formola Development.app"
+          app="$GITHUB_WORKSPACE/$APP"
           test "$(plutil -extract CFBundleURLTypes.0.CFBundleURLSchemes.0 raw "$app/Contents/Info.plist")" = formola
           # Synthetic CBOR vector, no live handle, invitation or service.
           link=$(python3 - <<'PY'
@@ -81,6 +166,7 @@ jobs:
           pkill -x Formola || true
           grep -qx "Invitation review opened" "$receipt"
       - name: Try what DEVELOPMENT.txt says about sync
+        if: env.OUT == '.local/development'
         run: |
           ditto -x -k .local/development/formola-self-host-*.zip "$RUNNER_TEMP/server"
           cd "$RUNNER_TEMP/server"
@@ -98,7 +184,7 @@ jobs:
           test ! -d "$HOME/Library/Application Support/Formola Development"
       - name: Check the bundle carries the development icon
         run: |
-          app=".local/development/Formola Development.app"
+          app="$APP"
           test "$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")" = AppIcon
           test -s "$app/Contents/Resources/AppIcon.icns"
           iconutil -c iconset "$app/Contents/Resources/AppIcon.icns" -o "$RUNNER_TEMP/check.iconset"
@@ -109,19 +195,19 @@ jobs:
           evidence=.local/evidence/icon
           mkdir -p "$evidence"
           "$PYTHON" tools/icon.py "$evidence/renders" --preview
-          app=".local/development/Formola Development.app"
+          app="$APP"
           swift tools/finder-icon.swift "$app" "$evidence/finder-macos15.png"
           open "$app"
           sleep 10
           screencapture -x "$evidence/screen-macos15.png" || echo "screen capture unavailable"
           osascript -e 'tell application "System Events" to tell (first process whose name starts with "Formola") to get name of every menu item of menu 1 of every menu bar item of menu bar 1' \
             > "$evidence/menu-bar.txt" || echo "menu names unavailable"
-          osascript -e 'quit app "Formola Development"' || true
+          pkill -x Formola || true
       - name: Refuse a swapped helper
         run: |
           for helper in formola formola-sync; do
             copy="$RUNNER_TEMP/swapped-$helper.app"
-            cp -R ".local/development/Formola Development.app" "$copy"
+            cp -R "$APP" "$copy"
             printf '\n' >> "$copy/Contents/Helpers/$helper"
             if "$copy/Contents/MacOS/Formola" --development-smoke "$RUNNER_TEMP/swapped-$helper" > swapped.json; then exit 1; fi
             grep -q '"smoke":"failed"' swapped.json
@@ -137,21 +223,23 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: check-bundle-${{ github.run_attempt }}
-          path: .local/development/Formola-Development-*.zip
+          path: ${{ env.OUT }}/${{ steps.version.outputs.artifact }}-*.zip
+          if-no-files-found: error
           retention-days: 1
       - if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: Formola-Development-${{ steps.version.outputs.version }}-macos-arm64
+          name: ${{ steps.version.outputs.artifact }}-${{ steps.version.outputs.version }}-macos-arm64
           path: |
-            .local/development/*.zip
-            .local/development/SHA256SUMS
-            .local/development/DEVELOPMENT.txt
+            ${{ env.OUT }}/*.zip
+            ${{ env.OUT }}/SHA256SUMS
+            ${{ env.OUT }}/DEVELOPMENT.txt
           if-no-files-found: error
-          retention-days: 90
+          retention-days: ${{ inputs.staging && 7 || 90 }}
   tahoe:
     # How macOS 26 presents the icon: it masks every icon to its own shape and boxes ones that don't fit.
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: macos-26
     timeout-minutes: 15
     steps:
@@ -166,14 +254,14 @@ jobs:
         run: |
           sw_vers
           ditto -x -k bundle/*.zip bundle
-          app="bundle/Formola Development.app"
+          app="bundle/${{ needs.build.outputs.app }}"
           evidence=.local/evidence/icon
           mkdir -p "$evidence"
           swift tools/finder-icon.swift "$app" "$evidence/finder-macos26.png"
           open "$app"
           sleep 10
           screencapture -x "$evidence/screen-macos26.png" || echo "screen capture unavailable"
-          osascript -e 'quit app "Formola Development"' || true
+          pkill -x Formola || true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:

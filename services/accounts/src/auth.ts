@@ -21,13 +21,11 @@ import {
 	token,
 	unknown,
 } from "../../boundary";
+import { type LoginSettings, type Testers, testers } from "./admission";
 import { listed, live, places, resolve } from "./sessions";
 
-export interface Settings {
-	CLIENT_ID: string;
+export interface Settings extends LoginSettings {
 	CLIENT_SECRET: string;
-	CALLBACK: string;
-	APP_ORIGIN: string;
 }
 const login = "https://github.com/login/";
 const authorization = "https://api.github.com/applications/";
@@ -79,6 +77,7 @@ export function github(url: string, method: string, headers: Record<string, stri
 					method,
 					headers: {
 						Accept: "application/json",
+						"Accept-Encoding": "identity",
 						"Content-Type": "application/json",
 						"User-Agent": "Formola account verification",
 						...headers,
@@ -124,7 +123,12 @@ export function identify(env: Settings, credential: string, scope: string) {
 				const profile = yield* S.decodeUnknownEffect(person)(
 					yield* github("https://api.github.com/user", "GET", { Authorization: `Bearer ${credential}` }),
 				).pipe(Effect.mapError(denied));
-				if (!Number.isSafeInteger(profile.id) || profile.id < 1 || profile.id !== info.user.id)
+				if (
+					!Number.isSafeInteger(profile.id) ||
+					profile.id < 1 ||
+					profile.id !== info.user.id ||
+					!testers(env)?.allows(String(profile.id))
+				)
 					return yield* denied();
 				return { account: String(profile.id), ...display(profile) };
 			}),
@@ -176,7 +180,13 @@ function deviceCode(env: Settings) {
 		return code;
 	});
 }
-function start(req: Request, storage: DurableObjectStorage, env: Settings, web: boolean) {
+function start(
+	req: Request,
+	storage: DurableObjectStorage,
+	env: Settings,
+	web: boolean,
+	policy: Testers,
+) {
 	return Effect.gen(function* () {
 		const { initiator } = yield* decode(flow, yield* body(req));
 		if (
@@ -204,6 +214,15 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 				Number(one(sql, "SELECT COUNT(*) n FROM login")?.n) >= 64
 			)
 				throw limit();
+			// Bound pre-identity calls as well as open transactions. A cancelled
+			// flow or failed provider call does not replenish this allowance.
+			if (!policy.web) {
+				const hour = Math.floor(now / 3600);
+				if (Number(one(sql, "SELECT n FROM device_starts WHERE hour=?", hour)?.n ?? 0) >= 24)
+					throw limit((hour + 1) * 3600 - now);
+				sql.exec("DELETE FROM device_starts WHERE hour<>?", hour);
+				sql.exec("INSERT INTO device_starts VALUES(?,1) ON CONFLICT(hour) DO UPDATE SET n=n+1", hour);
+			}
 			sql.exec(
 				"INSERT INTO login(transaction_id,proof,csrf,code,expires,mode,wait,after) VALUES(?,?,?,?,?,?,0,0)",
 				transaction,
@@ -252,7 +271,13 @@ function start(req: Request, storage: DurableObjectStorage, env: Settings, web: 
 		});
 	});
 }
-function exchange(req: Request, storage: DurableObjectStorage, env: Settings, callback: boolean) {
+function exchange(
+	req: Request,
+	storage: DurableObjectStorage,
+	env: Settings,
+	callback: boolean,
+	policy: Testers,
+) {
 	return Effect.gen(function* () {
 		const url = new URL(req.url);
 		const cookie = req.headers
@@ -286,6 +311,8 @@ function exchange(req: Request, storage: DurableObjectStorage, env: Settings, ca
 					)
 				: load(sql, transaction, proof, now);
 			if (!r || (r.busy && r.mode === "web") || (!r.code && !r.account)) throw denied();
+			if ((!policy.web && r.mode !== "device") || (r.account && !policy.allows(r.account)))
+				throw denied();
 			if (!callback && r.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
 			// An earlier poll is still asking GitHub. No answer outlasts its time limit,
 			// so after that the poll was lost and this one takes over.
@@ -384,6 +411,7 @@ function admit(
 	req: Request,
 	storage: DurableObjectStorage,
 	env: Settings,
+	policy: Testers,
 	{ proof, payload, now }: { proof: string; payload: unknown; now: number },
 ) {
 	return Effect.gen(function* () {
@@ -393,7 +421,8 @@ function admit(
 		const key = yield* token(16);
 		const verify = (sql: SqlStorage) => {
 			const row = load(sql, input.transaction, proof, now);
-			if (row.account !== input.account || row.busy) throw denied();
+			if (row.account !== input.account || row.busy || !policy.allows(row.account)) throw denied();
+			if (!policy.web && row.mode !== "device") throw denied();
 			if (row.mode === "web" && req.headers.get("origin") !== env.APP_ORIGIN) throw denied();
 		};
 		const held = yield* attempt(() => {
@@ -428,9 +457,13 @@ function admit(
 }
 export function signIn(req: Request, storage: DurableObjectStorage, env: Settings, op: string) {
 	return Effect.gen(function* () {
+		const policy = testers(env);
+		if (!policy || (!policy.web && (op === "web" || op === "callback" || req.headers.has("origin"))))
+			return yield* denied();
 		if (op !== "callback") yield* attempt(() => context(req, env));
-		if (op === "device" || op === "web") return yield* start(req, storage, env, op === "web");
-		if (op === "callback" || op === "poll") return yield* exchange(req, storage, env, op === "callback");
+		if (op === "device" || op === "web") return yield* start(req, storage, env, op === "web", policy);
+		if (op === "callback" || op === "poll")
+			return yield* exchange(req, storage, env, op === "callback", policy);
 		const proof = yield* initiator(req);
 		const payload = yield* body(req);
 		const now = yield* seconds;
@@ -444,6 +477,6 @@ export function signIn(req: Request, storage: DurableObjectStorage, env: Setting
 			});
 		}
 		if (op !== "confirm") return yield* invalid();
-		return yield* admit(req, storage, env, { proof, payload, now });
+		return yield* admit(req, storage, env, policy, { proof, payload, now });
 	});
 }

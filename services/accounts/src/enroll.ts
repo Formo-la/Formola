@@ -34,7 +34,7 @@ export function enroll(
 	req: Request,
 	storage: DurableObjectStorage,
 	env: Admission,
-	{ session, account }: Caller,
+	{ session, account, policy }: Caller,
 	body: unknown,
 ) {
 	return Effect.gen(function* () {
@@ -60,7 +60,7 @@ export function enroll(
 		if ("owner" in input && !ownerDevice(state, input.owner, proof)) return yield* denied();
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			login(sql, session, now);
+			login(sql, session, now, policy);
 			authorize(sql);
 			const row = one(
 				sql,

@@ -21,7 +21,7 @@ final class SyncWithAccountTests: WindowJourneys {
     }
 
     /// Someone enters the code in their browser, then looks at who this Mac says they are.
-    private func signIn(_ app: AppModel, in window: NSWindow, as person: Cloud.Someone) async throws {
+    private func signIn(_ app: AppModel, in window: NSWindow, as person: Cloud.Someone, staging: Bool = false) async throws {
         _ = await wait(10) { app.account.run != nil }
         let run = try XCTUnwrap(app.account.run, "Nobody was asked to sign in")
         var code: String?
@@ -30,6 +30,7 @@ final class SyncWithAccountTests: WindowJourneys {
             return code != nil || run.isOver
         }
         await settle(0.4)
+        if staging { try await says(window, "Approve only Formola Staging") }
         try await take(window, "150-github-code")
         try await cloud.approve(XCTUnwrap(code, String(describing: run.outcome)), as: person)
         await isAsked(run) { if case .account = $0 { true } else { false } }
@@ -88,9 +89,11 @@ final class SyncWithAccountTests: WindowJourneys {
         let second = try await desk("Laptop", service: cloud.server, handoff: other)
         var discoveryRequested = false
         let first = FirstRunView(app: second.app) { discoveryRequested = true }
+            .environment(\.build, BuildInfo(channel: .staging, version: "0.1.0-staging.0", commit: nil))
         let root = try await open(first, WindowSize.list, "199-first-run")
+        try await says(root, "Use test workspaces only")
         try await activate(root, "Sign in to find your workspaces")
-        try await signIn(second.app, in: root, as: ada)
+        try await signIn(second.app, in: root, as: ada, staging: true)
         try await says(root, "Your workspaces and invitations")
         XCTAssertTrue(discoveryRequested, "Signing in on a new Mac should open Join automatically")
         XCTAssertNil(second.app.workspace)

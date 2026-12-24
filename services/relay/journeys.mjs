@@ -9,7 +9,8 @@ import { createServer } from "node:http"
 import { Response as Result } from "miniflare"
 import { accounts,pilot,relay,secret,settings } from "./pilot.mjs"
 
-const [executable,...args]=process.argv.slice(2)
+const restricted = process.argv[2] === "--trial"
+const [executable,...args]=process.argv.slice(restricted ? 3 : 2)
 if(!executable) throw new Error("Name a command to run")
 const limit=2**20
 
@@ -47,7 +48,9 @@ async function github(req) {
  throw new Error("outbound request refused")
 }
 
-const {mf,workers}=pilot(settings(19,secret()),github)
+const vars=settings(19,secret())
+if(restricted) Object.assign(vars,{LOGIN_MODE:"private-device",TESTER_IDS:"123,456",PILOT_SLOTS:"4",ENABLE:"closed"})
+const {mf,workers}=pilot(vars,github)
 const servers=[]
 async function front(answer) {
  const server=createServer(async(req,res)=>{
@@ -65,6 +68,7 @@ async function front(answer) {
    // The service names the time itself. This server's own would hide a missing one.
    res.sendDate=false
    const date=response.headers.get("date")
+   if(response.headers.has("cache-control"))res.setHeader("Cache-Control",response.headers.get("cache-control"))
    res.writeHead(response.status,{"content-type":response.headers.get("content-type")??"","content-length":body.length,...date&&{date}})
    res.end(body)
   } catch {
@@ -80,7 +84,7 @@ let code=1
 try {
  const inner=await mf.getWorker(workers[1].config.name)
  const directory=await mf.unsafeGetDurableObjectStorage(workers[0].config.name,"Directory",{name:"directory-v1"})
- const env={...process.env,
+ const env={...process.env,TEST_RESTRICTED_TRIAL:restricted?"1":"0",
   TEST_ACCOUNTS:await front((path,init)=>mf.dispatchFetch(accounts+path,init)),
   TEST_RELAY:await front((path,init)=>inner.fetch(relay+path,init)),
   TEST_GITHUB:await front(async(_,{body})=>{

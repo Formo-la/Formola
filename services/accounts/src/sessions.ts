@@ -15,6 +15,7 @@ import {
 	seconds,
 	signedOut,
 } from "../../boundary";
+import type { Testers } from "./admission";
 
 export function bearerDigest(req: Request) {
 	return digest(req.headers.get("authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1] ?? "");
@@ -29,6 +30,7 @@ export function matchesDigest(expected: SqlStorageValue | undefined, input: stri
 
 /** A session verified at `t`. Check it again in any transaction after a remote call. */
 export interface Caller {
+	policy: Testers;
 	session: string;
 	account: string;
 	t: number;
@@ -38,14 +40,14 @@ type Place = { digest: string; issued: number; expires: number };
 export const places = 8;
 const target = S.Struct({ session: id });
 
-export function login(sql: SqlStorage, session: string, t: number) {
+export function login(sql: SqlStorage, session: string, t: number, policy: Testers) {
 	const row = one(
 		sql,
-		"SELECT account,issued,expires FROM sessions WHERE digest=? AND expires>?",
+		"SELECT account,issued,expires,github FROM sessions JOIN users USING(account) WHERE digest=? AND expires>?",
 		session,
 		t,
 	);
-	if (!row) throw signedOut();
+	if (!row || !policy.allows(row.github)) throw signedOut();
 	return {
 		account: String(row.account),
 		expires: Number(row.expires),
@@ -84,7 +86,7 @@ export function sessions(storage: DurableObjectStorage, { session, account, t }:
 /** End another place's session. One that is already gone counts as ended. */
 export function revoke(
 	storage: DurableObjectStorage,
-	{ session, account, t }: Caller,
+	{ session, account, t, policy }: Caller,
 	payload: unknown,
 ) {
 	return Effect.gen(function* () {
@@ -95,7 +97,7 @@ export function revoke(
 		if (chosen === session) return yield* denied();
 		const now = yield* seconds;
 		return yield* atomic(storage, (sql) => {
-			login(sql, session, now);
+			login(sql, session, now, policy);
 			if (chosen) sql.exec("DELETE FROM sessions WHERE digest=? AND account=?", chosen, account);
 			return json({ revoked: true });
 		});

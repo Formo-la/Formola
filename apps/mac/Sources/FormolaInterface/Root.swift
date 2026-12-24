@@ -62,7 +62,7 @@ struct MenuCommand: Equatable {
 
 /// Which build is running. Development and debug builds say so on screen.
 public struct BuildInfo: Sendable {
-    public enum Channel: String, Sendable { case production, development, debug }
+    public enum Channel: String, Sendable { case production, development, staging, debug }
     public let channel: Channel
     public let version: String
     public let commit: String?
@@ -77,8 +77,12 @@ public struct BuildInfo: Sendable {
 
     /// "Development build 0.1.0-dev.12 · 1a2b3c4". Never called a release.
     public var label: String {
-        let base = channel == .production ? "Formola \(version)"
-            : channel == .development ? "Development build \(version)" : "Local debug build"
+        let base = switch channel {
+        case .production: "Formola \(version)"
+        case .development: "Development build \(version)"
+        case .staging: "Staging build \(version)"
+        case .debug: "Local debug build"
+        }
         return commit.map { "\(base) · \(String($0.prefix(7)))" } ?? base
     }
 }
@@ -140,13 +144,13 @@ public struct FormolaScenes: Scene {
         .windowResizability(.contentMinSize)
 
         Window("Sync", id: WindowID.sync) {
-            Themed(app: app, titled: true) { SyncWindow(app: app, ui: syncUI) }
+            Themed(app: app, titled: true) { SyncWindow(app: app, ui: syncUI) }.environment(\.build, build)
         }
         .defaultSize(width: WindowSize.sync.width, height: WindowSize.sync.height)
         .windowResizability(.contentMinSize)
 
         Window("Join a workspace", id: WindowID.join) {
-            Themed(app: app, titled: true) { JoinWindow(app: app) }.environment(syncUI)
+            Themed(app: app, titled: true) { JoinWindow(app: app) }.environment(\.build, build).environment(syncUI)
         }
         .defaultSize(width: WindowSize.join.width, height: WindowSize.join.height)
         .windowResizability(.contentMinSize)
@@ -240,6 +244,7 @@ struct Quiet: View {
 struct FirstRunView: View {
     let app: AppModel
     @Environment(\.look) private var look
+    @Environment(\.build) private var build
     let openJoin: @MainActor () -> Void
     @State private var name = ""
     @State private var signIn: SyncRun?
@@ -252,6 +257,9 @@ struct FirstRunView: View {
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Start a workspace").font(look.ui(22, .semibold)).foregroundStyle(Palette.ink)
                 Text("Your issues stay on this Mac. No account needed.").font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink2)
+                if build.channel == .staging {
+                    Text("Staging · Use test workspaces only.").font(look.ui(TypeSize.label)).foregroundStyle(Palette.progress)
+                }
             }
             VStack(alignment: .leading, spacing: Gap.control) {
                 Text("Workspace name").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
