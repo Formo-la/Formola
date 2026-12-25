@@ -17,7 +17,7 @@ package final class AccountModel {
     /// Who can use the service from here now.
     package var signedIn: AccountFacts.Identity? { hasEnded ? nil : identity }
     /// What the service said when someone last looked.
-    package private(set) var facts: AccountFacts?
+    package internal(set) var facts: AccountFacts?
     /// Whether this account has as many workspaces of its own there as it can.
     package var ownsItsShare: Bool { (facts?.workspaces?.count { $0.owner } ?? 0) >= 2 }
     /// Whether one more workspace can go there, as far as the service said.

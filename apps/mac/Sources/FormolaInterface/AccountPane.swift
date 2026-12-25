@@ -93,7 +93,7 @@ struct AccountPane: View {
             let ended = app.account.hasEnded
             SettingRow(icon: "person.crop.circle", title: ended ? "Your sign-in ended" : "Not signed in", detail: ended
                 ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
-                : "Syncing through Formola's server needs an account. Your own server and everything else work without one. Signing in alone sends no issues.") {
+                : "Syncing through Formola's server needs an account. Your own server and everything else don't. Signing in sends no issues.") {
                 Button(ended ? "Sign in again" : "Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())
             }
             if let problem = app.account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }

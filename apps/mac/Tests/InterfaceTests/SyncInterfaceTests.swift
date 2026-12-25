@@ -135,6 +135,25 @@ final class SyncInterfaceTests: WindowJourneys {
         return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
     }
 
+    /// Formola's server can be full, and an account can have its share there. The page says
+    /// which it is and goes on with the other answer.
+    func testNoRoomOnFormolasServer() async throws {
+        // Nobody answers there, so what the service said last stands.
+        let desk = try await desk("Desk", service: .hosted(accounts: "http://127.0.0.1:9", relay: "http://127.0.0.1:9"))
+        await desk.app.create(name: "Core")
+        let (window, _) = try await openSync(desk)
+        try await says(window, "The first time, that creates your account")
+        func facts(_ said: String) throws -> AccountFacts { try JSONDecoder().decode(AccountFacts.self, from: Data(said.utf8)) }
+        desk.app.account.facts = try facts(#"{"available":false}"#)
+        try await says(window, "It has no room for more workspaces right now")
+        try await says(window, "The server's address")
+        try await take(window, "215-no-room")
+        desk.app.account.facts = try facts(#"{"available":true,"workspaces":[{"handle":"a","owner":true,"devices":1},{"handle":"b","owner":true,"devices":2}]}"#)
+        try await says(window, "Your account already has the two workspaces it can have there")
+        try await take(window, "216-share-taken")
+        XCTAssertFalse(desk.app.account.hasRoom)
+    }
+
     func testSelfHostedInvitationLinkAfterQuitting() async throws {
         let owner = try await desk("Desk")
         _ = try await turnOn(owner, at: relay.server)

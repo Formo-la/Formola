@@ -82,7 +82,7 @@ struct SetUpPage: View {
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
                 DeviceNameField(app: app, typed: $device, submit: go)
-                Note(text: "Other people and devices in \(name) see it, the server doesn't. It can't change once sync is on.", color: Palette.ink3)
+                Note(text: "Others see it, the server doesn't. It can't change once sync is on.", color: Palette.ink3)
             }
             Note(text: "The server sees your network address, which devices connect and manage access, and the sizes and times of transfers.")
             DisclosureGroup("What the server can see") {
@@ -98,7 +98,7 @@ struct SetUpPage: View {
                     Note(text: "Formola's server links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
                 }
             }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
-            Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect. Moving \(name) to another server later means turning sync on again there.")
+            Note(text: "Every device you add gets a full copy, including Trash. Moving \(name) to another server later means turning sync on again there.")
             PreviewNote()
         } actions: {
             Button(back == nil ? "Not now" : "Back") {

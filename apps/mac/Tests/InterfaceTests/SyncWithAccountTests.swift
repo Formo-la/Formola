@@ -72,7 +72,7 @@ final class SyncWithAccountTests: WindowJourneys {
             let seen = await isInSight(pane, name)
             XCTAssertTrue(seen, name)
         }
-        try await says(pane, "Syncing through Formola's server needs an account. Your own server and everything else work without one.")
+        try await says(pane, "Syncing through Formola's server needs an account. Your own server and everything else don't.")
 
         // Someone who used a server of their own before finds it chosen, and can choose again.
         desk.app.introduction.update { $0.server = "https://sync.example.com" }
@@ -121,26 +121,6 @@ final class SyncWithAccountTests: WindowJourneys {
         // Settings had this Mac's earlier name on it all the time. Closing it doesn't bring it back.
         await shut(pane)
         XCTAssertEqual(desk.app.deviceName, "Studio")
-
-        // An account holds two workspaces there. With both taken, the page says so and why.
-        for name in ["Core", "Second"] {
-            if desk.app.workspace?.name != name { await desk.app.create(name: name) }
-            let sync = try XCTUnwrap(desk.app.workspace?.sync)
-            _ = await wait(10) { sync.state == .off }
-            let run = try XCTUnwrap(sync.turnOn(cloud.server, label: "Studio"))
-            await isAsked(run, isKey)
-            run.answer(.file(desk.mac.drawer.appendingPathComponent("\(name).key")))
-            await isAsked(run) { !isKey($0) }
-            run.answer(.yes)
-            let on = await wait(30) { sync.isShared && run.isOver && sync.background == nil }
-            XCTAssertTrue(on, String(describing: run.outcome))
-        }
-        await desk.app.create(name: "Third")
-        let (full, _) = try await openSync(desk)
-        try await says(full, "Your account already has the two workspaces it can have there")
-        try await says(full, "The server's address")
-        try await hides(full, "that aren't on this Mac yet")
-        try await take(full, "214-no-room")
     }
 
     func testHostedInvitationLinkWhileOwnerIsAway() async throws {
