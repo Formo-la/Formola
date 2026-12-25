@@ -314,15 +314,7 @@ struct FirstRunView: View {
                 if app.account.server != nil, app.account.signedIn == nil || signIn != nil {
                     Button("Sign in to find your workspaces") { signIn = app.account.signIn() }
                         .buttonStyle(Secondary())
-                        .sheet(item: $signIn) { run in
-                            RunView(run: run, name: "") {
-                                app.account.dismiss(run)
-                                signIn = nil
-                                if run.outcome == .done { openJoin() }
-                            }
-                            .frame(width: 420, height: 400).background(Palette.panel)
-                            .interactiveDismissDisabled()
-                        }
+                        .signIn($signIn, app) { worked in if worked { openJoin() } }
                 }
                 Button { openJoin() } label: {
                     Text(app.account.signedIn == nil ? "Join or recover a workspace" : "Your workspaces and invitations").underline()

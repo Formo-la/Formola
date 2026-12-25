@@ -51,6 +51,25 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     public var state: IssueStatus? { IssueStatus(rawValue: status) }
     public var level: Priority? { Priority(rawValue: priority) }
     public var needsReview: Bool { !conflicts.isEmpty }
+
+    /// Whether the issue would be any different with these values. A field with two versions
+    /// isn't settled yet, even if the one that shows is picked.
+    func isChanged(by patch: [String: Value]) -> Bool {
+        patch.contains { field, value in conflicts.contains(.string(field)) || self[field] != value }
+    }
+
+    /// One field as a change would set it.
+    private subscript(field: String) -> Value? {
+        switch field {
+        case "status": .string(status)
+        case "priority": .string(priority)
+        case "assignee": assignee.map(Value.string) ?? .null
+        case "due": due.map(Value.string) ?? .null
+        case "cycle": cycle.map { .integer(Int64($0)) } ?? .null
+        case "labels": .array(labels.map(Value.string))
+        default: nil
+        }
+    }
 }
 
 /// When a deleted issue was removed and the earliest time it can be purged. The

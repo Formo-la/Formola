@@ -20,6 +20,8 @@ package final class AccountModel {
     package private(set) var facts: AccountFacts?
     /// Whether this account has as many workspaces of its own there as it can.
     package var ownsItsShare: Bool { (facts?.workspaces?.count { $0.owner } ?? 0) >= 2 }
+    /// Whether one more workspace can go there, as far as the service said.
+    package var hasRoom: Bool { server != nil && !ownsItsShare && facts?.available != false }
     package private(set) var run: SyncRun?
     package private(set) var problem: SyncFailure?
     /// The public name GitHub gave at this sign-in. Offered for a workspace, stored nowhere.

@@ -153,7 +153,9 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
             }
         }
     case .assign:
-        var list = [Choice(title: "Assign to me", icon: .symbol("person"), enabled: workspace.me != nil) {
+        var list = [Choice(title: "Assign to me", icon: .symbol("person"),
+                           current: rows.count == 1 && workspace.me != nil && rows[0].assignee == workspace.me?.person,
+                           enabled: workspace.me != nil) {
             Task { await workspace.assign(workspace.me, for: ids) }
         }]
         list += workspace.people.filter { !$0.me }.map { person in
@@ -161,7 +163,8 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
                 Task { await workspace.assign(person, for: ids) }
             }
         }
-        list.append(Choice(title: "Unassigned", icon: .symbol("person.slash")) { Task { await workspace.assign(nil, for: ids) } })
+        list.append(Choice(title: "Unassigned", icon: .symbol("person.slash"), current: rows.count == 1 && rows[0].assignee == nil,
+                           clears: true) { Task { await workspace.assign(nil, for: ids) } })
         list.append(Choice(title: "Add a person…", icon: .symbol("person.badge.plus"), enabled: false,
                            note: "Adding people needs sync, which isn't available in this build yet."))
         return list
@@ -171,12 +174,14 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
         let dates: [(String, Date)] = [("Today", today), ("Tomorrow", calendar.date(byAdding: .day, value: 1, to: today)!),
                                        ("In a week", calendar.date(byAdding: .day, value: 7, to: today)!)]
         return dates.map { name, date in
-            Choice(title: name, icon: .symbol("calendar"), hint: Words.shortDate(Words.iso(date))) {
+            Choice(title: name, icon: .symbol("calendar"), hint: Words.shortDate(Words.iso(date)),
+                   current: rows.count == 1 && rows[0].due == Words.iso(date)) {
                 Task { await workspace.setDue(date, for: ids) }
             }
         } + [
             Choice(title: "Pick a date…", icon: .symbol("calendar.badge.plus")) { ui.sheet = .pickDue(ids) },
-            Choice(title: "No due date", icon: .symbol("calendar.badge.minus")) { Task { await workspace.setDue(nil, for: ids) } },
+            Choice(title: "No due date", icon: .symbol("calendar.badge.minus"), current: rows.count == 1 && rows[0].due == nil,
+                   clears: true) { Task { await workspace.setDue(nil, for: ids) } },
         ]
     case .label:
         guard let row = workspace.single else { return [] }
@@ -193,7 +198,7 @@ func toolChoices(_ menu: ToolMenu, workspace: WorkspaceModel, ui: ListUI) -> [Ch
                 Task { await workspace.setCycle(window.cycle, for: ids) }
             }
         } + [Choice(title: "No cycle", icon: .symbol("minus.circle"), current: !rows.isEmpty && shared == nil
-                    && rows.allSatisfy { $0.cycle == nil }) {
+                    && rows.allSatisfy { $0.cycle == nil }, clears: true) {
             Task { await workspace.setCycle(nil, for: ids) }
         }]
     case .more:
@@ -251,7 +256,10 @@ struct Choice: Identifiable {
     var title: String
     var icon: Icon
     var hint: String?
+    /// The issue has this now. Picking it again changes nothing.
     var current = false
+    /// Takes a value away. A menu never starts on it, so Return sets something.
+    var clears = false
     var enabled = true
     var note: String?
     var danger = false
@@ -286,7 +294,7 @@ struct ChoiceMenu: View {
         .slab(Palette.panel, radius: 11)
         .shadow(color: .black.opacity(0.6), radius: 18, y: 8)
         .onAppear {
-            highlighted = choices.firstIndex(where: \.current) ?? choices.firstIndex(where: \.enabled) ?? 0
+            highlighted = choices.firstIndex { $0.current && !$0.clears } ?? choices.firstIndex(where: \.enabled) ?? 0
         }
         .onChange(of: command) { _, command in
             guard let command else { return }

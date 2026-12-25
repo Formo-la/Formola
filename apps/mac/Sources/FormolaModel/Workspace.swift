@@ -540,7 +540,8 @@ public final class WorkspaceModel {
         await update([row.issue], patch) { "Started \($0.key). It's in progress and assigned to you." }
     }
 
-    /// Sends one update per issue. Each needs its own revision check.
+    /// Sends one update per issue that isn't so already. Each needs its own revision check.
+    /// Picking what is already set changes nothing, so nothing is sent or said.
     @discardableResult
     func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async -> Int {
         guard canWrite else { show(Words.readOnly); return 0 }
@@ -551,8 +552,10 @@ public final class WorkspaceModel {
         for id in ids where known[id] == nil {
             if let detail: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) { known[id] = detail.row }
         }
-        let targets = ids.compactMap { known[$0] }
-        guard !targets.isEmpty else { show(Words.gone); return 0 }
+        let found = ids.compactMap { known[$0] }
+        guard !found.isEmpty else { show(Words.gone); return 0 }
+        let targets = found.filter { $0.isChanged(by: patch) }
+        guard !targets.isEmpty else { return 0 }
         var saved: [UndoIntent] = []
         var firstFailure: (any Error)?
         var summary = ""
@@ -801,7 +804,9 @@ public final class WorkspaceModel {
     public func setCycles(_ enabled: Bool, anchor: String? = nil, length: Int? = nil) async {
         guard let cycles = settings?.cycles else { return }
         let start = anchor ?? cycles.anchor ?? (enabled ? Words.iso(Date()) : nil)
-        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(length ?? cycles.length)),
+        let length = length ?? cycles.length
+        guard (enabled, start, length) != (cycles.enabled, cycles.anchor, cycles.length) else { return }
+        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(length)),
                                                  "anchor": start.map(Value.string) ?? .null])],
                              describe: !enabled ? "Cycles turned off" : cycles.enabled ? "Cycles changed" : "Cycles turned on",
                              conflict: Words.cycleDatesFixed)

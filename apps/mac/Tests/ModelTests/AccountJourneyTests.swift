@@ -130,6 +130,9 @@ final class AccountJourneyTests: Journeys {
         try await signIn([(desk, ada)])
         XCTAssertEqual(desk.account.signedIn?.login, "octo-ada")
         XCTAssertEqual(desk.account.facts?.workspaces, [])
+        // Signing in to sync goes on with this workspace, once the person says so.
+        XCTAssertTrue(desk.syncsNext)
+        XCTAssertTrue(desk.account.hasRoom)
         // GitHub's name for them is an offer. The one they chose stays.
         XCTAssertEqual(desk.account.proposedName, "Ada Example")
         XCTAssertEqual(workspace.me, me)
@@ -148,6 +151,8 @@ final class AccountJourneyTests: Journeys {
         await desk.account.refresh()
         XCTAssertEqual(desk.account.facts?.workspaces, [.init(handle: handle, owner: true, devices: 1)])
         XCTAssertEqual(desk.shared[handle]?.workspace, workspace.engine.workspace)
+        XCTAssertEqual(desk.elsewhere, 0)
+        XCTAssertFalse(desk.syncsNext)
 
         // The next day it is still signed in, and looks for changes by itself.
         let again = try await relaunch(desk)
@@ -161,6 +166,10 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(laptop.account.facts?.workspaces?.map(\.handle), [handle])
         XCTAssertNil(laptop.shared[handle])
         XCTAssertEqual(laptop.phase, .firstRun)
+        XCTAssertEqual(laptop.elsewhere, 1)
+        // A workspace of its own there isn't what they signed in for.
+        _ = try await create(laptop)
+        XCTAssertFalse(laptop.syncsNext)
         try await pair(again, laptop, person: me.person, name: "Ada")
         let other = try XCTUnwrap(laptop.workspace)
         XCTAssertEqual(other.people.map(\.person), [me.person])
@@ -171,6 +180,7 @@ final class AccountJourneyTests: Journeys {
         let replies: Page<Comment> = try await other.engine.call("comment.list", ["issue": .string(first)])
         XCTAssertEqual(replies.items.map(\.body), ["Mine from the start"])
         try await until("the laptop knows whose it is") { laptop.shared[handle]?.workspace == other.engine.workspace }
+        XCTAssertEqual(laptop.elsewhere, 0)
     }
 
     func testSomeoneElseComesInByTheirAccountCode() async throws {
@@ -411,6 +421,7 @@ final class AccountJourneyTests: Journeys {
         await desk.account.refresh()
         XCTAssertEqual(desk.account.facts?.workspaces?.count, 2)
         XCTAssertTrue(desk.account.ownsItsShare)
+        XCTAssertFalse(desk.account.hasRoom)
     }
 
     func testClosingAnAccountLeavesEverythingHere() async throws {

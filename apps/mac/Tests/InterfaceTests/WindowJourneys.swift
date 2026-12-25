@@ -176,13 +176,11 @@ class WindowJourneys: HostedTests {
         try await take(join, "184-open-reply")
     }
 
-    /// The sync window from its first page to the choice of a server.
+    /// The sync window, which asks for a server first.
     func openSync(_ desk: Desk) async throws -> (window: NSWindow, ui: SyncUI) {
         let ui = SyncUI()
         let window = try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), WindowSize.sync, "80-sync-before")
-        await proceed(window)
-        XCTAssertEqual(ui.page, .server)
-        try await says(window, "Choose where encrypted sync data is kept")
+        try await says(window, "Where should the encrypted copy be kept?")
         return (window, ui)
     }
 

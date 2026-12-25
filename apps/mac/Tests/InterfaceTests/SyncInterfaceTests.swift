@@ -72,7 +72,8 @@ final class SyncInterfaceTests: WindowJourneys {
         desk.app.introduction.update { $0.server = relay.origin }
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
         let (window, ui) = try await openSync(desk)
-        try await take(window, "81-sync-server")
+        // Formola's own server stays in sight and says why it isn't an answer here.
+        try await says(window, "This build isn't connected to it")
         // Checking the address comes before anything else is sent there.
         await proceed(window)
         XCTAssertNil(sync.run)
@@ -243,6 +244,7 @@ final class SyncInterfaceTests: WindowJourneys {
     private func settings(_ app: AppModel, _ ui: SyncUI) async throws {
         let tall = CGSize(width: 520, height: 1000)
         let window = try await open(AccountPane(app: app).environment(ui), tall, "101-account")
+        try await says(window, "No account needed")
         // A name and a color are all others see of someone. Only they change them.
         try await fill(window, "Your name", "Ada Tester")
         await proceed(window)

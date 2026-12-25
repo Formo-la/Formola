@@ -165,6 +165,19 @@ extension AppModel {
         }
     }
 
+    /// How many workspaces this account reaches that aren't on this Mac, once the service said.
+    package var elsewhere: Int {
+        guard account.signedIn != nil, let found = account.facts?.workspaces, !found.isEmpty else { return 0 }
+        let here = shared
+        return found.count { here[$0.handle] == nil }
+    }
+
+    /// Whether signing in to sync goes on with the open workspace. An account that has others
+    /// leaves that to the person, because turning on sync here would make one more.
+    package var syncsNext: Bool {
+        canSync && workspace?.sync.state == .off && workspace?.settings?.sample != true && elsewhere == 0
+    }
+
     /// Ends this Mac's session. Without it nothing here reaches Formola's server, and the
     /// same account can go on later. Issues stay here. Returns whether the service
     /// confirmed that the session ended.

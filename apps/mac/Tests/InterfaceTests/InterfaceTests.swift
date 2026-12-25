@@ -125,6 +125,18 @@ final class InterfaceTests: HostedTests {
         await settle(0.4)
         try snapshot(window, "06-assign-menu")
         ui.menu = nil
+        // Every menu marks what the issue has, so picking that is plainly no change.
+        func marked(_ menu: ToolMenu) -> [String] { toolChoices(menu, workspace: workspace, ui: ui).filter(\.current).map(\.title) }
+        await workspace.assign(workspace.me, for: [target.issue])
+        await workspace.setDue(Calendar.current.startOfDay(for: Date()), for: [target.issue])
+        XCTAssertEqual(marked(.status), [Words.status(target.status)])
+        XCTAssertEqual(marked(.assign), ["Assign to me"])
+        XCTAssertEqual(marked(.due), ["Today"])
+        await workspace.assign(nil, for: [target.issue])
+        await workspace.setDue(nil, for: [target.issue])
+        XCTAssertEqual(marked(.assign), ["Unassigned"])
+        XCTAssertEqual(marked(.due), ["No due date"])
+        await workspace.assign(workspace.me, for: [target.issue])
         await workspace.choose(.mine)
         await settle(0.4)
         try snapshot(window, "07-mine")
@@ -189,6 +201,20 @@ final class InterfaceTests: HostedTests {
         XCTAssertTrue(waited2, "1 chooses Urgent. Menu: \(String(describing: ui.menu)). Toast: \(workspace.toast?.message ?? "none")")
         XCTAssertNil(ui.menu, "Choosing closes the menu")
         try snapshot(window, "10-keyboard-urgent")
+
+        // Choosing what it has already closes the menu too, and says nothing.
+        let state = try XCTUnwrap(workspace.rows.first { $0.issue == issue }?.state)
+        let current = try XCTUnwrap(IssueStatus.allCases.firstIndex(of: state))
+        for (menu, number) in [(ToolMenu.priority, 0), (.status, current)] {
+            workspace.dismissToast()
+            ui.menu = menu
+            await settle(0.3)
+            await press(window, "\(number + 1)", code: [18, 19, 20, 21, 23, 22][number])
+            let closed = await wait { ui.menu == nil }
+            XCTAssertTrue(closed)
+            await settle(0.3)
+            XCTAssertNil(workspace.toast?.message)
+        }
         await press(window, "\u{1b}", code: 53)
         let waited3 = await wait { workspace.selection.isEmpty }
         XCTAssertTrue(waited3, "Escape clears the selection")

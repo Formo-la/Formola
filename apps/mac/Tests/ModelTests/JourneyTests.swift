@@ -742,6 +742,45 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    /// Every menu marks what is set already. Picking that is an ordinary click, not a mistake.
+    func testPickingWhatIsSetAlreadyChangesNothing() async throws {
+        let (app, workspace) = try await sample()
+        await workspace.setCycles(true)
+        let due = try XCTUnwrap(Words.civil("2027-01-04"))
+        let full = try row(workspace, "COR-124").issue
+        await workspace.assign(workspace.me, for: [full])
+        await workspace.setDue(due, for: [full])
+        await workspace.setCycle(1, for: [full])
+        let bare = try XCTUnwrap(workspace.rows.first { $0.assignee == nil && $0.due == nil && $0.issue != full })
+        let settings = try XCTUnwrap(workspace.settings)
+        let before = workspace.rows
+        workspace.dismissToast()
+
+        for issue in [full, bare.issue] {
+            let row = try XCTUnwrap(workspace.rows.first { $0.issue == issue })
+            let saved = await workspace.setStatus(try XCTUnwrap(row.state), for: [issue])
+            XCTAssertEqual(saved, 0, "Nothing was done, so Done makes no sound")
+            await workspace.setPriority(try XCTUnwrap(row.level), for: [issue])
+            await workspace.assign(workspace.person(row.assignee), for: [issue])
+            await workspace.setDue(row.due.flatMap(Words.civil), for: [issue])
+            await workspace.setCycle(row.cycle, for: [issue])
+        }
+        await workspace.setCycles(true, anchor: settings.cycles.anchor, length: settings.cycles.length)
+        XCTAssertNil(workspace.toast?.message)
+        XCTAssertEqual(workspace.rows, before)
+        XCTAssertEqual(workspace.settings?.revision, settings.revision)
+
+        // With several selected, only those that differ change, and Undo knows which.
+        let other = try XCTUnwrap(workspace.rows.first { $0.state != .todo })
+        let saved = await workspace.setStatus(.todo, for: [full, other.issue])
+        XCTAssertEqual(saved, 1)
+        XCTAssertEqual(workspace.toast?.message, "\(other.key) moved to Todo")
+        XCTAssertEqual(workspace.rows.first { $0.issue == full }, before.first { $0.issue == full })
+        guard case let .undo(intents)? = workspace.toast?.action else { return XCTFail("A change offers Undo") }
+        XCTAssertEqual(intents.map(\.issue), [other.issue])
+        await app.finish()
+    }
+
     func testStaleRevisionIsRejectedAndRefreshed() async throws {
         let (app, workspace) = try await sample()
         let old = try row(workspace, "COR-123")
