@@ -15,7 +15,7 @@ final class SendingTests: TypingDesk {
         var sent: [String] = []
         let saved = await workspace.update([document.id, second, third], ["priority": .string("high")]) { row in
             if row.issue == second {
-                do { try keeper.next("issue.update", .unanswered) } catch { XCTFail("Cannot set up peer") }
+                do { try self.keeper.next("issue.update", .unanswered) } catch { XCTFail("Cannot set up peer") }
             }
             sent.append(row.issue)
             return row.key

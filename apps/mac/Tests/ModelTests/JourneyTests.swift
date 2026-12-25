@@ -781,6 +781,48 @@ final class JourneyTests: XCTestCase {
         await app.finish()
     }
 
+    /// Someone changes their mind while the first pick is still being saved. The last one counts.
+    func testPicksTakeTurns() async throws {
+        let (app, workspace) = try await sample()
+        await workspace.setCycles(true)
+        let all = workspace.rows.map(\.issue)
+        XCTAssertGreaterThan(all.count, 4)
+        await workspace.setCycle(1, for: all)
+        await workspace.setPriority(.low, for: all)
+        func isOnItsWay(_ shown: (IssueRow) -> Bool) async {
+            let end = Date(timeIntervalSinceNow: 10)
+            while !workspace.rows.contains(where: shown), Date() < end { await Task.yield() }
+            XCTAssertTrue(workspace.rows.contains(where: shown))
+            XCTAssertFalse(workspace.rows.allSatisfy(shown))
+        }
+        let cycles = Task { await workspace.setCycle(2, for: all) }
+        await isOnItsWay { $0.cycle == 2 }
+        await workspace.setCycle(1, for: all)
+        XCTAssertEqual(workspace.rows.map(\.cycle), all.map { _ in 1 })
+        XCTAssertEqual(workspace.toast?.message, "Saved \(all.count) changes.")
+        await cycles.value
+        let priorities = Task { await workspace.setPriority(.high, for: all) }
+        await isOnItsWay { $0.level == .high }
+        await workspace.setPriority(.low, for: all)
+        XCTAssertEqual(workspace.rows.map(\.level), all.map { _ in .low })
+        await priorities.value
+
+        // A label is added once, whoever names it again, and two at the same time are both there.
+        let row = try row(workspace, "COR-124")
+        await workspace.setLabel("one", on: true, for: row)
+        workspace.dismissToast()
+        await workspace.setLabel("one", on: true, for: row)
+        XCTAssertNil(workspace.toast?.message)
+        async let two: Void = workspace.toggleLabel("two", for: row)
+        async let three: Void = workspace.toggleLabel("three", for: row)
+        _ = await (two, three)
+        let labels = try self.row(workspace, "COR-124").labels
+        XCTAssertEqual(Set(labels), Set(row.labels + ["one", "two", "three"]))
+        await workspace.toggleLabel("two", for: try self.row(workspace, "COR-124"))
+        XCTAssertFalse(try self.row(workspace, "COR-124").labels.contains("two"))
+        await app.finish()
+    }
+
     func testStaleRevisionIsRejectedAndRefreshed() async throws {
         let (app, workspace) = try await sample()
         let old = try row(workspace, "COR-123")

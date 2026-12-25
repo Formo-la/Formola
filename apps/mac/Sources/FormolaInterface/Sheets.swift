@@ -273,7 +273,7 @@ struct LabelSheet: View {
         let label = name.trimmingCharacters(in: .whitespaces)
         guard !label.isEmpty else { return }
         done()
-        Task { await workspace.toggleLabel(label, for: row) }
+        Task { await workspace.setLabel(label, on: true, for: row) }
     }
 }
 

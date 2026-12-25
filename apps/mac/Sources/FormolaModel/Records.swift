@@ -31,7 +31,7 @@ public struct IssueRow: Decodable, Sendable, Identifiable, Equatable {
     public var due: String?
     public var labels: [String]
     public var revision: String
-    public let cycle: Int?
+    public var cycle: Int?
     public let parent: String?
     public let pullRequest: PullRequest?
     public let life: String

@@ -56,8 +56,8 @@ Before Export say "This file contains readable workspace data, including retaine
 
 Use one sequence on every enrolling client, including a phone browser only after [SY-07 and SY-08](replication.md). Access it from the footer or Settings > Account > Sync. Before those gates, keep the browser local, with no sign-in promise.
 
-1. Ask where. "Where should the encrypted copy be kept?" Show Formola's server and Your own server side by side, with what each needs: "Sign in with GitHub. The first time, that creates your account." and "No account needed." One is chosen already. An answer that isn't available stays in sight and says why. Show the disclosure below for the chosen one, and capacity. Offer Not now. Nothing goes to GitHub or to a server before this ([decision 72](decisions.md)).
-2. Sign in, for Formola's server only. The button says what for: "Sign in to sync". Use device authorization on Mac and terminal, redirect on web. Own-server users skip GitHub and follow the selected server's admission rules.
+1. Ask where. "Where should the encrypted copy be kept?" Show Formola's server and Your own server side by side, with what each needs: "Sign in with GitHub. The first time, that creates your account." and "No account needed." One is chosen already. An answer that isn't available stays in sight and says why. Show the disclosure below for the chosen one, and capacity. Ask for this device's name, which the others see and which can't change later. Offer Not now. Nothing about the workspace leaves the device before this ([decision 72](decisions.md)).
+2. Sign in, for Formola's server only. The button says what for: "Sign in to sync". Use device authorization on Mac and terminal, redirect on web. Own-server users skip GitHub and follow the selected server's admission rules. If the account has workspaces that aren't on this device, say so and offer to add one before making another.
 3. Confirm the endpoint. Check your own server's address and show the exact one before anything is sent there. Confirm before transmitting workspace data. Switching operators requires new authorization.
 4. Save the recovery key. For the Owner show the recovery warning below. Save the full recovery kit, reopen the saved kit and verify the local sealed archive and require "I saved my recovery key" before activation. Never echo a secret into routine output.
 5. Add a device. Offer Add device and Later. Pairing a Member requires verification even after sign-in. Joining follows the invitation flow below.
@@ -78,7 +78,7 @@ The panel reflects [SY-07](replication.md), [hosted sign-in and publication](hos
 
 | State | Visible words | Next action and limits |
 | --- | --- | --- |
-| No account connected | Sign in with GitHub, with the button Sign in to sync | First on the Account page. Say that syncing through Formola's server needs an account and nothing else does. Never request repository permission here. |
+| No account connected | Sign in with GitHub. On the way to sync, Sign in to sync | First on the Account page. Say that syncing through Formola's server needs an account and nothing else does. Signing in there turns nothing on. Never request repository permission here. |
 | Device code or redirect outstanding | Waiting for GitHub | Show the actual app, verified destination and expiry, Cancel and a return path. "Only enter a code you requested." Keep secrets out of history. |
 | Authentication confirmed | Signed in with GitHub | Choose storage or Join a workspace. Show locked workspaces without their contents until admitted. |
 | Canceled / failed / expired | Sign-in canceled / Could not sign in / Code expired | Continue locally or start a fresh sign-in. Expire the prior attempt. |

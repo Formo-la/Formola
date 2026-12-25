@@ -39,6 +39,19 @@ The owner used staging.97. Signing in was the last thing on the Account page. Sy
 
 **Challenged.** Signing in first and asking about sync afterwards would make the account look required. Hiding the choice behind Other options leaves the owner's question unanswered. Showing both answers adds something to read, and no step, because one is chosen already. Turning sync on right after signing in would send a workspace before anyone read what the server sees, against decision 53. A row for your own server in Settings, as the canvas draws it, would be a second place for the same choice. The name of this Mac stays in Settings, and the page says which name others will see.
 
+### What an independent review changed
+
+The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service.
+
+| Finding | Change |
+| --- | --- |
+| Signing in from Settings led on to the sync page only for a workspace that never synced. After sync was turned off, or with the sample open, the button promised sync and led nowhere. It also asked GitHub before the page with the facts. | Settings only signs in, and the button says so. Sync stands right below. The question stays in one place. |
+| On a second Mac, signing in on the way to sync went straight on and made another workspace. | It stops when the account has workspaces that aren't on this Mac, names their number and offers to add one. Turning on sync is still there. |
+| The page said that this Mac's name can be changed in Settings. Once sync is on, that no longer reaches the workspace. | The page asks for the name and says that it stays. |
+| After a restart the first row no longer mentioned the other workspaces. | The Account page asks once when someone looks at it. |
+| An address that Join remembered was forgotten when an open sync page closed. | Only emptying the field forgets it. |
+| Picks made while an earlier one was still being saved could be lost without a word. | Changes take turns, and the last pick counts. Naming a label the issue has already no longer takes it off. |
+
 ## Verification after dev.91
 
 Use the [matching builds and service fixtures](../../services/README.md). No external accounts, messages, infrastructure or durable remote test data. See [PR 32](https://github.com/Formo-la/Formola/pull/32) for the checks on the integrated revision and links to the main publication.

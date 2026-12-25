@@ -74,6 +74,8 @@ public final class WorkspaceModel {
     /// One interrupted Undo offer lives with the window. Only the original
     /// operation needs durable recovery in the journal.
     @ObservationIgnored private var interruptedBatch: (op: String, confirmed: [UndoIntent])?
+    /// What someone changes goes to the engine in the order they chose it.
+    @ObservationIgnored private let changing = Turns()
     /// The helper stopped. Further work needs Reopen.
     public private(set) var disconnected = false
     /// A write was confirmed in this session, so "Saved" is backed by evidence.
@@ -508,11 +510,17 @@ public final class WorkspaceModel {
         }
     }
 
+    /// Adds a label the issue doesn't show, or takes off one it does.
     public func toggleLabel(_ label: String, for row: IssueRow) async {
-        let labels = row.labels.contains(label) ? row.labels.filter { $0 != label } : row.labels + [label]
-        await update([row.issue], ["labels": .array(labels.map(Value.string))]) { _ in
-            row.labels.contains(label) ? "Removed \(label) from \(row.key)" : "Added \(label) to \(row.key)"
-        }
+        await setLabel(label, on: !row.labels.contains(label), for: row)
+    }
+
+    public func setLabel(_ label: String, on: Bool, for row: IssueRow) async {
+        await update([row.issue], { now in
+            var labels = now.labels.filter { on || $0 != label }
+            if on, !labels.contains(label) { labels.append(label) }
+            return ["labels": .array(labels.map(Value.string))]
+        }) { on ? "Added \(label) to \($0.key)" : "Removed \(label) from \($0.key)" }
     }
 
     /// What Start work would change on this issue now: only what isn't already so.
@@ -540,10 +548,21 @@ public final class WorkspaceModel {
         await update([row.issue], patch) { "Started \($0.key). It's in progress and assigned to you." }
     }
 
-    /// Sends one update per issue that isn't so already. Each needs its own revision check.
-    /// Picking what is already set changes nothing, so nothing is sent or said.
     @discardableResult
-    func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async -> Int {
+    func update(_ ids: [String], _ patch: [String: Value], describe: @escaping (IssueRow) -> String) async -> Int {
+        await update(ids, { _ in patch }, describe: describe)
+    }
+
+    /// Sends one update per issue that isn't so already. Each needs its own revision check.
+    /// Picking what is already set changes nothing, so nothing is sent or said. A pick made
+    /// while an earlier one is still being saved waits for it, and the last one counts.
+    @discardableResult
+    func update(_ ids: [String], _ patch: @escaping (IssueRow) -> [String: Value],
+                describe: @escaping (IssueRow) -> String) async -> Int {
+        await changing.take { await self.change(ids, patch, describe) }
+    }
+
+    private func change(_ ids: [String], _ patch: (IssueRow) -> [String: Value], _ describe: (IssueRow) -> String) async -> Int {
         guard canWrite else { show(Words.readOnly); return 0 }
         var known: [String: IssueRow] = [:]
         for row in every.compactMap(\.detail?.row) + rows { known[row.issue] = row }
@@ -554,12 +573,12 @@ public final class WorkspaceModel {
         }
         let found = ids.compactMap { known[$0] }
         guard !found.isEmpty else { show(Words.gone); return 0 }
-        let targets = found.filter { $0.isChanged(by: patch) }
+        let targets = found.map { (row: $0, patch: patch($0)) }.filter { $0.row.isChanged(by: $0.patch) }
         guard !targets.isEmpty else { return 0 }
         var saved: [UndoIntent] = []
         var firstFailure: (any Error)?
         var summary = ""
-        for row in targets {
+        for (row, patch) in targets {
             let op = newID()
             let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
                                        "patch": .object(patch)], op: op)
@@ -737,6 +756,7 @@ public final class WorkspaceModel {
             case "priority": row.priority = value.string ?? row.priority
             case "assignee": row.assignee = value.string
             case "due": row.due = value.string
+            case "cycle": row.cycle = if case let .integer(number) = value { Int(number) } else { nil }
             case "labels": if case let .array(items) = value { row.labels = items.compactMap(\.string) }
             case "title": row.title = value.string ?? row.title
             default: break

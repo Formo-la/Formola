@@ -30,9 +30,9 @@ struct AccountPane: View {
     private func show(_ window: String) { openWindow(id: window) }
 
     @ViewBuilder private var overview: some View {
-        AccountSection(app: app, manage: { page = .service }) { show(WindowID.sync) }
+        PaneSection("Formola account") { account }.task(id: app.account.signedIn?.id) { await look() }
         if let workspace = app.workspace {
-            PaneSection(workspace.name, footer: ways(workspace)) {
+            PaneSection(workspace.name) {
                 let without = without(workspace)
                 SettingRow(icon: "arrow.triangle.2.circlepath", title: "Sync", detail: without ?? workspace.sync.glance.text,
                            tone: workspace.sync.glance.tone) {
@@ -74,10 +74,41 @@ struct AccountPane: View {
         }
     }
 
-    /// What an account has to do with sync, until someone chose one of both ways.
-    private func ways(_ workspace: WorkspaceModel) -> String? {
-        guard app.account.server != nil, workspace.sync.state == .off, without(workspace) == nil else { return nil }
-        return "Sync goes through Formola's server with your account, or through your own server without one."
+    /// Who is signed in, or what an account is for. It comes first, like the account in
+    /// System Settings, because that is what people open this page for.
+    @ViewBuilder private var account: some View {
+        if app.account.server == nil {
+            SettingRow(icon: "person.crop.circle", title: "No account needed", detail: app.canSync
+                ? "This build isn't connected to Formola's server. Everything works on this Mac, and sync works with a server of your own."
+                : "Everything works on this Mac without one. This build can't sync.")
+        } else if let identity = app.account.signedIn {
+            SettingRow(icon: "person.crop.circle", title: identity.login.map { "@\($0)" } ?? "Signed in with GitHub", detail: about(identity)) {
+                Button("Manage") { page = .service }.buttonStyle(Secondary()).accessibilityLabel("Manage account")
+            }
+        } else {
+            let ended = app.account.hasEnded
+            SettingRow(icon: "person.crop.circle", title: ended ? "Your sign-in ended" : "Not signed in", detail: ended
+                ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
+                : "Syncing through Formola's server needs an account. Your own server and everything else work without one. Signing in alone sends no issues.") {
+                Button(ended ? "Sign in again" : "Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())
+            }
+            if let problem = app.account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+        }
+    }
+
+    private func about(_ identity: AccountFacts.Identity) -> String {
+        let how = identity.login == nil ? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))" : "Signed in with GitHub"
+        return switch app.elsewhere {
+        case 0: how
+        case 1: how + ". 1 workspace isn't on this Mac yet."
+        case let count: how + ". \(count) workspaces aren't on this Mac yet."
+        }
+    }
+
+    /// Someone looks at their account. What it reaches is asked for then, once, and never by itself.
+    private func look() async {
+        guard page == .overview, app.account.signedIn != nil, app.account.facts?.workspaces == nil, app.account.run == nil else { return }
+        await app.account.refresh()
     }
 
     /// Why this workspace can't sync at all, if so.
@@ -90,66 +121,6 @@ struct AccountPane: View {
         let here = workspace.people.filter(\.active)
         let names = here.prefix(4).map { $0.me ? "you" : $0.name }.joined(separator: ", ")
         return "\(here.count) in \(workspace.name): \(names)\(here.count > 4 ? " and \(here.count - 4) more" : "")"
-    }
-}
-
-// MARK: The account
-
-/// Who is signed in, or what signing in is for. It comes first, like the account in System
-/// Settings, because that is what people open this page for.
-struct AccountSection: View {
-    let app: AppModel
-    let manage: () -> Void
-    /// Where signing in to sync goes on. Nothing is sent before someone says so there.
-    let openSync: () -> Void
-    @State private var signIn: SyncRun?
-    @State private var isForSync = false
-
-    private var account: AccountModel { app.account }
-
-    var body: some View {
-        PaneSection("Formola account") {
-            if account.server == nil {
-                row("No account needed", app.canSync
-                        ? "This build isn't connected to Formola's server. Everything works on this Mac, and sync works with a server of your own."
-                        : "Everything works on this Mac without one. This build can't sync.") { EmptyView() }
-            } else if let identity = account.signedIn {
-                row(identity.login.map { "@\($0)" } ?? "Signed in with GitHub", about(identity)) {
-                    Button("Manage", action: manage).buttonStyle(Secondary()).accessibilityLabel("Manage account")
-                }
-            } else {
-                if account.hasEnded {
-                    row("Your sign-in ended", "Workspaces on Formola's server wait until you sign in again. Your issues stay here.") {
-                        Button("Sign in again") { start(forSync: false) }.buttonStyle(Secondary())
-                    }
-                } else {
-                    row("Sign in with GitHub",
-                        "Syncing through Formola's server needs an account. Everything else works without one, and signing in alone sends no issues.") {
-                        Button("Sign in to sync") { start(forSync: true) }.buttonStyle(Secondary())
-                    }
-                }
-                if let problem = account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
-            }
-        }
-        .signIn($signIn, app) { worked in if worked, isForSync, app.syncsNext { openSync() } }
-    }
-
-    private func row(_ title: String, _ detail: String, @ViewBuilder _ action: @escaping () -> some View) -> some View {
-        SettingRow(icon: "person.crop.circle", title: title, detail: detail, trailing: action)
-    }
-
-    private func start(forSync: Bool) {
-        isForSync = forSync
-        signIn = account.signIn()
-    }
-
-    private func about(_ identity: AccountFacts.Identity) -> String {
-        let how = identity.login == nil ? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))" : "Signed in with GitHub"
-        return switch app.elsewhere {
-        case 0: how
-        case 1: how + ". 1 workspace isn't on this Mac yet."
-        case let count: how + ". \(count) workspaces aren't on this Mac yet."
-        }
     }
 }
 

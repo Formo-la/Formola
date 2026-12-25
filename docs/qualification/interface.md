@@ -14,6 +14,17 @@ Only for the earlier advanced path use `AppModel.requestDevice` from Join and `S
 
 The native owner retains focus, keyboard behavior, presentation, accessibility and platform-specific disclosure. Review future interactions against these journeys before changing them. Current links require paste in the app. There is no public link resolver, email sender, sign-in-only entry or always-on invitation service. Hosted setup requires the independently configured service and SY-08 approval before production use. A development build is a preview for test workspaces.
 
+## The account and sync after staging.97
+
+25 December 2026, from main `f9f12cd`. The owner's four points about staging.97, [decision 72](../genesis/decisions.md) and the [walkthrough](account-journeys.md#one-place-for-sync-and-the-account) written before the code. CORE-01, UI-04, UX-07, QA-02, HOST-07 and COPY-02. Owned paths are `apps/mac`, the words in `docs/genesis/language.md` and this record.
+
+| Point | Now |
+| --- | --- |
+| Picking the status an issue already has showed "Formola couldn't accept that value." | `WorkspaceModel.update` leaves out every issue that has the value, for status, priority, person, date, cycle and labels, from menus, keys and drags. Nothing is sent or said. With several selected only the others change, and Undo knows which. Changes take turns, so a pick made while an earlier one is being saved meets what that one left. The engine still refuses a patch that changes nothing, as [storage](../genesis/storage.md) says. A field with two versions isn't settled, so picking the one that shows still asks for a look. The Assign and Due menus mark what is set |
+| Signing in was at the bottom of the Account page | The account comes first. Signed out it says what an account is for. Signed in it says who, and how many of the account's workspaces aren't on this Mac yet. Signing in there turns nothing on |
+| Sync and the account read as two unrelated things | `SetUpPage` asks where the encrypted copy is kept, in place of two pages and a folded-away address in Settings. Both answers stay in sight and say what they need. Signing in on the way goes on by itself, unless `AppModel.elsewhere` counts workspaces that aren't on this Mac |
+| Sign in with GitLab and Bitbucket, later | [What it would need](../genesis/hosting.md#later-other-providers) |
+
 ## Recovery after PR 29
 
 Use the [installed and browser entry points](handoff.md). The model keeps native editing, composition, selection, local in-flight text and timers. The store decides whether a durable save happened. Only a confirmed refusal returns a submitted title to its field. An uncertain operation stays in the journal for Check again. Interrupted batch Undo covers only confirmed changes. Render the existing toast actions, including after reconnect. Changing a sentence cannot change retry behavior.

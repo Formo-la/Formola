@@ -3,7 +3,7 @@ import FormolaProcess
 import SwiftUI
 
 /// Asks where the encrypted copy is kept, on Formola's server or one's own, and says who sees
-/// what there. Nothing leaves this Mac before someone answered.
+/// what there. No issue leaves this Mac before someone answered and saved the key.
 struct SetUpPage: View {
     enum Place { case formola, own }
 
@@ -15,6 +15,8 @@ struct SetUpPage: View {
     let back: (() -> Void)?
     let turnOn: (SyncServer) -> Void
     @State private var server = ServerDraft()
+    @State private var device = ""
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.look) private var look
 
@@ -40,6 +42,15 @@ struct SetUpPage: View {
         return identity.login.map { "Signed in as @\($0)." } ?? "You're signed in with GitHub."
     }
 
+    /// The one they mean may be on another Mac. Its name is encrypted, so nobody can say which.
+    private var others: String? {
+        let count = app.elsewhere
+        guard count > 0 else { return nil }
+        return (count == 1 ? "Your account has a workspace that isn't on this Mac yet. If you meant that one, add it here."
+            : "Your account has \(count) workspaces that aren't on this Mac yet. If you meant one of them, add it here.")
+            + (account.hasRoom ? " Turning on sync makes \(name) another one." : "")
+    }
+
     private var next: String {
         if usesOwn, server.origin == nil { return "Check address" }
         return usesOwn || account.signedIn != nil ? "Turn on sync…" : "Sign in to sync"
@@ -56,7 +67,18 @@ struct SetUpPage: View {
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Where the encrypted copy is kept")
+            if !usesOwn || closed != nil, let others {
+                VStack(alignment: .leading, spacing: Gap.control) {
+                    Note(text: others)
+                    Button("Add it to this Mac…") { openWindow(id: WindowID.join) }.buttonStyle(Secondary())
+                }
+            }
             if usesOwn { ServerField(app: app, draft: server, first: remembered == nil, submit: go) }
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName, submit: go)
+                Note(text: "Other people and devices in \(name) see it, the server doesn't. It can't change once sync is on.", color: Palette.ink3)
+            }
             Note(text: "The server sees your network address, which devices connect and manage access, and the sizes and times of transfers.")
             DisclosureGroup("What the server can see") {
                 HStack(alignment: .top, spacing: Gap.panel) {
@@ -71,8 +93,7 @@ struct SetUpPage: View {
                     Note(text: "Formola's server links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
                 }
             }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
-            Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect. The others see this Mac as \(app.deviceName). You can change that in Settings, under Account.")
-            Note(text: "Moving \(name) to another server later means turning sync on again there.")
+            Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect. Moving \(name) to another server later means turning sync on again there.")
             PreviewNote()
         } actions: {
             Button(back == nil ? "Not now" : "Back") {
@@ -82,17 +103,28 @@ struct SetUpPage: View {
             Button(next, action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
                 .disabled(usesOwn && server.origin == nil && !server.canCheck)
         }
-        .onAppear { if server.address.isEmpty { server.address = remembered ?? "" } }
-        // What the field held last is what it offers next time, and that can be nothing.
-        .onDisappear { if server.isEmpty, remembered != nil { app.introduction.update { $0.server = nil } } }
+        .onAppear {
+            device = app.deviceName
+            if server.isEmpty { server.address = remembered ?? "" }
+        }
+        // Whoever empties the field doesn't want that address offered again. They still mean a
+        // server of their own.
+        .onChange(of: server.isEmpty) {
+            guard server.isEmpty, remembered != nil else { return }
+            chosen = .own
+            app.introduction.update { $0.server = nil }
+        }
         // Whether there is room at all comes before anyone signs in for it.
         .task { if account.server != nil { await account.refresh() } }
     }
 
     private func go() {
-        if !usesOwn { if let formola = account.server { turnOn(formola) } }
-        else if let origin = server.origin { turnOn(account.server(at: origin)) }
-        else { Task { await server.check(app) } }
+        if usesOwn, server.origin == nil {
+            Task { await server.check(app) }
+            return
+        }
+        app.setDeviceName(device)
+        if let place = usesOwn ? server.origin.map({ account.server(at: $0) }) : account.server { turnOn(place) }
     }
 }
 
