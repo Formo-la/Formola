@@ -449,7 +449,8 @@ Each item below stays visible and unavailable in the interface, with its reason.
 | Agent | `session.*` methods are reserved, not advertised | Agent opens a sheet that says it isn't available. Nothing is sent |
 | Publish a read-only copy | No publication path for the native host | Shown in Share and in Settings, Privacy as unavailable |
 | Sync in a release build | SY-08's independent review and a signed build's protected keychain are outstanding | Settings and first run leave it out or say so. Development builds offer it as a preview |
-| An account | Formola's service isn't deployed and has no registered GitHub app | Account says the service isn't running yet and that nothing here needs it |
+| An account outside the [restricted trial](../../services/STAGING.md) | Formola's service admits listed testers and four workspaces, and only the staging build has its address | Account says that this build isn't connected to it and that nothing here needs an account |
+| Sign in with GitLab or Bitbucket | The account service knows GitHub alone. A [todo for later](../genesis/hosting.md#later-other-providers) | GitHub is the only sign-in, and nothing hints at another |
 | Photos as avatars | No replicated kind of asset for them | Initials on one of eight colors, as the canvas draws them |
 | Times in the Discussion | Comments and history events carry no time | The Discussion shows order, author and change, not when |
 | Duplicate | No operation defines what a copy carries | Disabled in More |

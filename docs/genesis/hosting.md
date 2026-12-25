@@ -47,6 +47,15 @@ Use a dedicated GitHub.com OAuth application separate from the repository Power.
 - Web uses a registered HTTPS callback on the account origin. Bind a single-use random state and S256 PKCE verifier to the initiating browser. Require exact callback and state, expire within ten minutes, reject replay and exchange with the server-only client secret. Use a restricted, Secure, HttpOnly, host-only cookie and a one-use return transaction to the allowlisted app origin. Check exact Origin and anti-CSRF proof on mutations. No tokens in routes or browser local storage. Clear callback parameters before rendering. No issue URL, private fragment or marketing scripts in either login flow. SY-07 gates browser enrollment.
 - The backend exchanges directly with GitHub. Check the app token and call `GET /user`. Use the immutable numeric ID as a decimal string under the GitHub.com issuer. Return the account for a final identity check. A user can choose the public name and avatar reference as proposed person fields on the device. Keep them in the encrypted workspace only. No automatic remote image requests in issue views. Revoke the individual GitHub token after identification. Discard all provider access and refresh tokens even if revocation fails. Report unresolved revocation and offer the provider's application controls. Verify actual consent, token scope, expiry and replay defenses before release.
 
+### Later: other providers
+
+A todo from the owner's feedback on 25 December 2026, for teams that don't use GitHub. GitHub stays the first and default sign-in. This describes the work and doesn't authorize it.
+
+- GitLab offers the same [device authorization](https://docs.gitlab.com/api/oauth2/) since 17.9, on GitLab.com and on servers people run themselves. Each of those servers is an issuer of its own that somebody has to register and trust. Start with GitLab.com alone.
+- Bitbucket Cloud's [OAuth documentation](https://support.atlassian.com/bitbucket-cloud/docs/use-oauth-on-bitbucket-cloud/) names no device authorization. A Mac would need a browser callback, which no build has. Check that first.
+- Today the account service keeps one GitHub number per account, the [private worker](../../crates/formola-sync/src/accounts.rs) accepts a code for github.com only, the app names GitHub, and the [restricted trial](../../services/STAGING.md) lists testers by GitHub number. Put the issuer beside the number in all of these first, including limits, blocks and closed accounts.
+- Never join two accounts because a name or an address matches. Adding a second provider to an account needs a fresh sign-in with both.
+
 ### Store only operational records
 
 | Authority | Necessary records and purpose | Lifetime and removal |
