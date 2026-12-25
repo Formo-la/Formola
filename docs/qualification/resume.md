@@ -2,11 +2,13 @@
 
 ## The account and sync after staging.97
 
-From main `f9f12cd` on `interface/account-first`, [PR 36](https://github.com/Formo-la/Formola/pull/36), Bible 6.1.0. The owner's four points about staging.97. CORE-01, UI-04, UX-07, QA-02, HOST-07 and COPY-02. One writer in `apps/mac`, independent review. No change to the engine, the contracts or the services, and no deployment.
+From main `f9f12cd` on `interface/account-first`, [PR 36](https://github.com/Formo-la/Formola/pull/36), Bible 6.1.0. The owner's four points about staging.97. CORE-01, UI-04, UX-07, QA-02, HOST-07 and COPY-02. One writer in `apps/mac`, independent review. No change to the engine, the contracts or the services.
 
 - [What changed and where](interface.md#the-account-and-sync-after-staging97), [decision 72](../genesis/decisions.md), the [walkthrough and what the review changed](account-journeys.md#one-place-for-sync-and-the-account).
 - Sign-in with GitLab and Bitbucket is a [todo for later](../genesis/hosting.md#later-other-providers). Don't start it without the owner.
-- An ordinary development build isn't connected to Formola's server, so it shows the account and that choice as unavailable. Only a staging build shows the whole way. The workflow packages one for the commit that is deployed, so the next one needs the owner's go-ahead for a [deploy](../../services/STAGING.md#rollout-and-operation), although the service is the same as at `3e78b67`.
+- An ordinary development build isn't connected to Formola's server, so it shows the account and that choice as unavailable. Only a staging build shows the whole way.
+- The owner said to always deploy staging. [What that covers](../../services/STAGING.md#rollout-and-operation).
+- Service `44058ff`, the merge of PR 36, deployed on 25 December 2026 by [Restricted hosted trial](https://github.com/Formo-la/Formola/actions/runs/51808373173) with prepare, apply and package passing. Its code is the same as at `3e78b67`. Artifact `Formola-Staging-0.1.0-staging.103-macos-arm64` from [Mac development build](https://github.com/Formo-la/Formola/actions/runs/51808667762). None of the [live steps](../../services/STAGING.md#live-acceptance) has been repeated on it.
 - Replay with `testOnePlaceForSyncAndTheAccount` and `testOneAccountOnTwoMacs` in the Mac interface workflow, and `testPickingWhatIsSetAlreadyChangesNothing` and `testPicksTakeTurns` on any host with the helper.
 
 ## Restricted hosted trial after dev.94
@@ -87,7 +89,7 @@ Owner assignment of 22 December 2026: complete the account, identity, synchroniz
 5. Browser enrollment, which SY-07 ties to its own origin and a reviewed delivery path.
 6. A person at a real Mac for the points listed in the interface record.
 
-Next safe action: from `main`, take the next feature or finding on its own `interface/<topic>` branch. Don't turn on enrollment in a release build, deploy a service or register an app without the owner.
+Next safe action: from `main`, take the next feature or finding on its own `interface/<topic>` branch. Don't turn on enrollment in a release build, deploy anything but the [restricted trial](../../services/STAGING.md#rollout-and-operation) or register an app without the owner.
 
 ## Previous checkpoint — architecture and integration
 
