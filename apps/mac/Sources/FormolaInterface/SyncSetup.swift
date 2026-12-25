@@ -2,53 +2,139 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
-/// Who would see what, before anyone chooses a server.
-struct BeforeSyncPage: View {
+/// Asks where the encrypted copy is kept, on Formola's server or one's own, and says who sees
+/// what there. No issue leaves this Mac before someone answered and saved the key.
+struct SetUpPage: View {
+    enum Place { case formola, own }
+
     let app: AppModel
     let name: String
-    let next: () -> Void
-    let hosted: () -> Void
+    /// Kept by the window, so signing in or a try that failed comes back to the same answer.
+    @Binding var chosen: Place?
+    /// What this page started with. Signing in somewhere else doesn't change it any more.
+    @State private var preset: Place?
+    /// Nil on the window's first page, which closes it instead.
+    let back: (() -> Void)?
+    let turnOn: (SyncServer) -> Void
+    @State private var server = ServerDraft()
+    /// Formola's server said what this account has there and whether there is room, or couldn't.
+    @State private var asked = false
+    @State private var device: String?
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.look) private var look
 
-    private var available: Bool {
-        app.account.server != nil && !app.account.ownsItsShare && app.account.facts?.available != false
+    private var account: AccountModel { app.account }
+    /// The server someone used here before.
+    private var remembered: String? { app.introduction.values.server }
+
+    /// Why Formola's server is no answer now, if so.
+    private var closed: String? {
+        if account.server == nil { return "This build isn't connected to it." }
+        if account.hasRoom { return nil }
+        return account.ownsItsShare ? "Your account already has the two workspaces it can have there. Turn sync off in one of them first."
+            : "It has no room for more workspaces right now."
+    }
+
+    private var usual: Place { account.signedIn == nil && remembered != nil ? .own : .formola }
+    private var usesOwn: Bool { closed != nil || (chosen ?? preset ?? usual) == .own }
+
+    /// The account is made on the way, so nobody has to look for it first.
+    private var formola: String {
+        guard let identity = account.signedIn else { return "Sign in with GitHub. The first time, that creates your account." }
+        return identity.login.map { "Signed in as @\($0)." } ?? "You're signed in with GitHub."
+    }
+
+    /// The one they mean may be on another Mac. Its name is encrypted, so nobody can say which.
+    private var others: String? {
+        guard let count = app.elsewhere else {
+            return account.signedIn == nil ? nil : account.problem.map { "Formola couldn't read which workspaces your account has. " + SyncWords.failure($0) }
+        }
+        guard count > 0 else { return nil }
+        return (count == 1 ? "Your account has a workspace that isn't on this Mac yet. If you meant that one, add it here."
+            : "Your account has \(count) workspaces that aren't on this Mac yet. If you meant one of them, add it here.")
+            + (account.hasRoom ? " Turning on sync makes \(name) another one." : "")
+    }
+
+    private var next: String {
+        if usesOwn, server.origin == nil { return "Check address" }
+        return usesOwn || account.signedIn != nil ? "Turn on sync…" : "Sign in to sync"
     }
 
     var body: some View {
         FlowPage(title: "Use \(name) on more than one device",
-                 detail: "Sync is optional. Formola works fully on this Mac without it. When it's on, issues are encrypted on this Mac before they leave.") {
-            if available {
-                Note(text: "Formola Sync uses your GitHub sign-in. Other members will see this Mac as \(app.deviceName). Signing in alone won’t share your work.")
-            } else {
-                Note(text: app.account.server == nil ? "Hosted sync isn’t available in this build. You can connect your own server." : "There’s no room for another hosted workspace right now.")
+                 detail: "Sync is optional. Formola works fully on this Mac without it. When it's on, issues are encrypted on this Mac before they leave. None leave before you've saved your recovery key.") {
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Text("Where should the encrypted copy be kept?").font(look.ui(TypeSize.control, .medium)).foregroundStyle(Palette.ink)
+                ChoiceRow(title: "Formola's server", detail: closed ?? formola, on: !usesOwn, enabled: closed == nil) { chosen = .formola }
+                ChoiceRow(title: "Your own server", detail: "A computer that runs formola-self-host. No account needed.",
+                          on: usesOwn) { chosen = .own }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Where the encrypted copy is kept")
+            if !usesOwn || closed != nil, let others {
+                VStack(alignment: .leading, spacing: Gap.control) {
+                    Note(text: others)
+                    if app.elsewhere != nil {
+                        Button("Add it to this Mac…") { openWindow(id: WindowID.join) }.buttonStyle(Secondary())
+                    }
+                }
+            }
+            if usesOwn { ServerField(app: app, draft: server, first: remembered == nil, submit: go) }
+            VStack(alignment: .leading, spacing: Gap.inset) {
+                Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
+                DeviceNameField(app: app, typed: $device, submit: go)
+                Note(text: "Others see it, the server doesn't. It can't change once sync is on.", color: Palette.ink3)
             }
             Note(text: "The server sees your network address, which devices connect and manage access, and the sizes and times of transfers.")
-            DisclosureGroup("What the service can see") {
+            DisclosureGroup("What the server can see") {
                 HStack(alignment: .top, spacing: Gap.panel) {
                     Facts(title: "THE SERVER SEES", icon: "eye", facts:
-                        ["That a workspace exists"] + (available ? ["Your GitHub account on Formola Sync"] : [])
+                        ["That a workspace exists"] + (usesOwn ? [] : ["Your GitHub account"])
                         + ["Your network address", "Sizes and times of changes", "Which devices connect, join and leave",
                            "Which one adds and removes them"])
                     Facts(title: "ENCRYPTED ON THIS MAC", icon: "lock", facts:
                         ["Titles and descriptions", "Comments and labels", "Names, people, branches"])
                 }
-                if available {
-                    Note(text: "The service links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
+                if !usesOwn {
+                    Note(text: "Formola's server links your GitHub account to workspace and device numbers while connected, keeps sign-ins up to 30 days and holds encrypted data until replaced or removed.")
                 }
-            }.foregroundStyle(Palette.ink)
-            Note(text: "Every device you add gets a full copy, including Trash. Offline edits sync when you reconnect.")
+            }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
+            Note(text: "Every device you add gets a full copy, including Trash. Moving \(name) to another server later means turning sync on again there.")
             PreviewNote()
         } actions: {
-            Button("Not now") { dismissWindow(id: WindowID.sync) }.buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            if available {
-                Button("Other options…", action: next).buttonStyle(Secondary())
-                Button(app.account.signedIn == nil ? "Sign in and sync…" : "Turn on sync…", action: hosted)
-                    .buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-            } else {
-                Button("Use your own server…", action: next).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+            Button(back == nil ? "Not now" : "Back") {
+                if let back { back() } else { dismissWindow(id: WindowID.sync) }
             }
+            .buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
+            Button(next, action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
+                .disabled(usesOwn ? server.origin == nil && !server.canCheck : !asked && account.signedIn != nil)
         }
-        .task { if app.account.server != nil { await app.account.refresh() } }
+        .onAppear {
+            preset = usual
+            if server.isEmpty { server.address = remembered ?? "" }
+        }
+        .onChange(of: server.address) {
+            // Whoever writes an address means a server of their own.
+            if usesOwn { chosen = .own }
+            // An emptied one isn't offered again.
+            if server.isEmpty, remembered != nil { app.introduction.update { $0.server = nil } }
+        }
+        // Whether there is room at all comes before anyone signs in for it.
+        .task {
+            if account.server != nil { await account.refresh() }
+            asked = true
+        }
+    }
+
+    private func go() {
+        if usesOwn, server.origin == nil {
+            Task { await server.check(app) }
+            return
+        }
+        if let device { app.setDeviceName(device) }
+        chosen = usesOwn ? .own : .formola
+        if let place = usesOwn ? server.origin.map({ account.server(at: $0) }) : account.server { turnOn(place) }
     }
 }
 
@@ -83,76 +169,6 @@ struct PreviewNote: View {
     }
 }
 
-/// Where the encrypted copy is kept, confirmed before anything is sent there.
-struct ServerPage: View {
-    let app: AppModel
-    let name: String
-    let back: () -> Void
-    let choose: (SyncServer) -> Void
-    @State private var usesOwn = true
-    @State private var device = ""
-    @State private var server = ServerDraft()
-    @Environment(\.look) private var look
-
-    /// Why Formola's service takes no new workspace now, when it said so.
-    private var full: String? {
-        if app.account.ownsItsShare {
-            return "Your account already has the two workspaces it can have there. Turn sync off in one, use your own server, or go on working on this Mac."
-        }
-        return app.account.facts?.available == false
-            ? "It has no room for more workspaces right now. Use your own server, or go on working on this Mac." : nil
-    }
-
-    var body: some View {
-        FlowPage(title: "Choose where encrypted sync data is kept",
-                 detail: "Moving \(name) to another server later means turning sync on again there.") {
-            VStack(spacing: Gap.inset) {
-                ChoiceRow(title: "Formola's server",
-                          detail: app.account.server == nil ? "Unavailable in this build."
-                            : full ?? "Sign in with GitHub to connect your devices.",
-                          on: !usesOwn, enabled: app.account.server != nil && full == nil) { usesOwn = false }
-                ChoiceRow(title: "Your own server", detail: "A computer that runs formola-self-host. No account needed.",
-                          on: usesOwn) { usesOwn = true }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Server")
-            if usesOwn {
-                ServerField(app: app, draft: server, first: app.introduction.values.server == nil, submit: go)
-            } else {
-                Note(text: "Signing in links your GitHub account number to workspace and device numbers. The service keeps that link while you're connected, sign-ins for up to 30 days, and the encrypted workspace until you replace or remove it.",
-                     color: Palette.ink3)
-            }
-            VStack(alignment: .leading, spacing: Gap.inset) {
-                Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName, submit: go)
-                Note(text: "Other people and devices in \(name) see it. The server doesn't.", color: Palette.ink3)
-            }
-        } actions: {
-            Button("Back", action: back).buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
-            Button(isUnchecked ? "Check address" : "Continue", action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-                .disabled(isUnchecked && !server.canCheck)
-        }
-        .onAppear {
-            device = app.deviceName
-            if server.address.isEmpty { server.address = app.introduction.values.server ?? "" }
-        }
-        // Whether there is room at all comes before anyone signs in for it.
-        .task { await app.account.refresh() }
-    }
-
-    private var isUnchecked: Bool { usesOwn && server.origin == nil }
-
-    private func go() {
-        if isUnchecked {
-            Task { await server.check(app) }
-            return
-        }
-        app.setDeviceName(device)
-        if usesOwn { if let origin = server.origin { choose(app.account.server(at: origin)) } }
-        else if let service = app.account.server { choose(service) }
-    }
-}
-
 /// An address someone typed, and what this Mac found there.
 @MainActor @Observable
 final class ServerDraft {
@@ -162,7 +178,8 @@ final class ServerDraft {
     private(set) var checking = false
 
     var news: String? { problem.map(SyncWords.failure) }
-    var canCheck: Bool { !checking && !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var isEmpty: Bool { address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canCheck: Bool { !checking && !isEmpty }
 
     /// Sends nothing about anyone. The address it settles on is the one that is used.
     func check(_ app: AppModel) async {

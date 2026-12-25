@@ -308,6 +308,18 @@ final class SyncJourneyTests: OwnServer {
         await document.keepMine(disputed)
         XCTAssertTrue(document.commentConflicts.isEmpty)
         XCTAssertEqual(document.comments.first?.body, "Later on the laptop, still writing")
+
+        // Both move the issue. The status that shows is one of two, so picking it isn't
+        // picking what is set already. The engine says that someone has to look first.
+        try await apart(desk, laptop) { app in
+            await app.workspace?.setStatus(app === desk ? .progress : .review, for: [written])
+        }
+        let moved = try XCTUnwrap(theirs.rows.first { $0.issue == written })
+        XCTAssertEqual(moved.conflicts, [.string("status")])
+        theirs.dismissToast()
+        let saved = await theirs.setStatus(try XCTUnwrap(moved.state), for: [written])
+        XCTAssertEqual(saved, 0)
+        XCTAssertEqual(theirs.toast?.message, Words.needsReview)
     }
 
     /// Returns while the document waits for the engine to save something.

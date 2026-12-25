@@ -72,7 +72,8 @@ final class SyncInterfaceTests: WindowJourneys {
         desk.app.introduction.update { $0.server = relay.origin }
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
         let (window, ui) = try await openSync(desk)
-        try await take(window, "81-sync-server")
+        // Formola's own server stays in sight and says why it isn't an answer here.
+        try await says(window, "This build isn't connected to it")
         // Checking the address comes before anything else is sent there.
         await proceed(window)
         XCTAssertNil(sync.run)
@@ -132,6 +133,25 @@ final class SyncInterfaceTests: WindowJourneys {
     private func manage(_ desk: Desk, _ name: String, size: CGSize = WindowSize.sync) async throws -> NSWindow {
         let ui = SyncUI()
         return try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), size, name)
+    }
+
+    /// Formola's server can be full, and an account can have its share there. The page says
+    /// which it is and goes on with the other answer.
+    func testNoRoomOnFormolasServer() async throws {
+        // Nobody answers there, so what the service said last stands.
+        let desk = try await desk("Desk", service: .hosted(accounts: "http://127.0.0.1:9", relay: "http://127.0.0.1:9"))
+        await desk.app.create(name: "Core")
+        let (window, _) = try await openSync(desk)
+        try await says(window, "The first time, that creates your account")
+        func facts(_ said: String) throws -> AccountFacts { try JSONDecoder().decode(AccountFacts.self, from: Data(said.utf8)) }
+        desk.app.account.facts = try facts(#"{"available":false}"#)
+        try await says(window, "It has no room for more workspaces right now")
+        try await says(window, "The server's address")
+        try await take(window, "215-no-room")
+        desk.app.account.facts = try facts(#"{"available":true,"workspaces":[{"handle":"a","owner":true,"devices":1},{"handle":"b","owner":true,"devices":2}]}"#)
+        try await says(window, "Your account already has the two workspaces it can have there")
+        try await take(window, "216-share-taken")
+        XCTAssertFalse(desk.app.account.hasRoom)
     }
 
     func testSelfHostedInvitationLinkAfterQuitting() async throws {
@@ -243,6 +263,7 @@ final class SyncInterfaceTests: WindowJourneys {
     private func settings(_ app: AppModel, _ ui: SyncUI) async throws {
         let tall = CGSize(width: 520, height: 1000)
         let window = try await open(AccountPane(app: app).environment(ui), tall, "101-account")
+        try await says(window, "No account needed")
         // A name and a color are all others see of someone. Only they change them.
         try await fill(window, "Your name", "Ada Tester")
         await proceed(window)

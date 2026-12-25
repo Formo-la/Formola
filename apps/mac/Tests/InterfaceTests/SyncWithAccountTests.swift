@@ -45,10 +45,8 @@ final class SyncWithAccountTests: WindowJourneys {
         await desk.app.create(name: "Core")
         _ = try await issue(desk.app, title)
         let sync = try XCTUnwrap(desk.app.workspace?.sync)
-        let ui = SyncUI()
-        let window = try await open(SyncWindow(app: desk.app, ui: ui).environment(ui), WindowSize.sync, "80-sync-before")
-        try await says(window, "Formola Sync uses your GitHub sign-in")
-        try await take(window, "81-sync-server")
+        let (window, ui) = try await openSync(desk)
+        try await says(window, "The first time, that creates your account")
         await proceed(window)
         try await signIn(desk.app, in: window, as: person)
         // It was for turning on sync, so that goes on by itself.
@@ -59,6 +57,70 @@ final class SyncWithAccountTests: WindowJourneys {
         XCTAssertTrue(shared, String(describing: run.outcome))
         XCTAssertEqual(sync.status?.hosted, true)
         return (desk, window, ui, key)
+    }
+
+    /// The account comes first in Settings, and Sync asks one question: whose server.
+    func testOnePlaceForSyncAndTheAccount() async throws {
+        let ada = Cloud.Someone(id: 7294, login: "ada-starts", name: "Ada")
+        let desk = try await self.desk("Desk", service: cloud.server)
+        await desk.app.create(name: "Core")
+        _ = try await issue(desk.app, "Written before any account")
+        let sync = try XCTUnwrap(desk.app.workspace?.sync)
+        // The smallest the page can be. Nobody scrolls to sign in or to sync.
+        let pane = try await open(AccountPane(app: desk.app).environment(SyncUI()), CGSize(width: 520, height: 320), "210-account-first")
+        for name in ["Sign in with GitHub", "Turn on sync"] {
+            let seen = await isInSight(pane, name)
+            XCTAssertTrue(seen, name)
+        }
+        try await says(pane, "Syncing through Formola's server needs an account. Your own server and everything else don't.")
+
+        // Someone who used a server of their own before finds it chosen, and can choose again.
+        desk.app.introduction.update { $0.server = "https://sync.example.com" }
+        let (window, _) = try await openSync(desk)
+        try await says(window, "The server's address")
+        try await activate(window, "What the server can see")
+        try await hides(window, "Your GitHub account")
+        try await take(window, "211-own-server")
+        try await activate(window, "Formola's server, Sign in with GitHub. The first time, that creates your account.")
+        try await hides(window, "The server's address")
+        try await says(window, "Your GitHub account")
+        try await take(window, "212-formola-server")
+        // What the others will call this Mac is asked before it is settled.
+        try await fill(window, "Name of this Mac", "Studio")
+        // Whoever changes their mind on GitHub comes back to the same answer.
+        try await activate(window, "Sign in to sync")
+        try await says(window, "Enter this code on GitHub")
+        await escape(window)
+        try await activate(window, "Close")
+        try await says(window, "Where should the encrypted copy be kept?")
+        try await hides(window, "The server's address")
+        XCTAssertEqual(desk.app.deviceName, "Studio")
+        XCTAssertEqual(sync.state, .off)
+        XCTAssertNil(desk.app.account.signedIn)
+        // An emptied address isn't offered again, and the choice stays where it is.
+        try await activate(window, "Your own server, A computer that runs formola-self-host. No account needed.")
+        try await fill(window, "The server's address", "")
+        try await says(window, "The server's address")
+        XCTAssertNil(desk.app.introduction.values.server)
+        await shut(window)
+
+        // Signing in from Settings says who, and turns on nothing. Someone who has the other
+        // page open meanwhile finds their answer as it was.
+        desk.app.introduction.update { $0.server = "https://sync.example.com" }
+        let (next, _) = try await openSync(desk)
+        try await says(next, "The server's address")
+        try await activate(pane, "Sign in with GitHub")
+        try await signIn(desk.app, in: pane, as: ada)
+        try await says(pane, "@ada-starts, Signed in with GitHub")
+        XCTAssertEqual(sync.state, .off)
+        XCTAssertNil(sync.run)
+        try await says(next, "The server's address")
+        try await activate(next, "Formola's server, Signed in as @ada-starts.")
+        try await take(next, "213-signed-in")
+        await shut(next)
+        // Settings had this Mac's earlier name on it all the time. Closing it doesn't bring it back.
+        await shut(pane)
+        XCTAssertEqual(desk.app.deviceName, "Studio")
     }
 
     func testHostedInvitationLinkWhileOwnerIsAway() async throws {
@@ -172,6 +234,9 @@ final class SyncWithAccountTests: WindowJourneys {
         try await activate(pane, "Sign out on this Mac")
         try await says(pane, "You're signed out")
         try await take(pane, "164-signed-out")
+        try await activate(pane, "Back to Account")
+        try await says(pane, "Workspaces on Formola's server wait until you sign in again")
+        try await hides(pane, "Signing in sends no issues")
 
         // Sync waits for the same account and goes on once it's back.
         _ = try await issue(owner.app, "Written while signed out")
@@ -183,14 +248,31 @@ final class SyncWithAccountTests: WindowJourneys {
         XCTAssertTrue(back, "\(sync.glance.text), \(sync.waiting)")
         try await take(window, "166-sync-back")
 
-        // Settings signs in too, in a sheet of its own.
+        // Another Mac with a workspace of its own. Signing in on the way to sync stops there,
+        // because the workspace they mean may be the one this account has already.
         let other = try await desk("Another Mac", service: cloud.server)
         await other.app.create(name: "Elsewhere")
-        let settings = try await open(AccountPane(app: other.app).environment(SyncUI()), CGSize(width: 520, height: 1000), "167-settings-signed-out")
-        try await activate(settings, "Sign in with GitHub")
-        try await signIn(other.app, in: settings, as: ada)
-        try await says(settings, "Signed in with GitHub")
+        let (setup, _) = try await openSync(other)
+        await proceed(setup)
+        try await signIn(other.app, in: setup, as: ada)
+        try await says(setup, "Your account has a workspace that isn't on this Mac yet")
+        try await says(setup, "Add it to this Mac…")
+        try await take(setup, "167-one-already-there")
+        XCTAssertNil(other.app.workspace?.sync.run)
         XCTAssertEqual(other.app.workspace?.sync.state, .off, "Signing in turns on nothing")
+        await shut(setup)
+
+        // Settings knows too, also the next day.
+        await other.relaunch()
+        let settings = try await open(AccountPane(app: other.app).environment(SyncUI()), CGSize(width: 520, height: 1000), "168-settings-signed-in")
+        try await says(settings, "Signed in with GitHub. 1 workspace isn't on this Mac yet.")
+        // Making one more is still theirs to decide.
+        let (again, _) = try await openSync(other)
+        try await says(again, "Turning on sync makes Elsewhere another one")
+        await proceed(again)
+        let run = await wait(10) { other.app.workspace?.sync.run != nil }
+        XCTAssertTrue(run)
+        other.app.workspace?.sync.run?.stop()
     }
 
     func testRecoveringWithAnAccount() async throws {

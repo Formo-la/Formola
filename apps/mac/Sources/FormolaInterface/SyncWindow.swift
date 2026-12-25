@@ -63,6 +63,8 @@ private struct SyncPages: View {
     let problem: String?
     let leave: () -> Void
     @State private var signIn: SyncRun?
+    /// Whose server someone chose in setting up.
+    @State private var place: SetUpPage.Place?
     /// Someone chose a new group with a new key over finishing the one that was started.
     @State private var startingOver = false
 
@@ -131,8 +133,7 @@ private struct SyncPages: View {
     }
 
     private func steps(_ step: Int) -> some View {
-        // Choose a destination, keep the key, send the first copy. An optional server
-        // address belongs to the first decision, even when it has its own page.
+        // Choose a server, keep the key, send the first copy.
         StepBar(step: step, steps: 3).padding(.horizontal, 22).padding(.top, Gap.section)
     }
 
@@ -158,7 +159,10 @@ private struct SyncPages: View {
         if sync.isUnfinished, !startingOver { if !sync.needsSignIn { turnOn(nil) } }
         // A workspace that syncs goes on by itself, unless someone disconnected it.
         else if sync.isShared { if sync.status?.unlinked == true { Task { await sync.reconnect() } } }
-        else if let server = app.account.server { turnOn(server) }
+        // Without room for one more there, or with others that aren't on this Mac, the page they
+        // came from says so first. This one may not be the workspace they meant. The same when
+        // nobody knows.
+        else if app.account.hasRoom, app.elsewhere == 0 { turnOn(app.account.server) }
     }
 
     // MARK: Setting up
@@ -166,15 +170,9 @@ private struct SyncPages: View {
     private var setup: some View {
         VStack(spacing: 0) {
             steps(1)
-            if ui.page == .server || startingOver {
-                ServerPage(app: app, name: workspace.name, back: { back() }) { server in
-                    if case .hosted = server, app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
-                }
-            } else {
-                BeforeSyncPage(app: app, name: workspace.name, next: { ui.page = .server }) {
-                    guard let server = app.account.server else { return }
-                    if app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
-                }
+            SetUpPage(app: app, name: workspace.name, chosen: $place,
+                      back: ui.page == .server || startingOver ? { back() } : nil) { server in
+                if server.isHosted, app.account.signedIn == nil { startSignIn() } else { turnOn(server) }
             }
         }
     }

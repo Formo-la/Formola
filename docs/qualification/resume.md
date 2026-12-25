@@ -1,5 +1,14 @@
 # Tracker — architectural simplification after PR 29
 
+## The account and sync after staging.97
+
+From main `f9f12cd` on `interface/account-first`, [PR 36](https://github.com/Formo-la/Formola/pull/36), Bible 6.1.0. The owner's four points about staging.97. CORE-01, UI-04, UX-07, QA-02, HOST-07 and COPY-02. One writer in `apps/mac`, independent review. No change to the engine, the contracts or the services, and no deployment.
+
+- [What changed and where](interface.md#the-account-and-sync-after-staging97), [decision 72](../genesis/decisions.md), the [walkthrough and what the review changed](account-journeys.md#one-place-for-sync-and-the-account).
+- Sign-in with GitLab and Bitbucket is a [todo for later](../genesis/hosting.md#later-other-providers). Don't start it without the owner.
+- An ordinary development build isn't connected to Formola's server, so it shows the account and that choice as unavailable. Only a staging build shows the whole way. The workflow packages one for the commit that is deployed, so the next one needs the owner's go-ahead for a [deploy](../../services/STAGING.md#rollout-and-operation), although the service is the same as at `3e78b67`.
+- Replay with `testOnePlaceForSyncAndTheAccount` and `testOneAccountOnTwoMacs` in the Mac interface workflow, and `testPickingWhatIsSetAlreadyChangesNothing` and `testPicksTakeTurns` on any host with the helper.
+
 ## Restricted hosted trial after dev.94
 
 From [PR 32](https://github.com/Formo-la/Formola/pull/32) at `5e5b845`, Bible 6.1.0. Integration owner on `infrastructure/private-staging`. CORE-01/02/05, UI-04, AG-03/05, SE-08/10, TS-01, QA-02/06/07, HOST-01/03/05/07 and SY-08. Own the protected deployment and evidence, separate reviewers for accounts, packaging and provider constraints. No public enrollment, paid resources, production changes or personal workspaces.

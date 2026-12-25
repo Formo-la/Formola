@@ -144,10 +144,10 @@ if [[ $channel == staging ]]; then
    Quit and reopen. This app keeps a separate local profile and keychain item.
    Never import personal work into it.
 
-2. Choose Sync, then Sign in and sync. Use an invited GitHub account. At
-   github.com/login/device, approve only Formola Staging and a code you
-   requested. Confirm your account. Save the recovery key somewhere safe
-   away from this Mac and confirm you can reopen it.
+2. Choose Sync, keep Formola's server and choose Sign in to sync. Use an
+   invited GitHub account. At github.com/login/device, approve only Formola
+   Staging and a code you requested. Confirm your account. Save the recovery
+   key somewhere safe away from this Mac and confirm you can reopen it.
 
 3. On another Mac, open the same build. Choose Sign in to find your workspaces
    and use the same account. Names stay encrypted until you join. On the first

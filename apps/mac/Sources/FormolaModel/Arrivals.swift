@@ -156,13 +156,27 @@ extension AppModel {
 
     // MARK: The account and the workspaces here
 
+    /// What this Mac remembers about each workspace that syncs, or did.
+    private var records: [(registration: Registration, record: SyncRecord)] {
+        registrations.compactMap { one in SyncRecord.kept(at: SyncRecord.file(one.workspace, in: profile)).map { (one, $0) } }
+    }
+
     /// Workspaces of this Mac with a copy on a server, by the name the server knows them under.
     package var shared: [String: Registration] {
-        registrations.reduce(into: [:]) { found, registration in
-            guard let record = SyncRecord.kept(at: SyncRecord.file(registration.workspace, in: profile)), !record.ended
-            else { return }
-            found[record.handle] = registration
-        }
+        records.reduce(into: [:]) { found, one in if !one.record.ended { found[one.record.handle] = one.registration } }
+    }
+
+    /// How many workspaces this account reaches that aren't on this Mac. Nil while nobody knows.
+    /// One whose sync was turned off here is nowhere else either.
+    package var elsewhere: Int? {
+        guard account.signedIn != nil, let found = account.facts?.workspaces else { return nil }
+        let here = Set(records.map(\.record.handle))
+        return found.count { !here.contains($0.handle) }
+    }
+
+    /// A workspace here goes on by itself once its account signs in, with whatever waits in it.
+    package var waitsForAccount: Bool {
+        account.signedIn == nil && records.contains { $0.record.hosted && !$0.record.ended }
     }
 
     /// Ends this Mac's session. Without it nothing here reaches Formola's server, and the

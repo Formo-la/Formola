@@ -742,6 +742,116 @@ final class JourneyTests: XCTestCase {
         await again.finish()
     }
 
+    /// Every menu marks what is set already. Picking that is an ordinary click, not a mistake.
+    func testPickingWhatIsSetAlreadyChangesNothing() async throws {
+        let (app, workspace) = try await sample()
+        await workspace.setCycles(true)
+        let due = try XCTUnwrap(Words.civil("2027-01-04"))
+        let full = try row(workspace, "COR-124").issue
+        await workspace.assign(workspace.me, for: [full])
+        await workspace.setDue(due, for: [full])
+        await workspace.setCycle(1, for: [full])
+        let bare = try XCTUnwrap(workspace.rows.first { $0.assignee == nil && $0.due == nil && $0.issue != full })
+        let settings = try XCTUnwrap(workspace.settings)
+        let before = workspace.rows
+        workspace.dismissToast()
+
+        for issue in [full, bare.issue] {
+            let row = try XCTUnwrap(workspace.rows.first { $0.issue == issue })
+            let saved = await workspace.setStatus(try XCTUnwrap(row.state), for: [issue])
+            XCTAssertEqual(saved, 0, "Nothing was done, so Done makes no sound")
+            await workspace.setPriority(try XCTUnwrap(row.level), for: [issue])
+            await workspace.assign(workspace.person(row.assignee), for: [issue])
+            await workspace.setDue(row.due.flatMap(Words.civil), for: [issue])
+            await workspace.setCycle(row.cycle, for: [issue])
+        }
+        await workspace.setCycles(true, anchor: settings.cycles.anchor, length: settings.cycles.length)
+        XCTAssertNil(workspace.toast?.message)
+        XCTAssertEqual(workspace.rows, before)
+        XCTAssertEqual(workspace.settings?.revision, settings.revision)
+
+        // With several selected, only those that differ change, and Undo knows which.
+        let other = try XCTUnwrap(workspace.rows.first { $0.state != .todo })
+        let saved = await workspace.setStatus(.todo, for: [full, other.issue])
+        XCTAssertEqual(saved, 1)
+        XCTAssertEqual(workspace.toast?.message, "\(other.key) moved to Todo")
+        XCTAssertEqual(workspace.rows.first { $0.issue == full }, before.first { $0.issue == full })
+        guard case let .undo(intents)? = workspace.toast?.action else { return XCTFail("A change offers Undo") }
+        XCTAssertEqual(intents.map(\.issue), [other.issue])
+        await app.finish()
+    }
+
+    /// Someone changes their mind while the first pick is still being saved. The last one counts.
+    func testPicksTakeTurns() async throws {
+        let (app, workspace) = try await sample()
+        await workspace.setCycles(true)
+        let all = workspace.rows.map(\.issue)
+        XCTAssertGreaterThan(all.count, 4)
+        await workspace.setCycle(1, for: all)
+        await workspace.setPriority(.low, for: all)
+        func isOnItsWay(_ shown: (IssueRow) -> Bool) async {
+            let end = Date(timeIntervalSinceNow: 10)
+            while !workspace.rows.contains(where: shown), Date() < end { await Task.yield() }
+            XCTAssertTrue(workspace.rows.contains(where: shown))
+            XCTAssertFalse(workspace.rows.allSatisfy(shown))
+        }
+        let cycles = Task { await workspace.setCycle(2, for: all) }
+        await isOnItsWay { $0.cycle == 2 }
+        await workspace.setCycle(1, for: all)
+        XCTAssertEqual(workspace.rows.map(\.cycle), all.map { _ in 1 })
+        XCTAssertEqual(workspace.toast?.message, "Saved \(all.count) changes.")
+        await cycles.value
+        let priorities = Task { await workspace.setPriority(.high, for: all) }
+        await isOnItsWay { $0.level == .high }
+        await workspace.setPriority(.low, for: all)
+        XCTAssertEqual(workspace.rows.map(\.level), all.map { _ in .low })
+        await priorities.value
+
+        // Another issue doesn't wait for them, and leaving waits for everyone.
+        for number in 0..<12 { _ = await workspace.create(title: "Issue \(number)") }
+        let many = Array(workspace.rows.map(\.issue).dropFirst())
+        let other = try XCTUnwrap(workspace.rows.first)
+        let tab = workspace.open(many[3])
+        let crowd = Task { await workspace.setPriority(.urgent, for: many) }
+        await isOnItsWay { $0.level == .urgent }
+        await workspace.setPriority(.high, for: [other.issue])
+        XCTAssertEqual(workspace.rows.first { $0.issue == other.issue }?.level, .high)
+        XCTAssertFalse(workspace.rows.allSatisfy { $0.level == .urgent || $0.issue == other.issue }, "The others are still on their way")
+        await crowd.value
+        XCTAssertEqual(tab.detail?.level, .urgent, "An open tab shows it once all of it is saved")
+        let again = Task { await workspace.setPriority(.low, for: many) }
+        await isOnItsWay { $0.level == .low }
+        let behind = Task { await workspace.setDue(Words.civil("2027-01-04"), for: many) }
+        for _ in 0..<3 { await Task.yield() }
+        let home = try XCTUnwrap(app.registrations.first { $0.workspace == workspace.engine.workspace })
+        await app.closeToFirstRun()
+        await app.open(home)
+        let back = try XCTUnwrap(app.workspace)
+        let kept = back.rows.filter { many.contains($0.issue) }
+        XCTAssertEqual(kept.count, many.count)
+        XCTAssertTrue(kept.allSatisfy { $0.level == .low && $0.due == "2027-01-04" })
+        await again.value
+        await behind.value
+        await app.finish()
+    }
+
+    func testLabelsAreAddedOnce() async throws {
+        let (app, workspace) = try await sample()
+        let row = try row(workspace, "COR-124")
+        await workspace.setLabel("one", on: true, for: row)
+        workspace.dismissToast()
+        await workspace.setLabel("one", on: true, for: row)
+        XCTAssertNil(workspace.toast?.message)
+        async let two: Void = workspace.toggleLabel("two", for: row)
+        async let three: Void = workspace.toggleLabel("three", for: row)
+        _ = await (two, three)
+        let labels = try self.row(workspace, "COR-124").labels
+        XCTAssertEqual(Set(labels), Set(row.labels + ["one", "two", "three"]))
+        await workspace.toggleLabel("two", for: try self.row(workspace, "COR-124"))
+        XCTAssertFalse(try self.row(workspace, "COR-124").labels.contains("two"))
+        await app.finish()
+    }
+
     func testStaleRevisionIsRejectedAndRefreshed() async throws {
         let (app, workspace) = try await sample()
         let old = try row(workspace, "COR-123")

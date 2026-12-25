@@ -74,6 +74,8 @@ public final class WorkspaceModel {
     /// One interrupted Undo offer lives with the window. Only the original
     /// operation needs durable recovery in the journal.
     @ObservationIgnored private var interruptedBatch: (op: String, confirmed: [UndoIntent])?
+    /// Changes on their way, each with the issues it is about.
+    @ObservationIgnored private var changing: [(id: String, issues: Set<String>, work: Task<Int, Never>)] = []
     /// The helper stopped. Further work needs Reopen.
     public private(set) var disconnected = false
     /// A write was confirmed in this session, so "Saved" is backed by evidence.
@@ -243,8 +245,10 @@ public final class WorkspaceModel {
         if let fresh: WorkspaceSettings = try? await engine.call("workspace.settings") { settings = fresh }
     }
 
-    /// Closes the session. Open documents are released here; their tab list stays on disk.
+    /// Closes the session once everything someone chose has reached the engine. Open documents
+    /// are released here; their tab list stays on disk.
     func stop() async {
+        while let one = changing.first { _ = await one.work.value }
         await sync.stop()
         views.stop()
         listening?.cancel()
@@ -508,11 +512,17 @@ public final class WorkspaceModel {
         }
     }
 
+    /// Adds a label the issue doesn't show, or takes off one it does.
     public func toggleLabel(_ label: String, for row: IssueRow) async {
-        let labels = row.labels.contains(label) ? row.labels.filter { $0 != label } : row.labels + [label]
-        await update([row.issue], ["labels": .array(labels.map(Value.string))]) { _ in
-            row.labels.contains(label) ? "Removed \(label) from \(row.key)" : "Added \(label) to \(row.key)"
-        }
+        await setLabel(label, on: !row.labels.contains(label), for: row)
+    }
+
+    public func setLabel(_ label: String, on: Bool, for row: IssueRow) async {
+        await update([row.issue], { now in
+            var labels = now.labels.filter { on || $0 != label }
+            if on, !labels.contains(label) { labels.append(label) }
+            return ["labels": .array(labels.map(Value.string))]
+        }) { on ? "Added \(label) to \($0.key)" : "Removed \(label) from \($0.key)" }
     }
 
     /// What Start work would change on this issue now: only what isn't already so.
@@ -540,9 +550,29 @@ public final class WorkspaceModel {
         await update([row.issue], patch) { "Started \($0.key). It's in progress and assigned to you." }
     }
 
-    /// Sends one update per issue. Each needs its own revision check.
     @discardableResult
-    func update(_ ids: [String], _ patch: [String: Value], describe: (IssueRow) -> String) async -> Int {
+    func update(_ ids: [String], _ patch: [String: Value], describe: @escaping (IssueRow) -> String) async -> Int {
+        await update(ids, { _ in patch }, describe: describe)
+    }
+
+    /// Sends one update per issue that isn't so already. Each needs its own revision check.
+    /// Picking what is already set changes nothing, so nothing is sent or said. While an earlier
+    /// pick for one of these issues is still being saved, this one waits, and the last one counts.
+    @discardableResult
+    func update(_ ids: [String], _ patch: @escaping (IssueRow) -> [String: Value],
+                describe: @escaping (IssueRow) -> String) async -> Int {
+        let (id, issues) = (newID(), Set(ids))
+        let earlier = changing.filter { !$0.issues.isDisjoint(with: issues) }.map(\.work)
+        let work = Task {
+            for one in earlier { _ = await one.value }
+            defer { changing.removeAll { $0.id == id } }
+            return await change(ids, patch, describe)
+        }
+        changing.append((id, issues, work))
+        return await work.value
+    }
+
+    private func change(_ ids: [String], _ patch: (IssueRow) -> [String: Value], _ describe: (IssueRow) -> String) async -> Int {
         guard canWrite else { show(Words.readOnly); return 0 }
         var known: [String: IssueRow] = [:]
         for row in every.compactMap(\.detail?.row) + rows { known[row.issue] = row }
@@ -551,17 +581,19 @@ public final class WorkspaceModel {
         for id in ids where known[id] == nil {
             if let detail: IssueDetail = try? await engine.call("issue.get", ["issue": .string(id)]) { known[id] = detail.row }
         }
-        let targets = ids.compactMap { known[$0] }
-        guard !targets.isEmpty else { show(Words.gone); return 0 }
+        let found = ids.compactMap { known[$0] }
+        guard !found.isEmpty else { show(Words.gone); return 0 }
+        let targets = found.map { (row: $0, patch: patch($0)) }.filter { $0.row.isChanged(by: $0.patch) }
+        guard !targets.isEmpty else { return 0 }
         var saved: [UndoIntent] = []
         var firstFailure: (any Error)?
         var summary = ""
-        for row in targets {
+        for (row, patch) in targets {
             let op = newID()
             let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
                                        "patch": .object(patch)], op: op)
             summary = describe(row)
-            switch await send("issue.update", params, op: op, summary: summary, issue: row.issue) {
+            switch await send("issue.update", params, op: op, summary: summary, issue: row.issue, isPart: true) {
             case .saved(let receipt):
                 apply(patch, to: row.issue, revision: receipt.revision)
                 saved.append(UndoIntent(issue: row.issue, original: op, op: newID()))
@@ -573,6 +605,7 @@ public final class WorkspaceModel {
             }
             if disconnected { break }
         }
+        if !saved.isEmpty { await refreshDocuments() }
         if saved.isEmpty, let firstFailure {
             show(Words.failure(firstFailure))
         } else {
@@ -617,9 +650,10 @@ public final class WorkspaceModel {
         case uncertain(operation: String, cause: any Error)
     }
 
-    /// Journals the exact intent, sends it once and keeps it if the reply is lost.
+    /// Journals the exact intent, sends it once and keeps it if the reply is lost. After one
+    /// that is part of a larger change, the open issues wait for the rest of it.
     func send(_ method: String, _ params: [String: Value], op: String, summary: String,
-              issue: String?) async -> WriteOutcome {
+              issue: String?, isPart: Bool = false) async -> WriteOutcome {
         let engine = engine
         guard !disconnected else { return .failed(ProcessFailure.unavailable) }
         let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
@@ -628,7 +662,7 @@ public final class WorkspaceModel {
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
         let outcome = await dispatch(write, to: engine)
-        if case .saved = outcome { await refreshDocuments() }
+        if case .saved = outcome, !isPart { await refreshDocuments() }
         return outcome
     }
 
@@ -734,6 +768,7 @@ public final class WorkspaceModel {
             case "priority": row.priority = value.string ?? row.priority
             case "assignee": row.assignee = value.string
             case "due": row.due = value.string
+            case "cycle": row.cycle = if case let .integer(number) = value { Int(number) } else { nil }
             case "labels": if case let .array(items) = value { row.labels = items.compactMap(\.string) }
             case "title": row.title = value.string ?? row.title
             default: break
@@ -801,7 +836,9 @@ public final class WorkspaceModel {
     public func setCycles(_ enabled: Bool, anchor: String? = nil, length: Int? = nil) async {
         guard let cycles = settings?.cycles else { return }
         let start = anchor ?? cycles.anchor ?? (enabled ? Words.iso(Date()) : nil)
-        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(length ?? cycles.length)),
+        let length = length ?? cycles.length
+        guard (enabled, start, length) != (cycles.enabled, cycles.anchor, cycles.length) else { return }
+        await updateSettings(["cycles": .object(["enabled": .bool(enabled), "length": .integer(Int64(length)),
                                                  "anchor": start.map(Value.string) ?? .null])],
                              describe: !enabled ? "Cycles turned off" : cycles.enabled ? "Cycles changed" : "Cycles turned on",
                              conflict: Words.cycleDatesFixed)

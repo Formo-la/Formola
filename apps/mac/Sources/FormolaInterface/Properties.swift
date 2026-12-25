@@ -24,7 +24,7 @@ struct PropertiesView: View {
                 field("Status") {
                     choice(Words.status(detail.status), label: "Status") { StatusMark(status: detail.state) } items: {
                         ForEach(IssueStatus.allCases, id: \.self) { status in
-                            Button(Words.status(status.rawValue)) { Task { await set(status: status) } }
+                            Button(Words.status(status.rawValue)) { Task { await workspace.mark(status, for: ids) } }
                         }
                     }
                 }
@@ -33,7 +33,7 @@ struct PropertiesView: View {
                         PriorityMark(priority: detail.level, showNone: true)
                     } items: {
                         ForEach(Priority.allCases, id: \.self) { priority in
-                            Button(Words.priority(priority.rawValue)) { Task { await set(priority: priority) } }
+                            Button(Words.priority(priority.rawValue)) { Task { await workspace.setPriority(priority, for: ids) } }
                         }
                     }
                 }
@@ -190,16 +190,6 @@ struct PropertiesView: View {
         let today = calendar.startOfDay(for: Date())
         let date = calendar.date(byAdding: .day, value: days, to: today) ?? today
         Task { await workspace.setDue(date, for: ids) }
-    }
-
-    private func set(status: IssueStatus) async {
-        guard status.rawValue != detail.status else { return }
-        await workspace.mark(status, for: ids)
-    }
-
-    private func set(priority: Priority) async {
-        guard priority.rawValue != detail.priority else { return }
-        await workspace.setPriority(priority, for: ids)
     }
 }
 

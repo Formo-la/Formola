@@ -7,7 +7,9 @@ import SwiftUI
 @MainActor @Observable
 final class SyncUI {
     enum Page: Equatable {
-        case overview, server
+        case overview
+        /// Setting up once more, for a group that ended.
+        case server
         /// Going on alone with everything this Mac has.
         case leave
         /// Turning sync off for every device.

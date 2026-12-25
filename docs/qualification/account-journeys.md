@@ -20,6 +20,43 @@ Rechecked the [primary comparisons below](#comparison-evidence). GitHub's link s
 Independent challenge rejected treating a signed-in directory prompt alone as device proof, using a phone meeting for every personal device, or having the test move the encrypted reply. System keychain handoff trades an additional trusted provider for avoiding a second transport step. It may carry only a short-lived, explicitly offered personal invitation. No session, MLS state or recovery key follows it. Preserve a direct alternative for incompatible devices. No idle polling or standing server authority. Gate shipment on independent review.
 
 
+## One place for sync and the account
+
+### Before implementation, 25 December 2026
+
+The owner used staging.97. Signing in was the last thing on the Account page. Sync stood above it with nothing between the two, and a server of one's own was folded away under This Mac. They asked how one can sync without an account, and why GitHub. The [outcomes above](#required-outcomes-after-dev91) stay as they are. This is about where people start and what they are asked first.
+
+| Intention and starting point | In staging.97 | Proposed |
+| --- | --- | --- |
+| Sign in, from Settings, Account | Scroll past the profile, sync, people and this Mac. | The first row. Signed out it says what signing in is for. Signed in it says who, with Manage. |
+| Keep this workspace on other devices, from Sync | Read a page of facts. Sign in and sync, or open Other options for the choice of a server. | One page asks where the encrypted copy is kept, on Formola's server or your own, with the facts about the chosen one. The button says what comes next. |
+| Sync without an account | Find Other options, or Self-hosting under This Mac. | The second answer to the same question. The page remembers the address for the next workspace. |
+| Sign in from Settings in order to sync | Back on the same page, with sync still off. | The sync page opens next, with Formola's server chosen. Nothing is sent before the person turns sync on there and saves the key. |
+| Sign in from Settings on a second Mac that has a workspace of its own | The same. The account's other workspaces show only under Manage. | The first row says how many aren't on this Mac yet. The sync page stays closed, because it would make one more workspace. |
+| Come back after the sign-in ended | A row at the bottom says so. | The first row says so and signs in again. |
+
+**Interruption and return.** Cancelling the sign-in leads back to the page it came from, with the choice as it was. When Formola's server has no room or this build knows none, its answer stays visible, says why and can't be chosen. Your own server is chosen then. Quitting halfway goes on as before.
+
+**Challenged.** Signing in first and asking about sync afterwards would make the account look required. Hiding the choice behind Other options leaves the owner's question unanswered. Showing both answers adds something to read, and no step, because one is chosen already. Turning sync on right after signing in would send a workspace before anyone read what the server sees, against decision 53. A row for your own server in Settings, as the canvas draws it, would be a second place for the same choice. The name of this Mac stays in Settings, and the page says which name others will see.
+
+### What an independent review changed
+
+The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service. A second and a third look at the corrections found the last five.
+
+| Finding | Change |
+| --- | --- |
+| Signing in from Settings led on to the sync page only for a workspace that never synced. After sync was turned off, or with the sample open, the button promised sync and led nowhere. It also asked GitHub before the page with the facts. | Settings only signs in, and the button says so. Sync stands right below. The question stays in one place. |
+| On a second Mac, signing in on the way to sync went straight on and made another workspace. | It stops when the account has workspaces that aren't on this Mac, names their number and offers to add one. Turning on sync is still there. |
+| The page said that this Mac's name can be changed in Settings. Once sync is on, that no longer reaches the workspace. | The page asks for the name and says that it stays. |
+| After a restart the first row no longer mentioned the other workspaces. | The Account page asks when someone opens it. |
+| An address that Join remembered was forgotten when an open sync page closed. | Only emptying the field forgets it. |
+| Picks made while an earlier one was still being saved could be lost without a word. | Changes to the same issue go in order, and the last pick counts. Naming a label the issue has already no longer takes it off. |
+| With all changes in one line, a pick for another issue waited too, and leaving the workspace lost what still waited. | Only changes to the same issue wait for each other. A workspace closes once everything someone chose is saved. |
+| A Settings page left open put this Mac's earlier name back when it closed. | Only what someone typed there is saved. |
+| Signing in somewhere else switched an open sync page to the other server. | The page keeps the answer it started with. |
+| After sync was turned off, that workspace counted as one on another Mac. When the list couldn't be read, it counted as none. | One that ended here is nowhere else. What nobody could read stops the way like another workspace does, and says why. |
+| The first row said that signing in sends no issues, also after signing out here with an edit waiting. | It says that workspaces wait until someone signs in again. |
+
 ## Verification after dev.91
 
 Use the [matching builds and service fixtures](../../services/README.md). No external accounts, messages, infrastructure or durable remote test data. See [PR 32](https://github.com/Formo-la/Formola/pull/32) for the checks on the integrated revision and links to the main publication.

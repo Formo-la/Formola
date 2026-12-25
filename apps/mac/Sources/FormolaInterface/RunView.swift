@@ -66,7 +66,7 @@ struct RunView: View {
             }
             FlowPage(title: title ?? "Join \(grant.title)?",
                      detail: detail ?? "You’ll join as \(grant.name). Continue only if this link came directly from the owner.") {
-                Note(text: run.hosted ? "Formola Sync" : grant.origin)
+                Note(text: run.hosted ? "Formola's server" : grant.origin)
                 PreviewNote()
             } actions: {
                 DeclineButton(run: run)

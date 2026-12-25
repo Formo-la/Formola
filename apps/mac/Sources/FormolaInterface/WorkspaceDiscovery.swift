@@ -48,7 +48,7 @@ struct WorkspaceDiscovery: View {
         if let pending {
             VStack(alignment: .leading, spacing: Gap.control) {
                 SlabTitle(text: pending.ready ? "Ready to open" : "Pending invitation")
-                Note(text: pending.hosted ? "Formola Sync" : pending.origin)
+                Note(text: pending.hosted ? "Formola's server" : pending.origin)
                 Note(text: "The owner needs to approve this Mac in Sync. Check access to retry or open the workspace. You can quit and return here before \(Date(timeIntervalSince1970: Double(pending.expires)).formatted()).")
                 HStack(spacing: Gap.control) {
                     Button(pending.ready ? "Open workspace" : "Check access", action: check).buttonStyle(Primary())
@@ -105,7 +105,7 @@ struct AcceptInvitation: View {
                  detail: "Continue only if the owner sent you this private link. The owner must approve this Mac before it can open the workspace.",
                  news: problem) {
             SlabTitle(text: "Where this Mac will connect")
-            Note(text: hosted && compatible ? "Formola Sync" : origin)
+            Note(text: hosted && compatible ? "Formola's server" : origin)
             if !compatible {
                 Note(text: "This invitation is for another service. Use a build configured for that service.", color: Palette.signal)
             } else {

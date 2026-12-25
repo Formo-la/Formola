@@ -2,15 +2,13 @@ import FormolaModel
 import FormolaProcess
 import SwiftUI
 
-/// Who this person is, and everything that reaches beyond this Mac. None of it is needed
-/// to work here.
+/// The account, then everything of this person that reaches beyond this Mac. None of it is
+/// needed to work here.
 struct AccountPane: View {
     let app: AppModel
     @State private var page = Page.overview
     @State private var signIn: SyncRun?
-    @State private var addingServer = false
-    @State private var server = ServerDraft()
-    @State private var device = ""
+    @State private var device: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.look) private var look
 
@@ -26,23 +24,14 @@ struct AccountPane: View {
             }
         }
         .onChange(of: app.workspace?.engine.workspace) { if page == .people { page = .overview } }
-        .sheet(item: $signIn) { run in
-            RunView(run: run, name: "") {
-                app.account.dismiss(run)
-                signIn = nil
-            }
-            .frame(width: 420, height: 400)
-            .background(Palette.panel)
-            .interactiveDismissDisabled()
-        }
+        .signIn($signIn, app)
     }
 
     private func show(_ window: String) { openWindow(id: window) }
-    private func checkServer() { Task { await server.check(app) } }
 
     @ViewBuilder private var overview: some View {
+        PaneSection("Formola account") { account }.task(id: app.account.signedIn?.id) { await look() }
         if let workspace = app.workspace {
-            ProfileCard(app: app, workspace: workspace)
             PaneSection(workspace.name) {
                 let without = without(workspace)
                 SettingRow(icon: "arrow.triangle.2.circlepath", title: "Sync", detail: without ?? workspace.sync.glance.text,
@@ -55,45 +44,17 @@ struct AccountPane: View {
                     Button("Manage") { page = .people }.buttonStyle(Secondary()).accessibilityLabel("Manage people")
                 }
             }
+            ProfileCard(app: app, workspace: workspace)
         }
         PaneSection("This Mac") {
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Name").font(look.ui(TypeSize.control, .medium))
-                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName) { app.setDeviceName(device); device = app.deviceName }
+                DeviceNameField(app: app, typed: $device, submit: rename)
                 Text("Other people and devices see it once this Mac joins a workspace. Workspaces it's already in keep the name it had.")
                     .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
-            .onAppear { device = app.deviceName }
-            .onDisappear { app.setDeviceName(device) }
-            if app.canSync {
-                DisclosureGroup("Self-hosting") {
-                SettingRow(icon: "server.rack", title: "Your own server",
-                           detail: app.introduction.values.server ?? "None yet. Sync can use a computer you run yourself.") {
-                    Button(addingServer ? "Done" : app.introduction.values.server == nil ? "Set up" : "Change") {
-                        addingServer.toggle()
-                        server.address = app.introduction.values.server ?? ""
-                    }
-                    .buttonStyle(Secondary()).accessibilityLabel(addingServer ? "Done with your own server" : "Set up your own server")
-                }
-                if addingServer {
-                    ServerField(app: app, draft: server, submit: checkServer)
-                    HStack(spacing: Gap.control) {
-                        Button("Check address", action: checkServer).buttonStyle(Secondary()).disabled(!server.canCheck)
-                        if app.introduction.values.server != nil {
-                            Button("Forget it") {
-                                app.introduction.update { $0.server = nil }
-                                addingServer = false
-                            }
-                            .buttonStyle(Secondary())
-                        }
-                    }
-                    Text("It's offered for workspaces you turn sync on for from now on. Ones that already sync stay where they are.")
-                        .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
-                }
-                }.font(look.ui(TypeSize.control)).foregroundStyle(Palette.ink)
-            }
+            .onDisappear(perform: rename)
         }
-        PaneSection("Formola account") { account }
         if app.canSync {
             PaneSection("More workspaces") {
                 SettingRow(icon: "arrow.down.to.line", title: "Join a workspace",
@@ -112,6 +73,48 @@ struct AccountPane: View {
         }
     }
 
+    private func rename() {
+        if let device { app.setDeviceName(device) }
+        device = nil
+    }
+
+    /// Who is signed in, or what an account is for. It comes first, like the account in
+    /// System Settings, because that is what people open this page for.
+    @ViewBuilder private var account: some View {
+        if app.account.server == nil {
+            SettingRow(icon: "person.crop.circle", title: "No account needed", detail: app.canSync
+                ? "This build isn't connected to Formola's server. Everything works on this Mac, and sync works with a server of your own."
+                : "Everything works on this Mac without one. This build can't sync.")
+        } else if let identity = app.account.signedIn {
+            SettingRow(icon: "person.crop.circle", title: identity.login.map { "@\($0)" } ?? "Signed in with GitHub", detail: about(identity)) {
+                Button("Manage") { page = .service }.buttonStyle(Secondary()).accessibilityLabel("Manage account")
+            }
+        } else {
+            let ended = app.account.hasEnded
+            SettingRow(icon: "person.crop.circle", title: ended ? "Your sign-in ended" : "Not signed in", detail: ended || app.waitsForAccount
+                ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
+                : "Syncing through Formola's server needs an account. Your own server and everything else don't. Signing in sends no issues.") {
+                Button(ended ? "Sign in again" : "Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())
+            }
+            if let problem = app.account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+        }
+    }
+
+    private func about(_ identity: AccountFacts.Identity) -> String {
+        let how = identity.login == nil ? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))" : "Signed in with GitHub"
+        return switch app.elsewhere {
+        case nil, 0: how
+        case 1: how + ". 1 workspace isn't on this Mac yet."
+        case let count?: how + ". \(count) workspaces aren't on this Mac yet."
+        }
+    }
+
+    /// Someone looks at their account. What it reaches is asked for then, and never by itself.
+    private func look() async {
+        guard app.account.signedIn != nil, app.account.run == nil else { return }
+        await app.account.refresh()
+    }
+
     /// Why this workspace can't sync at all, if so.
     private func without(_ workspace: WorkspaceModel) -> String? {
         guard app.canSync else { return "This build can't sync." }
@@ -123,25 +126,21 @@ struct AccountPane: View {
         let names = here.prefix(4).map { $0.me ? "you" : $0.name }.joined(separator: ", ")
         return "\(here.count) in \(workspace.name): \(names)\(here.count > 4 ? " and \(here.count - 4) more" : "")"
     }
+}
 
-    @ViewBuilder private var account: some View {
-        if app.account.server == nil {
-            SettingRow(icon: "person.crop.circle", title: "Not needed",
-                       detail: app.canSync
-                           ? "Formola's own service isn't running yet. Everything works on this Mac without an account, and sync works with a server of your own."
-                           : "Everything works on this Mac without an account. This build can't sync.")
-        } else if let identity = app.account.signedIn {
-            SettingRow(icon: "person.crop.circle", title: "Signed in with GitHub",
-                       detail: identity.login.map { "@\($0)" } ?? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))") {
-                Button("Manage") { page = .service }.buttonStyle(Secondary()).accessibilityLabel("Manage account")
+extension View {
+    /// Signing in, in a sheet over whatever asked for it. `done` hears whether it worked.
+    func signIn(_ run: Binding<SyncRun?>, _ app: AppModel, done: @escaping (Bool) -> Void = { _ in }) -> some View {
+        sheet(item: run) { current in
+            RunView(run: current, name: "") {
+                let worked = current.outcome == .done
+                app.account.dismiss(current)
+                run.wrappedValue = nil
+                done(worked)
             }
-        } else {
-            SettingRow(icon: "person.crop.circle", title: app.account.hasEnded ? "Your sign-in ended" : "Not signed in",
-                       detail: app.account.hasEnded ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
-                           : "An account lets your devices find each other through Formola's server. Signing in opens no workspace and sends no issues.") {
-                Button("Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())
-            }
-            if let problem = app.account.problem { Note(text: SyncWords.failure(problem), color: Palette.signal) }
+            .frame(width: 420, height: 400)
+            .background(Palette.panel)
+            .interactiveDismissDisabled()
         }
     }
 }

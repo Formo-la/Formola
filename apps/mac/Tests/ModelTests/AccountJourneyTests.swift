@@ -130,6 +130,7 @@ final class AccountJourneyTests: Journeys {
         try await signIn([(desk, ada)])
         XCTAssertEqual(desk.account.signedIn?.login, "octo-ada")
         XCTAssertEqual(desk.account.facts?.workspaces, [])
+        XCTAssertTrue(desk.account.hasRoom)
         // GitHub's name for them is an offer. The one they chose stays.
         XCTAssertEqual(desk.account.proposedName, "Ada Example")
         XCTAssertEqual(workspace.me, me)
@@ -148,10 +149,13 @@ final class AccountJourneyTests: Journeys {
         await desk.account.refresh()
         XCTAssertEqual(desk.account.facts?.workspaces, [.init(handle: handle, owner: true, devices: 1)])
         XCTAssertEqual(desk.shared[handle]?.workspace, workspace.engine.workspace)
+        XCTAssertEqual(desk.elsewhere, 0)
 
         // The next day it is still signed in, and looks for changes by itself.
         let again = try await relaunch(desk)
         XCTAssertEqual(again.account.signedIn?.login, "octo-ada")
+        // Nobody asked yet what else this account has. That isn't none.
+        XCTAssertNil(again.elsewhere)
         let resumed = try XCTUnwrap(again.workspace?.sync)
         try await until("it checks by itself") { resumed.justChecked && resumed.background == nil }
 
@@ -161,6 +165,7 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(laptop.account.facts?.workspaces?.map(\.handle), [handle])
         XCTAssertNil(laptop.shared[handle])
         XCTAssertEqual(laptop.phase, .firstRun)
+        XCTAssertEqual(laptop.elsewhere, 1)
         try await pair(again, laptop, person: me.person, name: "Ada")
         let other = try XCTUnwrap(laptop.workspace)
         XCTAssertEqual(other.people.map(\.person), [me.person])
@@ -171,6 +176,7 @@ final class AccountJourneyTests: Journeys {
         let replies: Page<Comment> = try await other.engine.call("comment.list", ["issue": .string(first)])
         XCTAssertEqual(replies.items.map(\.body), ["Mine from the start"])
         try await until("the laptop knows whose it is") { laptop.shared[handle]?.workspace == other.engine.workspace }
+        XCTAssertEqual(laptop.elsewhere, 0)
     }
 
     func testSomeoneElseComesInByTheirAccountCode() async throws {
@@ -251,10 +257,13 @@ final class AccountJourneyTests: Journeys {
         try await signIn([(desk, ada), (other, ada)])
         let (sync, _) = try await share(desk, owner)
         try await until("the first check is over") { sync.background == nil }
+        XCTAssertFalse(desk.waitsForAccount)
 
         let confirmed = await desk.signOut()
         XCTAssertEqual(confirmed, true)
         XCTAssertTrue(sync.needsSignIn)
+        // Signing in sends what waits here, so nobody is told that it sends nothing.
+        XCTAssertTrue(desk.waitsForAccount)
         XCTAssertFalse(sync.isConnected)
         XCTAssertEqual(sync.glance.text, "Signed out. Edits stay here.")
         XCTAssertEqual(sync.glance.action, .signIn)
@@ -411,6 +420,7 @@ final class AccountJourneyTests: Journeys {
         await desk.account.refresh()
         XCTAssertEqual(desk.account.facts?.workspaces?.count, 2)
         XCTAssertTrue(desk.account.ownsItsShare)
+        XCTAssertFalse(desk.account.hasRoom)
     }
 
     func testClosingAnAccountLeavesEverythingHere() async throws {
@@ -448,8 +458,13 @@ final class AccountJourneyTests: Journeys {
         let (sync, _) = try await share(desk, owner)
         let first = sync.status?.handle
         _ = try await issue(desk, "Goes with it")
+        await desk.account.refresh()
+        XCTAssertEqual(desk.account.facts?.workspaces?.map(\.handle), [try XCTUnwrap(first)])
         let off = try await follow(sync.end()) { _, _ in nil }
         XCTAssertNil(off)
+        // It ended here, so it isn't on some other Mac and waits for nobody.
+        XCTAssertEqual(desk.elsewhere, 0)
+        XCTAssertFalse(desk.waitsForAccount)
 
         // Something else pasted by mistake, then a code this server never gave.
         var problems: [SyncFailure.Reason?] = []
