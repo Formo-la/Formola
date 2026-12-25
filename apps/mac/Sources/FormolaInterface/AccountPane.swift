@@ -91,7 +91,7 @@ struct AccountPane: View {
             }
         } else {
             let ended = app.account.hasEnded
-            SettingRow(icon: "person.crop.circle", title: ended ? "Your sign-in ended" : "Not signed in", detail: ended
+            SettingRow(icon: "person.crop.circle", title: ended ? "Your sign-in ended" : "Not signed in", detail: ended || app.waitsForAccount
                 ? "Workspaces on Formola's server wait until you sign in again. Your issues stay here."
                 : "Syncing through Formola's server needs an account. Your own server and everything else don't. Signing in sends no issues.") {
                 Button(ended ? "Sign in again" : "Sign in with GitHub") { signIn = app.account.signIn() }.buttonStyle(Secondary())

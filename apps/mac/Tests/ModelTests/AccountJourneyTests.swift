@@ -257,10 +257,13 @@ final class AccountJourneyTests: Journeys {
         try await signIn([(desk, ada), (other, ada)])
         let (sync, _) = try await share(desk, owner)
         try await until("the first check is over") { sync.background == nil }
+        XCTAssertFalse(desk.waitsForAccount)
 
         let confirmed = await desk.signOut()
         XCTAssertEqual(confirmed, true)
         XCTAssertTrue(sync.needsSignIn)
+        // Signing in sends what waits here, so nobody is told that it sends nothing.
+        XCTAssertTrue(desk.waitsForAccount)
         XCTAssertFalse(sync.isConnected)
         XCTAssertEqual(sync.glance.text, "Signed out. Edits stay here.")
         XCTAssertEqual(sync.glance.action, .signIn)
@@ -459,8 +462,9 @@ final class AccountJourneyTests: Journeys {
         XCTAssertEqual(desk.account.facts?.workspaces?.map(\.handle), [try XCTUnwrap(first)])
         let off = try await follow(sync.end()) { _, _ in nil }
         XCTAssertNil(off)
-        // It ended here, so it isn't on some other Mac.
+        // It ended here, so it isn't on some other Mac and waits for nobody.
         XCTAssertEqual(desk.elsewhere, 0)
+        XCTAssertFalse(desk.waitsForAccount)
 
         // Something else pasted by mistake, then a code this server never gave.
         var problems: [SyncFailure.Reason?] = []

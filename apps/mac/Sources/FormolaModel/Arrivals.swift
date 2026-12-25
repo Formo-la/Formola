@@ -174,6 +174,11 @@ extension AppModel {
         return found.count { !here.contains($0.handle) }
     }
 
+    /// A workspace here goes on by itself once its account signs in, with whatever waits in it.
+    package var waitsForAccount: Bool {
+        account.signedIn == nil && records.contains { $0.record.hosted && !$0.record.ended }
+    }
+
     /// Ends this Mac's session. Without it nothing here reaches Formola's server, and the
     /// same account can go on later. Issues stay here. Returns whether the service
     /// confirmed that the session ended.

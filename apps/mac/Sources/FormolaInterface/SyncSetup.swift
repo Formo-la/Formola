@@ -17,6 +17,8 @@ struct SetUpPage: View {
     let back: (() -> Void)?
     let turnOn: (SyncServer) -> Void
     @State private var server = ServerDraft()
+    /// Formola's server said what this account has there and whether there is room, or couldn't.
+    @State private var asked = false
     @State private var device: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
@@ -106,7 +108,7 @@ struct SetUpPage: View {
             }
             .buttonStyle(Secondary()).keyboardShortcut(.cancelAction)
             Button(next, action: go).buttonStyle(Primary()).keyboardShortcut(.defaultAction)
-                .disabled(usesOwn && server.origin == nil && !server.canCheck)
+                .disabled(usesOwn ? server.origin == nil && !server.canCheck : !asked && account.signedIn != nil)
         }
         .onAppear {
             preset = usual
@@ -119,7 +121,10 @@ struct SetUpPage: View {
             if server.isEmpty, remembered != nil { app.introduction.update { $0.server = nil } }
         }
         // Whether there is room at all comes before anyone signs in for it.
-        .task { if account.server != nil { await account.refresh() } }
+        .task {
+            if account.server != nil { await account.refresh() }
+            asked = true
+        }
     }
 
     private func go() {

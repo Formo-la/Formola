@@ -41,7 +41,7 @@ The owner used staging.97. Signing in was the last thing on the Account page. Sy
 
 ### What an independent review changed
 
-The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service. A second look at the corrections found the last four.
+The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service. A second and a third look at the corrections found the last five.
 
 | Finding | Change |
 | --- | --- |
@@ -55,6 +55,7 @@ The first version followed the table. A reviewer walked every state through the 
 | A Settings page left open put this Mac's earlier name back when it closed. | Only what someone typed there is saved. |
 | Signing in somewhere else switched an open sync page to the other server. | The page keeps the answer it started with. |
 | After sync was turned off, that workspace counted as one on another Mac. When the list couldn't be read, it counted as none. | One that ended here is nowhere else. What nobody could read stops the way like another workspace does, and says why. |
+| The first row said that signing in sends no issues, also after signing out here with an edit waiting. | It says that workspaces wait until someone signs in again. |
 
 ## Verification after dev.91
 

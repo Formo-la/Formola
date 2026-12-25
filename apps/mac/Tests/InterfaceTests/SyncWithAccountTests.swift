@@ -234,6 +234,9 @@ final class SyncWithAccountTests: WindowJourneys {
         try await activate(pane, "Sign out on this Mac")
         try await says(pane, "You're signed out")
         try await take(pane, "164-signed-out")
+        try await activate(pane, "Back to Account")
+        try await says(pane, "Workspaces on Formola's server wait until you sign in again")
+        try await hides(pane, "Signing in sends no issues")
 
         // Sync waits for the same account and goes on once it's back.
         _ = try await issue(owner.app, "Written while signed out")

@@ -593,7 +593,7 @@ public final class WorkspaceModel {
             let params = engine.write(["issue": .string(row.issue), "expected": .string(row.revision),
                                        "patch": .object(patch)], op: op)
             summary = describe(row)
-            switch await send("issue.update", params, op: op, summary: summary, issue: row.issue) {
+            switch await send("issue.update", params, op: op, summary: summary, issue: row.issue, isPart: true) {
             case .saved(let receipt):
                 apply(patch, to: row.issue, revision: receipt.revision)
                 saved.append(UndoIntent(issue: row.issue, original: op, op: newID()))
@@ -605,6 +605,7 @@ public final class WorkspaceModel {
             }
             if disconnected { break }
         }
+        if !saved.isEmpty { await refreshDocuments() }
         if saved.isEmpty, let firstFailure {
             show(Words.failure(firstFailure))
         } else {
@@ -649,9 +650,10 @@ public final class WorkspaceModel {
         case uncertain(operation: String, cause: any Error)
     }
 
-    /// Journals the exact intent, sends it once and keeps it if the reply is lost.
+    /// Journals the exact intent, sends it once and keeps it if the reply is lost. After one
+    /// that is part of a larger change, the open issues wait for the rest of it.
     func send(_ method: String, _ params: [String: Value], op: String, summary: String,
-              issue: String?) async -> WriteOutcome {
+              issue: String?, isPart: Bool = false) async -> WriteOutcome {
         let engine = engine
         guard !disconnected else { return .failed(ProcessFailure.unavailable) }
         let write = PendingWrite(op: op, incarnation: engine.incarnation, method: method, params: params,
@@ -660,7 +662,7 @@ public final class WorkspaceModel {
         if let issue { working.insert(issue) }
         defer { if let issue { working.remove(issue) } }
         let outcome = await dispatch(write, to: engine)
-        if case .saved = outcome { await refreshDocuments() }
+        if case .saved = outcome, !isPart { await refreshDocuments() }
         return outcome
     }
 
