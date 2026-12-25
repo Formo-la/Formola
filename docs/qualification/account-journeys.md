@@ -20,6 +20,25 @@ Rechecked the [primary comparisons below](#comparison-evidence). GitHub's link s
 Independent challenge rejected treating a signed-in directory prompt alone as device proof, using a phone meeting for every personal device, or having the test move the encrypted reply. System keychain handoff trades an additional trusted provider for avoiding a second transport step. It may carry only a short-lived, explicitly offered personal invitation. No session, MLS state or recovery key follows it. Preserve a direct alternative for incompatible devices. No idle polling or standing server authority. Gate shipment on independent review.
 
 
+## One place for sync and the account
+
+### Before implementation, 25 December 2026
+
+The owner used staging.97. Signing in was the last thing on the Account page. Sync stood above it with nothing between the two, and a server of one's own was folded away under This Mac. They asked how one can sync without an account, and why GitHub. The [outcomes above](#required-outcomes-after-dev91) stay as they are. This is about where people start and what they are asked first.
+
+| Intention and starting point | In staging.97 | Proposed |
+| --- | --- | --- |
+| Sign in, from Settings, Account | Scroll past the profile, sync, people and this Mac. | The first row. Signed out it says what signing in is for. Signed in it says who, with Manage. |
+| Keep this workspace on other devices, from Sync | Read a page of facts. Sign in and sync, or open Other options for the choice of a server. | One page asks where the encrypted copy is kept, on Formola's server or your own, with the facts about the chosen one. The button says what comes next. |
+| Sync without an account | Find Other options, or Self-hosting under This Mac. | The second answer to the same question. The page remembers the address for the next workspace. |
+| Sign in from Settings in order to sync | Back on the same page, with sync still off. | The sync page opens next, with Formola's server chosen. Nothing is sent before the person turns sync on there and saves the key. |
+| Sign in from Settings on a second Mac that has a workspace of its own | The same. The account's other workspaces show only under Manage. | The first row says how many aren't on this Mac yet. The sync page stays closed, because it would make one more workspace. |
+| Come back after the sign-in ended | A row at the bottom says so. | The first row says so and signs in again. |
+
+**Interruption and return.** Cancelling the sign-in leads back to the page it came from, with the choice as it was. When Formola's server has no room or this build knows none, its answer stays visible, says why and can't be chosen. Your own server is chosen then. Quitting halfway goes on as before.
+
+**Challenged.** Signing in first and asking about sync afterwards would make the account look required. Hiding the choice behind Other options leaves the owner's question unanswered. Showing both answers adds something to read, and no step, because one is chosen already. Turning sync on right after signing in would send a workspace before anyone read what the server sees, against decision 53. A row for your own server in Settings, as the canvas draws it, would be a second place for the same choice. The name of this Mac stays in Settings, and the page says which name others will see.
+
 ## Verification after dev.91
 
 Use the [matching builds and service fixtures](../../services/README.md). No external accounts, messages, infrastructure or durable remote test data. See [PR 32](https://github.com/Formo-la/Formola/pull/32) for the checks on the integrated revision and links to the main publication.
