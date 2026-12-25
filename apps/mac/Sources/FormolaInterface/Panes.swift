@@ -207,6 +207,21 @@ struct ConfirmCard: View {
     }
 }
 
+/// What the others call this Mac. Only what someone typed here is a decision, so a page that
+/// stays open never puts an earlier name back.
+struct DeviceNameField: View {
+    let app: AppModel
+    /// Nil until someone types.
+    @Binding var typed: String?
+    let submit: () -> Void
+
+    var body: some View {
+        // Emptied, it goes back to what the system calls this Mac.
+        Field(label: "Name of this Mac", text: Binding(get: { typed ?? app.deviceName }, set: { typed = $0 == app.deviceName ? nil : $0 }),
+              prompt: app.computer, submit: submit)
+    }
+}
+
 /// A text field in the canvas style, for the windows and settings that ask for something.
 struct Field: View {
     let label: String

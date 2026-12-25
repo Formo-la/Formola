@@ -74,8 +74,8 @@ public final class WorkspaceModel {
     /// One interrupted Undo offer lives with the window. Only the original
     /// operation needs durable recovery in the journal.
     @ObservationIgnored private var interruptedBatch: (op: String, confirmed: [UndoIntent])?
-    /// What someone changes goes to the engine in the order they chose it.
-    @ObservationIgnored private let changing = Turns()
+    /// Changes on their way, each with the issues it is about.
+    @ObservationIgnored private var changing: [(id: String, issues: Set<String>, work: Task<Int, Never>)] = []
     /// The helper stopped. Further work needs Reopen.
     public private(set) var disconnected = false
     /// A write was confirmed in this session, so "Saved" is backed by evidence.
@@ -245,8 +245,10 @@ public final class WorkspaceModel {
         if let fresh: WorkspaceSettings = try? await engine.call("workspace.settings") { settings = fresh }
     }
 
-    /// Closes the session. Open documents are released here; their tab list stays on disk.
+    /// Closes the session once everything someone chose has reached the engine. Open documents
+    /// are released here; their tab list stays on disk.
     func stop() async {
+        while let one = changing.first { _ = await one.work.value }
         await sync.stop()
         views.stop()
         listening?.cancel()
@@ -554,12 +556,20 @@ public final class WorkspaceModel {
     }
 
     /// Sends one update per issue that isn't so already. Each needs its own revision check.
-    /// Picking what is already set changes nothing, so nothing is sent or said. A pick made
-    /// while an earlier one is still being saved waits for it, and the last one counts.
+    /// Picking what is already set changes nothing, so nothing is sent or said. While an earlier
+    /// pick for one of these issues is still being saved, this one waits, and the last one counts.
     @discardableResult
     func update(_ ids: [String], _ patch: @escaping (IssueRow) -> [String: Value],
                 describe: @escaping (IssueRow) -> String) async -> Int {
-        await changing.take { await self.change(ids, patch, describe) }
+        let (id, issues) = (newID(), Set(ids))
+        let earlier = changing.filter { !$0.issues.isDisjoint(with: issues) }.map(\.work)
+        let work = Task {
+            for one in earlier { _ = await one.value }
+            defer { changing.removeAll { $0.id == id } }
+            return await change(ids, patch, describe)
+        }
+        changing.append((id, issues, work))
+        return await work.value
     }
 
     private func change(_ ids: [String], _ patch: (IssueRow) -> [String: Value], _ describe: (IssueRow) -> String) async -> Int {

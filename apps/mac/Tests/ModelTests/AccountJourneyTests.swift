@@ -154,6 +154,8 @@ final class AccountJourneyTests: Journeys {
         // The next day it is still signed in, and looks for changes by itself.
         let again = try await relaunch(desk)
         XCTAssertEqual(again.account.signedIn?.login, "octo-ada")
+        // Nobody asked yet what else this account has. That isn't none.
+        XCTAssertNil(again.elsewhere)
         let resumed = try XCTUnwrap(again.workspace?.sync)
         try await until("it checks by itself") { resumed.justChecked && resumed.background == nil }
 
@@ -453,8 +455,12 @@ final class AccountJourneyTests: Journeys {
         let (sync, _) = try await share(desk, owner)
         let first = sync.status?.handle
         _ = try await issue(desk, "Goes with it")
+        await desk.account.refresh()
+        XCTAssertEqual(desk.account.facts?.workspaces?.map(\.handle), [try XCTUnwrap(first)])
         let off = try await follow(sync.end()) { _, _ in nil }
         XCTAssertNil(off)
+        // It ended here, so it isn't on some other Mac.
+        XCTAssertEqual(desk.elsewhere, 0)
 
         // Something else pasted by mistake, then a code this server never gave.
         var problems: [SyncFailure.Reason?] = []

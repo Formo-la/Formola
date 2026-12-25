@@ -11,11 +11,13 @@ struct SetUpPage: View {
     let name: String
     /// Kept by the window, so signing in or a try that failed comes back to the same answer.
     @Binding var chosen: Place?
+    /// What this page started with. Signing in somewhere else doesn't change it any more.
+    @State private var preset: Place?
     /// Nil on the window's first page, which closes it instead.
     let back: (() -> Void)?
     let turnOn: (SyncServer) -> Void
     @State private var server = ServerDraft()
-    @State private var device = ""
+    @State private var device: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.look) private var look
@@ -32,9 +34,8 @@ struct SetUpPage: View {
             : "It has no room for more workspaces right now."
     }
 
-    private var usesOwn: Bool {
-        closed != nil || (chosen ?? (account.signedIn == nil && remembered != nil ? .own : .formola)) == .own
-    }
+    private var usual: Place { account.signedIn == nil && remembered != nil ? .own : .formola }
+    private var usesOwn: Bool { closed != nil || (chosen ?? preset ?? usual) == .own }
 
     /// The account is made on the way, so nobody has to look for it first.
     private var formola: String {
@@ -44,7 +45,9 @@ struct SetUpPage: View {
 
     /// The one they mean may be on another Mac. Its name is encrypted, so nobody can say which.
     private var others: String? {
-        let count = app.elsewhere
+        guard let count = app.elsewhere else {
+            return account.signedIn == nil ? nil : account.problem.map { "Formola couldn't read which workspaces your account has. " + SyncWords.failure($0) }
+        }
         guard count > 0 else { return nil }
         return (count == 1 ? "Your account has a workspace that isn't on this Mac yet. If you meant that one, add it here."
             : "Your account has \(count) workspaces that aren't on this Mac yet. If you meant one of them, add it here.")
@@ -70,13 +73,15 @@ struct SetUpPage: View {
             if !usesOwn || closed != nil, let others {
                 VStack(alignment: .leading, spacing: Gap.control) {
                     Note(text: others)
-                    Button("Add it to this Mac…") { openWindow(id: WindowID.join) }.buttonStyle(Secondary())
+                    if app.elsewhere != nil {
+                        Button("Add it to this Mac…") { openWindow(id: WindowID.join) }.buttonStyle(Secondary())
+                    }
                 }
             }
             if usesOwn { ServerField(app: app, draft: server, first: remembered == nil, submit: go) }
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Name of this Mac").font(look.ui(TypeSize.label, .medium)).foregroundStyle(Palette.ink2)
-                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName, submit: go)
+                DeviceNameField(app: app, typed: $device, submit: go)
                 Note(text: "Other people and devices in \(name) see it, the server doesn't. It can't change once sync is on.", color: Palette.ink3)
             }
             Note(text: "The server sees your network address, which devices connect and manage access, and the sizes and times of transfers.")
@@ -104,15 +109,14 @@ struct SetUpPage: View {
                 .disabled(usesOwn && server.origin == nil && !server.canCheck)
         }
         .onAppear {
-            device = app.deviceName
+            preset = usual
             if server.isEmpty { server.address = remembered ?? "" }
         }
-        // Whoever empties the field doesn't want that address offered again. They still mean a
-        // server of their own.
-        .onChange(of: server.isEmpty) {
-            guard server.isEmpty, remembered != nil else { return }
-            chosen = .own
-            app.introduction.update { $0.server = nil }
+        .onChange(of: server.address) {
+            // Whoever writes an address means a server of their own.
+            if usesOwn { chosen = .own }
+            // An emptied one isn't offered again.
+            if server.isEmpty, remembered != nil { app.introduction.update { $0.server = nil } }
         }
         // Whether there is room at all comes before anyone signs in for it.
         .task { if account.server != nil { await account.refresh() } }
@@ -123,7 +127,8 @@ struct SetUpPage: View {
             Task { await server.check(app) }
             return
         }
-        app.setDeviceName(device)
+        if let device { app.setDeviceName(device) }
+        chosen = usesOwn ? .own : .formola
         if let place = usesOwn ? server.origin.map({ account.server(at: $0) }) : account.server { turnOn(place) }
     }
 }

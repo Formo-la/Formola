@@ -8,7 +8,7 @@ struct AccountPane: View {
     let app: AppModel
     @State private var page = Page.overview
     @State private var signIn: SyncRun?
-    @State private var device = ""
+    @State private var device: String?
     @Environment(\.openWindow) private var openWindow
     @Environment(\.look) private var look
 
@@ -49,12 +49,11 @@ struct AccountPane: View {
         PaneSection("This Mac") {
             VStack(alignment: .leading, spacing: Gap.inset) {
                 Text("Name").font(look.ui(TypeSize.control, .medium))
-                Field(label: "Name of this Mac", text: $device, prompt: app.deviceName) { app.setDeviceName(device); device = app.deviceName }
+                DeviceNameField(app: app, typed: $device, submit: rename)
                 Text("Other people and devices see it once this Mac joins a workspace. Workspaces it's already in keep the name it had.")
                     .font(look.ui(TypeSize.metadata)).foregroundStyle(Palette.ink3).fixedSize(horizontal: false, vertical: true)
             }
-            .onAppear { device = app.deviceName }
-            .onDisappear { app.setDeviceName(device) }
+            .onDisappear(perform: rename)
         }
         if app.canSync {
             PaneSection("More workspaces") {
@@ -72,6 +71,11 @@ struct AccountPane: View {
                 }
             }
         }
+    }
+
+    private func rename() {
+        if let device { app.setDeviceName(device) }
+        device = nil
     }
 
     /// Who is signed in, or what an account is for. It comes first, like the account in
@@ -99,15 +103,15 @@ struct AccountPane: View {
     private func about(_ identity: AccountFacts.Identity) -> String {
         let how = identity.login == nil ? "Until \(SyncWords.when(Date(timeIntervalSince1970: Double(identity.expires))))" : "Signed in with GitHub"
         return switch app.elsewhere {
-        case 0: how
+        case nil, 0: how
         case 1: how + ". 1 workspace isn't on this Mac yet."
-        case let count: how + ". \(count) workspaces aren't on this Mac yet."
+        case let count?: how + ". \(count) workspaces aren't on this Mac yet."
         }
     }
 
-    /// Someone looks at their account. What it reaches is asked for then, once, and never by itself.
+    /// Someone looks at their account. What it reaches is asked for then, and never by itself.
     private func look() async {
-        guard page == .overview, app.account.signedIn != nil, app.account.facts?.workspaces == nil, app.account.run == nil else { return }
+        guard app.account.signedIn != nil, app.account.run == nil else { return }
         await app.account.refresh()
     }
 

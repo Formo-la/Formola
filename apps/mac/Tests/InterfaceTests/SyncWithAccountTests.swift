@@ -104,15 +104,23 @@ final class SyncWithAccountTests: WindowJourneys {
         XCTAssertNil(desk.app.introduction.values.server)
         await shut(window)
 
-        // Signing in from Settings says who, and turns on nothing.
+        // Signing in from Settings says who, and turns on nothing. Someone who has the other
+        // page open meanwhile finds their answer as it was.
+        desk.app.introduction.update { $0.server = "https://sync.example.com" }
+        let (next, _) = try await openSync(desk)
+        try await says(next, "The server's address")
         try await activate(pane, "Sign in with GitHub")
         try await signIn(desk.app, in: pane, as: ada)
         try await says(pane, "@ada-starts, Signed in with GitHub")
         XCTAssertEqual(sync.state, .off)
         XCTAssertNil(sync.run)
-        let (next, _) = try await openSync(desk)
-        try await says(next, "Signed in as @ada-starts.")
+        try await says(next, "The server's address")
+        try await activate(next, "Formola's server, Signed in as @ada-starts.")
         try await take(next, "213-signed-in")
+        await shut(next)
+        // Settings had this Mac's earlier name on it all the time. Closing it doesn't bring it back.
+        await shut(pane)
+        XCTAssertEqual(desk.app.deviceName, "Studio")
 
         // An account holds two workspaces there. With both taken, the page says so and why.
         for name in ["Core", "Second"] {

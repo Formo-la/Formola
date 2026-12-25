@@ -30,7 +30,8 @@ public final class AppModel {
     /// A workspace on its way here, from another device or from a recovery key.
     package internal(set) var arrival: SyncRun?
     @ObservationIgnored var arriving: Task<Void, Never>?
-    let computer: String
+    /// What the system calls this Mac.
+    package let computer: String
 
     /// Nil when this build carries no sync component.
     let sync: SyncWorker?

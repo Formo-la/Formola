@@ -160,7 +160,8 @@ private struct SyncPages: View {
         // A workspace that syncs goes on by itself, unless someone disconnected it.
         else if sync.isShared { if sync.status?.unlinked == true { Task { await sync.reconnect() } } }
         // Without room for one more there, or with others that aren't on this Mac, the page they
-        // came from says so first. This one may not be the workspace they meant.
+        // came from says so first. This one may not be the workspace they meant. The same when
+        // nobody knows.
         else if app.account.hasRoom, app.elsewhere == 0 { turnOn(app.account.server) }
     }
 

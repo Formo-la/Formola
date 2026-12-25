@@ -807,7 +807,31 @@ final class JourneyTests: XCTestCase {
         XCTAssertEqual(workspace.rows.map(\.level), all.map { _ in .low })
         await priorities.value
 
-        // A label is added once, whoever names it again, and two at the same time are both there.
+        // Another issue doesn't wait for them, and leaving waits for everyone.
+        for number in 0..<12 { _ = await workspace.create(title: "Issue \(number)") }
+        let many = Array(workspace.rows.map(\.issue).dropFirst())
+        let other = try XCTUnwrap(workspace.rows.first)
+        let crowd = Task { await workspace.setPriority(.urgent, for: many) }
+        await isOnItsWay { $0.level == .urgent }
+        await workspace.setPriority(.high, for: [other.issue])
+        XCTAssertEqual(workspace.rows.first { $0.issue == other.issue }?.level, .high)
+        XCTAssertFalse(workspace.rows.allSatisfy { $0.level == .urgent || $0.issue == other.issue }, "The others are still on their way")
+        let behind = Task { await workspace.setDue(Words.civil("2027-01-04"), for: many) }
+        for _ in 0..<3 { await Task.yield() }
+        let home = try XCTUnwrap(app.registrations.first { $0.workspace == workspace.engine.workspace })
+        await app.closeToFirstRun()
+        await app.open(home)
+        let back = try XCTUnwrap(app.workspace)
+        let kept = back.rows.filter { many.contains($0.issue) }
+        XCTAssertEqual(kept.count, many.count)
+        XCTAssertTrue(kept.allSatisfy { $0.level == .urgent && $0.due == "2027-01-04" })
+        await crowd.value
+        await behind.value
+        await app.finish()
+    }
+
+    func testLabelsAreAddedOnce() async throws {
+        let (app, workspace) = try await sample()
         let row = try row(workspace, "COR-124")
         await workspace.setLabel("one", on: true, for: row)
         workspace.dismissToast()

@@ -41,16 +41,20 @@ The owner used staging.97. Signing in was the last thing on the Account page. Sy
 
 ### What an independent review changed
 
-The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service.
+The first version followed the table. A reviewer walked every state through the code and ran the doubtful ones against the real helper, worker and local service. A second look at the corrections found the last four.
 
 | Finding | Change |
 | --- | --- |
 | Signing in from Settings led on to the sync page only for a workspace that never synced. After sync was turned off, or with the sample open, the button promised sync and led nowhere. It also asked GitHub before the page with the facts. | Settings only signs in, and the button says so. Sync stands right below. The question stays in one place. |
 | On a second Mac, signing in on the way to sync went straight on and made another workspace. | It stops when the account has workspaces that aren't on this Mac, names their number and offers to add one. Turning on sync is still there. |
 | The page said that this Mac's name can be changed in Settings. Once sync is on, that no longer reaches the workspace. | The page asks for the name and says that it stays. |
-| After a restart the first row no longer mentioned the other workspaces. | The Account page asks once when someone looks at it. |
+| After a restart the first row no longer mentioned the other workspaces. | The Account page asks when someone opens it. |
 | An address that Join remembered was forgotten when an open sync page closed. | Only emptying the field forgets it. |
-| Picks made while an earlier one was still being saved could be lost without a word. | Changes take turns, and the last pick counts. Naming a label the issue has already no longer takes it off. |
+| Picks made while an earlier one was still being saved could be lost without a word. | Changes to the same issue go in order, and the last pick counts. Naming a label the issue has already no longer takes it off. |
+| With all changes in one line, a pick for another issue waited too, and leaving the workspace lost what still waited. | Only changes to the same issue wait for each other. A workspace closes once everything someone chose is saved. |
+| A Settings page left open put this Mac's earlier name back when it closed. | Only what someone typed there is saved. |
+| Signing in somewhere else switched an open sync page to the other server. | The page keeps the answer it started with. |
+| After sync was turned off, that workspace counted as one on another Mac. When the list couldn't be read, it counted as none. | One that ended here is nowhere else. What nobody could read stops the way like another workspace does, and says why. |
 
 ## Verification after dev.91
 
